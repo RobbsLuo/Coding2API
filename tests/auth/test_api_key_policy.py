@@ -151,6 +151,30 @@ def test_model_allowed_matches_glob_case_insensitively():
     assert model_allowed("kimi-k3", "glm-*") is False
     assert model_allowed("kimi-k3", "glm-*,kimi-k3") is True
 
+def test_model_allowed_treats_separator_variants_as_same_model():
+    # 白名单与请求的分隔符写法不同（多 / 少 / 点 / 连字符）也放行：
+    # 聚合层把两者并成一条。
+    assert model_allowed("kimi-k3-1-pro", "kimi-k3.1-pro") is True
+    assert model_allowed("kimi-k3.1-pro", "kimi-k3-1-pro") is True
+    assert model_allowed("kimi-k3-1-pro@trae", "kimi-k3.1-pro") is True
+    assert model_allowed("hy4-flash", "hy4flash") is True
+    assert model_allowed("hy4flash", "hy4-flash") is True
+    assert model_allowed("hy4-flash", "hy4-*") is True
+    assert model_allowed("gpt-6-sol", "kimi-k3.1-pro") is False
+
+
+def test_model_allowed_glob_does_not_use_separator_variants():
+    """glob 只匹配真实请求名：变体不能被通配符放大成越权放行。"""
+    # `deepseek-v4.1-flash` 的变体 `deepseek-v4-1-flash` 不能命中 `deepseek-v4-*`
+    assert model_allowed("deepseek-v4.1-flash", "deepseek-v4-*") is False
+    assert model_allowed("deepseek-v4-1-flash", "deepseek-v4-*") is True
+    # 同一白名单里精确模式仍按变体命中
+    assert model_allowed("deepseek-v4.1-flash",
+                         "deepseek-v4-*,deepseek-v4-flash") is False
+    assert model_allowed("kimi-k3-1-pro", "kimi-k3.1-*") is False
+    assert model_allowed("kimi-k3.1-pro", "kimi-k3.1-*") is True
+
+
 def test_model_allowed_handles_provider_suffix_and_default_model():
     # @provider 后缀不参与匹配，但整体写法也允许被 glob 命中
     assert model_allowed("glm-5.2@trae", "glm-5.2") is True

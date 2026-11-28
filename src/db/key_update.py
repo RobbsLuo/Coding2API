@@ -1,8 +1,8 @@
 """按字段增量更新 `api_keys` 的可编辑列（管理台「编辑 Key」）。
 
-为什么不放进 `repo.py` 的 `ApiKeyRepository`：该文件正被并行改动占用。这里
-只做一条参数化 `UPDATE`，列名过白名单、值一律走占位符——与 `set_quota` 同一
-写路径，只是列集合更大。
+校验（列白名单、空 changes）留在这里，实际写入走 `ApiKeyRepository.
+update_editable_fields`——仓储是唯一能碰 `_db` 的地方，API/服务层不再越界。
+一条参数化 `UPDATE`，列名只来自白名单、值一律走占位符。
 
 **不可编辑列**：`key_digest` / `preview`（Key 凭据本身，换 Key 必须重新签发）、
 `id`（审计归属）、`username`（越权边界）、`created_at` / `last_used_at`
@@ -12,15 +12,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from .repo import ApiKeyRepository
+from .repo import ApiKeyRepository
 
 #: 管理台可改的列。顺序即审计 detail 的字段顺序（稳定可读）。
-EDITABLE_COLUMNS: tuple[str, ...] = (
-    "name", "provider_binding", "allowed_ips", "allowed_models", "expires_at",
-)
+#: 与仓储的白名单同源，避免两处各写一份后漂移。
+EDITABLE_COLUMNS: tuple[str, ...] = ApiKeyRepository.EDITABLE_COLUMNS
 
 _EDITABLE = frozenset(EDITABLE_COLUMNS)
 
@@ -41,10 +39,4 @@ def update_api_key_fields(repo: ApiKeyRepository, key_id: str, username: str,
         raise ValueError(f"不可编辑的列: {', '.join(sorted(unknown))}")
     if not changes:
         return True
-    # 列名来自上面的白名单（不是用户输入），值全部参数化。
-    assignments = ", ".join(f"{column} = ?" for column in changes)
-    with repo._db.transaction() as conn:
-        cursor = conn.execute(
-            f"UPDATE api_keys SET {assignments} WHERE id = ? AND username = ?",
-            (*changes.values(), key_id, username))
-    return cursor.rowcount > 0
+    return repo.update_editable_fields(key_id, username, changes)

@@ -130,7 +130,7 @@ def test_main_preview_and_apply(db, tmp_path, capsys):
     assert "已删除 2 条明细" in capsys.readouterr().out
     assert sqlite3.connect(str(db_path)).execute(
         "SELECT COUNT(*) FROM usage_events").fetchone()[0] == 2
-    assert list(tmp_path.glob("*.bak-*")), "apply 前必须留下备份"
+    assert list(tmp_path.glob("t-*.sqlite3")), "apply 前必须留下备份"
 
 
 def test_main_all_flag_purges_every_failure(db, capsys):

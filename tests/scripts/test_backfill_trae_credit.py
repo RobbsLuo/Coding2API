@@ -98,7 +98,7 @@ def test_main_apply_backfills_and_rolls_up(db, capsys):
     ).fetchone()
     assert (hourly["credit_sum"], hourly["credit_known"],
             hourly["credit_estimated_known"]) == (216.0, 1, 1)
-    assert list(Path(db.path).parent.glob("t.sqlite3.bak-*"))
+    assert list(Path(db.path).parent.glob("t-*.sqlite3"))
 
 
 def test_main_applies_assumed_ratio_to_unreported_rows(db, capsys):

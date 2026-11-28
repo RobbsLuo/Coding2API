@@ -869,6 +869,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                               credit_events=credit_events,
                               checkin_events=checkin_events,
                               credential_events=credential_events,
+                              access_freezes=app_.state.access_freezes,
                               audit=audit,
                               alerts=alerts,
                               logs=app_.state.services.log_repo,

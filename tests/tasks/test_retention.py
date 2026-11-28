@@ -104,3 +104,23 @@ def test_retention_prunes_checkin_events():
     # 老调用方（不传 checkin_events）不清理，报告里计 0
     bare = RetentionTask(_RecordingCollector()).run_once(now=1_700_000_000)
     assert bare["purged_checkin_events"] == 0
+
+
+def test_retention_prunes_access_freezes():
+    """内容拒绝命中按保留期清理；未装配时计 0。"""
+    class _Freezes:
+        def __init__(self) -> None:
+            self.keep: int | None = None
+            self.now: int | None = None
+
+        def prune(self, *, keep_days: int, now: int | None = None) -> int:
+            self.keep, self.now = keep_days, now
+            return 3
+
+    freezes = _Freezes()
+    report = RetentionTask(_RecordingCollector(), access_freezes=freezes,
+                           retention_days=45).run_once(now=1_700_000_000)
+    assert freezes.keep == 45 and freezes.now == 1_700_000_000
+    assert report["purged_access_freezes"] == 3
+    bare = RetentionTask(_RecordingCollector()).run_once(now=1_700_000_000)
+    assert bare["purged_access_freezes"] == 0

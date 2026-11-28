@@ -56,6 +56,19 @@ def test_match_keys_swaps_version_separator():
     assert {"glm-5.3", "glm-5-3"} <= match_keys("glm-5.3")
     assert match_keys("kimi.k3") == {"kimi.k3"}
 
+def test_match_keys_version_variants_match_naming():
+    """版本互换键与 `provider.naming.model_key_variants` 是同一套实现。
+
+    两处都生成时口径必须一致：`model_match` 只取版本号互换部分（去分隔符键
+    会让 `glm-5.3` 与 `glm53` 互相命中，超出跨源等值匹配的口径）。
+    """
+    from src.provider.naming import model_key_variants
+
+    for key in ("glm-5.3", "kimi-k3-1-pro", "seed-2.1-turbo", "gpt-6-sol"):
+        expected = model_key_variants(key, include_separator_free=False)
+        assert match_keys(key) == expected
+
+
 def test_lookup_matches_across_separator_spelling():
     """一边写点、一边写连字符：能匹配到（上游实测混用两种写法）。"""
     table = {"seed-2-1-turbo": {"source": "openrouter"}}

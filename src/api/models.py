@@ -42,6 +42,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
+from ..auth.access import model_allowed
 from ..benchmarks import BenchmarkTable
 from ..compat.openai.errors import error_payload
 from ..db.crypto import CredentialDecryptError
@@ -61,6 +62,7 @@ from .model_merge import (
     _register_entry_alias,
     _sort_key,
     _visible,
+    match_entry,
 )
 
 logger = logging.getLogger(__name__)
@@ -460,6 +462,20 @@ def _schedule_refresh(services: Services, connected: set[str],
     task.add_done_callback(_done)
 
 
+def _entry_allowed(entry: dict[str, Any], spec: str) -> bool:
+    """条目任一等价写法命中白名单即保留，与执行侧 `model_allowed` 同口径。
+
+    白名单常按渠道原 id 写（`kmodel_latest`）、按展示名写（`Kimi K3`）或写
+    版本分隔符的另一种形态（`kimi-k3-1-pro`）；只比 `entry["id"]` 会让
+    「调用放行、列表隐藏」两条出口不一致。`model_allowed` 本身已处理大小写、
+    glob、`@` 后缀与分隔符变体，这里只把三种别名逐一喂进去。
+    """
+    aliases = {entry["id"], entry["meta"].get("name"),
+               *entry["raw_ids"].values()}
+    return any(isinstance(alias, str) and model_allowed(alias, spec)
+               for alias in aliases)
+
+
 def _served_entries(services: Services, connected: set[str],
                     allowed_models: str = "",
                     user_allowed_models: str = "") -> list[dict[str, Any]]:
@@ -467,7 +483,8 @@ def _served_entries(services: Services, connected: set[str],
 
     `allowed_models`（Key 级）与 `user_allowed_models`（用户级，admin 按人设）
     同时生效：两者都要放行。执行时的权威判定在出口（`model_allowed`），这里
-    只是让 `/v1/models` 与实际能用的模型一致。
+    只是让 `/v1/models` 与实际能用的模型一致——故按**条目的任一别名**判定，
+    而不是只看对外 id。
 
     列表与单模型查询（`serve_model`）共用这一段，保证两条出口看到的是
     同一份「定稿后」条目（`_publish` 会就地 finalize，id 撞车消歧只发生一次）。
@@ -476,9 +493,8 @@ def _served_entries(services: Services, connected: set[str],
     _publish(services, entries, connected)
     for spec in (allowed_models, user_allowed_models):
         if spec:
-            from ..auth.access import model_allowed
             entries = [entry for entry in entries
-                       if model_allowed(entry["id"], spec)]
+                       if _entry_allowed(entry, spec)]
     return entries
 
 
@@ -500,29 +516,6 @@ def _build_response(services: Services, connected: set[str],
     return {"object": "list",
             "data": [_entry_response(entry, benchmarks, prices, efforts)
                      for entry in entries]}
-
-
-def _match_entry(entries: list[dict[str, Any]],
-                 model_id: str) -> dict[str, Any] | None:
-    """按对外 id / 展示名 / 任一渠道原 id 查单条（大小写不敏感）。
-
-    三种写法都要认，否则「列表里复制 id」能用、「手写上游原 id」却 404：
-    别名表（`_register_aliases`）在执行侧本来就认这三种，单模型查询保持同口径。
-    返回 `None` = 不存在或不在该 Key 的白名单内（调用方统一 404，不泄露
-    「存在但你没权限」）。
-    """
-    target = model_id.strip().lower()
-    if not target:
-        return None
-    for entry in entries:
-        if entry["id"].lower() == target:
-            return entry
-        name = entry["meta"].get("name")
-        if isinstance(name, str) and name.lower() == target:
-            return entry
-        if any(str(raw).lower() == target for raw in entry["raw_ids"].values()):
-            return entry
-    return None
 
 
 async def _revalidated_providers(services: Services) -> set[str]:
@@ -595,8 +588,8 @@ async def serve_model(services: Services, model_id: str, allowed_models: str = "
     「池子里还有哪些模型」。
     """
     connected = await _revalidated_providers(services)
-    entry = _match_entry(_served_entries(services, connected, allowed_models,
-                                         user_allowed_models), model_id)
+    entry = match_entry(_served_entries(services, connected, allowed_models,
+                        user_allowed_models), model_id)
     if entry is None:
         return None
     return _entry_response(entry, _benchmarks_of(request), _prices_of(request),

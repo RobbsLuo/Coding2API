@@ -534,6 +534,42 @@ describe("PlaygroundPage（会话鉴权，无需 API Key）", () => {
     vi.useRealTimers();
   });
 
+  it("请求在途时响应面板显示等待态，不再用初始空态冒充结果", async () => {
+    let release: () => void = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/playground/models")) return jsonResponse(MODELS);
+        await pending;
+        return jsonResponse({ choices: [{ message: { content: "ok" } }] });
+      }),
+    );
+    renderPage(<PlaygroundPage />, { username: "alice", is_admin: false });
+    await waitForModelLoaded();
+    // 发送前：初始空态（含用量归属说明）
+    expect(screen.getByText(/计入 alice/)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId("stream-toggle"));
+    await fillPromptAndSend("hi");
+
+    // 在途：空态让位给等待态，标题旁给出非流式的等待文案
+    await waitFor(() =>
+      expect(screen.getByTestId("playground-pending")).toBeInTheDocument());
+    expect(screen.queryByText(/计入 alice/)).not.toBeInTheDocument();
+    expect(screen.getByTestId("playground-status")).toHaveTextContent("等待响应");
+
+    release();
+    await waitFor(() =>
+      expect(screen.getByTestId("playground-answer")).toHaveTextContent("ok"));
+    // 结果到达后等待态退场
+    expect(screen.queryByTestId("playground-pending")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("playground-status")).not.toBeInTheDocument();
+  });
+
   it("流式请求按 chunk 累积 content 与 reasoning，遇 [DONE] 结束", async () => {
     const frames = [
       'data: {"choices":[{"delta":{"role":"assistant","content":""}}]}\n\n',
@@ -828,6 +864,43 @@ describe("PlaygroundPage（会话鉴权，无需 API Key）", () => {
           .getByTestId(`channel-pill-${provider}`),
       ).toBeInTheDocument();
     }
+  });
+
+  it("请求面板标题常驻当前模型；只有强制渠道时才标 @渠道", async () => {
+    mockFetch({ "/api/playground/models": MODELS });
+    renderPage(<PlaygroundPage />, { username: "root", is_admin: true });
+    await waitForModelLoaded();
+
+    // 多渠道模型默认自动路由：标题只显示模型名，不显示 @渠道
+    const title = screen.getByTestId("playground-current-model");
+    expect(title).toHaveTextContent("glm-5.2");
+    expect(title).not.toHaveTextContent("@");
+
+    // 强制指定渠道后，标题标出被锁的渠道
+    await userEvent.click(screen.getByTestId("provider-pin-trae"));
+    expect(screen.getByTestId("playground-current-model")).toHaveTextContent("@trae");
+
+    // 单渠道模型：value 内部自带 @provider，但用户没有可选渠道，不该标成「强制」
+    await userEvent.click(screen.getByTestId("model-option-glm-5.2"));
+    expect(screen.getByTestId("playground-current-model")).not.toHaveTextContent("@");
+  });
+
+  it("模型列表是独立滚动区，Tab 焦点落在可选项而不是容器", async () => {
+    mockFetch({ "/api/playground/models": MODELS });
+    renderPage(<PlaygroundPage />, { username: "root", is_admin: true });
+    await waitForModelLoaded();
+
+    const list = screen.getByTestId("model-list");
+    // 模型多时由列表自己滚动，而不是把页面撑长
+    expect(list).toHaveAttribute("role", "listbox");
+    expect(list).toHaveClass("overflow-y-auto");
+    // 容器不再自带 tabIndex：否则键盘要按两次 Tab 才进到模型项（容器一次、
+    // option 一次），空停靠没有任何可操作内容。
+    expect(list).not.toHaveAttribute("tabindex");
+    const option = screen.getByTestId("model-option-glm-5.2");
+    expect(option).toHaveAttribute("role", "option");
+    option.focus();
+    expect(option).toHaveFocus();
   });
 
   it("当前选择条分三栏：当前选择 | 渠道 | 强制，强制栏有选择才出现", async () => {

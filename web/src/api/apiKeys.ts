@@ -9,6 +9,7 @@
 
 import { ApiError } from "./client";
 import type { ApiKey } from "./types";
+import { isSessionExpiry, notifyUnauthorized } from "./unauthorized";
 
 /** 列表用量窗口：今日 / 近 7 天 / 近 30 天（含今天在内的自然日）。 */
 export type ApiKeyWindow = "today" | "7d" | "30d";
@@ -72,7 +73,11 @@ export async function requestApiKeyJson<T>(url: string, init: RequestInit = {}):
     },
     credentials: "same-origin",
   });
-  if (!response.ok) return failWith(response);
+  if (!response.ok) {
+    // 与 `client.ts` 同一出口：401 统一清缓存并回登录页，别停在错误态
+    if (isSessionExpiry(url, response.status)) notifyUnauthorized();
+    return failWith(response);
+  }
   return (await response.json()) as T;
 }
 

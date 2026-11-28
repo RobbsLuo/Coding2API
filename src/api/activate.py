@@ -56,10 +56,13 @@ def _checked_lookup(services: Services, request: Request, token: str):
     ip = request_ip(request, services.settings)
     throttle = services.login_throttle
     key = _throttle_key(token)
-    throttle.check_transport_windows(ip=ip)
+    # 带 XFF 说明前面有反代：回环 peer 代表不了真实来源，IP 窗口必须正常
+    # 计数（回环豁免只针对本机直连）。与 `/api/auth/login` 同口径。
+    forwarded = bool(request.headers.get("x-forwarded-for"))
+    throttle.check_transport_windows(ip=ip, forwarded=forwarded)
     row = _lookup(services, token)
     if row is None:
-        throttle.check(ip=ip, username=key)
+        throttle.check(ip=ip, username=key, forwarded=forwarded)
         throttle.record_failure(ip=ip, username=key)
         raise InvalidRequest("invalid or expired activation token")
     throttle.record_success(username=key)

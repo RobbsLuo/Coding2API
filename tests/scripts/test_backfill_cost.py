@@ -113,7 +113,7 @@ def test_main_apply_backfills_and_rolls_up(db, tmp_path, capsys):
     hourly = db.connect().execute(
         "SELECT cost_usd_sum, cost_cny_sum, cost_known FROM usage_hourly").fetchone()
     assert (hourly["cost_usd_sum"], hourly["cost_cny_sum"], hourly["cost_known"]) == (1.0, 7.0, 1)
-    assert list(Path(db.path).parent.glob("t.sqlite3.bak-*"))
+    assert list(Path(db.path).parent.glob("t-*.sqlite3"))
 
 
 def test_main_apply_is_idempotent(db, tmp_path, capsys):

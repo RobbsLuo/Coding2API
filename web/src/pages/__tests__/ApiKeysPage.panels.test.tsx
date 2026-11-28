@@ -281,6 +281,30 @@ it("Responses 端点示例默认折叠，展开后可复制 Codex CLI 配置", a
 });
 
 
+it("复制失败时两个面板都提示手动复制（共用反馈逻辑）", async () => {
+  vi.stubGlobal("navigator", {
+    clipboard: {
+      writeText: vi.fn(async () => {
+        throw new Error("denied");
+      }),
+    },
+  });
+  mockFetch({ "/api/api-keys": { api_keys: [] } });
+  renderPage(<ApiKeysPage />);
+  await settle();
+
+  await openOpenAIEntry();
+  await userEvent.click(screen.getByTestId("example-details-trigger"));
+  await userEvent.click(screen.getByTestId("copy-curl"));
+  expect(await screen.findByTestId("openai-copy-failed")).toHaveTextContent("请手动");
+
+  await userEvent.click(screen.getByTestId("anthropic-entry-toggle"));
+  await userEvent.click(screen.getByTestId("example-details-messages-trigger"));
+  await userEvent.click(screen.getByTestId("copy-messages"));
+  expect(await screen.findByTestId("anthropic-copy-failed")).toHaveTextContent("请手动");
+});
+
+
 /** 展开「OpenAI 客户端接入」面板（默认收起）。 */
 async function openOpenAIEntry() {
   await userEvent.click(screen.getByTestId("openai-entry-toggle"));

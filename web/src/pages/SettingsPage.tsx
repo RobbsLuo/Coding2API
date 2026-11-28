@@ -255,11 +255,14 @@ function GroupTabs({
   options,
   onChange,
   testId,
+  panelId,
 }: {
   value: string;
   options: { value: string; label: string }[];
   onChange: (value: string) => void;
   testId: string;
+  /** 这些 tab 共同控制的面板 id（同一块内容，用激活项标注） */
+  panelId: string;
 }) {
   return (
     <div
@@ -272,9 +275,11 @@ function GroupTabs({
         return (
           <button
             key={option.value}
+            id={`${testId}-tab-${option.value}`}
             role="tab"
             type="button"
             aria-selected={active}
+            aria-controls={panelId}
             data-testid={`${testId}-${option.value}`}
             onClick={() => onChange(option.value)}
             className={cn(
@@ -298,11 +303,14 @@ function ChipTabs({
   options,
   onChange,
   testId,
+  panelId,
 }: {
   value: string;
   options: { value: string; label: string }[];
   onChange: (value: string) => void;
   testId: string;
+  /** 这些 tab 共同控制的面板 id（同一块内容，用激活项标注） */
+  panelId: string;
 }) {
   return (
     <div role="tablist" data-testid={testId} className="flex max-w-full flex-wrap gap-1">
@@ -311,9 +319,11 @@ function ChipTabs({
         return (
           <button
             key={option.value}
+            id={`${testId}-tab-${option.value}`}
             role="tab"
             type="button"
             aria-selected={active}
+            aria-controls={panelId}
             data-testid={`${testId}-${option.value}`}
             onClick={() => onChange(option.value)}
             className={cn(
@@ -619,45 +629,62 @@ export function SettingsPage() {
                         options={taskGroupOptions}
                         onChange={setTaskGroupKey}
                         testId="settings-task-groups"
+                        panelId="settings-task-groups-panel"
                       />
                     </div>
 
-                    {/* 组内只有一个任务时不摆第三排 tab：一排只有一个选项只是噪音 */}
-                    {taskGroupTasks.length > 1 && (
-                      <div className="mb-3">
-                        <ChipTabs
-                          value={activeTask?.key ?? ""}
-                          options={taskGroupTasks.map((task) => ({
-                            value: task.key,
-                            label: tabText(task),
-                          }))}
-                          onChange={setTaskKey}
-                          testId="settings-task-tabs"
-                        />
-                      </div>
-                    )}
+                    <div
+                      role="tabpanel"
+                      id="settings-task-groups-panel"
+                      aria-labelledby={`settings-task-groups-tab-${activeTaskGroup ?? ""}`}
+                    >
+                      {/* 组内只有一个任务时不摆第三排 tab：一排只有一个选项只是噪音 */}
+                      {taskGroupTasks.length > 1 && (
+                        <div className="mb-3">
+                          <ChipTabs
+                            value={activeTask?.key ?? ""}
+                            options={taskGroupTasks.map((task) => ({
+                              value: task.key,
+                              label: tabText(task),
+                            }))}
+                            onChange={setTaskKey}
+                            testId="settings-task-tabs"
+                            panelId="settings-task-tabs-panel"
+                          />
+                        </div>
+                      )}
 
-                    {activeTask ? (
-                      <>
-                        <TaskCard
-                          task={activeTask}
-                          serverTime={serverTime}
-                          rows={renderSettings(activeRows)}
-                          running={runningKey === activeTask.key}
-                          result={runResults[activeTask.key] ?? null}
-                          onRun={() => void triggerRun(activeTask.key)}
-                        />
-                        {runError && runError.key === activeTask.key && (
-                          <div data-testid="task-run-error" role="alert">
-                            <Notice tone="danger">{runError.text}</Notice>
-                          </div>
+                      <div
+                        // 只有一个任务时没有任务级 tab，就不挂 tabpanel 语义
+                        role={taskGroupTasks.length > 1 ? "tabpanel" : undefined}
+                        id={taskGroupTasks.length > 1 ? "settings-task-tabs-panel" : undefined}
+                        aria-labelledby={taskGroupTasks.length > 1 && activeTask
+                          ? `settings-task-tabs-tab-${activeTask.key}`
+                          : undefined}
+                      >
+                        {activeTask ? (
+                          <>
+                            <TaskCard
+                              task={activeTask}
+                              serverTime={serverTime}
+                              rows={renderSettings(activeRows)}
+                              running={runningKey === activeTask.key}
+                              result={runResults[activeTask.key] ?? null}
+                              onRun={() => void triggerRun(activeTask.key)}
+                            />
+                            {runError && runError.key === activeTask.key && (
+                              <div data-testid="task-run-error" role="alert">
+                                <Notice tone="danger">{runError.text}</Notice>
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <p className="text-xs text-muted-foreground" data-testid="no-task-in-group">
+                            该分组下没有已装配的任务。
+                          </p>
                         )}
-                      </>
-                    ) : (
-                      <p className="text-xs text-muted-foreground" data-testid="no-task-in-group">
-                        该分组下没有已装配的任务。
-                      </p>
-                    )}
+                      </div>
+                    </div>
                   </>
                 ) : (
                   <>
@@ -667,15 +694,22 @@ export function SettingsPage() {
                         options={gatewayGroupOptions}
                         onChange={setGatewayGroupKey}
                         testId="settings-gateway-groups"
+                        panelId="settings-gateway-groups-panel"
                       />
                     </div>
-                    {activeRows.length > 0 ? (
-                      renderSettings(activeRows)
-                    ) : (
-                      <p className="text-xs text-muted-foreground" data-testid="no-gateway-settings">
-                        这里没有配置项。
-                      </p>
-                    )}
+                    <div
+                      role="tabpanel"
+                      id="settings-gateway-groups-panel"
+                      aria-labelledby={`settings-gateway-groups-tab-${activeGatewayGroup ?? ""}`}
+                    >
+                      {activeRows.length > 0 ? (
+                        renderSettings(activeRows)
+                      ) : (
+                        <p className="text-xs text-muted-foreground" data-testid="no-gateway-settings">
+                          这里没有配置项。
+                        </p>
+                      )}
+                    </div>
                   </>
                 )}
               </>

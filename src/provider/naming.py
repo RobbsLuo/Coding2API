@@ -31,6 +31,7 @@
 from __future__ import annotations
 
 import re
+from fnmatch import fnmatch
 
 # 免费档标记：上游用它标记免费模型，是**可用性命名约定**、不是模型名的一部分。
 # 实测四种形态（2026-10-01，kilo 一家就占三种）：
@@ -103,8 +104,16 @@ _TRAILING_MARK = re.compile(
 _NOISE_MARK_WORD = re.compile(rf"^(?:{_NOISE_MARK_ALT})$", re.IGNORECASE)
 
 # 展示名与归一键之间的分隔符集合：连字符 / 下划线 / 空白。点号**不是**分隔
-# ——`glm-5.2` / `qwen3.8` 的版本号靠它区分，压成 `glm-5-2` 就换了模型。
+# ——`glm-5.2` / `qwen3.8` 的版本号靠它区分，归一键保留原始写法（否则对外 id
+# 会从 `glm-5.2` 变成 `glm-5-2`，改动用户已保存的模型名）。
 _SEGMENT_SEP = re.compile(r"[-_\s]+")
+# 版本号分隔符的两种写法：`kimi-k3-1-pro` 与 `kimi-k3.1-pro`。
+_VERSION_SEP = re.compile(r"(?<=\d)[.-](?=\d)")
+# 聚合时**直接删掉**的分隔符：`-` / `_` / `.` / 空白。上游登记同一模型时常多
+# 或少一段分隔符（`hy4flash` vs `hy4-flash`、`kimi-k3-1-pro` vs
+# `kimi-k3.1-pro`），这些符号不构成模型身份；归一键本身保留原写法（对外 id
+# 不变），只有聚合身份键与别名变体做去分隔符比较。glob 模式不经过这里。
+_SEPARATORS = re.compile(r"[-_.\s]+")
 # 归一键里剔除的杂字符：括号（kilo 的 `Kilo (offline)`）等包裹符号。点号与
 # 加号保留（版本号 / `qwen3.8-max+`）；非 ASCII 字母数字保留（上游名可能有
 # 中文后缀，如「Kimi K3 长尾」——压掉会与「Kimi K3」撞成同一个键）。归一键要
@@ -123,9 +132,10 @@ _DISPLAY_BRANDS: dict[str, str] = {
 }
 _DISPLAY_ACRONYMS: frozenset[str] = frozenset(
     {"ai", "vl", "vlm", "llm", "sft", "tts", "ocr", "moe", "oss"})
-# 段内拆成「字母部分 + 其余」（`qwen3.8` → `qwen` + `3.8`、`v2.6` → `v` +
-# `2.6`），数字/版本段原样保留，只对字母部分做大小写处理。
-_SEGMENT_WORD = re.compile(r"([A-Za-z]+)([^A-Za-z]*)")
+# 段内拆出**开头**的字母部分（`qwen3.8` → `qwen`、`v2.6` → `v`），
+# 其余字符（数字 / 版本 / 后面的字母，如 `hy4flash` 的 `4flash`）原样保留，
+# 只对开头字母做大小写处理。
+_SEGMENT_WORD = re.compile(r"[A-Za-z]+")
 
 
 def _pretty_segment(segment: str) -> str:
@@ -136,7 +146,7 @@ def _pretty_segment(segment: str) -> str:
     match = _SEGMENT_WORD.match(inner)
     if match is None:
         return inner                        # 纯数字/符号段，去括号后原样
-    word, rest = match.groups()
+    word = match.group()
     lowered = word.lower()
     if lowered in _DISPLAY_BRANDS:
         head = _DISPLAY_BRANDS[lowered]
@@ -144,7 +154,9 @@ def _pretty_segment(segment: str) -> str:
         head = lowered.upper()
     else:
         head = word[:1].upper() + word[1:].lower()
-    return head + rest
+    # 开头字母之后的字符**整段保留**：旧写法只留「紧跟字母的非字母」，
+    # `hy4flash` 会在 `4` 处截断成 `Hy4`，展示名与归一键一起丢掉 `flash`。
+    return head + inner[match.end():]
 
 
 def _is_noise_segment(segment: str) -> bool:
@@ -226,6 +238,66 @@ def normalize_model_key(raw: str) -> str:
     slug = slug or raw.strip().lower()
     canonical = MODEL_SYNONYMS.get(slug)
     return canonical[0] if canonical else slug
+
+
+def separator_free(text: str) -> str:
+    """去掉分隔符（`-` / `_` / `.` / 空白）后的比较形式；大小写不敏感。"""
+    return _SEPARATORS.sub("", text.lower())
+
+
+# glob 元字符：带这些字符的模式**只做原样匹配**（见 `name_matches`）。
+_GLOB_CHARS = frozenset("*?[")
+
+
+def name_matches(name: str, pattern: str) -> bool:
+    """模型名是否命中一条黑名单 / 白名单模式（glob，大小写不敏感）。
+
+    两级匹配：
+
+    1. 原样 fnmatch——`glm-*`、`kimi-k3` 等既有写法语义不变；
+    2. **无 glob 元字符的模式**再按去分隔符比较（`hy4flash` 命中
+       `hy4-flash`）。带通配符的模式**不**做这一步：`deepseek-v4-*` 去掉
+       分隔符会变成 `deepseekv4*`，把 `deepseek-v4.1-flash` 这种不同型号也
+       一并命中（默认黑名单里就有这条）。
+    """
+    if fnmatch(name.lower(), pattern.lower()):
+        return True
+    if _GLOB_CHARS & set(pattern):
+        return False
+    return fnmatch(separator_free(name), separator_free(pattern))
+
+
+def aggregation_key(raw: str) -> str:
+    """聚合身份键：归一键删掉全部分隔符。
+
+    仅用于**跨渠道合并去重**（`api.model_merge`），不参与对外 id：
+    `hy4flash` 与 `hy4-flash`、`kimi-k3-1-pro` 与 `kimi-k3.1-pro` 都得到
+    同一个键，但对外 id 仍是归一键的原始写法（用户已保存的模型名不变）。
+    异名规范表照旧先生效，再删分隔符。
+    """
+    return separator_free(normalize_model_key(raw))
+
+
+def model_key_variants(key: str, *,
+                       include_separator_free: bool = True) -> frozenset[str]:
+    """一个归一键的等价写法：版本号点 / 连字符互换 +（可选）去分隔符形式。
+
+    供别名登记与单查命中：列表里看到 `hy4-flash`，手写 `hy4flash` 也应
+    路由到同一模型；`kimi-k3.1-pro` 与 `kimi-k3-1-pro` 同理。
+
+    `include_separator_free=False` 只保留版本号互换键，不生成去分隔符形式。
+    `model_match` 的跨源匹配用这个口径：那里是**等值匹配**，把 `glm-5.3`
+    与 `glm53` 并成同一个键会让不同写法互相命中（本模块的白名单匹配则
+    正需要去分隔符形式）。
+    """
+    variants = {
+        key,
+        _VERSION_SEP.sub("-", key),
+        _VERSION_SEP.sub(".", key),
+    }
+    if include_separator_free:
+        variants.add(separator_free(key))
+    return frozenset(variants)
 
 
 def display_model_name(source: str) -> str:

@@ -405,8 +405,8 @@ function ModelRow({
  * 可视化模型选择器：搜索框 + 渠道筛选 chips + 品牌着色的模型卡片列表。
  *
  * 每行展示模型名与该模型可用的**全部渠道徽章**及各自倍率，多渠道模型因此
- * 一眼可辨；单渠道模型归入「仅 XX」分组。顶部是「当前选择」条，列表按内容
- * 自然增高（不限高，避免把最后一行卡片切成半张），模型多时由页面滚动。
+ * 一眼可辨；单渠道模型归入「仅 XX」分组。顶部是「当前选择」条，列表限高后
+ * 自己滚动，避免模型多时把页面下方的请求区整块推出首屏。
  * 选中值语义见 `modelValue`。
  */
 export function ModelPicker({
@@ -595,13 +595,13 @@ export function ModelPicker({
         </div>
       )}
 
-      {/* 列表不做固定限高：行高随名称/徽章折行变化，`max-h` 一定落在某一行中间，
-          把卡片切掉一半（1440 下最后一行只剩半张）。改为自然增长，模型多时由页面
-          滚动，宁可页面长一点也不出现半张卡片。 */}
+      {/* 列表限高可滚动：不限高时模型一多就把下方的提示词/响应推出首屏，页面变成
+          「先滚过整份模型目录才能开始用」。限高后滚动条落在列表内部，搜索框、
+          筛选与「当前选择」条常驻可见；底部留 `pb-3` 缓冲，不贴边切半张卡片。 */}
       <div
         role="listbox"
         data-testid="model-list"
-        className="space-y-4 rounded-lg border border-border/60 p-2"
+        className="max-h-[min(30rem,50vh)] space-y-4 overflow-y-auto overscroll-contain rounded-lg border border-border/60 p-2 pb-3"
       >
         {sections.length === 0 ? (
           // 首屏还没拿到模型列表时，空态文案会先闪一下「没有匹配的模型」，

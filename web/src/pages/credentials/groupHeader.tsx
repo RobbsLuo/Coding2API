@@ -171,7 +171,7 @@ export function CredentialGroupHeader({
                                   {/* 组头是固定宽度的列首：1440 下 7 块挤一行，渠道名放不下。
                                       截断保留单行高度，悬浮给全名（窄屏整行宽，不截断）。 */}
                                   <span
-                                    className="block truncate text-[13px] leading-tight font-semibold text-foreground"
+                                    className="block truncate text-sm leading-tight font-semibold text-foreground"
                                     title={group.label}
                                   >
                                     {group.label}
@@ -194,7 +194,7 @@ export function CredentialGroupHeader({
                                     <Activity className="size-3.5" aria-hidden />
                                   </span>
                                   <span className="min-w-0">
-                                    <span className="block text-[11px] leading-tight text-muted-foreground">状态</span>
+                                    <span className="block text-xs leading-tight text-muted-foreground">状态</span>
                                     <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                       {STATE_ORDER.filter(
                                         (state) => (group.states[state] ?? 0) > 0,
@@ -243,7 +243,7 @@ export function CredentialGroupHeader({
                                       ? "组内各号**积分账**合计（内置模型计费）；未探测到的号不计入"
                                       : "组内各号额度合计（只统计有额度接口的号；免费层 —）"}
                                   >
-                                    <span className="block text-[11px] leading-tight text-muted-foreground">
+                                    <span className="block text-xs leading-tight text-muted-foreground">
                                       {group.ledger === "credits" ? "积分合计" : "额度合计"}
                                       {quotaPct !== null && (
                                         <span className="ml-1 tabular-nums text-ok-ink">
@@ -277,7 +277,7 @@ export function CredentialGroupHeader({
                                       <Hourglass className="size-3.5" aria-hidden />
                                     </span>
                                     <span className="min-w-0">
-                                      <span className="block text-[11px] leading-tight text-warn-ink">
+                                      <span className="block text-xs leading-tight text-warn-ink">
                                         {primaryWindowLabel}
                                       </span>
                                       <span className="block text-xs leading-tight font-medium tabular-nums text-warn-ink">
@@ -296,7 +296,7 @@ export function CredentialGroupHeader({
                                       <CalendarClock className="size-3.5" aria-hidden />
                                     </span>
                                     <span className="min-w-0">
-                                      <span className="block text-[11px] leading-tight text-warn-ink">
+                                      <span className="block text-xs leading-tight text-warn-ink">
                                         {secondaryWindowLabel}
                                       </span>
                                       <span className="block text-xs leading-tight font-medium tabular-nums text-warn-ink">
@@ -328,7 +328,7 @@ export function CredentialGroupHeader({
                                     <CalendarCheck className="size-3.5" aria-hidden />
                                   </span>
                                   <span className="min-w-0">
-                                    <span className="block text-[11px] leading-tight text-muted-foreground">
+                                    <span className="block text-xs leading-tight text-muted-foreground">
                                       今日签到
                                     </span>
                                     <span className="block truncate text-xs leading-tight font-medium tabular-nums text-foreground">
@@ -373,7 +373,7 @@ export function CredentialGroupHeader({
                                         <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
                                           {group.label}
                                         </span>
-                                        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                                        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
                                           {groupModels.length} 个模型
                                         </span>
                                       </div>
@@ -392,7 +392,7 @@ export function CredentialGroupHeader({
                                                 扫一列倍率时数字右对齐、颜色分档一眼可辨 */}
                                             <span
                                               className={cn(
-                                                "shrink-0 rounded px-1 text-[11px] font-semibold tabular-nums",
+                                                "shrink-0 rounded px-1 text-xs font-semibold tabular-nums",
                                                 model.rate === undefined
                                                   ? "text-muted-foreground"
                                                   : model.rate === 0
@@ -406,7 +406,7 @@ export function CredentialGroupHeader({
                                         ))}
                                       </ul>
                                       {/* 脚注：口径说明，避免「免 / —」被误读 */}
-                                      <div className="border-t border-border px-3 py-1.5 text-[11px] leading-snug text-muted-foreground">
+                                      <div className="border-t border-border px-3 py-1.5 text-xs leading-snug text-muted-foreground">
                                         倍率＝该渠道的消耗倍率；<span className="text-ok-ink">免</span>＝免费额度，
                                         — ＝上游未给倍率
                                       </div>
@@ -422,7 +422,7 @@ export function CredentialGroupHeader({
                                       <Sparkles className="size-3.5" aria-hidden />
                                     </span>
                                     <span className="min-w-0">
-                                      <span className="block text-[11px] leading-tight text-muted-foreground">模型</span>
+                                      <span className="block text-xs leading-tight text-muted-foreground">模型</span>
                                       <span className="block truncate text-xs leading-tight font-medium tabular-nums text-foreground">
                                         {groupModels.length} 个
                                         {rateText !== null && (

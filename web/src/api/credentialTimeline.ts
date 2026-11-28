@@ -1,4 +1,5 @@
 import { ApiError } from "./client";
+import { isSessionExpiry, notifyUnauthorized } from "./unauthorized";
 
 /**
  * 凭证可用性时间线的一行（`GET /api/credentials/{id}/timeline`）。
@@ -69,11 +70,23 @@ export async function fetchCredentialTimeline(
   if (options.limit !== undefined) search.set("limit", String(options.limit));
   if (options.offset !== undefined) search.set("offset", String(options.offset));
   const text = search.toString();
-  const response = await fetch(
-    `/api/credentials/${encodeURIComponent(credentialId)}/timeline${text ? `?${text}` : ""}`,
-    { credentials: "same-origin", signal },
-  );
-  const body = (await response.json()) as unknown;
+  const path = `/api/credentials/${encodeURIComponent(credentialId)}/timeline${text ? `?${text}` : ""}`;
+  const response = await fetch(path, { credentials: "same-origin", signal });
+  if (!response.ok && isSessionExpiry(path, response.status)) notifyUnauthorized();
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    // 非 JSON 错误页（反代 HTML / 网关截断）：不能把 SyntaxError 抛给页面
+    if (!response.ok) {
+      throw new ApiError(response.status, "unknown", `HTTP ${response.status}`);
+    }
+    throw new ApiError(
+      response.status,
+      "invalid_response",
+      "服务端返回了非 JSON 响应（可能是反向代理错误页），请检查服务是否正常。",
+    );
+  }
   if (!response.ok) {
     const error = (body as { error?: { code?: string; message?: string } } | null)?.error;
     throw new ApiError(response.status, error?.code ?? "unknown",

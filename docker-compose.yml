@@ -258,7 +258,7 @@ services:
       MAX_INFLIGHT_PER_CREDENTIAL: ${MAX_INFLIGHT_PER_CREDENTIAL:-0}
       # Prometheus 指标出口（GET /metrics，无鉴权，与 /healthz 同口径）；false 关闭
       METRICS_ENABLED: ${METRICS_ENABLED:-true}
-      # 留空 = /metrics 公开；设置后抓取需 Authorization: Bearer <token>
+      # 留空 = 仅放行回环对端；设置后抓取需 Authorization: Bearer <token>
       METRICS_TOKEN: ${METRICS_TOKEN:-}
       # 上游尝试链响应头（X-Upstream-Attempts / X-Upstream-Degraded）；默认关闭：
       # 这些头泄露账号池规模、成本与路由指纹。可热更。

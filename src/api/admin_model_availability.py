@@ -45,7 +45,6 @@
 from __future__ import annotations
 
 import time
-from fnmatch import fnmatch
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
@@ -54,7 +53,7 @@ from ..audit.actions import ACTION_MODEL_PROBE, ACTION_MODEL_PROBE_MANUAL
 from ..auth.rbac import require_operator
 from ..compat.openai.request import InvalidRequest
 from ..model_match import match_keys
-from ..provider.naming import normalize_model_key
+from ..provider.naming import name_matches, normalize_model_key
 from ..tasks.model_probe import ModelProbeTask
 from .deps import Services, csrf_protected, principal_from_request
 
@@ -85,7 +84,9 @@ def _blocked(model: str, patterns: tuple[str, ...]) -> bool:
     归一键写 `kimi-k3` 应等价命中）。
     """
     names = {model, normalize_model_key(model)} - {""}
-    return any(fnmatch(name.lower(), pattern.lower())
+    # 与 `api.model_merge._blocked` 同口径：精确模式再去分隔符比一次
+    # （`hy4flash` 与 `hy4-flash` 聚合后是同一条）。
+    return any(name_matches(name, pattern)
                for name in names for pattern in patterns)
 
 

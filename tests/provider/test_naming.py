@@ -8,9 +8,70 @@
 
 from src.provider.naming import (
     MODEL_SYNONYMS,
+    aggregation_key,
     display_model_name,
+    model_key_variants,
+    name_matches,
     normalize_model_key,
 )
+
+
+class TestAggregationKey:
+    """聚合身份键：合并时删掉多余的分隔符（`-` / `_` / `.` / 空白）。"""
+
+    def test_collapses_version_separator(self):
+        """`kimi-k3-1-pro` 与 `kimi-k3.1-pro` 是同一个模型，聚合键相同。"""
+        assert aggregation_key("kimi-k3-1-pro") == "kimik31pro"
+        assert aggregation_key("kimi-k3.1-pro") == "kimik31pro"
+        assert aggregation_key("kimi-k3-1-pro") == aggregation_key("kimi-k3.1-pro")
+
+    def test_collapses_missing_separator(self):
+        """`hy4flash` 与 `hy4-flash` 只差一个分隔符，聚合键相同。"""
+        assert aggregation_key("hy4flash") == "hy4flash"
+        assert aggregation_key("hy4-flash") == "hy4flash"
+        assert aggregation_key("hy4flash") == aggregation_key("hy4-flash")
+
+    def test_collapses_word_separator(self):
+        """词间分隔符也算多余：`kimi.k3` / `kimi_k3` / `Kimi K3` 同一个键。"""
+        assert aggregation_key("kimi.k3") == "kimik3"
+        assert aggregation_key("kimi.k3") == aggregation_key("kimi-k3")
+        assert aggregation_key("kimi_k3") == aggregation_key("Kimi K3")
+
+    def test_keeps_external_id_spelling(self):
+        """聚合键不动归一对外 id：点号 / 连字符写法仍原样保留。"""
+        assert normalize_model_key("kimi-k3.1-pro") == "kimi-k3.1-pro"
+        assert normalize_model_key("kimi-k3-1-pro") == "kimi-k3-1-pro"
+
+    def test_synonyms_still_converge(self):
+        """异名规范表先生效，再删分隔符：`glm-5-3` 与 `glm-5.3` 同键。"""
+        assert aggregation_key("glm-5-3") == "glm53"
+        assert aggregation_key("glm-5.3") == "glm53"
+
+    def test_variants_pair(self):
+        """别名/单查用的等价写法：去分隔符 + 点 / 连字符互换都生成。"""
+        assert model_key_variants("kimi-k3-1-pro") == frozenset(
+            {"kimi-k3-1-pro", "kimik31pro", "kimi-k3.1-pro"})
+        assert model_key_variants("gpt-6-sol") == frozenset(
+            {"gpt-6-sol", "gpt6sol"})
+
+
+class TestNameMatches:
+    """黑名单 / 白名单的模式匹配：精确模式忽略分隔符，glob 模式保持原样。"""
+
+    def test_exact_pattern_ignores_separators(self):
+        assert name_matches("hy4-flash", "hy4flash") is True
+        assert name_matches("hy4flash", "hy4-flash") is True
+        assert name_matches("Kimi K3.1 Pro", "kimi-k3-1-pro") is True
+
+    def test_glob_pattern_stays_literal(self):
+        """带通配符的模式不做去分隔符比较，否则 `deepseek-v4-*` 会误命中
+        `deepseek-v4.1-flash`（默认黑名单里就有这条）。"""
+        assert name_matches("deepseek-v4.1-flash", "deepseek-v4-*") is False
+        assert name_matches("deepseek-v4-pro", "deepseek-v4-*") is True
+        assert name_matches("glm-5.2", "glm-*") is True
+
+    def test_unrelated_names_do_not_match(self):
+        assert name_matches("hy4-flash", "kimi-k3") is False
 
 
 class TestNormalizeModelKey:
@@ -138,6 +199,18 @@ class TestDisplayModelName:
         """字母数字同段不拆（`qwen3.8` 拆开会变成 `Qwen 3.8`）。"""
         assert display_model_name("qwen3.8-max") == "Qwen3.8 Max"
         assert display_model_name("v2.6") == "V2.6"
+
+    def test_keeps_letters_after_digits_in_segment(self):
+        """数字后面的字母不能截断：`hy4flash` 是 `Hy4flash`，不是 `Hy4`。
+
+        旧实现只保留「紧跟开头字母的非字母」，`hy4flash` 在 `4` 处断掉，
+        展示名与归一键一起丢成 `Hy4` / `hy4`——同渠道的 `hy4flash` 与
+        `hy4std` 会撞成同一个名字。
+        """
+        assert display_model_name("hy4flash") == "Hy4flash"
+        assert display_model_name("hy4std") == "Hy4std"
+        assert display_model_name("nemotron-3-ultra-550b-a55b") == \
+            "Nemotron 3 Ultra 550b A55b"
 
     def test_idempotent(self):
         """幂等：各渠道 client 可能已自行派生过 name，中心层再洗一次无副作用。"""

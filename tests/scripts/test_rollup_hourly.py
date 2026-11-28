@@ -104,7 +104,7 @@ def test_main_apply_rolls_up_and_backs_up(db, capsys):
     _insert(db, id="b", model="kimi-k3", cached_tokens=7)
     assert ROLLUP.main(["--db", db.path, "--apply"]) == 0
     assert "已重算 2 行小时汇总" in capsys.readouterr().out
-    assert list(Path(db.path).parent.glob("t.sqlite3.bak-*"))
+    assert list(Path(db.path).parent.glob("t-*.sqlite3"))
     report = pending_hourly(db.connect())
     assert report["missing"] == 0 and report["mismatched"] == 0
 

@@ -13,12 +13,17 @@ from src.auth.throttle import LoginThrottle, ThrottledError, ThrottleLimits
 
 
 def test_loopback_without_forwarded_stays_exempt():
-    """本机直连（无 XFF）：回环桶再满也不限流。"""
+    """本机直连（无 XFF）：回环桶即使超过 IP 上限也不限流。"""
     throttle = LoginThrottle(ThrottleLimits(max_per_ip=1, max_per_user=100))
     for _ in range(5):
         throttle.record_failure(ip="127.0.0.1", username="x")
-    throttle.check_transport_windows(ip="127.0.0.1")          # 不抛
-    throttle.check(ip="127.0.0.1", username="other")          # 用户名窗口也干净
+    # 先确认计数确实超限：豁免来自回环判定，而不是窗口根本没记上
+    assert len(throttle._events[("i", "127.0.0.1")]) == 5
+    assert len(throttle._events[("u", "x")]) == 5
+    assert throttle._ip_blocked("127.0.0.1") is False
+    assert throttle.check_transport_windows(ip="127.0.0.1") is None
+    # 另一个用户名窗口干净：check 不应被 x 的 IP 失败牵连
+    assert throttle.check(ip="127.0.0.1", username="other") is None
 
 
 def test_loopback_with_forwarded_counts_and_blocks():

@@ -41,6 +41,7 @@ from .db.migrate import (
     _MIGRATION_INDEXES,
     SCHEMA_VERSION,
 )
+from .netaddr import is_loopback_host
 from .security.private_files import check_private
 from .webapp.security import host_allowed
 
@@ -154,8 +155,8 @@ def check_data_permissions(settings: Settings) -> Check:
 
 
 def _is_loopback_host(host: str) -> bool:
-    """主机是不是本机回环名（`localhost` / `127.0.0.1` / `::1`）。"""
-    return host.strip().strip("[]").lower() in ("localhost", "127.0.0.1", "::1")
+    """主机是不是本机回环（`localhost` / `127.0.0.0/8` / `::1`）。"""
+    return is_loopback_host(host)
 
 
 def _is_wildcard_host(host: str) -> bool:

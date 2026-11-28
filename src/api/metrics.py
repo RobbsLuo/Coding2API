@@ -21,15 +21,15 @@
 from __future__ import annotations
 
 import hmac
-import ipaddress
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 
 from ..auth.rbac import require_operator
 from ..compat.openai.errors import error_payload
+from ..netaddr import is_loopback_host
 from .context import COMPRESS_STATS
-from .deps import Services, principal_from_request
+from .deps import Services, principal_from_request, request_ip
 
 # Prometheus 文本格式版本；抓取方据此选择解析器。
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
@@ -209,19 +209,14 @@ def _token_matches(header: str, expected: str) -> bool:
     return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
 
 
-def _is_loopback(request: Request) -> bool:
-    """对端是否回环地址（无令牌时的唯一放行条件）。
+def _is_loopback(request: Request, settings) -> bool:
+    """请求来源是否回环（无令牌时的唯一放行条件）。
 
-    解析失败按**不放行**处理：`request.client` 在 ASGI 里允许为 None（如 UDS
-    或测试替身），拿不到可信对端就当外部访问，宁可 401 也不裸暴露。
+    走与全站一致的 `request_ip`（受信反代下是 XFF 最后一条），而不是只看
+    `request.client`：反代回源时 peer 恒为 `127.0.0.1`，只看 peer 会把公网
+    匿名抓取误当本机放行。解析不出来（对端为空 / 非 IP 字面量）按非回环处理。
     """
-    client = request.client
-    if client is None:
-        return False
-    try:
-        return ipaddress.ip_address(client.host).is_loopback
-    except ValueError:
-        return False
+    return is_loopback_host(request_ip(request, settings))
 
 
 def create_router(services: Services) -> APIRouter:
@@ -236,8 +231,9 @@ def create_router(services: Services) -> APIRouter:
         抓取（Prometheus 与被抓服务共机、或经 sidecar 转发）从 `127.0.0.1` /
         `::1` 来，天然放行；跨机抓取请显式设 `METRICS_TOKEN`，配置后必须带
         `Authorization: Bearer <token>`（缺失或错误一律 401，不回显差在哪）。
-        对端地址解析不出来（`request.client` 为空 / 非 IP 字面量）按**非回环**
-        处理——拿不到可信对端就不能当内网。
+        来源地址走全站统一的 `request_ip`（受信反代下取 XFF）：解析不出来
+        （对端为空 / 非 IP 字面量）按**非回环**处理——拿不到可信来源就不能
+        当内网。
         """
         if not bool(services.settings.metrics_enabled):
             return JSONResponse(status_code=404,
@@ -249,7 +245,7 @@ def create_router(services: Services) -> APIRouter:
                 return JSONResponse(status_code=401,
                                     content=error_payload("metrics unauthorized",
                                                           "unauthorized", 401))
-        elif not _is_loopback(request):
+        elif not _is_loopback(request, services.settings):
             return JSONResponse(status_code=401,
                                 content=error_payload("metrics unauthorized",
                                                       "unauthorized", 401))

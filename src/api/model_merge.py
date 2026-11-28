@@ -59,7 +59,7 @@ Analysis 的三项指数（智能 / 编程 / 智能体），经 OpenRouter 公�
 from __future__ import annotations
 
 import logging
-from fnmatch import fnmatch
+import re
 from typing import Any
 
 from ..benchmarks import BenchmarkTable
@@ -68,7 +68,13 @@ from ..model_alias import ModelAlias
 from ..model_match import lookup
 from ..pricing import PriceTable
 from ..provider.base import Model
-from ..provider.naming import display_model_name, normalize_model_key  # noqa: F401
+from ..provider.naming import (
+    aggregation_key,
+    display_model_name,
+    model_key_variants,
+    name_matches,
+    normalize_model_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +103,9 @@ _UNRANKED_PROVIDER = 8
 # 渠道合并。kilo 的 `kilo-auto/free`（上游名 `Auto Free`）与 Qoder 的 `auto`
 # 都归一成 `auto`，却是完全不同的东西；合并会把请求错误路由到别的上游。
 _SENTINEL_LABELS = frozenset({"auto", "default"})
+
+# 展示名里是否已有分隔（空格 / 连字符 / 下划线 / 点号）：见 `_representative_order`。
+_SEPARATOR_IN_LABEL = re.compile(r"[\s\-_.]")
 
 def _model_label(model: Model) -> str:
     """模型 → 展示名（清洗后）。
@@ -137,7 +146,9 @@ def _block_names(model: Model) -> tuple[str, ...]:
     * 原代号（`kmodel_latest`、`custom_model_claude`）；
     * 原代号的归一键（兜底/哨兵条目的对外 id，Kilo `kilo-auto/free` → `kilo-auto`）；
     * 展示名（`Kimi K3`）；
-    * 展示名的归一键（正常条目的对外 id，`kimi-k3`）。
+    * 展示名的归一键（正常条目的对外 id，`kimi-k3`）；
+    * 以上四种写法在 `name_matches` 里还会按去分隔符再比一次
+      （`hy4flash` ↔ `hy4-flash`，聚合时已视为同一模型）。
     """
     label = _model_label(model)
     names = {model.id, normalize_model_key(model.id), label,
@@ -152,7 +163,7 @@ def _blocked(model: Model, patterns: tuple[str, ...]) -> bool:
     两边都忽略大小写：用户照展示名写（`Kimi K3`）与照归一键写（`kimi-k3`）
     应等价命中，不能只把被匹配方转小写、模式原样比对（`Kimi-K3` 会漏）。
     """
-    return any(fnmatch(name.lower(), pattern.lower())
+    return any(name_matches(name, pattern)
                for name in _block_names(model)
                for pattern in patterns)
 
@@ -201,7 +212,7 @@ def _merge_key(model: Model,
     除上述外一律不退回原 id：原 id 是各渠道内部代号，跨渠道根本对不上，
     退回等于放弃合并（`kmodel_latest` 就永远无法与 `kimi-k3` 对齐了）。
     """
-    label_key = normalize_model_key(_model_label(model))
+    label_key = aggregation_key(_model_label(model))
     if not label_key or label_key in _SENTINEL_LABELS:
         return _scoped_key(provider_id, model.id), False
     if label_key in duplicate_labels and label_key not in provider_id_keys:
@@ -209,7 +220,7 @@ def _merge_key(model: Model,
     # 展示名在本渠道内撞车：用 id 归一值当键（重名者 id 不同故自然分开），
     # 但不算「按名入键」——那个展示名有歧义，登记成别名会把请求路由到错的模型
     return (label_key if label_key not in duplicate_labels
-            else normalize_model_key(model.id)), label_key not in duplicate_labels
+            else aggregation_key(model.id)), label_key not in duplicate_labels
 
 
 def _scoped_key(provider_id: str, raw_id: str) -> str:
@@ -217,7 +228,7 @@ def _scoped_key(provider_id: str, raw_id: str) -> str:
 
     `\\0` 不会出现在任何上游 id 里，故限定键与普通归一键永不冲突。
     """
-    return f"{provider_id}\x00{normalize_model_key(raw_id)}"
+    return f"{provider_id}\x00{aggregation_key(raw_id)}"
 
 
 def _merge_provider(grouped: dict[str, dict[str, Any]],
@@ -232,7 +243,7 @@ def _merge_provider(grouped: dict[str, dict[str, Any]],
     合并键见 `_merge_key`，别名表在定稿阶段统一登记（见 `_register_aliases`）。
     """
     # 先数本渠道内的重名（按清洗后的展示名归一键），用于把冲突项退回 id 键。
-    label_keys = [normalize_model_key(_model_label(model))
+    label_keys = [aggregation_key(_model_label(model))
                   for model in models_by_lower.values()]
     label_counts: dict[str, int] = {}
     for label_key in label_keys:
@@ -241,7 +252,7 @@ def _merge_provider(grouped: dict[str, dict[str, Any]],
     # 本渠道全部 id 的归一值：展示名重名时用它判断「有没有哪个模型的 id 自洽」
     # （见 `_merge_key`）。用整个渠道的 id 集合而非只算重名组，因为 id 自洽的
     # 那个模型本身的 label 可能不重名——判据是**存在**即可，不必同组。
-    provider_id_keys = {normalize_model_key(model.id)
+    provider_id_keys = {aggregation_key(model.id)
                         for model in models_by_lower.values()}
     for model in models_by_lower.values():
         key, name_keyed = _merge_key(model, provider_id, duplicate_labels,
@@ -254,8 +265,8 @@ def _merge_provider(grouped: dict[str, dict[str, Any]],
         entry["providers"].add(provider_id)
         entry["raw_ids"][provider_id] = model.id
         # 展示名按渠道各自记一份清洗后的文本：不同渠道给的名字详略不同
-        # （TRAE 的 `Kimi-K3` vs 上游的 `Kimi-K3-长尾`），`_finalize` 取最短的
-        # 那份当对外 id 与展示名。
+        # （TRAE 的 `Kimi-K3` vs 上游的 `Kimi-K3-长尾`），`_finalize` 按
+        # `_representative_order` 挑那份当对外 id 与展示名。
         label = _model_label(model)
         if label:
             entry["labels"].add(label)
@@ -273,14 +284,40 @@ def _merge_provider(grouped: dict[str, dict[str, Any]],
                 meta[field] = provider_meta[field]
 
 
+def _representative_order(label: str) -> tuple[int, int, int, int, str]:
+    """多渠道条目挑代表展示名的排序键（越小越优先，共 5 项）。
+
+    1. **带分隔符的写法优先**：`Hy4 Flash` 赢过同源的 `Hy4flash`——上游省了
+       分隔符时展示名会连成一串，可读性差；长度判据挡不住它（少一个字符）。
+    2. **少用词间点号**：`bad_dots` 只数**不是版本号**的点（左右不都是数字），
+       版本点号（`glm-5.2` 里那一枚）不计。故 `GLM 5.2 Arkts Spark` 赢过
+       `GLM.5.2 Arkts Spark`：后者的点号是词间分隔，压成对外 id 会多出一层
+       点分段，与其它渠道的口径不一致。此项与第 1 项是两条独立判据：先看
+       有没有分隔符，再看其中有多少枚是「坏点」。
+    3. 短名优先：`Kimi K3` 优先于 `Kimi K3 长尾`。
+    4. 同长优先点号多的写法：对外 id 历史上用点号（`glm-5.3` /
+       `qwen3.8-max`），用户已保存的白名单 / 默认模型不会因新增一条连字符
+       写法就突然对不上。`bad_dots` 已在前一项把坏点多的筛掉，所以走到这里
+       时点号多的基本是版本点号（`glm-5.3` 赢过 `glm-5-3`）。
+    5. 最后按小写字典序，保证同长同点数的写法也有稳定顺序（结果可复现）。
+    """
+    bad_dots = len([m for m in re.finditer(r"\.", label)
+                    if not (m.start() and label[m.start() - 1].isdigit()
+                            and m.end() < len(label)
+                            and label[m.end()].isdigit())])
+    return (0 if _SEPARATOR_IN_LABEL.search(label) else 1, bad_dots, len(label),
+            -label.count("."), label.lower())
+
+
 def _finalize(entry: dict[str, Any]) -> None:
     """定稿一个合并组：算出对外 id 与展示名。
 
     对外 id（`/v1/models` 的 `id`、前端选择器里的值）**一律是归一键**，
     去掉 free 标记与厂商前缀后的干净 slug——与前端展示一致，六条渠道一个口径：
 
-    * 多渠道真正并到一起时取最短展示名的归一键（`Kimi K3` 优先于
-      `Kimi K3 长尾`），如 `kimi-k3` / `qwen3.8-max`；
+    * 多渠道真正并到一起时按 `_representative_order` 挑代表展示名（先要有
+      分隔符、再少词间点号、再短名、再版本号点号写法，依次比较；见该函数
+      docstring），如 `kimi-k3` / `qwen3.8-max`；
     * 单渠道条目取该条展示名的归一键（zen `longcat-2.5-preview-free` →
       `longcat-2.5-preview`、Qoder `kmodel_latest` → `kimi-k3`）；
     * **兜底/哨兵条目**（展示名重复、缺失，或 `auto`/`default` 这类只在本渠道
@@ -298,12 +335,12 @@ def _finalize(entry: dict[str, Any]) -> None:
     labels = entry["labels"]
     raw = entry["raw_ids"][providers[0]]
     if len(providers) > 1 and labels:
-        representative = min(labels, key=lambda label: (len(label), label.lower()))
+        representative = min(labels, key=_representative_order)
         entry["id"] = normalize_model_key(representative)
         entry["meta"]["name"] = representative
         return
     # 单渠道：展示名清洗后作为展示名；对外 id 走归一键。
-    representative = min(labels, key=len) if labels else ""
+    representative = min(labels, key=_representative_order) if labels else ""
     entry["meta"]["name"] = representative
     if entry["scoped"] or not representative:
         # 兜底/哨兵条目：展示名只在渠道内成立，用原代号的归一键当对外 id
@@ -356,15 +393,22 @@ def _fallback_ids(entry: dict[str, Any]) -> list[str]:
     return [normalized, f"{normalized}-{providers[0]}"]
 
 
-def _find_target_entry(entries: list[dict[str, Any]],
-                       model: str) -> dict[str, Any] | None:
-    """按对外 id / 展示名 / 任一渠道原 id 找一条已定稿条目（大小写不敏感）。
+def match_entry(entries: list[dict[str, Any]],
+                model_id: str) -> dict[str, Any] | None:
+    """按对外 id / 展示名 / 任一渠道原 id 查一条已定稿条目（大小写不敏感）。
 
-    与 `api.models._match_entry` 同口径：别名目标写成这三种任一形式都能命中。
-    只匹配**真实**条目（自定义别名在全部真实条目解析完之后才注入，故不会形成
-    别名链——链式别名会让「A→B→C」的失败模式变得不可解释）。
+    三种写法都要认，否则「列表里复制 id」能用、「手写上游原 id」却 404：
+    别名表（`_register_aliases`）在执行侧本来就认这三种，单模型查询与自定义
+    别名目标解析都保持同口径。版本分隔符的另一种写法（`kimi-k3-1-pro` /
+    `kimi-k3.1-pro`）也认：聚合已经把两者并成一条，单查不能只认列表里显示的
+    那一种写法。
+
+    返回 `None` = 不存在（或已被上游按白名单 / 黑名单滤掉）：调用方统一 404，
+    不泄露「存在但你没权限」。只匹配传入时的真实条目——自定义别名在全部真实
+    条目解析完之后才注入，故不会形成别名链（链式别名会让「A→B→C」的失败
+    模式变得不可解释）。
     """
-    target = model.strip().lower()
+    target = model_id.strip().lower()
     if not target:
         return None
     for entry in entries:
@@ -374,6 +418,15 @@ def _find_target_entry(entries: list[dict[str, Any]],
         if isinstance(name, str) and name.lower() == target:
             return entry
         if any(str(raw).lower() == target for raw in entry["raw_ids"].values()):
+            return entry
+    # 版本分隔符的另一种写法（`kimi-k3-1-pro` / `kimi-k3.1-pro`）也认：
+    # 聚合已经把两者并成一条，单查不能只认列表里显示的那一种写法。
+    target_key = aggregation_key(target)
+    for entry in entries:
+        names = [entry["id"], entry["meta"].get("name"),
+                 *entry["raw_ids"].values()]
+        if any(isinstance(name, str) and aggregation_key(name) == target_key
+               for name in names):
             return entry
     return None
 
@@ -434,7 +487,7 @@ def _apply_custom_aliases(entries: list[dict[str, Any]],
         if any(key in provider_aliases for provider_aliases in aliases.values()):
             logger.error("自定义别名 %r 与已有自动别名撞车，已跳过", alias.name)
             continue
-        target = _find_target_entry(real_entries, alias.model)
+        target = match_entry(real_entries, alias.model)
         if target is None:
             logger.error("自定义别名 %r 的目标模型 %r 不存在，已跳过",
                          alias.name, alias.model)
@@ -479,18 +532,25 @@ def _register_entry_alias(entry: dict[str, Any], provider_id: str,
     """
     raw_id = entry["raw_ids"][provider_id]
     provider_aliases = aliases.setdefault(provider_id, {})
-    provider_aliases[entry["id"].lower()] = raw_id
-    provider_aliases[raw_id.lower()] = raw_id
+    keys = [entry["id"].lower(), raw_id.lower()]
     # 「按展示名入键」的渠道额外登记展示名键：用户按 `Kimi K3` 或
     # `kimi-k3` 直连都能落到该渠道。不登记同渠道重名项（CB 的
     # `hy4-preview` / `hy4-preview-x` 都叫「Hy4 Preview」，登记任一个
     # 都会指向错误模型）。
     display = entry["meta"].get("name")
     if provider_id in entry["name_keyed"] and display:
-        provider_aliases[str(display).lower()] = raw_id
+        keys.append(str(display).lower())
         label_key = normalize_model_key(str(display))
         if label_key != str(display).lower():
-            provider_aliases[label_key] = raw_id
+            keys.append(label_key)
+    for key in keys:
+        provider_aliases[key] = raw_id
+    # 版本分隔符的另一种写法也登记（`kimi-k3.1-pro` ↔ `kimi-k3-1-pro`），
+    # 用户手写任一种都能路由到该渠道。用 setdefault：精确键已先写入，
+    # 变体只有在不撞已有映射时才补。
+    for key in keys:
+        for variant in model_key_variants(key):
+            provider_aliases.setdefault(variant, raw_id)
 
 
 def _build_aliases(entries: list[dict[str, Any]],

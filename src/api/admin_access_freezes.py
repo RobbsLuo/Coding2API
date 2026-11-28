@@ -9,13 +9,14 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
 
+from ..audit.actions import ACTION_ACCESS_FREEZE_UNFREEZE
 from ..auth.rbac import require_operator
 from ..compat.openai.request import InvalidRequest
 from .deps import Services, csrf_protected, principal_from_request, request_ip
 
-# 审计动作名（与 audit_events.action 同域）。冻结管理属于新增端点，动作常量
-# 先定义在本模块，避免把「改 audit/actions.py」变成冻结功能的前置依赖。
-ACTION_ACCESS_FREEZE_UNFREEZE = "access_freeze.unfreeze"
+# 审计动作名（与 audit_events.action 同域）：冻结管理属于运维处置面。
+# 常量从 `audit.actions` 统一导出——审计页的筛选下拉按 ACTIONS 生成，定义在
+# 本模块会让它拿不到该动作、列表回显裸字符串。
 
 
 def create_router(services: Services) -> APIRouter:
@@ -28,20 +29,19 @@ def create_router(services: Services) -> APIRouter:
         """按 (发起者, 渠道) 聚合的内容拒绝命中列表。"""
         require_operator(principal)
         threshold = int(services.settings.access_freeze_threshold)
-        entries = []
-        for row in services.access_freezes.subjects():
-            if subject and row["subject"] != subject:
-                continue
-            if provider and row["provider"] != provider:
-                continue
-            entries.append({**row,
-                            "frozen": threshold > 0 and row["hits"] >= threshold})
         start = max(0, offset)
         end = start + max(1, min(500, limit))
+        rows = services.access_freezes.subjects(
+            subject=subject or None, provider=provider or None,
+            limit=end - start, offset=start)
+        entries = [{**row,
+                    "frozen": threshold > 0 and row["hits"] >= threshold}
+                   for row in rows]
         return {
             "threshold": threshold,
-            "entries": entries[start:end],
-            "total": len(entries),
+            "entries": entries,
+            "total": services.access_freezes.count_subjects(
+                subject=subject or None, provider=provider or None),
         }
 
     @router.post("/api/access-freezes/unfreeze")

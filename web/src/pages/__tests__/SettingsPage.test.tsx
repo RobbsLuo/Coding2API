@@ -44,6 +44,35 @@ describe("SettingsPage", () => {
     expect(screen.queryByTestId("settings-task-groups-account")).not.toBeInTheDocument();
   });
 
+  it("tab 通过 aria-controls 指向实际 tabpanel，面板由激活 tab 标注", async () => {
+    mockAll();
+    renderPage(<SettingsPage />);
+    await settle();
+
+    const groupTab = screen.getByTestId("settings-task-groups-account");
+    const groupPanel = document.getElementById(
+      groupTab.getAttribute("aria-controls") ?? "",
+    );
+    expect(groupPanel).toHaveAttribute("role", "tabpanel");
+    expect(groupPanel).toHaveAttribute("aria-labelledby", groupTab.id);
+
+    await openTask("account", "activity");
+    const taskTab = screen.getByTestId("settings-task-tabs-activity");
+    const taskPanel = document.getElementById(
+      taskTab.getAttribute("aria-controls") ?? "",
+    );
+    expect(taskPanel).toHaveAttribute("role", "tabpanel");
+    expect(taskPanel).toHaveAttribute("aria-labelledby", taskTab.id);
+
+    await openGateway("gateway-pacer");
+    const gatewayTab = screen.getByTestId("settings-gateway-groups-gateway-pacer");
+    const gatewayPanel = document.getElementById(
+      gatewayTab.getAttribute("aria-controls") ?? "",
+    );
+    expect(gatewayPanel).toHaveAttribute("role", "tabpanel");
+    expect(gatewayPanel).toHaveAttribute("aria-labelledby", gatewayTab.id);
+  });
+
   it("任务按后端下发的业务分组二级切换，配置按归属进各自任务", async () => {
     mockAll();
     renderPage(<SettingsPage />);

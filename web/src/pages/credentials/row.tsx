@@ -181,7 +181,7 @@ export function Row({
       {/* 选择格：与 ColumnHeaderRow 的空表头一一对应（列数恒定）。
           checkbox 只负责勾选，不触发任何行级动作——误点空白处不应产生副作用。 */}
       {canWrite && (
-        <TableCell label="选择" className="w-8">
+        <TableCell label="选择" data-label-key="select" className="w-8">
           <Checkbox
             checked={selected}
             disabled={busy}

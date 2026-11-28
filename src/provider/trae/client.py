@@ -80,7 +80,8 @@ MODELS_BODY_LIMIT = 8 * 1024 * 1024
 
 # SOLO 静态模型表（动态拉取失败时回退）。
 #
-# **只收客户端可见的模型**（上游 `is_invisible_to_user=false`，2026-11-24 实测）。
+# **只收客户端可见的模型**（上游 `is_invisible_to_user=false`，2026-11-24 实测），
+# 且不得与默认 `MODEL_BLOCKLIST` 冲突（冲突条目会在合并层被滤掉，兜底表白写）。
 # 回退表是「上游拿不到时至少还能用」的兜底，收进内部模型（`*_subagent`、
 # `summary`、`custom_model_*` 槽位、已隐藏的旧型号）等于把内部代号暴露给客户端，
 # 而且是靠可热更的黑名单兜——用户精简黑名单（默认值误杀太多真实模型时很常见）
@@ -91,11 +92,11 @@ STATIC_MODELS: tuple[str, ...] = (
     # 智谱
     "glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx",
     # DeepSeek
-    "deepseek-v4.1-flash", "DeepSeek-V4-Pro-Official",
+    "deepseek-v4.1-flash",
     # Kimi
-    "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3",
+    "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed",
     # 小米 / MiniMax / StepFun / Qwen
-    "mimo-v2.6-flash", "mimo-v2.6-pro", "minimax-m3.1-flash", "minimax-m3",
+    "mimo-v2.6-flash", "mimo-v2.6-pro", "minimax-m3.1-flash",
     "step-5-preview", "qwen4-max", "qwen3.8-max",
 )
 

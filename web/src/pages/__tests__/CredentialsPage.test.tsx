@@ -1011,6 +1011,10 @@ describe("CredentialsPage", () => {
     expect(screen.getByTestId("group-codebuddy")).toHaveTextContent("CodeBuddy");
     expect(screen.getByTestId("group-codebuddy")).toHaveTextContent("2 个账号");
     expect(screen.getByTestId("group-codebuddy")).toHaveTextContent("可用 2");
+    // 选择格用稳定属性驱动窄屏卡片样式，不再拿中文文案当选择器
+    expect(
+      within(screen.getByTestId("row-cb1")).getByTestId("select-cb1").closest("td"),
+    ).toHaveAttribute("data-label-key", "select");
     // 组头带额度合计（两个默认号各 62 / 100；标签行还带占比环的精确百分比）
     expect(screen.getByTestId("group-codebuddy")).toHaveTextContent("额度合计62%124 / 200");
     // 渠道名不再逐行重复：数据行里找不到渠道名文本（ProviderIcon 的 SVG

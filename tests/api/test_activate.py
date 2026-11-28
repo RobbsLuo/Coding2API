@@ -185,3 +185,47 @@ def test_activation_flow_still_works_with_throttle(tmp_path, monkeypatch):
         again = client.post("/api/auth/activate",
                             json={"token": token, "password": "another-pw-1"})
         assert again.status_code == 400
+
+
+def test_forwarded_loopback_peer_counts_activation_ip_window(tmp_path, monkeypatch):
+    """回环 peer + XFF：激活令牌的 IP 窗口必须按真实来源计数（与登录同口径）。
+
+    docker-compose 端口绑回环、TRUST_PROXY=false 时 peer 恒为 127.0.0.1；
+    若只凭 peer 豁免，无鉴权的激活入口等于可以无限次试令牌。
+    """
+    app = _app(tmp_path, monkeypatch)
+    _throttle(app, max_per_user=100, max_per_ip=2)
+    proxied = {"X-Forwarded-For": "203.0.113.9"}
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
+        for index in range(2):
+            assert client.post("/api/auth/activate/describe",
+                               json={"token": f"bogus-{index}"},
+                               headers=proxied).status_code == 400
+        assert client.post("/api/auth/activate/describe",
+                           json={"token": "bogus-fresh"},
+                           headers=proxied).status_code == 429
+    # 无 XFF 的本机直连仍豁免：IP 窗口已满也照常返回 400
+    with TestClient(app, client=("127.0.0.1", 50001)) as direct:
+        assert direct.post("/api/auth/activate/describe",
+                           json={"token": "bogus-direct"}).status_code == 400
+
+
+def test_forwarded_loopback_peer_counts_change_password_ip_window(tmp_path, monkeypatch):
+    """改密同样按 XFF 计 IP 窗口：否则换用户名猜当前密码不受 IP 限制。"""
+    from src.auth.session import create_session_token
+    from tests.helpers.constants import SECRET
+
+    app = _app(tmp_path, monkeypatch)
+    _throttle(app, max_per_user=100, max_per_ip=2)
+    proxied = {"X-Forwarded-For": "203.0.113.9"}
+    payload = {"current_password": "bad", "new_password": "longenough1"}
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
+        client.cookies.set("coding2api_session", create_session_token("root", SECRET))
+        for _ in range(2):
+            assert client.post("/api/auth/password", json=payload,
+                               headers=proxied).status_code == 400
+        assert client.post("/api/auth/password", json=payload,
+                           headers=proxied).status_code == 429
+    with TestClient(app, client=("127.0.0.1", 50001)) as direct:
+        direct.cookies.set("coding2api_session", create_session_token("root", SECRET))
+        assert direct.post("/api/auth/password", json=payload).status_code == 400

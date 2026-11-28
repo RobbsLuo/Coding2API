@@ -44,6 +44,7 @@ ACTION_BACKUP_CREATE = "backup.create"
 ACTION_BACKUP_DOWNLOAD = "backup.download"
 ACTION_BACKUP_DELETE = "backup.delete"
 ACTION_BACKUP_RESTORE = "backup.restore"
+ACTION_ACCESS_FREEZE_UNFREEZE = "access_freeze.unfreeze"
 
 ACTIONS: tuple[str, ...] = (
     ACTION_LOGIN_SUCCESS, ACTION_LOGIN_FAILURE,
@@ -65,6 +66,7 @@ ACTIONS: tuple[str, ...] = (
     ACTION_SETTINGS_UPDATE,
     ACTION_BACKUP_CREATE, ACTION_BACKUP_DOWNLOAD,
     ACTION_BACKUP_DELETE, ACTION_BACKUP_RESTORE,
+    ACTION_ACCESS_FREEZE_UNFREEZE,
 )
 
 # 界面上的中文标签（审计页筛选下拉用）
@@ -101,4 +103,5 @@ ACTION_LABELS: dict[str, str] = {
     ACTION_MODEL_PROBE: "探活模型",
     ACTION_MODEL_PROBE_MANUAL: "接管模型探活",
     ACTION_SETTINGS_UPDATE: "修改运行时配置",
+    ACTION_ACCESS_FREEZE_UNFREEZE: "解冻访问",
 }

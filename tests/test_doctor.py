@@ -211,7 +211,8 @@ def test_host_config_rejects_base_that_parses_to_no_host(tmp_path):
 
 @pytest.mark.parametrize("host", ["0.0.0.0", "::", ""])
 @pytest.mark.parametrize("base", [
-    "http://127.0.0.1:8000", "http://localhost:8000", "http://[::1]:8000"])
+    "http://127.0.0.1:8000", "http://localhost:8000", "http://[::1]:8000",
+    "http://127.0.0.2:8000"])
 def test_host_config_wildcard_bind_with_loopback_base_is_fail(tmp_path, host, base):
     """绑通配却把基址留在回环：远端管理台与回调都打不开，doctor 不能报 PASS。"""
     check = doctor.check_host_config(_settings(

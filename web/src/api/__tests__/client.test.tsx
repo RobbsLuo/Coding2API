@@ -93,7 +93,6 @@ describe("api client", () => {
     await api.upstreamCancel("codebuddy", "s");
     await api.probeCredential("c1");
     await api.checkinCredential("c1");
-    await api.apiKeys();
     await api.createApiKey({ name: "n", provider_binding: "trae", allowed_ips: "10.0.0.0/8" });
     await api.deleteApiKey("k1");
     await api.statsByProvider("alice", 5);

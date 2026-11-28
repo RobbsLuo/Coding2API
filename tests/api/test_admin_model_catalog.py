@@ -516,6 +516,43 @@ def test_list_response_filters_by_api_key_model_allowlist(settings):
     assert [m["id"] for m in filtered["data"]] == ["glm-m"]
 
 
+def test_list_response_filters_by_any_alias(settings):
+    """白名单写渠道原 id / 展示名 / 版本分隔符变体都保留条目。
+
+    只比 `entry["id"]` 时，白名单写 `kmodel_latest` 会让列表隐藏，而执行侧
+    `model_allowed` 认这三种写法、调用照常放行——两条出口必须同口径。
+    Key 级与用户级两个 spec 各自按同一逻辑过滤（都要放行）。
+    """
+    provider = _StubProvider("kilo", [
+        Model(id="kmodel_latest", name="Kimi K3 Pro"),
+        Model(id="kimi-k3-1-pro", name="Kimi K3.1 Pro"),
+    ])
+    app = _app_with(settings, {"kilo": provider})
+    services = app.state.services
+    asyncio.run(list_models(services))
+
+    # 渠道原 id / 展示名 / 仅换版本分隔符的写法：都命中同一条目（对外 id）。
+    for spec, expected in (
+        ("kmodel_latest", ["kimi-k3-pro"]),
+        ("Kimi K3 Pro", ["kimi-k3-pro"]),
+        ("kimi-k3-1-pro", ["kimi-k3.1-pro"]),
+    ):
+        filtered = _build_response(services, {"kilo"}, allowed_models=spec)
+        assert [m["id"] for m in filtered["data"]] == expected
+
+    # 无别名命中的无关模型仍隐藏。
+    filtered = _build_response(services, {"kilo"}, allowed_models="glm-5.3")
+    assert filtered["data"] == []
+
+    # Key 级与用户级 AND：两级分别命中各自写法才保留。
+    both = _build_response(services, {"kilo"}, allowed_models="kmodel_latest",
+                           user_allowed_models="Kimi K3 Pro")
+    assert [m["id"] for m in both["data"]] == ["kimi-k3-pro"]
+    mismatch = _build_response(services, {"kilo"}, allowed_models="kmodel_latest",
+                               user_allowed_models="kimi-k3-1-pro")
+    assert mismatch["data"] == []
+
+
 def test_schedule_refresh_noop_without_stale_channels(settings):
     """没有过期渠道时不排后台任务（`_schedule_refresh` 早退分支）。"""
     provider = _StubProvider("kilo", [Model(id="kilo-m")])

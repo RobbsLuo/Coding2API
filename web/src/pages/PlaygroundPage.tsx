@@ -12,7 +12,7 @@ import { usePlaygroundModels } from "../api/hooks";
 import { notifyUnauthorized } from "../api/unauthorized";
 import { errorText } from "../lib/errors";
 import { PageHeader } from "../components/PageHeader";
-import { ModelPicker, modelValue, pickDefaultModel } from "../components/ModelPicker";
+import { ModelPicker, displayName, modelValue, pickDefaultModel } from "../components/ModelPicker";
 import { buildSamplingParams, effortOptions } from "../lib/playgroundParams";
 import { Button, Card, Checkbox, Empty, Field, Input, Label, Notice, Panel, Select, Textarea } from "../ui";
 
@@ -190,6 +190,15 @@ export function PlaygroundPage() {
     }
   };
 
+  /** 当前模型是否有可展示的上游能力元数据（全空则整条不渲染，不留空壳）。 */
+  const hasMeta = Boolean(
+    selectedInfo &&
+    (selectedInfo.max_input_tokens !== undefined ||
+      selectedInfo.max_output_tokens !== undefined ||
+      selectedInfo.supports_images !== undefined ||
+      selectedInfo.supports_tool_call !== undefined),
+  );
+
   return (
     <div className="space-y-6" data-testid="playground-page">
       <PageHeader
@@ -207,104 +216,33 @@ export function PlaygroundPage() {
         </div>
       )}
 
-      <Panel title="模型">
-        <div className="space-y-3">
-          <ModelPicker
-            models={models}
-            value={selectedModel}
-            onChange={pickModel}
-            onPin={pickModel}
-            loading={modelsQuery.isFetching && fetched.length === 0}
-          />
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            默认由调度器在可用渠道间自动选健康号；在「当前选择」条点渠道可强制走单一渠道（如 glm-5.2@trae）。
-          </p>
-
-          {selectedInfo && (selectedInfo.max_input_tokens !== undefined ||
-            selectedInfo.max_output_tokens !== undefined ||
-            selectedInfo.supports_images !== undefined ||
-            selectedInfo.supports_tool_call !== undefined) && (
-            <Card
-              size="sm"
-              className="flex flex-row flex-wrap items-center gap-x-4 gap-y-1 bg-muted/40 px-3 py-2 text-xs text-muted-foreground ring-border"
-              data-testid="model-meta"
-            >
-              {/* 渠道与倍率由模型选择器的「当前选择」条展示，这里只补齐能力/上限 */}
-              {selectedInfo.max_input_tokens !== undefined && (
-                <span>
-                  最大输入 <span className="font-medium tabular-nums text-foreground">
-                    {selectedInfo.max_input_tokens.toLocaleString()}
+      {/* 工作区（请求 / 响应）在前、模型目录在后：页面主体是「发请求、看回答」，
+          目录是辅助。模型列表已限高，两区加起来通常一屏可见。 */}
+      <div className="grid gap-6 lg:grid-cols-2 lg:items-stretch">
+        <Panel
+          title="请求"
+          action={selectedInfo
+            ? (
+              // 模型目录在下方（长列表），请求面板标题右侧常驻「当前模型」：
+              // 不必回头确认发的是哪个模型，也顺带显示是否强制了单一渠道。
+              <span
+                data-testid="playground-current-model"
+                className="inline-flex max-w-full items-center gap-1.5 text-xs text-muted-foreground"
+              >
+                <span className="truncate font-medium text-foreground">
+                  {displayName(selectedInfo)}
+                </span>
+                {selectedModel.includes("@") && selectedInfo.providers.length > 1 && (
+                  // 只有多渠道模型才可能是「用户强制指定渠道」；单渠道模型的 value
+                  // 自带 @provider 只是内部编码，标出来会让人以为被锁定了渠道。
+                  <span className="shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-xs">
+                    @{selectedModel.split("@")[1]}
                   </span>
-                </span>
-              )}
-              {selectedInfo.max_output_tokens !== undefined && (
-                <span>
-                  最大输出 <span className="font-medium tabular-nums text-foreground">
-                    {selectedInfo.max_output_tokens.toLocaleString()}
-                  </span>
-                </span>
-              )}
-              {selectedInfo.supports_images !== undefined && (
-                <span className="inline-flex items-center gap-1">
-                  图片
-                  {selectedInfo.supports_images
-                    ? <Check className="size-3.5 text-ok" />
-                    : <X className="size-3.5 text-destructive" />}
-                </span>
-              )}
-              {selectedInfo.supports_tool_call !== undefined && (
-                <span className="inline-flex items-center gap-1">
-                  工具调用
-                  {selectedInfo.supports_tool_call
-                    ? <Check className="size-3.5 text-ok" />
-                    : <X className="size-3.5 text-destructive" />}
-                </span>
-              )}
-            </Card>
-          )}
-
-          {/* 能力分（Artificial Analysis 指数，经 OpenRouter 公开接口）：与上面的
-              上游元数据分开一张卡——它是第三方成绩，不是本服务实测，混在一起会被
-              误读成本服务的字段。匹配不到该模型时整卡不渲染。 */}
-          {selectedInfo?.benchmarks && (
-            <Card
-              size="sm"
-              className="flex flex-row flex-wrap items-center gap-x-4 gap-y-1 bg-muted/40 px-3 py-2 text-xs text-muted-foreground ring-border"
-              data-testid="playground-benchmarks"
-            >
-              <span className="font-medium text-foreground">能力分</span>
-              {selectedInfo.benchmarks.intelligence_index !== undefined && (
-                <span>
-                  智能 <span className="font-medium tabular-nums text-foreground">
-                    {selectedInfo.benchmarks.intelligence_index}
-                  </span>
-                </span>
-              )}
-              {selectedInfo.benchmarks.coding_index !== undefined && (
-                <span>
-                  编程 <span className="font-medium tabular-nums text-foreground">
-                    {selectedInfo.benchmarks.coding_index}
-                  </span>
-                </span>
-              )}
-              {selectedInfo.benchmarks.agentic_index !== undefined && (
-                <span>
-                  智能体 <span className="font-medium tabular-nums text-foreground">
-                    {selectedInfo.benchmarks.agentic_index}
-                  </span>
-                </span>
-              )}
-              <span className="text-[11px]">
-                Artificial Analysis 指数，经 OpenRouter 公开接口；非本服务实测
+                )}
               </span>
-            </Card>
-          )}
-        </div>
-      </Panel>
-
-      {/* 宽屏把「请求」与「响应」并排：发送按钮与回答同屏，不必先滚过整个模型列表 */}
-      <div className="grid gap-6 lg:grid-cols-2 lg:items-start">
-        <Panel title="请求">
+            )
+            : undefined}
+        >
           <form onSubmit={send} className="space-y-3">
             <Field label="提示词" htmlFor="playground-prompt-input">
               <Textarea
@@ -383,15 +321,6 @@ export function PlaygroundPage() {
                 支持粘贴或选择图片（单张 ≤ 4MB，最多 {MAX_IMAGES} 张）；模型不支持图片时上游会拒绝。
               </p>
             </div>
-            <Label className="w-fit cursor-pointer gap-2 text-sm font-normal">
-              <Checkbox
-                checked={stream}
-                data-testid="stream-toggle"
-                onCheckedChange={(value) => setStream(value === true)}
-              />
-              流式输出
-            </Label>
-
             {/* 高级参数：留空即不发送该键，由渠道走各自的默认值 */}
             <div className="grid gap-3 sm:grid-cols-3" data-testid="playground-advanced">
               <Field label="temperature" htmlFor="param-temperature-input" hint="留空不发送；0–2 是 OpenAI 惯例，本服务只做有限值透传">
@@ -451,17 +380,63 @@ export function PlaygroundPage() {
               )}
             </div>
 
-            <Button type="submit" variant="primary" disabled={busy} data-testid="send-request" className="gap-1.5">
-              {busy ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
-              {busy ? "请求中…" : "发送"}
-            </Button>
+            {/* 提交行：输出形态放左、主操作放右。参数区再长，发送按钮也只在表单末尾
+                出现一次，视线不必在整列控件里来回找。 */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-3">
+              <Label className="w-fit cursor-pointer gap-2 text-sm font-normal">
+                <Checkbox
+                  checked={stream}
+                  data-testid="stream-toggle"
+                  onCheckedChange={(value) => setStream(value === true)}
+                />
+                流式输出
+              </Label>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={busy}
+                data-testid="send-request"
+                className="min-w-24 gap-1.5"
+              >
+                {busy ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
+                {busy ? "请求中…" : "发送"}
+              </Button>
+            </div>
           </form>
         </Panel>
 
         {/* 请求/流式响应无焦点变化：aria-live 让读屏可感知回答到达 */}
-        <div aria-live="polite">
-          <Panel title="响应">
-            {answer || reasoning ? (
+        <div aria-live="polite" className="min-w-0">
+          <Panel
+            title="响应"
+            className="h-full min-h-64"
+            action={busy
+              ? (
+                // 请求在途时面板标题右侧给出状态：请求一旦发出，空态就已消失，
+                // 若这里什么都不变，用户会以为点击没生效。
+                <span
+                  data-testid="playground-status"
+                  className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+                >
+                  <Loader2 className="size-3.5 animate-spin" />
+                  {stream ? "流式接收中" : "等待响应"}
+                </span>
+              )
+              : undefined}
+          >
+            {busy && !answer && !reasoning ? (
+              <div
+                data-testid="playground-pending"
+                role="status"
+                className="flex flex-col items-center gap-2 py-8 text-center"
+              >
+                <Loader2 className="size-5 animate-spin text-muted-foreground" />
+                <p className="text-sm text-muted-foreground">已发送，等待首个响应…</p>
+                <p className="text-xs text-muted-foreground">
+                  长推理模型可能需要数十秒；开启流式后文字会逐步出现。
+                </p>
+              </div>
+            ) : answer || reasoning ? (
               <>
                 {reasoning && (
                   <div className="mb-3" data-testid="playground-reasoning">
@@ -496,7 +471,7 @@ export function PlaygroundPage() {
             ) : (
               <Empty>
                 <div className="space-y-1">
-                  <p>选择模型并填写提示词后发送，结果会显示在这里。</p>
+                  <p>填写提示词并发送，回答会显示在这里。</p>
                   <p className="text-xs">
                     用量计入 {session.username}，与外部 API 同一条调度与统计链路。
                     API Key 仅供外部客户端接入使用。
@@ -507,6 +482,108 @@ export function PlaygroundPage() {
           </Panel>
         </div>
       </div>
+
+      <Panel
+        title="模型"
+        action={models.length > 0
+          ? (
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {models.length} 个可调度
+            </span>
+          )
+          : undefined}
+      >
+        <div className="space-y-3">
+          <ModelPicker
+            models={models}
+            value={selectedModel}
+            onChange={pickModel}
+            onPin={pickModel}
+            loading={modelsQuery.isFetching && fetched.length === 0}
+          />
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            默认由调度器在可用渠道间自动选健康号；在「当前选择」条点渠道可强制走单一渠道（如 glm-5.2@trae）。
+          </p>
+
+          {/* 能力元数据与第三方能力分合成一条紧凑信息带：两者都是「当前模型是什么」，
+              分开两张卡会占掉首屏一截，而它们只是辅助决策的次要信息。仍然分成两个
+              子块并各自保留 testid/说明——能力分是第三方成绩，不能和上游字段混读。 */}
+          {(hasMeta || selectedInfo?.benchmarks) && (
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-border/60 bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
+              {hasMeta && selectedInfo && (
+                <div
+                  data-testid="model-meta"
+                  className="flex flex-wrap items-center gap-x-4 gap-y-1"
+                >
+                  {/* 渠道与倍率由模型选择器的「当前选择」条展示，这里只补齐能力/上限 */}
+                  {selectedInfo.max_input_tokens !== undefined && (
+                    <span>
+                      最大输入 <span className="font-medium tabular-nums text-foreground">
+                        {selectedInfo.max_input_tokens.toLocaleString()}
+                      </span>
+                    </span>
+                  )}
+                  {selectedInfo.max_output_tokens !== undefined && (
+                    <span>
+                      最大输出 <span className="font-medium tabular-nums text-foreground">
+                        {selectedInfo.max_output_tokens.toLocaleString()}
+                      </span>
+                    </span>
+                  )}
+                  {selectedInfo.supports_images !== undefined && (
+                    <span className="inline-flex items-center gap-1">
+                      图片
+                      {selectedInfo.supports_images
+                        ? <Check className="size-3.5 text-ok" />
+                        : <X className="size-3.5 text-destructive" />}
+                    </span>
+                  )}
+                  {selectedInfo.supports_tool_call !== undefined && (
+                    <span className="inline-flex items-center gap-1">
+                      工具调用
+                      {selectedInfo.supports_tool_call
+                        ? <Check className="size-3.5 text-ok" />
+                        : <X className="size-3.5 text-destructive" />}
+                    </span>
+                  )}
+                </div>
+              )}
+              {selectedInfo?.benchmarks && (
+                <div
+                  data-testid="playground-benchmarks"
+                  className="flex flex-wrap items-center gap-x-3 gap-y-1"
+                >
+                  <span className="font-medium text-foreground">能力分</span>
+                  {selectedInfo.benchmarks.intelligence_index !== undefined && (
+                    <span>
+                      智能 <span className="font-medium tabular-nums text-foreground">
+                        {selectedInfo.benchmarks.intelligence_index}
+                      </span>
+                    </span>
+                  )}
+                  {selectedInfo.benchmarks.coding_index !== undefined && (
+                    <span>
+                      编程 <span className="font-medium tabular-nums text-foreground">
+                        {selectedInfo.benchmarks.coding_index}
+                      </span>
+                    </span>
+                  )}
+                  {selectedInfo.benchmarks.agentic_index !== undefined && (
+                    <span>
+                      智能体 <span className="font-medium tabular-nums text-foreground">
+                        {selectedInfo.benchmarks.agentic_index}
+                      </span>
+                    </span>
+                  )}
+                  <span className="text-xs">
+                    Artificial Analysis 指数，经 OpenRouter 公开接口；非本服务实测
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </Panel>
     </div>
   );
 }

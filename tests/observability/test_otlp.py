@@ -351,6 +351,7 @@ async def test_default_transport_posts_with_httpx(monkeypatch):
     from src.observability import otlp as module
 
     seen: list[httpx.Request] = []
+    seen_kwargs: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
@@ -360,6 +361,7 @@ async def test_default_transport_posts_with_httpx(monkeypatch):
     real_client = httpx.AsyncClient
 
     def factory(*args, **kwargs):
+        seen_kwargs.append(kwargs)
         kwargs["transport"] = transport
         return real_client(*args, **kwargs)
 
@@ -370,6 +372,8 @@ async def test_default_transport_posts_with_httpx(monkeypatch):
     assert await exporter.export_once() is True
     assert str(seen[0].url) == "http://127.0.0.1:4318/v1/metrics"
     assert json.loads(seen[0].content)["resourceMetrics"]
+    # 不吃宿主 HTTP(S)_PROXY：与 provider / webhook 出口同口径
+    assert seen_kwargs[0]["trust_env"] is False
 
 
 def test_endpoint_problem_handles_malformed_url():

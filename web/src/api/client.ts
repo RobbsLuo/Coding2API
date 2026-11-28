@@ -1,5 +1,4 @@
 import type {
-  ApiKey,
   ApiKeyCreated,
   ActivationDescribe,
   ActivationIssued,
@@ -423,9 +422,6 @@ export const api = {
     }),
 
   // ------------------------------------------------------------- API Key
-  apiKeys: (sort?: string, order?: string, limit?: number, offset?: number) =>
-    request<{ api_keys: ApiKey[]; total: number }>(
-      `/api/api-keys${query({ sort, order, limit, offset })}`),
   createApiKey: (payload: {
     name: string;
     provider_binding?: string;

@@ -103,6 +103,154 @@ def test_models_merge_by_readable_name_across_channels(tmp_path):
     assert aliases["codebuddy"]["kimi-k3"] == "kimi-k3-1"
     assert aliases["trae"]["kimi-k3"] == "kimi-k3"
 
+def test_models_merge_separator_variants_of_version(tmp_path):
+    """`kimi-k3-1-pro` 与 `kimi-k3.1-pro` 是同一个模型，并按点号写法出 id。
+
+    不同渠道对版本号的点 / 连字符写法不一致（CB `kimi-k3-1-pro` = TRAE
+    `kimi-k3.1-pro`）：聚合键把数字之间的 `.` / `-` 视为同一分隔符，两条
+    并成一条；对外 id 保留点号写法（历史口径），两种写法都登记进别名表，
+    单模型查询也都认。
+    """
+    settings = Settings(_env_file=None, APP_SECRET=SECRET, DATA_DIR=str(tmp_path),
+                        MODEL_BLOCKLIST="")
+
+    class Stub:
+        def __init__(self, pid: str, models):
+            self.id = pid
+            self._models = models
+
+        async def list_models(self, _data):
+            return list(self._models)
+
+        def import_credential(self, raw):  # pragma: no cover - 未使用
+            return raw
+
+    from src.provider.base import Model
+
+    app = build_app(settings, providers={
+        "codebuddy": Stub("codebuddy", [Model(id="kimi-k3-1-pro",
+                                              name="Kimi-K3.1-Pro",
+                                              credit_rate=0.5)]),
+        "trae": Stub("trae", [Model(id="kimi-k3.1-pro", name="Kimi-K3.1-Pro",
+                                    credit_rate=0.4)]),
+    })
+    for provider_id in ("codebuddy", "trae"):
+        app.state.credentials.add(provider=provider_id, credential_data={"t": "x"})
+    key = app.state.api_keys.create("root")["api_key"]
+    headers = {"Authorization": f"Bearer {key}"}
+    with TestClient(app) as client:
+        data = client.get("/v1/models", headers=headers).json()["data"]
+        # 两种写法都能单查命中（列表里只显示点号写法）
+        by_hyphen = client.get("/v1/models/kimi-k3-1-pro", headers=headers)
+        by_dot = client.get("/v1/models/kimi-k3.1-pro", headers=headers)
+
+    assert [m["id"] for m in data] == ["kimi-k3.1-pro"]     # 两渠道并成一条
+    entry = data[0]
+    assert entry["providers"] == ["codebuddy", "trae"]
+    assert entry["name"] == "Kimi K3.1 Pro"
+    assert entry["by_provider"] == {
+        "codebuddy": {"raw_id": "kimi-k3-1-pro", "credit_rate": 0.5},
+        "trae": {"raw_id": "kimi-k3.1-pro", "credit_rate": 0.4}}
+    assert by_hyphen.status_code == 200 and by_hyphen.json()["id"] == "kimi-k3.1-pro"
+    assert by_dot.status_code == 200 and by_dot.json()["id"] == "kimi-k3.1-pro"
+    # 别名表：两种写法都映射到各渠道自己的原代号
+    aliases = app.state.services.model_aliases
+    assert aliases["codebuddy"]["kimi-k3.1-pro"] == "kimi-k3-1-pro"
+    assert aliases["trae"]["kimi-k3-1-pro"] == "kimi-k3.1-pro"
+
+
+def test_models_merge_missing_separator_only(tmp_path):
+    """`hy4flash` 与 `hy4-flash` 只差一个分隔符，按同一模型并成一条。
+
+    上游有的渠道把连字符省了；聚合键删掉全部分隔符后两键相同。对外 id
+    取**带分隔符的**展示名（`Hy4 Flash` → `hy4-flash`，可读性优先），
+    两种写法都登记别名、都能单查。
+    """
+    settings = Settings(_env_file=None, APP_SECRET=SECRET, DATA_DIR=str(tmp_path),
+                        MODEL_BLOCKLIST="")
+
+    class Stub:
+        def __init__(self, pid: str, models):
+            self.id = pid
+            self._models = models
+
+        async def list_models(self, _data):
+            return list(self._models)
+
+        def import_credential(self, raw):  # pragma: no cover - 未使用
+            return raw
+
+    from src.provider.base import Model
+
+    app = build_app(settings, providers={
+        "codebuddy": Stub("codebuddy", [Model(id="hy4flash", credit_rate=0.3)]),
+        "trae": Stub("trae", [Model(id="hy4-flash", name="Hy4-Flash",
+                                   credit_rate=0.2)]),
+    })
+    for provider_id in ("codebuddy", "trae"):
+        app.state.credentials.add(provider=provider_id, credential_data={"t": "x"})
+    key = app.state.api_keys.create("root")["api_key"]
+    headers = {"Authorization": f"Bearer {key}"}
+    with TestClient(app) as client:
+        data = client.get("/v1/models", headers=headers).json()["data"]
+        by_bare = client.get("/v1/models/hy4flash", headers=headers)
+        by_dash = client.get("/v1/models/hy4-flash", headers=headers)
+
+    assert [m["id"] for m in data] == ["hy4-flash"]    # 两渠道并成一条
+    entry = data[0]
+    assert entry["providers"] == ["codebuddy", "trae"]
+    assert entry["name"] == "Hy4 Flash"
+    assert entry["by_provider"] == {
+        "codebuddy": {"raw_id": "hy4flash", "credit_rate": 0.3},
+        "trae": {"raw_id": "hy4-flash", "credit_rate": 0.2}}
+    assert by_bare.status_code == 200 and by_dash.status_code == 200
+    aliases = app.state.services.model_aliases
+    assert aliases["codebuddy"]["hy4-flash"] == "hy4flash"
+    assert aliases["codebuddy"]["hy4flash"] == "hy4flash"
+    assert aliases["trae"]["hy4flash"] == "hy4-flash"
+
+
+def test_models_merge_prefers_label_without_stray_dots(tmp_path):
+    """`glm-5.2-arkts-spark` 与 `glm.5.2-arkts-spark` 并成一条，id 取前者。
+
+    officeAce 把版本号前的连字符写成点（`GLM.5.2 Arkts Spark`），与 CodeArts
+    的 `GLM 5.2 Arkts Spark` 去分隔符后同键。代表名要挑**点号只在版本号里**
+    的那条，否则对外 id 会变成 `glm.5.2-arkts-spark`，与其它渠道口径不一致。
+    """
+    settings = Settings(_env_file=None, APP_SECRET=SECRET, DATA_DIR=str(tmp_path),
+                        MODEL_BLOCKLIST="")
+
+    class Stub:
+        def __init__(self, pid: str, models):
+            self.id = pid
+            self._models = models
+
+        async def list_models(self, _data):
+            return list(self._models)
+
+        def import_credential(self, raw):  # pragma: no cover - 未使用
+            return raw
+
+    from src.provider.base import Model
+
+    app = build_app(settings, providers={
+        "codearts": Stub("codearts", [Model(id="glm-5.2-sft-harmony",
+                                            name="GLM 5.2 Arkts Spark")]),
+        "officeace": Stub("officeace", [Model(id="glm.5.2-arkts-spark",
+                                              name="GLM.5.2 Arkts Spark")]),
+    })
+    for provider_id in ("codearts", "officeace"):
+        app.state.credentials.add(provider=provider_id, credential_data={"t": "x"})
+    key = app.state.api_keys.create("root")["api_key"]
+    with TestClient(app) as client:
+        data = client.get("/v1/models", headers={
+            "Authorization": f"Bearer {key}"}).json()["data"]
+
+    assert [m["id"] for m in data] == ["glm-5.2-arkts-spark"]
+    assert data[0]["name"] == "GLM 5.2 Arkts Spark"
+    assert data[0]["providers"] == ["codearts", "officeace"]
+
+
 def test_models_synonym_merges_qoder_deepseek_flash(tmp_path):
     """Qoder 的 `DeepSeek-Flash` 与别家的 `DeepSeek-V4.1-Flash` 并成一条。
 
@@ -245,7 +393,9 @@ def test_models_name_merge_includes_zen_and_guards_colliding_names(tmp_path):
     # 重名未按名入键：不得留下指向其中一个的歧义名字别名。两个原 id 各自
     # 映射回自己是正确的（用户按原 id 直连仍要能定位到本渠道）。
     assert app.state.services.model_aliases["codebuddy"] == {
-        "hy4-preview": "hy4-preview", "hy4-preview-x": "hy4-preview-x"}
+        "hy4-preview": "hy4-preview", "hy4-preview-x": "hy4-preview-x",
+        # 去分隔符的等价写法也登记（`hy4preview` ↔ `hy4-preview`）
+        "hy4preview": "hy4-preview", "hy4previewx": "hy4-preview-x"}
 
 def test_models_merges_across_channels_when_duplicate_name_has_self_named_id(tmp_path):
     """渠道内展示名重名时，若 id 自洽的那个仍要**跨渠道合并**（2026-10-12）。

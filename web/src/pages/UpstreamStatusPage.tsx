@@ -312,6 +312,9 @@ function ComponentList({ source }: { source: UpstreamSource }) {
 function SourceRow({ source }: { source: UpstreamSource }) {
   const [override, setOverride] = useState<boolean | null>(null);
   const open = override ?? source.level !== "operational";
+  // 上游状态源地址来自抓取配置：只放行 http(s)，非法值降级成纯文本，别把
+  // `javascript:` 之类的值塞进 href。
+  const pageUrl = safeHttpUrl(source.page_url);
 
   return (
     <li
@@ -350,16 +353,23 @@ function SourceRow({ source }: { source: UpstreamSource }) {
             </span>
           </span>
         </button>
-        <a
-          href={source.page_url}
-          target="_blank"
-          rel="noopener noreferrer"
-          data-testid={`upstream-link-${source.key}`}
-          className="mt-0.5 inline-flex shrink-0 items-center gap-1 text-xs text-primary hover:underline"
-        >
-          官方状态页
-          <ExternalLink className="size-3" aria-hidden />
-        </a>
+        {pageUrl ? (
+          <a
+            href={pageUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid={`upstream-link-${source.key}`}
+            className="mt-0.5 inline-flex shrink-0 items-center gap-1 text-xs text-primary hover:underline"
+          >
+            官方状态页
+            <ExternalLink className="size-3" aria-hidden />
+          </a>
+        ) : (
+          // 地址不可用（空值 / 非 http(s)）：保留文案但不当链接点
+          <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+            官方状态页
+          </span>
+        )}
       </div>
 
       {open && (

@@ -30,7 +30,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 
-from .provider.naming import normalize_model_key
+from .provider.naming import model_key_variants, normalize_model_key
 
 # 显式等价规则：`(匹配前, 匹配后)`。**只在匹配链路上生效**，不参与
 # `normalize_model_key`（那里是合并键，改了会影响跨渠道合并与别名表）。
@@ -64,7 +64,10 @@ _DROPPABLE_TAIL = re.compile(rf"-(?:{'|'.join(sorted(_DROP_SUFFIXES))})$")
 # `Doubao-Seed-2.1-Turbo` vs OpenRouter 的 `bytedance-seed/seed-2-1-turbo`
 # （2026-10-10 实测；`glm-5.2` / `qwen3.8-max` 在两边也有两种写法）。点号在
 # `provider.naming` 里**不是**分隔符（`glm-5.2` 压成 `glm-5-2` 就换了模型），
-# 故这里只额外生成一枚互换键、不动归一键本身。
+# 故这里只额外生成互换键、不动归一键本身。规则本体在
+# `provider.naming.model_key_variants`（别名表 / 白名单也用它），本模块只取
+# 其中的版本号互换部分（`include_separator_free=False`）——去分隔符键会让
+# `glm-5.3` 与 `glm53` 并成同一个匹配键，超出跨源等值匹配的口径。
 #
 # 只互换**夹在数字之间**的那一枚分隔符：那是版本号的形状（`2.1`、`5.3`、
 # `3.8`），其余位置的 `.`/`-` 是词间分隔（`kimi.k3` 不是 `kimi-k3` 的另一种
@@ -73,12 +76,6 @@ _DROPPABLE_TAIL = re.compile(rf"-(?:{'|'.join(sorted(_DROP_SUFFIXES))})$")
 # 安全性：互换后若两个键在表里都存在且值不同，`lookup` 的歧义判定直接拒配
 # （宁可没有分数也不错配）。实测对 OpenRouter 全表 458 个模型做互换，
 # 冲突 0 例——上游自身没把 `x-5.2` 与 `x-5-2` 当两个模型登记。
-_VERSION_SEP = re.compile(r"(?<=\d)[.-](?=\d)")
-
-
-def _version_variants(key: str) -> set[str]:
-    """版本分隔符互换键（点 ↔ 连字符）；没有版本段时返回空集。"""
-    return ({_VERSION_SEP.sub("-", key), _VERSION_SEP.sub(".", key)} - {key})
 
 
 def match_keys(*texts: str | None) -> set[str]:
@@ -109,7 +106,7 @@ def match_keys(*texts: str | None) -> set[str]:
         # 版本号点 / 连字符互换键：`glm-5.2` 与 `glm-5-2`、`seed-2.1-turbo` 与
         # `seed-2-1-turbo` 是同一个模型在两种源里的写法。加在最后，与归一键并存。
         for candidate in list(keys):
-            keys |= _version_variants(candidate)
+            keys |= model_key_variants(candidate, include_separator_free=False)
     keys.discard("")
     return keys
 

@@ -9,7 +9,7 @@ import asyncio
 import json
 import time
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from ..auth.access import model_allowed
@@ -1217,6 +1217,10 @@ class CredentialRepository:
 
 
 class ApiKeyRepository:
+    #: 管理台可增量编辑的列；顺序与审计 detail 的字段顺序一致（`db.key_update`）。
+    EDITABLE_COLUMNS: tuple[str, ...] = (
+        "name", "provider_binding", "allowed_ips", "allowed_models", "expires_at")
+
     def __init__(self, db) -> None:
         self._db = db
 
@@ -1240,6 +1244,24 @@ class ApiKeyRepository:
                 "provider_binding": provider_binding, "allowed_ips": allowed_ips,
                 "allowed_models": allowed_models, "expires_at": expires_at,
                 "quota": quota}
+
+    def update_editable_fields(self, key_id: str, username: str,
+                               changes: Mapping[str, Any]) -> bool:
+        """按字段增量更新一把 Key 的可编辑列；返回 False = 不存在或不属于该用户。
+
+        列名**只允许** `EDITABLE_COLUMNS` 里的项（与用户输入无关），值一律走
+        占位符。校验与「空 changes 不写库」由 `db.key_update` 负责，这里保持
+        单一写路径，避免 API 层直接碰 `_db`。
+        """
+        unknown = set(changes) - set(self.EDITABLE_COLUMNS)
+        if unknown:
+            raise ValueError(f"不可编辑的列: {', '.join(sorted(unknown))}")
+        assignments = ", ".join(f"{column} = ?" for column in changes)
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                f"UPDATE api_keys SET {assignments} WHERE id = ? AND username = ?",
+                (*changes.values(), key_id, username))
+        return cursor.rowcount > 0
 
     def set_quota(self, key_id: str, username: str, quota: str) -> bool:
         """整体替换一把 Key 的配额配置（空串 = 清除配额）。
@@ -1970,13 +1992,58 @@ class AccessFreezeRepository:
             (*params, max(1, min(500, limit)), max(0, offset))).fetchall()
         return [dict(row) for row in rows]
 
-    def subjects(self) -> list[dict[str, Any]]:
-        """按 (subject, provider) 聚合：命中次数 + 最近一次命中时刻。"""
+    def subjects(self, *, limit: int = 500, offset: int = 0,
+                 subject: str | None = None,
+                 provider: str | None = None) -> list[dict[str, Any]]:
+        """按 (subject, provider) 聚合：命中次数 + 最近一次命中时刻。
+
+        `limit`/`offset` 在 SQL 侧收敛（`limit` 上限 500）：命中行可能很多，
+        不能每次打开运维页都把全表 `GROUP BY` 结果搬进内存再切片。
+        """
+        clauses: list[str] = []
+        params: list[Any] = []
+        if subject:
+            clauses.append("subject = ?")
+            params.append(subject)
+        if provider:
+            clauses.append("provider = ?")
+            params.append(provider)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = self._db.connect().execute(
-            "SELECT subject, provider, COUNT(*) AS hits, MAX(frozen_at) AS last_at "
-            "FROM access_freezes GROUP BY subject, provider "
-            "ORDER BY last_at DESC").fetchall()
+            f"SELECT subject, provider, COUNT(*) AS hits, MAX(frozen_at) AS last_at "
+            f"FROM access_freezes {where} GROUP BY subject, provider "
+            f"ORDER BY last_at DESC LIMIT ? OFFSET ?",
+            (*params, max(1, min(500, limit)), max(0, offset))).fetchall()
         return [dict(row) for row in rows]
+
+    def count_subjects(self, *, subject: str | None = None,
+                       provider: str | None = None) -> int:
+        """符合条件的 (subject, provider) 聚合组数（分页总数）。"""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if subject:
+            clauses.append("subject = ?")
+            params.append(subject)
+        if provider:
+            clauses.append("provider = ?")
+            params.append(provider)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        row = self._db.connect().execute(
+            f"SELECT COUNT(*) AS n FROM (SELECT 1 FROM access_freezes {where} "
+            f"GROUP BY subject, provider)", params).fetchone()
+        return int(row["n"])
+
+    def prune(self, *, keep_days: int, now: int | None = None) -> int:
+        """删除超过保留期的命中行（与 usage_events 同一保留策略入口）。
+
+        阈值判定是「窗口内累计命中」：不回收会随内容拒绝长期无界增长，且
+        运维页的聚合查询会越来越慢。保留期与请求明细一致（90 天）。
+        """
+        cutoff = _now(now) - keep_days * 86400
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                "DELETE FROM access_freezes WHERE frozen_at < ?", (cutoff,))
+        return cursor.rowcount
 
     def unfreeze(self, *, subject: str, provider: str) -> int:
         """解冻：删除该 (发起者, 渠道) 的全部命中行，返回删除行数。"""

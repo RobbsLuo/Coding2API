@@ -286,7 +286,11 @@ def create_router(services: Services) -> APIRouter:
         # 用户名窗口只会被他自己或攻击者用同一用户名抬高，与登录同口径接受。
         throttle = services.login_throttle
         source_ip = request_ip(request, services.settings)
-        throttle.check(ip=source_ip, username=principal.username)
+        # 反代回源时 peer 是回环、真实来源在 XFF：此时不能豁免 IP 窗口，
+        # 否则「换用户名猜当前密码」不受任何 IP 限制（与登录同口径）。
+        forwarded = bool(request.headers.get("x-forwarded-for"))
+        throttle.check(ip=source_ip, username=principal.username,
+                       forwarded=forwarded)
         verified = (row is not None and await throttle.verify(
             verify_password, current, row["password_hash"]))
         if not verified:

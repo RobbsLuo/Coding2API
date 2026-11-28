@@ -382,11 +382,12 @@ body,
     color: var(--ink-muted);
     white-space: nowrap;
   }
-  /* 选择列只有一枚勾选框，写「选择 : ☐」是噪声；右对齐即可 */
-  table[data-table-cards] > tbody td[data-label="选择"]::before {
+  /* 选择列只有一枚勾选框，写「选择 : ☐」是噪声；右对齐即可。
+   用稳定的 data-label-key 而不是中文文案做选择器（文案会变）。 */
+  table[data-table-cards] > tbody td[data-label-key="select"]::before {
     content: none;
   }
-  table[data-table-cards] > tbody td[data-label="选择"] {
+  table[data-table-cards] > tbody td[data-label-key="select"] {
     justify-content: flex-end;
   }
   /* 值靠右对齐、允许换行；数字格仍自带 tabular-nums */

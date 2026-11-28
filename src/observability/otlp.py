@@ -33,7 +33,6 @@
 
 from __future__ import annotations
 
-import ipaddress
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -41,6 +40,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+
+from ..netaddr import is_loopback_host
 
 logger = logging.getLogger(__name__)
 
@@ -77,21 +78,6 @@ def metrics_snapshot(stats_query: Any, collector: Any) -> dict[str, Any]:
     }
 
 
-def _is_loopback_host(host: str) -> bool:
-    """主机名是否是回环（`localhost` / `127.0.0.1` / `::1`）。
-
-    用 `ipaddress` 判 IP 字面量而不是字符串比较：`127.0.0.2` 也是回环，
-    而 `[::1]` 的方括号要先剥掉。
-    """
-    name = host.strip().strip("[]").lower()
-    if name == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(name).is_loopback
-    except ValueError:
-        return False
-
-
 def endpoint_problem(endpoint: str) -> str | None:
     """OTLP 端点形态问题（None = 合法；空串 = 未配置，也返回 None）。
 
@@ -114,7 +100,7 @@ def endpoint_problem(endpoint: str) -> str | None:
         return f"OTLP_ENDPOINT 缺少主机名（当前 {endpoint!r}）"
     if parsed.username or parsed.password:
         return "OTLP_ENDPOINT 不允许携带 userinfo（请改用 OTLP_HEADERS 传令牌）"
-    if parsed.scheme == "http" and not _is_loopback_host(parsed.hostname):
+    if parsed.scheme == "http" and not is_loopback_host(parsed.hostname):
         return ("OTLP_ENDPOINT 对非回环主机必须使用 https（明文 http 会让 "
                 "OTLP_HEADERS 里的令牌裸奔）")
     return None
@@ -307,8 +293,12 @@ def build_otlp_payload(
 
 async def _post_json(url: str, payload: dict[str, Any],
                      headers: dict[str, str]) -> Any:
-    """默认投递：一次性 httpx client（周期 60s，复用连接池的收益可忽略）。"""
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    """默认投递：一次性 httpx client（周期 60s，复用连接池的收益可忽略）。
+
+    `trust_env=False` 与本仓 provider / webhook 出口同口径：不吃宿主
+    `HTTP(S)_PROXY` 等环境变量，否则本机调试代理会改变 OTLP 的真实去向。
+    """
+    async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
         response = await client.post(url, json=payload, headers=headers)
         response.raise_for_status()
         return response

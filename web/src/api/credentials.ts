@@ -1,5 +1,6 @@
 import { ApiError } from "./client";
 import type { Credential, CredentialLimits } from "./types";
+import { isSessionExpiry, notifyUnauthorized } from "./unauthorized";
 
 /**
  * 凭证编辑的**乐观并发**（v39 / P2-19）与账号级模型白名单（P2-20）。
@@ -28,21 +29,13 @@ export interface CredentialEditMeta {
 /**
  * 从列表行读编辑元数据。
  *
- * `Credential` 是共享类型（`api/types.ts` 由多个模块共同维护），这里不直接
- * 扩展它，而是用局部扩展 + 默认值读取：字段缺失（旧后端 / 测试替身）时按
- * 「版本 0、不限制」处理，与后端补列默认值一致。
+ * 字段缺失（旧后端 / 测试替身）时按「版本 0、不限制」处理，与后端补列
+ * 默认值一致。
  */
 export function editMeta(row: Credential): CredentialEditMeta {
-  // `Credential` 的共享定义（`api/types.ts`）由多个模块共同维护，这里不改它，
-  // 而是在本模块声明 v39 才出现的两个字段：缺失（旧后端 / 测试替身）时按
-  // 「版本 0、不限制」处理，与后端补列默认值一致。
-  const raw = row as Credential & {
-    updated_at?: number;
-    allowed_models?: string;
-  };
   return {
-    updated_at: raw.updated_at ?? 0,
-    allowed_models: raw.allowed_models ?? "",
+    updated_at: row.updated_at ?? 0,
+    allowed_models: row.allowed_models ?? "",
   };
 }
 
@@ -70,17 +63,24 @@ export interface CredentialLimitsSaveInput {
   expected_updated_at: number | null;
 }
 
+/** 200 响应的真实形态；`kind` 由前端在构造结果时显式补上。 */
+export interface CredentialLimitsSaved {
+  limits: CredentialLimits | null;
+  allowed_models: string;
+  updated_at: number;
+}
+
 export type CredentialLimitsSaveResult =
-  | { kind: "ok"; limits: CredentialLimits | null;
-      allowed_models: string; updated_at: number }
+  | ({ kind: "ok" } & CredentialLimitsSaved)
   | { kind: "conflict"; current: CredentialConflictSnapshot };
 
 export async function saveCredentialLimits(
   id: string,
   input: CredentialLimitsSaveInput,
 ): Promise<CredentialLimitsSaveResult> {
+  const path = `/api/credentials/${encodeURIComponent(id)}/limits`;
   const response = await fetch(
-    `/api/credentials/${encodeURIComponent(id)}/limits`,
+    path,
     {
       method: "PUT",
       credentials: "same-origin",
@@ -97,6 +97,10 @@ export async function saveCredentialLimits(
     body = await response.json();
   } catch {
     // 非 JSON 错误体（反代 HTML 错误页）：保留 HTTP 状态提示
+  }
+  if (!response.ok) {
+    // 与 `client.ts` 同一出口：401 统一清缓存并回登录页
+    if (isSessionExpiry(path, response.status)) notifyUnauthorized();
   }
   if (response.status === 409) {
     const conflict = body as { current?: CredentialConflictSnapshot } | null;
@@ -115,5 +119,13 @@ export async function saveCredentialLimits(
       error?.message || response.statusText || `HTTP ${response.status}`,
     );
   }
-  return body as CredentialLimitsSaveResult & { kind: "ok" };
+  // 后端 200 的真实响应 `{ limits, allowed_models, updated_at }`；缺字段按
+  // 默认值补齐（旧后端 / 测试替身），不把 null 当成功数据透传。
+  const saved = body as Partial<CredentialLimitsSaved> | null;
+  return {
+    kind: "ok",
+    limits: saved?.limits ?? null,
+    allowed_models: saved?.allowed_models ?? "",
+    updated_at: saved?.updated_at ?? 0,
+  };
 }

@@ -100,6 +100,10 @@ export interface Credential {
    * 组头据此汇总「已签 / 失败 / 未签」，行内「签到记录」抽屉是同一份数据。
    */
   checkin_today?: CheckinEvent | null;
+  /** 编辑版本号（乐观并发）：PUT limits 时回传；旧后端缺失时按 0 处理 */
+  updated_at?: number;
+  /** 账号级模型白名单（fnmatch glob，逗号分隔；'' = 不限制） */
+  allowed_models?: string;
   created_at: number;
   added_by: string | null;
   /** 凭证级限额护栏；null = 未配置（不受限） */

@@ -473,6 +473,18 @@ async def test_provider_import_classify_and_models():
     with pytest.raises(trae_events.UpstreamProtocolViolation):
         provider.import_credential({"accessToken": "a"})
 
+def test_static_models_do_not_conflict_with_default_blocklist():
+    """静态兜底只收可见模型：任何条目被默认黑名单命中就等于白收（issue #56）。"""
+    from src.config import Settings
+    from src.provider.naming import name_matches
+
+    raw = Settings.model_fields["model_blocklist"].default
+    patterns = [item.strip().lower() for item in raw.split(",") if item.strip()]
+    blocked = [model for model in STATIC_MODELS
+               if any(name_matches(model, pattern) for pattern in patterns)]
+    assert blocked == []
+
+
 def test_provider_import_rejects_foreign_api_host():
     """apiHost 是用户可控输入：非白名单立即拒绝导入，不落库（PROPOSAL §6）。"""
     provider = TraeProvider()

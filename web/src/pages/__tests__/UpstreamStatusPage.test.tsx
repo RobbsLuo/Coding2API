@@ -75,8 +75,20 @@ describe("UpstreamStatusPage", () => {
     expect(row).toHaveTextContent("OpenAI");
     expect(row).toHaveTextContent("重大故障");
     const link = screen.getByTestId("upstream-link-openai");
-    expect(link).toHaveAttribute("href", "https://status.openai.com");
+    expect(link).toHaveAttribute("href", "https://status.openai.com/");
     expect(link).toHaveAttribute("target", "_blank");
+  });
+
+  it("官方状态页地址不可用时降级为纯文本，不渲染可点链接", async () => {
+    stubFetch(payload({
+      sources: [source({ page_url: "javascript:alert(1)" })],
+    }));
+    renderPage(<UpstreamStatusPage />, { username: "root", is_admin: true });
+    await settle();
+
+    const row = screen.getByTestId("upstream-source-kilo");
+    expect(row).toHaveTextContent("官方状态页");
+    expect(screen.queryByTestId("upstream-link-kilo")).not.toBeInTheDocument();
   });
 
   it("行内摘要说清状态，不必展开", async () => {

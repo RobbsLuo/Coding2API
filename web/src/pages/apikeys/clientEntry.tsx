@@ -207,10 +207,8 @@ function BaseUrlRow({
   );
 }
 
-/** OpenAI 客户端接入面板：Base URL + 端点 + 可复制的示例。 */
-export function OpenAIEntry({ apiKey }: { apiKey: string }) {
-  const baseUrl = openaiBaseUrl();
-  const examples = openaiExamples(baseUrl, apiKey);
+/** 复制反馈：两个接入面板共用，避免各抄一份 `copied / copyFailed / copy`。 */
+function useCopyFeedback() {
   const [copied, setCopied] = useState<string | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
 
@@ -220,6 +218,15 @@ export function OpenAIEntry({ apiKey }: { apiKey: string }) {
     // 局域网 http 部署没有 Clipboard API：明确提示，别让用户以为已复制
     setCopyFailed(!ok);
   };
+
+  return { copied, copyFailed, copy };
+}
+
+/** OpenAI 客户端接入面板：Base URL + 端点 + 可复制的示例。 */
+export function OpenAIEntry({ apiKey }: { apiKey: string }) {
+  const baseUrl = openaiBaseUrl();
+  const examples = openaiExamples(baseUrl, apiKey);
+  const { copied, copyFailed, copy } = useCopyFeedback();
 
   return (
     <ClientEntryPanel title="OpenAI 客户端接入" testid="openai-entry">
@@ -277,15 +284,7 @@ export function OpenAIEntry({ apiKey }: { apiKey: string }) {
 export function AnthropicEntry({ apiKey }: { apiKey: string }) {
   const baseUrl = anthropicBaseUrl();
   const examples = anthropicExamples(baseUrl, apiKey);
-  const [copied, setCopied] = useState<string | null>(null);
-  const [copyFailed, setCopyFailed] = useState(false);
-
-  const copy = async (label: string, text: string) => {
-    const ok = await copyText(text);
-    setCopied(ok ? label : null);
-    // 局域网 http 部署没有 Clipboard API：明确提示，别让用户以为已复制
-    setCopyFailed(!ok);
-  };
+  const { copied, copyFailed, copy } = useCopyFeedback();
 
   return (
     <ClientEntryPanel title="Anthropic 客户端接入" testid="anthropic-entry">

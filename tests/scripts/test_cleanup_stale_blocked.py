@@ -171,7 +171,7 @@ def test_main_preview_and_apply(db, tmp_path, capsys):
     assert "已删除 1 条负缓存" in capsys.readouterr().out
     assert sqlite3.connect(str(db_path)).execute(
         "SELECT COUNT(*) FROM credential_model_cooldowns").fetchone()[0] == 0
-    assert list(tmp_path.glob("*.bak-*")), "apply 前必须留下备份"
+    assert list(tmp_path.glob("t-*.sqlite3")), "apply 前必须留下备份"
 
 
 def test_main_reports_nothing_to_clean(db, tmp_path, capsys):

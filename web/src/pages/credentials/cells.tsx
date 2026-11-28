@@ -46,7 +46,7 @@ export function PackageLadder({ credential }: { credential: Credential }) {
         >
           <div className="mb-1.5 flex items-baseline justify-between gap-3 border-b border-border pb-1.5">
             <span className="text-xs font-semibold text-foreground">额度包明细</span>
-            <span className="rounded-full bg-muted px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+            <span className="rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
               {packages.length} 个 · 按到期先后
             </span>
           </div>

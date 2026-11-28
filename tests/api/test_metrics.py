@@ -131,12 +131,13 @@ def test_metrics_without_token_treats_unparsable_peer_as_remote(tmp_path):
 
 @pytest.mark.parametrize(("host", "expected"), [
     ("127.0.0.1", True),
+    ("127.0.0.2", True),
     ("127.9.9.9", True),
     ("::1", True),
     ("203.0.113.9", False),
     ("not-an-ip", False),
 ])
-def test_is_loopback_parses_peer_host(host, expected):
+def test_is_loopback_parses_peer_host(tmp_path, host, expected):
     class Client:
         pass
 
@@ -144,15 +145,27 @@ def test_is_loopback_parses_peer_host(host, expected):
     peer.host = host
     request = Client()
     request.client = peer
-    assert _is_loopback(request) is expected
+    request.headers = {}
+    assert _is_loopback(request, isolated_settings(tmp_path)) is expected
 
 
-def test_is_loopback_without_peer_is_false():
+def test_is_loopback_without_peer_is_false(tmp_path):
     """ASGI 允许 `request.client` 为 None（UDS / 测试替身）：拿不到对端即不放行。"""
     class Request:
         client = None
+        headers: dict = {}
 
-    assert _is_loopback(Request()) is False
+    assert _is_loopback(Request(), isolated_settings(tmp_path)) is False
+
+
+def test_metrics_without_token_uses_forwarded_ip_when_proxy_trusted(tmp_path):
+    """受信反代下按 XFF 最后一条判来源：公网 XFF → 401，回环 XFF → 放行。"""
+    app = build_app(isolated_settings(tmp_path, TRUST_PROXY=True))
+    with TestClient(app, client=LOOPBACK) as http:
+        assert http.get("/metrics",
+                        headers={"X-Forwarded-For": "203.0.113.9"}).status_code == 401
+        assert http.get("/metrics",
+                        headers={"X-Forwarded-For": "127.0.0.2"}).status_code == 200
 
 
 def test_metrics_reflects_pool_counts_and_usage(tmp_path):

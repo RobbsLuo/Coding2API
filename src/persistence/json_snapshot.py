@@ -31,11 +31,16 @@ logger = logging.getLogger(__name__)
 type SnapshotValidator[T] = Callable[[Any, float, float], T]
 
 
-def save_snapshot(path: str, payload: dict[str, Any]) -> None:
+def save_snapshot(path: str, payload: dict[str, Any], *,
+                  what: str = "模型目录") -> bool:
     """原子写盘（tmp + `os.replace`）；目录自动建，失败只记日志。
 
     原子替换是必须的：读到写了一半的 JSON 会让下一次启动直接丢掉整份缓存。
     写失败只记日志——快照是加速手段，不能让它把聊天带崩。
+
+    返回是否成功：调用方需要据此决定「下次再试 / 保留脏标记」时用得上
+    （`compress_buckets` 的节流写盘就是这样）；不关心的调用方忽略即可。
+    `what` 只定制日志里的主语，各模块保留自己的告警文案。
     """
     try:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -44,7 +49,9 @@ def save_snapshot(path: str, payload: dict[str, Any]) -> None:
             json.dump(payload, handle, ensure_ascii=False)
         os.replace(tmp, path)
     except OSError as error:
-        logger.warning("模型目录落盘失败 %s: %s", path, error)
+        logger.warning("%s落盘失败 %s: %s", what, path, error)
+        return False
+    return True
 
 
 def load_snapshot[T](
@@ -55,22 +62,24 @@ def load_snapshot[T](
     validator: SnapshotValidator[T],
     fallback: T,
     now: float | None = None,
+    what: str = "模型目录",
 ) -> T:
     """读回快照并交给 `validator` 还原；任何异常都退化成 `fallback`。
 
     `version` 不符直接忽略（不猜旧/新格式）；`max_age` 与 `now` 只转交
     validator，超龄判定的粒度由各模块自己定（见模块 docstring）。
+    `what` 只定制日志里的主语，各模块保留自己的告警文案。
     """
     moment = time.time() if now is None else now
     try:
         with open(path, encoding="utf-8") as handle:
             raw = json.load(handle)
         if raw.get("version") != version:
-            logger.warning("模型目录版本不匹配 %s，忽略", path)
+            logger.warning("%s版本不匹配 %s，忽略", what, path)
             return fallback
         return validator(raw, moment, max_age)
     except FileNotFoundError:
         return fallback
     except (OSError, ValueError, TypeError, AttributeError, KeyError) as error:
-        logger.warning("模型目录读取失败 %s: %s", path, error)
+        logger.warning("%s读取失败 %s: %s", what, path, error)
         return fallback

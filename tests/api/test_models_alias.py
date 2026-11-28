@@ -108,7 +108,7 @@ def test_alias_without_provider_keeps_all_target_channels(tmp_path):
 
 
 def test_alias_target_may_be_raw_upstream_id_or_display_name(tmp_path):
-    """目标写成任一渠道原 id / 展示名都能命中（与 `_match_entry` 同口径）。"""
+    """目标写成任一渠道原 id / 展示名都能命中（与 `match_entry` 同口径）。"""
     app = _app(tmp_path,
                "by-raw=recursive/flint-v1.0:free;by-name=Kimi K3.1 Pro")
     with TestClient(app) as client:
@@ -208,6 +208,15 @@ def test_alias_name_with_at_is_rejected(tmp_path, caplog):
     assert any("不能含 `@`" in record.getMessage() for record in caplog.records)
 
 
+def test_alias_target_accepts_version_separator_variant(tmp_path):
+    """别名目标写连字符版本（`kimi-k3-1-pro`）也能命中点号写法条目。"""
+    app = _app(tmp_path, "sep=kimi-k3-1-pro")
+    with TestClient(app) as client:
+        items = _ids(client, app)
+    assert items["sep"]["alias_target"] == "kimi-k3.1-pro"
+    assert items["sep"]["providers"] == ["trae"]
+
+
 def test_alias_with_unknown_target_is_skipped(tmp_path, caplog):
     app = _app(tmp_path, "ghost=no-such-model;good=glm-5.3@trae")
     with caplog.at_level(logging.ERROR), TestClient(app) as client:
@@ -264,13 +273,13 @@ def test_alias_config_is_hot_reloadable(tmp_path):
         assert "later" not in items and "kimi-k3.1-pro" in items
 
 
-def test_find_target_entry_blank_target_is_none():
+def test_match_entry_blank_target_is_none():
     """空白目标不参与匹配（配置层已拦，这里守住「直接调用」也不乱命中）。"""
-    from src.api.model_merge import _find_target_entry
+    from src.api.model_merge import match_entry
 
     entries = [{"id": "glm-5.3", "meta": {"name": "GLM 5.3"}, "raw_ids": {}}]
-    assert _find_target_entry(entries, "   ") is None
-    assert _find_target_entry(entries, "glm-5.3") is entries[0]
+    assert match_entry(entries, "   ") is None
+    assert match_entry(entries, "glm-5.3") is entries[0]
 
 
 def test_alias_listed_for_key_allowlist(tmp_path):

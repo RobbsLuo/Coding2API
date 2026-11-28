@@ -16,6 +16,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # 只借用受信反代的**解析口径**（见 trusted_proxies_problem 的复用说明）。
 # access.py 不反向依赖 config，不构成循环导入。
 from .auth.access import _parse_networks, split_entries
+from .netaddr import is_loopback_host
 from .observability.otlp import endpoint_problem as otlp_endpoint_problem
 
 _CODEBUDDY_CN = "https://copilot.tencent.com"
@@ -837,16 +838,17 @@ def validate_generic_endpoint_allowed(endpoint: str, settings: Settings) -> bool
 
 
 def _is_loopback_endpoint_host(rest: str) -> bool:
-    """端点 URL 的主机部分是不是回环（`localhost` / `127.0.0.1` / `::1`）。
+    """端点 URL 的主机部分是不是回环（`localhost` / `127.0.0.0/8` / `::1`）。
 
     `rest` 是去掉 scheme 后的整段（可能带端口、userinfo、路径）。
     用 `urlsplit` 而不是字符串切分：IPv6 字面量带方括号，切分会截错。
+    解析失败或主机为空一律按非回环处理：非法输入不能被误判成内网。
     """
     try:
         hostname = urlsplit(f"//{rest}").hostname or ""
     except ValueError:
         return False
-    return hostname.strip("[]").lower() in ("localhost", "127.0.0.1", "::1")
+    return is_loopback_host(hostname)
 
 
 def validate_raccoon_endpoint_allowed(endpoint: str, settings: Settings) -> bool:

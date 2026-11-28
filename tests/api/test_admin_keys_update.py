@@ -207,6 +207,14 @@ def test_update_repository_rejects_unknown_column(app):
     assert update_api_key_fields(app.state.api_keys, created["id"], "root", {}) is True
 
 
+def test_repository_update_editable_fields_rejects_unknown_column(app):
+    """仓储公开方法自身也校验列白名单（不依赖调用方先拦）。"""
+    created = app.state.api_keys.create("root")
+    with pytest.raises(ValueError, match="不可编辑的列"):
+        app.state.api_keys.update_editable_fields(
+            created["id"], "root", {"key_digest": "x"})
+
+
 def test_update_action_registered_with_label():
     assert ACTION_API_KEY_UPDATE in ACTIONS
     assert ACTION_LABELS[ACTION_API_KEY_UPDATE] == "编辑 API Key"

@@ -314,3 +314,56 @@ def test_list_skips_non_files_and_symlinks(clean_backups, tmp_path):
     (directory / "link.sqlite3").symlink_to(outside)
 
     assert client.get("/api/backups").json()["backups"] == []
+
+
+def test_restore_upload_meta_write_failure_leaves_no_pending(admin_client, monkeypatch):
+    """meta 临时文件写失败：接口 400，且不能留下「重启仍会恢复」的 pending。"""
+    from src.api import admin_backups
+
+    app, client = admin_client
+    created = client.post("/api/backups").json()["backup"]["name"]
+    content = client.get(f"/api/backups/{created}").content
+
+    real_write_text = Path.write_text
+
+    def boom(self, *args, **kwargs):
+        if self.name.startswith(f"{admin_backups.PENDING_META}."):
+            raise OSError("meta write failed")
+        return real_write_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", boom)
+    response = client.post(
+        "/api/backups/restore", content=content,
+        headers={"Content-Type": "application/octet-stream"})
+    assert response.status_code == 400
+    assert "meta write failed" in response.json()["error"]["message"]
+    pending = pending_restore_path(app.state.settings.db_path)
+    assert pending.exists() is False
+    assert list(pending.parent.glob(f"{admin_backups.PENDING_META}*")) == []
+
+
+def test_restore_upload_meta_land_failure_rolls_back_pending(admin_client, monkeypatch):
+    """pending 已换入、meta 落定失败：回滚删除 pending，接口返回 400。"""
+    from src.api import admin_backups
+
+    app, client = admin_client
+    created = client.post("/api/backups").json()["backup"]["name"]
+    content = client.get(f"/api/backups/{created}").content
+
+    real_replace = admin_backups.os.replace
+
+    def flaky(src, dst, *args, **kwargs):
+        if Path(dst).name == admin_backups.PENDING_META:
+            raise OSError("meta replace failed")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(admin_backups.os, "replace", flaky)
+    response = client.post(
+        "/api/backups/restore", content=content,
+        headers={"Content-Type": "application/octet-stream"})
+    assert response.status_code == 400
+    assert "meta replace failed" in response.json()["error"]["message"]
+    pending = pending_restore_path(app.state.settings.db_path)
+    assert pending.exists() is False
+    assert (pending.parent / admin_backups.PENDING_META).exists() is False
+    assert list(pending.parent.glob(f"{admin_backups.PENDING_META}.*.tmp")) == []

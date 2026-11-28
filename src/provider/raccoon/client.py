@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
 import time
@@ -119,6 +120,22 @@ class LoginRejected(base.UpstreamReloginRequired):
     累积风控与锁定风险。签到任务捕获它之后把凭证标成「需重新登录」并停手，
     与「刷新令牌已作废」同一处置（见 `tasks/refresh.py` 的同名分支）。
     """
+
+
+# 设备绑定互斥（issue #57）：签到与活跃上报是两个并发循环（`tasks/runner.py`），
+# 都会「读 user_info → 决定是否 bind」。不加锁时两边可能同时看到 unbound 并各
+# 绑一次，上游对第二次回 `device_session_mismatch`，账号从此永久锁死。
+# 按凭证 uid 分片；加锁后调用方必须**重读**会话再决定，否则等待者仍会重复 bind。
+_BIND_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _bind_lock(key: str) -> asyncio.Lock:
+    """取（或懒建）某凭证的绑定锁；key 为 uid，缺失时退化为 token。"""
+    lock = _BIND_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _BIND_LOCKS[key] = lock
+    return lock
 
 
 class RaccoonClient(LazyClients):
@@ -552,6 +569,13 @@ class RaccoonProvider:
         """JWT `exp`：供管理台提示「30 天后要重新取」；0 = 未知。"""
         return RaccoonCredential.from_dict(credential_data).expires_at
 
+    async def _revisit(self, token: str) -> dict[str, Any] | None:
+        """绑定锁内重读会话状态；失败返回 None（读不到 = 不盲绑）。"""
+        try:
+            return await self.client.visit(token)
+        except (UpstreamHTTPError, UpstreamProtocolViolation):
+            return None
+
     def set_login_secret(self, credential_data: dict, phone: str,
                          password: str) -> dict:
         """写入/清除按需登录用的手机号与密码（管理台入口在
@@ -623,10 +647,26 @@ class RaccoonProvider:
                 and credential.uid:
             device_id = (raccoon_activity.bound_device_id(user_info)
                          or raccoon_credential.derive_device_id(credential.uid))
-            with contextlib.suppress(httpx.HTTPError):
-                await self.client.page_boot(
-                    credential.access_token, device_id,
-                    bind=raccoon_activity.session_needs_bind(user_info))
+            bind = raccoon_activity.session_needs_bind(user_info)
+            if bind:
+                # 与活跃上报并发时只能有一个循环 bind（issue #57）：加锁后重读
+                # 会话，若别的循环已经绑好就只打心跳、不再重复绑定。
+                async with _bind_lock(credential.uid):
+                    fresh = await self._revisit(credential.access_token)
+                    # 重读失败不等于「已绑好」：保持首次判定，绝不因为一次
+                    # 读失败把该绑的会话拖成永久 unbound。
+                    bind = (raccoon_activity.session_needs_bind(fresh)
+                            if fresh is not None else True)
+                    if fresh is not None:
+                        device_id = (raccoon_activity.bound_device_id(fresh)
+                                     or device_id)
+                    with contextlib.suppress(httpx.HTTPError):
+                        await self.client.page_boot(
+                            credential.access_token, device_id, bind=bind)
+            else:
+                with contextlib.suppress(httpx.HTTPError):
+                    await self.client.page_boot(
+                        credential.access_token, device_id, bind=False)
         # ④ 触达积分服务并重读流水核对（必须用 `income` 过滤——`all` 里消费
         #    流水占绝大多数，活跃账号的每日发放会被挤出条数窗口）。
         await self.client.fetch_quota(credential.access_token)
@@ -740,7 +780,17 @@ class RaccoonProvider:
         device_id = (raccoon_activity.bound_device_id(user_info)
                      or raccoon_credential.derive_device_id(credential.uid))
         if raccoon_activity.session_needs_bind(user_info):
-            device_id = await self.client.ensure_device(token, device_id, bind=True)
+            # 与签到并发时只能有一个循环 bind（issue #57）：加锁后重读会话。
+            async with _bind_lock(credential.uid or token):
+                fresh = await self._revisit(token)
+                still_unbound = (raccoon_activity.session_needs_bind(fresh)
+                                 if fresh is not None else True)
+                if fresh is not None:
+                    device_id = (raccoon_activity.bound_device_id(fresh)
+                                 or device_id)
+                if still_unbound:
+                    device_id = await self.client.ensure_device(
+                        token, device_id, bind=True)
         try:
             payload = await self.client.heartbeat(token, device_id)
         except UpstreamHTTPError as error:

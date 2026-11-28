@@ -73,6 +73,22 @@ def test_single_model_accepts_raw_upstream_id_with_namespace(tmp_path):
     assert response.status_code == 200
     assert response.json()["id"] == "dots-3-note-preview"
 
+def test_single_model_accepts_version_separator_variant(tmp_path):
+    """`kimi-k3-1-pro` 与 `kimi-k3.1-pro` 是同一模型：不是任何原 id/展示名
+    精确写法时，按聚合身份键命中点号写法的条目。"""
+    app = _app(tmp_path, providers={
+        "trae": _Stub("trae", [("kimi-k3.1-pro", "Kimi-K3.1-Pro")]),
+        "kilo": _Stub("kilo", [("glm-5.3", "GLM 5.3")]),
+    })
+    for provider in ("trae", "kilo"):
+        app.state.credentials.add(provider=provider,
+                                  credential_data={"accessToken": "a", "token": "t"})
+    with TestClient(app) as client:
+        response = client.get("/v1/models/kimi-k3-1-pro", headers=_key(app))
+    assert response.status_code == 200
+    assert response.json()["id"] == "kimi-k3.1-pro"
+
+
 def test_single_model_404_for_unknown_id(tmp_path):
     app = _app(tmp_path)
     with TestClient(app) as client:

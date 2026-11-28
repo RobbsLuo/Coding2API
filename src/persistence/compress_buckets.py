@@ -11,13 +11,16 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
-import time
 from typing import Any
 
+from .json_snapshot import load_snapshot, save_snapshot
+
 logger = logging.getLogger(__name__)
+
+#: 日志主语：读写降级时要能一眼看出是哪套快照（公共层只负责格式化）。
+_WHAT = "压缩收益快照"
 
 #: 快照格式版本：字段变化即 +1，旧格式直接忽略（不猜、不迁移）。
 VERSION = 1
@@ -50,48 +53,45 @@ def _counters(value: Any) -> dict[str, int]:
     return counters
 
 
-def load_buckets(path: str, *, now: float | None = None) -> tuple[
+def _restore(raw: Any, now: float, _max_age: float) -> tuple[
         dict[int, dict[str, int]], dict[str, int]]:
-    """读回 `(小时桶, 终身累计)`；任何异常都退化为空快照。
+    """把磁盘 payload 还原成 `(小时桶, 终身累计)`；坏字段抛异常交给公共层兜底。
 
     加载时顺手丢掉超过保留期的小时桶（进程停机很久再启动也能自愈）；终身
     累计不裁剪——`/metrics` 的 counter 不能因为旧桶被丢而倒退。
     """
+    cutoff = now - RETENTION_DAYS * 24 * HOUR_SECONDS
+    buckets_raw = raw.get("buckets", {})
+    if not isinstance(buckets_raw, dict):
+        raise ValueError("buckets 不是对象")
+    buckets: dict[int, dict[str, int]] = {}
+    for key, value in buckets_raw.items():
+        hour = int(key)
+        if hour < cutoff:
+            continue
+        buckets[hour] = _counters(value)
+    return buckets, _counters(raw.get("lifetime"))
+
+
+def load_buckets(path: str, *, now: float | None = None) -> tuple[
+        dict[int, dict[str, int]], dict[str, int]]:
+    """读回 `(小时桶, 终身累计)`；任何异常都退化为空快照。
+
+    读写口径与模型目录等目录快照共用 `json_snapshot`（原子写 + 宽容读取 +
+    版本校验），这里只保留自己的版本号与 payload 校验。
+    """
     empty: tuple[dict[int, dict[str, int]], dict[str, int]] = ({}, {})
-    moment = time.time() if now is None else now
-    cutoff = moment - RETENTION_DAYS * 24 * HOUR_SECONDS
-    try:
-        with open(path, encoding="utf-8") as handle:
-            raw = json.load(handle)
-        if raw.get("version") != VERSION:
-            logger.warning("压缩收益快照版本不匹配 %s，忽略", path)
-            return empty
-        buckets_raw = raw.get("buckets", {})
-        if not isinstance(buckets_raw, dict):
-            raise ValueError("buckets 不是对象")
-        buckets: dict[int, dict[str, int]] = {}
-        for key, value in buckets_raw.items():
-            hour = int(key)
-            if hour < cutoff:
-                continue
-            buckets[hour] = _counters(value)
-        return buckets, _counters(raw.get("lifetime"))
-    except FileNotFoundError:
-        return empty
-    except (OSError, ValueError, TypeError, AttributeError) as error:
-        logger.warning("压缩收益快照读取失败 %s: %s", path, error)
-        return empty
+    return load_snapshot(
+        path,
+        version=VERSION,
+        max_age=0.0,
+        validator=_restore,
+        fallback=empty,
+        now=now,
+        what=_WHAT,
+    )
 
 
 def save_buckets(path: str, payload: dict[str, Any]) -> bool:
     """原子写盘（tmp + `os.replace`）；成功返回 True，失败只记日志。"""
-    try:
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        tmp = f"{path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False)
-        os.replace(tmp, path)
-        return True
-    except OSError as error:
-        logger.warning("压缩收益快照落盘失败 %s: %s", path, error)
-        return False
+    return save_snapshot(path, payload, what=_WHAT)

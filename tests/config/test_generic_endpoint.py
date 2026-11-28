@@ -37,6 +37,7 @@ def test_http_public_host_rejected(endpoint):
 @pytest.mark.parametrize("endpoint", [
     "http://localhost:9000/v1",
     "http://127.0.0.1:9000/v1",
+    "http://127.0.0.2:9000/v1",       # 整个 127.0.0.0/8 都是回环
     "http://[::1]:9000/v1",
 ])
 def test_http_loopback_allowed(endpoint):

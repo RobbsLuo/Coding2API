@@ -40,8 +40,10 @@ def _resolve_to(monkeypatch, *addresses: str) -> list[str]:
 # ---------------------------------------------------------- ensure_public_host
 
 async def test_ensure_public_host_accepts_public_address(monkeypatch):
-    _resolve_to(monkeypatch, PUBLIC)
-    await ensure_public_host("gw.test")          # 不抛即通过
+    calls = _resolve_to(monkeypatch, PUBLIC)
+    assert await ensure_public_host("gw.test") is None
+    # 解析入口被真实调用一次（归一后的主机名），而不是空跑通过
+    assert calls == ["gw.test"]
 
 
 async def test_ensure_public_host_rejects_private_a_record(monkeypatch):

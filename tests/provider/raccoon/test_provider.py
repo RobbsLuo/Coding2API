@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import types
 from collections.abc import AsyncIterator
@@ -297,6 +298,61 @@ async def test_checkin_binds_when_session_is_unbound(frozen_now):
     assert boots[0][2].startswith("dev") and boots[0][3] is True
 
 
+async def test_concurrent_checkin_and_activity_bind_only_once(frozen_now):
+    """签到与活跃上报并发时只能 bind 一次（issue #57：重复 bind 永久锁死）。"""
+    unbound = {"trusted_device": {
+        "trusted": False, "bound": False, "needs_bind": True,
+        "needs_relogin": False, "device_bind_state": "unbound",
+        "reason": "session_without_bound_device"}}
+    bound = {"trusted_device": {
+        "trusted": True, "bound": True, "device_id": "dev661248",
+        "needs_bind": False, "device_bind_state": "bound"}}
+    fake = CheckinFakeClient(bills=[], user_info=unbound)
+
+    original_boot = fake.page_boot
+    original_ensure = fake.ensure_device
+
+    async def boot(token, device_id, *, bind=True):
+        if bind:
+            fake.user_info = bound
+        return await original_boot(token, device_id, bind=bind)
+
+    async def ensure(token, device_id, *, bind):
+        if bind:
+            fake.user_info = bound
+        return await original_ensure(token, device_id, bind=bind)
+
+    fake.page_boot = boot
+    fake.ensure_device = ensure
+    provider = RaccoonProvider(client=fake)
+    await asyncio.gather(provider.checkin(DATA), provider.activity(DATA))
+
+    binds = [call for call in fake.calls
+             if call[0] in ("page_boot", "ensure_device") and call[3]]
+    assert len(binds) == 1
+
+
+async def test_checkin_revisit_failure_still_binds(frozen_now):
+    """锁内重读失败不能把「该绑」拖成永久 unbound：保持首次判定。"""
+    unbound = {"trusted_device": {
+        "trusted": False, "bound": False, "needs_bind": True,
+        "needs_relogin": False, "device_bind_state": "unbound"}}
+    fake = CheckinFakeClient(bills=[], user_info=unbound)
+    calls = {"n": 0}
+
+    async def flaky_visit(token):
+        calls["n"] += 1
+        fake.calls.append(("visit", token))
+        if calls["n"] == 1:
+            return unbound
+        raise UpstreamHTTPError(500, b"boom")
+
+    fake.visit = flaky_visit
+    await RaccoonProvider(client=fake).checkin(DATA)
+    boots = [call for call in fake.calls if call[0] == "page_boot"]
+    assert len(boots) == 1 and boots[0][3] is True
+
+
 async def test_checkin_reuses_bound_device_without_rebinding(frozen_now):
     """已绑会话 → 沿用上游那台，绝不重复 bind（重复 bind 会永久锁死账号）。"""
     fake = CheckinFakeClient(bills=[], user_info={"trusted_device": {
@@ -494,9 +550,57 @@ async def test_activity_binds_unbound_session_then_heartbeats():
     result = await RaccoonProvider(client=fake).activity(DATA)
     assert result.ok
     calls = [call[0] for call in fake.calls]
-    assert calls == ["visit", "ensure_device", "heartbeat"]
+    # 第二次 visit 是绑定锁内的重读：确认并发循环没有先绑好（issue #57）
+    assert calls == ["visit", "visit", "ensure_device", "heartbeat"]
     # 心跳用的是上游分配的那台，不是派生值
-    assert fake.calls[2][2] == "dev-bound"
+    assert fake.calls[2][0] == "ensure_device" and fake.calls[2][3] is True
+    assert fake.calls[3][2] == "dev-bound"
+
+
+async def test_activity_revisit_shows_bound_skips_bind():
+    """锁内重读发现已绑（另一循环刚绑好）→ 不再 bind，直接用心跳。"""
+    unbound = {"trusted_device": {
+        "trusted": False, "bound": False, "needs_bind": True,
+        "needs_relogin": False, "device_bind_state": "unbound"}}
+    bound = {"trusted_device": {
+        "trusted": True, "bound": True, "device_id": "dev661248",
+        "needs_bind": False, "device_bind_state": "bound"}}
+    fake = CheckinFakeClient(user_info=unbound)
+    calls = {"n": 0}
+
+    async def flaky_visit(token):
+        calls["n"] += 1
+        fake.calls.append(("visit", token))
+        return unbound if calls["n"] == 1 else bound
+
+    fake.visit = flaky_visit
+    result = await RaccoonProvider(client=fake).activity(DATA)
+    assert result.ok
+    assert not any(call[0] == "ensure_device" for call in fake.calls)
+    heartbeats = [call for call in fake.calls if call[0] == "heartbeat"]
+    assert heartbeats[0][2] == "dev661248"
+
+
+async def test_activity_revisit_failure_still_binds():
+    """锁内重读失败（非「已绑」）仍按首次判定绑定，不把账号拖成永久 unbound。"""
+    unbound = {"trusted_device": {
+        "trusted": False, "bound": False, "needs_bind": True,
+        "needs_relogin": False, "device_bind_state": "unbound"}}
+    fake = CheckinFakeClient(user_info=unbound)
+    calls = {"n": 0}
+
+    async def flaky_visit(token):
+        calls["n"] += 1
+        fake.calls.append(("visit", token))
+        if calls["n"] == 1:
+            return unbound
+        raise UpstreamHTTPError(500, b"boom")
+
+    fake.visit = flaky_visit
+    result = await RaccoonProvider(client=fake).activity(DATA)
+    assert result.ok
+    binds = [call for call in fake.calls if call[0] == "ensure_device"]
+    assert len(binds) == 1 and binds[0][3] is True
 
 
 async def test_activity_reuses_bound_device_for_heartbeat():

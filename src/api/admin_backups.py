@@ -89,18 +89,36 @@ def _verify_and_stage(pending: Path, temp: Path, *, filename: str, size: int) ->
     只差在数据来源：那边一次性收 bytes（全量进内存），这里收已经流式落盘的
     临时文件。校验与 meta 字段必须与 `stage_restore` 完全一致，否则重启时
     `pending_restore_info` / `apply_pending_restore` 的展示口径会漂移。
+
+    **meta 先写临时文件**：旧顺序是「先换 pending 再写 meta」，meta 写失败会
+    留下「文件已就位、接口却报错」的待恢复库，重启后仍会被应用。现在两份
+    文件都准备好后各自 `os.replace` 落定，任何一步失败都把 pending / 临时
+    meta 清掉，保证「报错 = 没有待恢复文件」。
     """
     secure_file(temp)
     verify_app_database(temp)
-    os.replace(temp, pending)
     meta = {
         "filename": Path(filename).name if filename else pending.name,
         "size": size,
         "uploaded_at": int(time.time()),
     }
     meta_path = pending.with_name(PENDING_META)
-    meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-    secure_file(meta_path)
+    meta_temp = pending.with_name(f"{PENDING_META}.{uuid.uuid4().hex}.tmp")
+    staged = False
+    try:
+        meta_temp.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        secure_file(meta_temp)
+        os.replace(temp, pending)
+        staged = True
+        os.replace(meta_temp, meta_path)
+    except BaseException:
+        # 只有**本次已替换 pending** 才回收它：`os.replace` 在换 pending 之前
+        # 失败时，原 pending（上一次暂存的有效恢复包）必须原样保留。
+        if staged:
+            pending.unlink(missing_ok=True)
+            meta_path.unlink(missing_ok=True)
+        meta_temp.unlink(missing_ok=True)
+        raise
     return meta
 
 

@@ -50,6 +50,39 @@ def test_subjects_aggregates_hits(tmp_path):
     rows = repo.subjects()
     assert rows == [{"subject": "alice", "provider": "trae",
                      "hits": 2, "last_at": 5}]
+    assert repo.count_subjects() == 1
+    assert repo.count_subjects(subject="alice") == 1
+    assert repo.count_subjects(provider="codebuddy") == 0
+    db.close()
+
+
+def test_subjects_filters_and_window(tmp_path):
+    db, repo = _repo(tmp_path)
+    repo.record_hit(subject="alice", provider="trae", reason="a", now=1)
+    repo.record_hit(subject="bob", provider="trae", reason="b", now=2)
+    repo.record_hit(subject="alice", provider="codebuddy", reason="c", now=3)
+    assert [row["subject"] for row in repo.subjects(subject="alice")] == [
+        "alice", "alice"]
+    assert [row["provider"] for row in repo.subjects(provider="trae")] == [
+        "trae", "trae"]
+    # SQL 侧分页：只取最新一组，且总数不受分页影响
+    page = repo.subjects(limit=1)
+    assert len(page) == 1 and page[0]["subject"] == "alice" \
+        and page[0]["provider"] == "codebuddy"
+    assert repo.count_subjects() == 3
+    db.close()
+
+
+def test_prune_removes_rows_outside_retention(tmp_path):
+    db, repo = _repo(tmp_path)
+    now = 100 * 86400
+    repo.record_hit(subject="alice", provider="trae", reason="old",
+                    now=now - 91 * 86400)
+    repo.record_hit(subject="alice", provider="trae", reason="new",
+                    now=now - 89 * 86400)
+    assert repo.prune(keep_days=90, now=now) == 1
+    assert repo.count(subject="alice", provider="trae") == 1
+    assert repo.prune(keep_days=90, now=now) == 0
     db.close()
 
 
