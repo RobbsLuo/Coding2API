@@ -98,6 +98,16 @@ def test_consecutive_failures_counts_only_trailing_streak(tmp_path):
     events = CheckinEventRepository(db)
     now = 1_700_000_000
 
+    def credential(credential_id: str, *, enabled: bool = True,
+                   disabled: bool = False) -> None:
+        """签到事件必须能 JOIN 到凭证：直接插指定 id 的行，便于断言窗口口径。"""
+        db.connect().execute(
+            "INSERT INTO credentials (id, provider, data_enc, enabled, disabled, "
+            "created_at) VALUES (?,?,?,?,?,?)",
+            (credential_id, "lingxi", b"x", 1 if enabled else 0,
+             1 if disabled else 0, 0))
+        db.connect().commit()
+
     def row(credential_id: str, ok: bool, offset: int, message: str = "") -> None:
         events.record(credential_id=credential_id,
                       result=CheckinResult(ok=ok, message=message), now=now + offset)
@@ -115,10 +125,12 @@ def test_consecutive_failures_counts_only_trailing_streak(tmp_path):
     # c4：窗口外的连续失败不计
     row("c4", False, -10_000)
     row("c4", False, -9_000)
+    for credential_id in ("c1", "c2", "c3", "c4"):
+        credential(credential_id)
 
     rows = events.consecutive_failures(min_streak=2, since=now)
     assert rows == [{"credential_id": "c1", "streak": 3, "last_ts": now + 20,
-                     "message": ""}]
+                     "message": "", "provider": "lingxi"}]
     # 阈值 1：c3 也进来（c2 最近一次成功仍排除）
     short = events.consecutive_failures(min_streak=1, since=now)
     assert {item["credential_id"] for item in short} == {"c1", "c3"}
@@ -126,4 +138,40 @@ def test_consecutive_failures_counts_only_trailing_streak(tmp_path):
     assert "上游繁忙" in {item["message"] for item in short}
     # 规则关闭：阈值 0 恒空
     assert events.consecutive_failures(min_streak=0, since=now) == []
+    db.close()
+
+
+def test_consecutive_failures_skips_paused_and_deleted_credentials(tmp_path):
+    """软暂停 / 硬禁用 / 已删除的凭证不参与：否则告警永远命中、恢复不了。
+
+    签到任务对 `enabled=0` 与硬禁用的凭证直接跳过，事件里最后那段失败会一直
+    停着；不 JOIN 凭证表的话规则每轮都命中，静默窗一到又落一条，永不恢复。
+    """
+    db = Database(tmp_path / "streak.sqlite3")
+    apply_schema(db.connect())
+    events = CheckinEventRepository(db)
+    now = 1_700_000_000
+
+    def credential(credential_id: str, *, enabled: bool = True,
+                   disabled: bool = False) -> None:
+        db.connect().execute(
+            "INSERT INTO credentials (id, provider, data_enc, enabled, disabled, "
+            "created_at) VALUES (?,?,?,?,?,?)",
+            (credential_id, "lingxi", b"x", 1 if enabled else 0,
+             1 if disabled else 0, 0))
+        db.connect().commit()
+
+    def row(credential_id: str) -> None:
+        events.record(credential_id=credential_id,
+                      result=CheckinResult(ok=False, message="403"), now=now)
+
+    credential("c_alive")
+    credential("c_paused", enabled=False)
+    credential("c_disabled", disabled=True)
+    # c_gone 不建凭证行（等同已删除）
+    for credential_id in ("c_alive", "c_paused", "c_disabled", "c_gone"):
+        row(credential_id)
+
+    rows = events.consecutive_failures(min_streak=1, since=now)
+    assert [item["credential_id"] for item in rows] == ["c_alive"]
     db.close()

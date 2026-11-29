@@ -154,6 +154,41 @@ def test_alert_repository_records_delivery_failure(tmp_path):
     db.close()
 
 
+def test_alert_repository_recent_joins_scope_nickname(tmp_path):
+    """scope 是凭证 id 时联查当前昵称，历史行（detail 无昵称）也能显示账号名。
+
+    签到失败告警的历史行只存了 credential_id；不联查的话「对象」列永远是
+    cred_ 开头的内部 id。非凭证 scope / 凭证已删时该列为 NULL，前端回落原值。
+    """
+    from src.db.crypto import CredentialCipher
+    from src.db.repo import CredentialRepository
+    from tests.helpers.constants import SECRET
+
+    db = Database(tmp_path / "t.sqlite3")
+    apply_schema(db.connect())
+    credentials = CredentialRepository(db, CredentialCipher(SECRET))
+    credential_id = credentials.add(
+        provider="trae", credential_data={"bearer_token": "t"}, nickname="主账号")
+    repo = AlertRepository(db)
+    repo.record(rule="checkin_failing", severity="warning", scope=credential_id,
+                message="签到失败", detail='{"credential_id": "x"}', now=1)
+    repo.record(rule="pool_empty", severity="critical", scope="pool",
+                message="池空", now=2)
+    repo.record(rule="checkin_failing", severity="warning", scope="cred_deleted",
+                message="签到失败", now=3)
+
+    rows = {row["scope"]: row for row in repo.recent()}
+    assert rows[credential_id]["scope_nickname"] == "主账号"
+    assert rows[credential_id]["scope_provider"] == "trae"
+    assert rows["pool"]["scope_nickname"] is None
+    assert rows["pool"]["scope_provider"] is None
+    assert rows["cred_deleted"]["scope_nickname"] is None
+    assert rows["cred_deleted"]["scope_provider"] is None
+    # 原有列不受影响
+    assert rows["pool"]["message"] == "池空"
+    db.close()
+
+
 def test_alert_repository_resolve_marks_all_unresolved_in_episode(tmp_path):
     """恢复标记该 (rule, scope) **全部**未恢复的行：同一次故障的提醒行一起收尾。
 

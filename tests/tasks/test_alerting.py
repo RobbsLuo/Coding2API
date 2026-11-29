@@ -281,15 +281,31 @@ def test_evaluate_channel_dead_absent_when_no_rows():
 
 def test_evaluate_checkin_fails_above_streak_threshold():
     alerts = _no_alerts(
-        checkin_failures=[{"credential_id": "cred_a", "streak": 18,
+        checkin_failures=[{"credential_id": "cred_a", "nickname": "主账号",
+                           "provider": "lingxi", "streak": 18,
                            "message": "上游今日每日积分尚未发放（稍后重试）"}],
         checkin_fail_min_streak=3)
     assert len(alerts) == 1
     alert = alerts[0]
     assert alert.rule == "checkin_failing" and alert.severity == SEVERITY_WARNING
     assert alert.scope == "cred_a"
-    assert "连续 18 轮签到失败" in alert.message
+    assert "凭证「主账号」连续 18 轮签到失败" in alert.message
     assert alert.detail["streak"] == 18
+    assert alert.detail["nickname"] == "主账号"
+    assert alert.detail["provider"] == "lingxi"
+    # 昵称外发要打码；凭证 id 留在 scope 供定位
+    assert alert.public_message().count("主账号") == 0
+    assert alert.pii == ("主账号",)
+
+
+def test_evaluate_checkin_without_nickname_falls_back_to_id():
+    """凭证已删 / 老数据无昵称：文案回落 credential_id，不显示空引号。"""
+    alerts = _no_alerts(
+        checkin_failures=[{"credential_id": "cred_a", "streak": 5, "message": "x"}],
+        checkin_fail_min_streak=3)
+    assert "凭证「cred_a」连续 5 轮签到失败" in alerts[0].message
+    assert alerts[0].detail["nickname"] == ""
+    assert alerts[0].pii == ()
 
 
 def test_evaluate_checkin_fails_below_threshold_or_rule_off():

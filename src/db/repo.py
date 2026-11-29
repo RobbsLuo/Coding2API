@@ -1474,13 +1474,22 @@ class CheckinEventRepository:
         只数**最近一段**连续 `ok=0`：中间只要成功过一次就清零（第二次成功
         即修复，不该继续挂着告警）。`since` 之外的行不参与，避免长期失败
         凭证在保留期边缘反复进出。返回 `[{credential_id, streak, last_ts,
-        message}]`，按失败次数降序（最严重的排前面）。
+        message, provider}]`，按失败次数降序（最严重的排前面）。
+
+        **只统计仍在池里且启用的凭证**（JOIN credentials）：签到任务对
+        `enabled=0` / 硬禁用的凭证直接跳过，事件表里最后那段失败会一直停着
+        不动；不过滤的话规则每轮都命中，静默窗一到就再落一条、永不恢复。
+        凭证已删除时 JOIN 无匹配行，同样自然退出告警。返回值额外带 `provider`
+        （渠道），供管理台在昵称只是几位数字时区分同名凭证。
         """
         if min_streak <= 0:
             return []
         rows = self._db.connect().execute(
-            "SELECT credential_id, ts, ok, message FROM checkin_events "
-            "WHERE ts >= ? ORDER BY credential_id, ts DESC", (since,)).fetchall()
+            "SELECT ce.credential_id, ce.ts, ce.ok, ce.message, c.provider "
+            "FROM checkin_events ce "
+            "JOIN credentials c ON c.id = ce.credential_id "
+            "WHERE ce.ts >= ? AND c.enabled = 1 AND c.disabled = 0 "
+            "ORDER BY ce.credential_id, ce.ts DESC", (since,)).fetchall()
         streaks: dict[str, dict[str, Any]] = {}
         for row in rows:
             credential_id = row["credential_id"]
@@ -1493,11 +1502,13 @@ class CheckinEventRepository:
             if state is None:
                 state = streaks[credential_id] = {
                     "streak": 0, "last_ts": int(row["ts"]),
-                    "message": row["message"] or ""}
+                    "message": row["message"] or "",
+                    "provider": row["provider"] or ""}
             state["streak"] += 1
         result = [
             {"credential_id": credential_id, "streak": state["streak"],
-             "last_ts": state["last_ts"], "message": state["message"]}
+             "last_ts": state["last_ts"], "message": state["message"],
+             "provider": state["provider"]}
             for credential_id, state in streaks.items()
             if not state.get("done") and state["streak"] >= min_streak
         ]
@@ -1630,11 +1641,22 @@ class AlertRepository:
 
         `sort` / `order`：列头排序白名单见 `ALERT_SORT_COLUMNS`。
         `offset`：分页偏移（非负）。
+
+        额外带 `scope_nickname` / `scope_provider`：scope 等于凭证 id 时从
+        credentials 现查昵称与渠道。历史行落库时 detail 未必带昵称（签到告警只
+        存了 credential_id），管理台需要它把「对象」列显示成人能认出的账号名，
+        而不是 cred_ 开头的内部 id；昵称常常只是几位数字（如 045920），带上渠道
+        才不会与另一渠道的同名凭证混淆。凭证已删或 scope 不是凭证 id 时为 NULL。
         """
         clause = sql_order(sort, order, ALERT_SORT_COLUMNS,
                            default_key="ts", default_desc=True, tiebreak="id")
         rows = self._db.connect().execute(
-            f"SELECT * FROM alert_events ORDER BY {clause} LIMIT ? OFFSET ?",
+            "SELECT e.*, "
+            "(SELECT c.nickname FROM credentials c WHERE c.id = e.scope) "
+            "AS scope_nickname, "
+            "(SELECT c.provider FROM credentials c WHERE c.id = e.scope) "
+            "AS scope_provider FROM alert_events e "
+            f"ORDER BY {clause} LIMIT ? OFFSET ?",
             (max(1, min(200, limit)), max(0, offset))).fetchall()
         return [dict(row) for row in rows]
 

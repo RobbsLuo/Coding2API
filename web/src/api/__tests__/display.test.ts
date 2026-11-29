@@ -10,6 +10,8 @@ import {
   formatCredit,
   formatMoney,
   formatSpeed,
+  alertMessage,
+  alertScopeLabel,
   METRIC_AXIS_UNIT,
   QUOTA_UNIT,
   taskReportLabel,
@@ -539,5 +541,182 @@ describe("display helpers", () => {
     expect(upstreamLevelTone("major")).toBe("danger");
     // 抓取失败不是「上游挂了」，不该抢真实故障的红色
     expect(upstreamLevelTone("unknown")).toBe("muted");
+  });
+});
+
+describe("alertScopeLabel", () => {
+  const base = { rule: "pool_empty", scope: "pool", detail: "" };
+
+  it("池级 / 全域规则给出稳定的人类可读对象，而非内部 key", () => {
+    expect(alertScopeLabel(base)).toBe("凭证池");
+    expect(alertScopeLabel({ ...base, rule: "error_rate" })).toBe("全站请求");
+    expect(alertScopeLabel({ ...base, rule: "off_hours" })).toBe("全站请求");
+  });
+
+  it("任务失败取 detail.name，与说明里的任务名对得上", () => {
+    expect(alertScopeLabel({
+      rule: "task_failed",
+      scope: "openrouter_catalog",
+      detail: JSON.stringify({ task: "openrouter_catalog", name: "模型目录刷新（OpenRouter）" }),
+    })).toBe("模型目录刷新（OpenRouter）");
+  });
+
+  it("凭证告警优先昵称，没有昵称才回落凭证 id", () => {
+    expect(alertScopeLabel({
+      rule: "token_expiring",
+      scope: "cred_a",
+      detail: JSON.stringify({ nickname: "主账号" }),
+    })).toBe("主账号");
+    expect(alertScopeLabel({
+      rule: "checkin_failing",
+      scope: "cred_a",
+      detail: JSON.stringify({ credential_id: "cred_a" }),
+    })).toBe("cred_a");
+    // 详情里昵称带了渠道时同样带渠道展示（历史行 detail 是唯一来源）
+    expect(alertScopeLabel({
+      rule: "token_expiring",
+      scope: "cred_a",
+      detail: JSON.stringify({ nickname: "nick1", provider: "qoder" }),
+    })).toBe("nick1（Qoder）");
+  });
+
+  it("scope 命中凭证时用后端联查的当前昵称（历史行 detail 无昵称也能认出）", () => {
+    expect(alertScopeLabel({
+      rule: "checkin_failing",
+      scope: "cred_a",
+      detail: JSON.stringify({ credential_id: "cred_a" }),
+      scope_nickname: "主账号",
+    })).toBe("主账号");
+    // 昵称只是几位数字时带上渠道，避免与另一渠道同名凭证混淆
+    expect(alertScopeLabel({
+      rule: "checkin_failing",
+      scope: "cred_a",
+      detail: JSON.stringify({ nickname: "045920", provider: "lingxi" }),
+    })).toBe("045920（灵犀）");
+    expect(alertScopeLabel({
+      rule: "checkin_failing",
+      scope: "cred_a",
+      detail: "",
+      scope_nickname: "045920",
+      scope_provider: "lingxi",
+    })).toBe("045920（灵犀）");
+    // 未知渠道回落原始 key（providerLabel 兜底）
+    expect(alertScopeLabel({
+      rule: "token_expiring",
+      scope: "cred_a",
+      detail: "",
+      scope_nickname: "甲",
+      scope_provider: "brand_new",
+    })).toBe("甲（brand_new）");
+    // 空白昵称不当作有效值（别把对象列渲染成空格）
+    expect(alertScopeLabel({
+      rule: "checkin_failing",
+      scope: "cred_a",
+      detail: "",
+      scope_nickname: "  ",
+    })).toBe("cred_a");
+    // 字段缺席（老后端）不崩
+    expect(alertScopeLabel({
+      rule: "pool_empty", scope: "pool", detail: "", scope_nickname: null,
+    })).toBe("凭证池");
+  });
+
+  it("单 Key 暴涨显示用户名，渠道死亡显示渠道 key", () => {
+    expect(alertScopeLabel({
+      rule: "key_burst",
+      scope: "key_1",
+      detail: JSON.stringify({ username: "alice" }),
+    })).toBe("alice 的 Key");
+    expect(alertScopeLabel({
+      rule: "key_burst",
+      scope: "key_1",
+      detail: JSON.stringify({ api_key_id: "key_1" }),
+    })).toBe("key_1");
+    expect(alertScopeLabel({
+      rule: "channel_dead",
+      scope: "officeace",
+      detail: JSON.stringify({ provider: "officeace" }),
+    })).toBe("OfficeAce");
+    // 未知渠道保留原始 key（providerLabel 的兜底）
+    expect(alertScopeLabel({
+      rule: "channel_dead",
+      scope: "new_provider",
+      detail: JSON.stringify({ provider: "new_provider" }),
+    })).toBe("new_provider");
+  });
+
+  it("预算告警显示档位，detail 缺 level 时回落 scope", () => {
+    expect(alertScopeLabel({
+      rule: "budget",
+      scope: "budget_80",
+      detail: JSON.stringify({ level: 80 }),
+    })).toBe("当月预算 80% 档");
+    expect(alertScopeLabel({ rule: "budget", scope: "budget_80", detail: "" }))
+      .toBe("budget_80");
+  });
+
+  it("未知规则 / 坏 JSON / 空 scope 都不崩", () => {
+    expect(alertScopeLabel({ rule: "brand_new_rule", scope: "x", detail: "" }))
+      .toBe("x");
+    expect(alertScopeLabel({ rule: "task_failed", scope: "growth", detail: "not-json" }))
+      .toBe("growth");
+    expect(alertScopeLabel({ rule: "unknown", scope: "", detail: "null" })).toBe("—");
+  });
+});
+
+describe("alertMessage", () => {
+  const base = {
+    rule: "checkin_failing", scope: "cred_a", detail: "", scope_nickname: null,
+    message: "凭证 cred_a 连续 21 轮签到失败：签到失败（HTTP 403）",
+  };
+
+  it("把说明里的内部 scope 换成可读对象名", () => {
+    expect(alertMessage({ ...base, scope_nickname: "主账号" }))
+      .toBe("凭证 主账号 连续 21 轮签到失败：签到失败（HTTP 403）");
+  });
+
+  it("scope 有多处出现时全部替换（不止第一处）", () => {
+    expect(alertMessage({
+      rule: "channel_dead", scope: "codebuddy_intl", detail: "", message:
+        "渠道 codebuddy_intl 在统计窗内 20 次请求全部失败（codebuddy_intl 无成功记录）",
+    })).toBe("渠道 CodeBuddy 国际 在统计窗内 20 次请求全部失败（CodeBuddy 国际 无成功记录）");
+  });
+
+  it("拿不到可读名称 / 文案已用名称时原样返回", () => {
+    // 未知规则：标签就是 scope 原文，替换无意义
+    expect(alertMessage({
+      rule: "brand_new_rule", scope: "x", detail: "", message: "x 挂了",
+    })).toBe("x 挂了");
+    // 空 scope：不做替换
+    expect(alertMessage({
+      rule: "pool_empty", scope: "", detail: "", message: "池空",
+    })).toBe("池空");
+    // 新写入的行本来就是昵称文案
+    expect(alertMessage({
+      rule: "checkin_failing", scope: "cred_a", detail: "",
+      scope_nickname: "主账号", message: "凭证「主账号」连续 3 轮签到失败",
+    })).toBe("凭证「主账号」连续 3 轮签到失败");
+  });
+});
+
+describe("alertScopeLabel 凭证已删除", () => {
+  it("凭证 id 查不到昵称时显示短 id + 已删除，不再铺完整内部 id", () => {
+    expect(alertScopeLabel({
+      rule: "checkin_failing",
+      scope: "cred_f44bcdd4ea014307",
+      detail: JSON.stringify({ credential_id: "cred_f44bcdd4ea014307" }),
+    })).toBe("cred_f44bc（凭证已删除）");
+    // 非 cred_ 形态的未知 scope 原样保留，不加误导性的「已删除」
+    expect(alertScopeLabel({ rule: "brand_new_rule", scope: "growth", detail: "" }))
+      .toBe("growth");
+  });
+
+  it("说明里的完整 id 换成短 id，且不把「已删除」插进句子", () => {
+    expect(alertMessage({
+      rule: "checkin_failing",
+      scope: "cred_f44bcdd4ea014307",
+      detail: "",
+      message: "凭证 cred_f44bcdd4ea014307 连续 19 轮签到失败：x",
+    })).toBe("凭证 cred_f44bc 连续 19 轮签到失败：x");
   });
 });

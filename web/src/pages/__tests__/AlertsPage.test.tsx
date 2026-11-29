@@ -29,9 +29,15 @@ describe("AlertsPage", () => {
     stubFetch({ alerts: [
       ALERT,
       { ...ALERT, id: "alert_2", rule: "task_failed", severity: "warning",
-        scope: "growth", delivered: 0, delivery_error: null },
+        scope: "growth", detail: JSON.stringify({ name: "成长中心" }),
+        delivered: 0, delivery_error: null },
       { ...ALERT, id: "alert_3", rule: "error_rate", severity: "warning",
         scope: "pool", delivered: 0, delivery_error: "500" },
+      // 历史签到告警：detail 只存 credential_id，靠后端联查的 scope_nickname
+      { ...ALERT, id: "alert_4", rule: "checkin_failing", severity: "warning",
+        scope: "cred_a", detail: JSON.stringify({ credential_id: "cred_a" }),
+        scope_nickname: "主账号", message: "凭证 cred_a 连续 21 轮签到失败：签到失败（HTTP 403）",
+        delivered: 0, delivery_error: null },
     ] });
     renderPage(<AlertsPage />, { username: "root", is_admin: true });
     await settle();
@@ -40,7 +46,13 @@ describe("AlertsPage", () => {
     expect(screen.getByTestId("alert-row-alert_1")).toHaveTextContent("凭证池耗尽");
     expect(screen.getByTestId("alert-row-alert_1")).toHaveTextContent("严重");
     expect(screen.getByTestId("alert-row-alert_1")).toHaveTextContent("已推送");
-    expect(screen.getByTestId("alert-row-alert_2")).toHaveTextContent("后台任务连续失败");
+    // 「对象」列不铺内部 key：池 → 凭证池，任务 → detail 里的任务名
+    expect(screen.getByText("凭证池")).toBeInTheDocument();
+    expect(screen.getByText("成长中心")).toBeInTheDocument();
+    expect(screen.queryByText("growth")).toBeNull();
+    // 历史行 scope 是凭证 id：显示联查到的昵称，不铺 cred_ 内部 id
+    expect(screen.getByTestId("alert-row-alert_4")).toHaveTextContent("主账号");
+    expect(screen.getByTestId("alert-row-alert_4")).not.toHaveTextContent("cred_a");    expect(screen.getByTestId("alert-row-alert_2")).toHaveTextContent("后台任务连续失败");
     expect(screen.getByTestId("alert-row-alert_2")).toHaveTextContent("站内");
     expect(screen.getByTestId("alert-row-alert_3")).toHaveTextContent("推送失败");
   });

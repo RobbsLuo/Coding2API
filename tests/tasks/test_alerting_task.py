@@ -954,12 +954,16 @@ async def test_alert_task_reports_checkin_failure_streak(tmp_path):
                            "last_ts": 1794000000, "message": "上游未发放"}])
     task, alerts, db = _task(
         tmp_path, now=lambda: 1794000000, checkins=checkins,
+        credentials=_StubCredentials(nicknames={"cred_a": "主账号"}),
         checkin_fail_min_streak=lambda: 3,
         checkin_fail_window_hours=lambda: 24)
     report = await task.run_once()
     assert report["fired"] == 1
     row = alerts.recent()[0]
     assert row["rule"] == "checkin_failing" and row["scope"] == "cred_a"
+    # 昵称由凭证仓储补上：文案与 detail 都不再是裸 credential_id
+    assert "主账号" in row["message"]
+    assert json.loads(row["detail"])["nickname"] == "主账号"
     assert checkins.calls == [{"min_streak": 3,
                                "since": 1794000000 - 24 * 3600}]
     db.close()

@@ -7,7 +7,8 @@
  * 是两回事——前者不该提示用户去点「探测」。
  */
 
-import type { Credential, Health, ModelCooldown, ProbeFailureReason, UpstreamLevel } from "../api/types";
+import type { AlertEvent, Credential, Health, ModelCooldown, ProbeFailureReason, UpstreamLevel } from "../api/types";
+import { providerLabel } from "./providers";
 
 export type HealthKind = "known" | "unknown" | "noprobe" | "exhausted";
 
@@ -317,6 +318,113 @@ export const ALERT_RULE_LABEL: Record<string, string> = {
   off_hours: "非工作时段请求",
   budget: "当月成本预算",
 };
+
+/** detail 是后端原样存储的 JSON 字符串；坏数据按空对象处理，别让一条脏记录崩整页。 */
+function alertDetail(detail: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(detail);
+    return parsed !== null && typeof parsed === "object"
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function detailText(detail: Record<string, unknown>, key: string): string {
+  const value = detail[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** 凭证 id 的形态（`cred_` + 十六进制），用来识别「这行对象是条凭证」。 */
+const CREDENTIAL_ID = /^cred_[0-9a-f]{6,}$/i;
+
+/** 凭证已删除的标注后缀：对象列需要它，文案里不留（句中插括号会读断）。 */
+const DELETED_CREDENTIAL_SUFFIX = "（凭证已删除）";
+
+/**
+ * 凭证已删除时的对象名：保留前 10 位 id 供对照日志与审计，并明确标注已删除。
+ *
+ * 不能直接显示完整 id——管理台的凭证列表里已经找不到它，运维对不上号；
+ * 也不能空着，否则历史告警彻底失去定位线索。
+ */
+function credentialFallbackLabel(scope: string): string {
+  return CREDENTIAL_ID.test(scope)
+    ? `${scope.slice(0, 10)}${DELETED_CREDENTIAL_SUFFIX}`
+    : scope;
+}
+
+/**
+ * 告警「对象」列的展示名。
+ *
+ * `scope` 是去重与定位用的内部标识（pool / 任务 key / 凭证 id / 渠道 key /
+ * budget_80），直接铺在表里与「说明」里的人类可读名称对不上号。取值优先级：
+ *
+ * 1. 后端联查到的凭证昵称（`scope_nickname`，带渠道区分同名账号）；
+ * 2. 规则从 detail 里落库时携带的名称（任务名 / 昵称 / 用户名 / 渠道）；
+ * 3. scope 原文；若它是凭证 id 且已查不到昵称，说明凭证已删除，显示短 id
+ *    并标注——直接铺完整 id 会让人在凭证列表里找不到任何对应项。
+ */
+export function alertScopeLabel(
+  alert: Pick<AlertEvent, "rule" | "scope" | "detail" | "scope_nickname" | "scope_provider">,
+): string {
+  const detail = alertDetail(alert.detail);
+  // scope 是凭证 id 时后端已联查当前昵称：优先用它，历史行也能认出来。
+  // 昵称常只是几位数字，带上渠道才能与另一渠道的同名凭证区分。
+  const scopeNickname = (alert.scope_nickname ?? "").trim();
+  if (scopeNickname) {
+    const provider = (alert.scope_provider ?? "").trim();
+    return provider ? `${scopeNickname}（${providerLabel(provider)}）` : scopeNickname;
+  }
+  switch (alert.rule) {
+    case "pool_empty":
+      return "凭证池";
+    case "error_rate":
+    case "off_hours":
+      return "全站请求";
+    case "task_failed":
+      return detailText(detail, "name") || alert.scope;
+    case "token_expiring":
+    case "checkin_failing": {
+      const nickname = detailText(detail, "nickname");
+      if (!nickname) return credentialFallbackLabel(alert.scope);
+      // 昵称常只是几位数字（如 045920），带上渠道才能区分同名凭证。
+      const provider = detailText(detail, "provider");
+      return provider ? `${nickname}（${providerLabel(provider)}）` : nickname;
+    }
+    case "key_burst": {
+      const username = detailText(detail, "username");
+      return username ? `${username} 的 Key` : alert.scope;
+    }
+    case "channel_dead":
+      return providerLabel(detailText(detail, "provider") || alert.scope);
+    case "budget": {
+      const level = detail.level;
+      return typeof level === "number" ? `当月预算 ${level}% 档` : alert.scope;
+    }
+    default:
+      return alert.scope ? credentialFallbackLabel(alert.scope) : "—";
+  }
+}
+
+/**
+ * 告警「说明」列的展示文案。
+ *
+ * 历史行的 message 是落库时拼好的字符串，里面嵌的是内部标识（签到失败的
+ * `cred_...`、渠道死亡的 `codebuddy_intl`），与「对象」列的可读名称对不上。
+ * 能解析出可读名称时把说明里的原始 scope 一并替换掉；新写入的行本来就用
+ * 昵称/展示名拼文案，替换自然不命中。
+ */
+export function alertMessage(
+  alert: Pick<AlertEvent, "rule" | "scope" | "detail" | "scope_nickname"
+    | "scope_provider" | "message">,
+): string {
+  const label = alertScopeLabel(alert);
+  if (!alert.scope || label === alert.scope) return alert.message;
+  // 「（凭证已删除）」是对象列的标注，插进句子会读断；文案里只留短 id。
+  const inSentence = label.split(DELETED_CREDENTIAL_SUFFIX).join("");
+  return alert.message.split(alert.scope).join(inSentence);
+}
 
 export function formatNumber(value: number | null | undefined): string {
   if (value === null || value === undefined) return "—";

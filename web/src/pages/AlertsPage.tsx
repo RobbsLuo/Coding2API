@@ -1,6 +1,6 @@
 import { BellRing, CheckCheck } from "lucide-react";
 import { useState } from "react";
-import { ALERT_RULE_LABEL, formatTime } from "../api/display";
+import { ALERT_RULE_LABEL, alertMessage, alertScopeLabel, formatTime } from "../api/display";
 import { useAlerts, useResolveAlert } from "../api/hooks";
 import { useSessionContext } from "../Layout";
 import { useSort } from "../hooks/useSort";
@@ -60,7 +60,7 @@ export function AlertsPage() {
       <PageHeader
         eyebrow="运维"
         title="运维告警"
-        description="后台周期评估七类规则：凭证池耗尽、后台任务连续失败、token 临近到期、上游错误率骤升、单 Key 用量暴涨、非工作时段请求、当月成本预算分层。命中即落库并可推送 webhook；同一告警静默窗内只记一次，恢复后标「已恢复」并推送。规则不再命中时后台自动标记恢复；规则已下线或误报时可手动标记。"
+        description="后台周期评估九类规则：凭证池耗尽、后台任务连续失败、token 临近到期、上游错误率骤升、单 Key 用量暴涨、非工作时段请求、当月成本预算分层、渠道零成功、连续签到失败。命中即落库并可推送 webhook；同一告警静默窗内只记一次，恢复后标「已恢复」并推送。规则不再命中时后台自动标记恢复；规则已下线或误报时可手动标记。"
         icon={<BellRing className="size-5" />}
       />
 
@@ -133,10 +133,10 @@ export function AlertsPage() {
                     <TableCell label="规则" className="text-xs">
                       {ALERT_RULE_LABEL[alert.rule] ?? alert.rule}
                     </TableCell>
-                    <TableCell label="对象" className="font-mono text-xs">
-                      {alert.scope || "—"}
+                    <TableCell label="对象" className="text-xs">
+                      <span title={alert.scope}>{alertScopeLabel(alert)}</span>
                     </TableCell>
-                    <TableCell label="说明" className="text-xs">{alert.message}</TableCell>
+                    <TableCell label="说明" className="text-xs">{alertMessage(alert)}</TableCell>
                     <TableCell label="推送">
                       {alert.delivered === 1 ? (
                         <Badge tone="ok" dot>

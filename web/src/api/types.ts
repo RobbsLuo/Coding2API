@@ -936,8 +936,14 @@ export interface AlertEvent {
   severity: string;
   /** 具体对象：pool / 任务 key / 凭证 id / 渠道 */
   scope: string;
+  /**
+   * scope 命中凭证 id 时的当前昵称 / 渠道（后端回看时联查 credentials）。
+   * 历史告警的 detail 未必带昵称，靠它把「对象」列显示成账号名；否则 null。
+   */
+  scope_nickname?: string | null;
+  scope_provider?: string | null;
   message: string;
-  /** JSON 字符串（后端原样存储），界面不解析 */
+  /** JSON 字符串（后端原样存储），「对象」列按规则从中取可读名称 */
   detail: string;
   /** webhook 是否投递成功（0=未配置或失败） */
   delivered: 0 | 1;

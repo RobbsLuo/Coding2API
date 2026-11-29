@@ -416,14 +416,19 @@ def evaluate_alerts(
         if checkin_fail_min_streak <= 0 or streak < checkin_fail_min_streak:
             continue
         credential_id = str(row.get("credential_id") or "")
+        nickname = str(row.get("nickname") or "")
+        label = nickname or credential_id
         alerts.append(Alert(
             rule="checkin_failing", severity=SEVERITY_WARNING,
             scope=credential_id,
-            message=(f"凭证 {credential_id} 连续 {streak} 轮签到失败："
+            message=(f"凭证「{label}」连续 {streak} 轮签到失败："
                      f"{row.get('message') or '未知原因'}"),
-            detail={"credential_id": credential_id, "streak": streak,
+            detail={"credential_id": credential_id, "nickname": nickname,
+                    "provider": str(row.get("provider") or ""),
+                    "streak": streak,
                     "message": row.get("message") or "",
                     "threshold": checkin_fail_min_streak},
+            pii=(nickname,) if nickname else (),
         ))
 
     return alerts
@@ -553,6 +558,13 @@ class AlertTask:
                 min_streak=fail_min_streak, since=now - fail_hours * 3600)
             if self._checkins is not None and fail_min_streak > 0
             and fail_hours > 0 else [])
+        # 补当前昵称：签到审计只存 credential_id，告警文案/对象列需要人能认出的
+        # 账号名；凭证已删时 nickname_of 返回 None，文案回落 id。
+        checkin_failures = [
+            {**row, "nickname": self._credentials.nickname_of(
+                str(row.get("credential_id") or "")) or ""}
+            for row in checkin_failures
+        ]
         # 单 Key 暴涨用**自己的**窗口（与错误率窗口解耦：错误率看几分钟，
         # 用量暴涨看十几分钟到一小时更合理）。
         burst_minutes = max(0, self._key_burst_window_minutes())
