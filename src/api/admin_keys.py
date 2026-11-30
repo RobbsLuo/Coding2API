@@ -17,7 +17,7 @@ from ..auth.access import normalize_allowed_ips, normalize_allowed_models
 from ..compat.openai.request import InvalidRequest
 from ..db.key_update import EDITABLE_COLUMNS, update_api_key_fields
 from ..engine.limits import day_start
-from ..engine.model_resolver import provider_catalog
+from ..engine.model_resolver import ProviderCatalog
 from ..key_quota import KeyQuota, parse_key_quota, quota_text
 from .deps import Services, csrf_protected, principal_from_request, request_ip
 
@@ -27,15 +27,16 @@ from .deps import Services, csrf_protected, principal_from_request, request_ip
 USAGE_WINDOWS: dict[str, int] = {"today": 1, "7d": 7, "30d": 30}
 
 
-def _parse_binding(raw: object) -> str:
-    """校验渠道绑定：空 = 自动；否则必须是已注册渠道。"""
+def _parse_binding(raw: object, catalog: ProviderCatalog | None = None) -> str:
+    """校验渠道绑定：空 = 自动；否则必须是本 app 的已装配渠道。"""
     binding = str(raw or "").strip().lower()
-    # 用 `provider_catalog()` 而非内置常量：`GENERIC_CHANNELS` 配的实例也是
-    # 合法绑定目标，拿内置常量校验会把它们判成「未知渠道」。
-    catalog = provider_catalog()
+    # 用所属 app 的 catalog 而非内置常量：`GENERIC_CHANNELS` 配的实例也是
+    # 合法绑定目标，拿内置常量校验会把它们判成「未知渠道」；而进程级登记表
+    # 会让先建的 app 认领后建 app 的实例。
+    catalog = catalog if catalog is not None else ProviderCatalog()
     if binding and binding not in catalog:
         raise InvalidRequest(
-            f"provider_binding must be empty or one of {', '.join(catalog)}")
+            f"provider_binding must be empty or one of {', '.join(catalog.names)}")
     return binding
 
 
@@ -172,6 +173,8 @@ def create_router(services: Services) -> APIRouter:
     router = APIRouter()
     api_keys = services.api_keys
 
+    catalog = services.provider_catalog
+
     @router.get("/api/api-keys")
     async def list_keys(sort: str | None = None, order: str | None = None,
                         limit: int = 50, offset: int = 0,
@@ -197,7 +200,7 @@ def create_router(services: Services) -> APIRouter:
                 "total": api_keys.count_for(principal.username),
                 # 渠道绑定的合法取值：与 `_parse_binding` 同一份目录（内置渠道 +
                 # 本部署的通用上游实例）。前端不能穷举后者，故由后端下发。
-                "providers": list(provider_catalog())}
+                "providers": list(catalog.names)}
 
     @router.post("/api/api-keys")
     async def create_key(payload: dict, request: Request,
@@ -205,7 +208,7 @@ def create_router(services: Services) -> APIRouter:
                          principal=Depends(principal_from_request)):
         # 先解析再创建：写库前校验全部通过，避免半成品行（create 是一次 INSERT，
         # 但配额/白名单校验失败会让请求 400 而 Key 已经发出去）。
-        binding = _parse_binding(payload.get("provider_binding"))
+        binding = _parse_binding(payload.get("provider_binding"), catalog)
         allowed_ips = _parse_allowed_ips(payload.get("allowed_ips"))
         allowed_models = _parse_allowed_models(payload.get("allowed_models"))
         expires_at = _parse_expires_at(payload.get("expires_at"))
@@ -256,7 +259,9 @@ def create_router(services: Services) -> APIRouter:
                 f"不可编辑的字段: {', '.join(unknown)}"
                 f"（可编辑: {', '.join(EDITABLE_COLUMNS)}；"
                 "配额请用 PUT /api/api-keys/{key_id}/quota）")
-        changes = {field: _KEY_FIELD_PARSERS[field](payload[field])
+        changes = {field: _KEY_FIELD_PARSERS[field](
+                       payload[field], catalog) if field == "provider_binding"
+                   else _KEY_FIELD_PARSERS[field](payload[field])
                    for field in EDITABLE_COLUMNS if field in payload}
         diffs = _change_detail(row, changes)
         if not diffs:

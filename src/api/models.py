@@ -224,7 +224,9 @@ def _publish(services: Services, entries: list[dict[str, Any]],
     项，改完下一次列表 / 单查就生效，不需要重启或等 TTL。解析结果同时进
     「条目表」（列表侧）与「别名表」（执行侧），两者天然是同一份。
     """
-    custom = parse_model_aliases(str(getattr(services.settings, "model_aliases", "")))
+    custom = parse_model_aliases(
+        str(getattr(services.settings, "model_aliases", "")),
+        services.provider_catalog)
     aliases = _build_aliases(entries, custom)
     for provider_id, provider_aliases in _hidden_aliases(
             services, services.model_probes.failed(),

@@ -51,6 +51,7 @@ from . import privacy
 from .continuation import ContinuationStream
 from .model_resolver import (
     ModelTarget,
+    ProviderCatalog,
     UnknownModelError,
     ordered_fallback_chain,
     resolve,
@@ -411,6 +412,10 @@ class ExecutorDeps:
     # 按 (渠道, 模型) 的事前节流（`engine/model_rate.py` 的 ModelRateLimiter）：
     # 上游按模型限速时只拖慢命中的模型。None = 关闭（零开销，行为不变）。
     model_rate: Any | None = None
+    # 本 app 的渠道目录（内置渠道 + 本部署的 `GENERIC_CHANNELS` 实例）：
+    # 装配期算好一次注入。**不读进程级全局量**——同进程第二个 build_app
+    # （测试、多实例嵌载）不得改变先建 app 的 `@渠道` 校验结果。
+    provider_catalog: ProviderCatalog = field(default_factory=ProviderCatalog)
 
     def record(self, **fields: Any) -> None:
         """统计写入失败绝不能影响聊天响应。"""
@@ -917,7 +922,8 @@ class Executor:
 
     def resolve_target(self, request: ChatRequest,
                        provider_binding: str | None = None) -> ModelTarget:
-        target = resolve(request.model, live(self._deps.default_model)())
+        target = resolve(request.model, live(self._deps.default_model)(),
+                         self._deps.provider_catalog)
         return self._apply_binding(target, provider_binding)
 
     def _fallback_chain(self, target: ModelTarget) -> tuple[ModelTarget, ...]:
@@ -949,7 +955,7 @@ class Executor:
                 member = target
             else:
                 try:
-                    member = resolve(name, name)
+                    member = resolve(name, name, self._deps.provider_catalog)
                 except UnknownModelError:
                     logger.warning("兼容组成员 %r 含未知渠道，已跳过", name)
                     continue

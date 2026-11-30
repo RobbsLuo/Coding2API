@@ -48,6 +48,7 @@ from ..db.repo import (
 )
 from ..engine.executor import Executor
 from ..engine.limits import LimitGuard
+from ..engine.model_resolver import ProviderCatalog
 from ..key_quota import KeyQuota, KeyQuotaGuard, load_key_quota
 from ..request_context import set_api_key_id
 from ..runtime_settings import RuntimeSettings
@@ -102,6 +103,10 @@ class Services:
     log_buffer: LogBuffer
     upstream_auth: dict[str, Any]
     model_aliases: dict[str, dict[str, str]]
+    # 本 app 的渠道目录（内置渠道 + 本部署的 `GENERIC_CHANNELS` 实例）：
+    # 装配期算好注入，`@渠道` 校验 / Key 渠道绑定 / ToS 归类 / 管理台下拉
+    # 都读这一份，故同一进程里的多个 app 互不可见。
+    provider_catalog: ProviderCatalog
     schedule_probe: Callable[[str], None]
     # 用户仓储：用户管理端点直接读写行，不经过 DbUserStore（后者只做鉴权读）。
     user_repo: UserRepository

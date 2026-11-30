@@ -62,9 +62,8 @@ def generic_provider_ids(registry: dict) -> list[str]:
     用「是不是 GenericProvider」而不是名字前缀：前缀匹配会把内置渠道之外的
     巧合名字也算进来，而类型判断是确定的。
 
-    为什么不直接返回 `provider_catalog()`：动态登记的渠道名可能来自上一次
-    装配（测试里反复 build_app），registry 才是「本次真的接入了什么」的
-    唯一事实来源。
+    为什么不直接返回 app 的渠道目录：registry 才是「本次真的接入了什么」的
+    唯一事实来源（渠道目录是「配置声明了什么」，两者在装配失败/跳过时会分叉）。
     """
     from ..provider.generic.client import GenericProvider
 
@@ -321,6 +320,9 @@ def create_router(services: Services) -> APIRouter:
     credentials = services.credentials
     registry = services.registry
     schedule_probe = services.schedule_probe
+    # ToS 归类要按「本 app 装配的通用实例」判 green（见 provider/tos.py）：
+    # 动态渠道属 app 作用域，不读进程级登记表。
+    catalog = services.provider_catalog
 
     def provider_for(credential_id: str, capability: str | None = None,
                      error: str | None = None):
@@ -384,7 +386,7 @@ def create_router(services: Services) -> APIRouter:
                 # 渠道 ToS 风险登记（green/gray/red + 理由）：导入对话框在管理员
                 # 选渠道时直接展示，避免「加完号才发现是灰区」。只做提示与审计，
                 # 不参与调度、不阻断导入（红线渠道本就没接）。
-                "tos_risks": {pid: tos_for(pid).as_dict() for pid in registry},
+                "tos_risks": {pid: tos_for(pid, catalog).as_dict() for pid in registry},
                 # 支持手工粘贴 Bearer key 的渠道（内置 `generic` + `GENERIC_CHANNELS`
                 # 的额外实例）。名字随部署变化，前端无法穷举，故由后端下发；
                 # 未配通用上游时是空列表。
@@ -458,7 +460,7 @@ def create_router(services: Services) -> APIRouter:
                                             added_by=principal.username, tags=tags)
         logger.info("管理员 %s %s凭证 %s（上游 %s）", principal.username,
                     "更新" if merged else "新增", credential_id, provider_id)
-        risk = tos_for(provider_id)
+        risk = tos_for(provider_id, catalog)
         services.audit.record(actor=principal.username, action=ACTION_CREDENTIAL_IMPORT,
                               target=credential_id,
                               detail=f"上游 {provider_id}；合规={risk.level}（{risk.reason}）")
