@@ -53,6 +53,25 @@ from .deps import Services, csrf_protected, principal_from_request
 
 logger = logging.getLogger(__name__)
 
+
+def generic_provider_ids(registry: dict) -> list[str]:
+    """registry 里支持「贴 Bearer key」的渠道（内置 `generic` + 额外实例）。
+
+    判据是 provider 上有没有 `import_credential` 且它只认 `api_key`——这条
+    路径只有通用上游走（其余渠道是 token/cookie/AK-SK 等专有形状）。这里
+    用「是不是 GenericProvider」而不是名字前缀：前缀匹配会把内置渠道之外的
+    巧合名字也算进来，而类型判断是确定的。
+
+    为什么不直接返回 `provider_catalog()`：动态登记的渠道名可能来自上一次
+    装配（测试里反复 build_app），registry 才是「本次真的接入了什么」的
+    唯一事实来源。
+    """
+    from ..provider.generic.client import GenericProvider
+
+    return [pid for pid, provider in registry.items()
+            if isinstance(provider, GenericProvider)]
+
+
 # 账号切换列表排序：API 键 → 取值函数（昵称缺失排最后）。
 ACCOUNT_SORT_KEYS = {
     "nickname": lambda row: row["nickname"] or None,
@@ -365,7 +384,11 @@ def create_router(services: Services) -> APIRouter:
                 # 渠道 ToS 风险登记（green/gray/red + 理由）：导入对话框在管理员
                 # 选渠道时直接展示，避免「加完号才发现是灰区」。只做提示与审计，
                 # 不参与调度、不阻断导入（红线渠道本就没接）。
-                "tos_risks": {pid: tos_for(pid).as_dict() for pid in registry}}
+                "tos_risks": {pid: tos_for(pid).as_dict() for pid in registry},
+                # 支持手工粘贴 Bearer key 的渠道（内置 `generic` + `GENERIC_CHANNELS`
+                # 的额外实例）。名字随部署变化，前端无法穷举，故由后端下发；
+                # 未配通用上游时是空列表。
+                "generic_providers": generic_provider_ids(registry)}
 
     def prepare_import(item: dict) -> tuple[str, dict, list[str]]:
         """校验一条导入项 → (渠道, 标准化后的凭证, 标签)。

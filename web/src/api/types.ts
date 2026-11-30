@@ -5,7 +5,16 @@
  * 各页面只依赖本文件，不要各自猜测字段名。
  */
 
-export type Provider =
+/**
+ * 内置渠道的穷举联合类型。
+ *
+ * 注意：这不是「所有可能出现的渠道」。部署可以在 `GENERIC_CHANNELS` 里配
+ * 任意多条标准 OpenAI 端点，每条都是独立渠道 id（`groq` / `nvidia` …），
+ * 数量与名字随部署变化，前端**不可能**在类型里穷举。故 `Provider` 是
+ * `BuiltinProvider | (string & {})`：内置渠道仍有字面量补全与穷举检查，
+ * 动态渠道也不会被类型系统挡下。
+ */
+export type BuiltinProvider =
   | "codebuddy"
   | "codebuddy_intl"
   | "trae"
@@ -16,6 +25,8 @@ export type Provider =
   | "officeace"
   | "raccoon"
   | "lingxi";
+
+export type Provider = BuiltinProvider | (string & {});
 
 /** 健康度三态：null = 未探测；-1 = 已耗尽；0-100 = 已知剩余百分比。
  * 展示层把 null 再分成「未探测」（付费渠道探测失败）与「无探测」（zen/kilo
@@ -559,6 +570,12 @@ export interface CredentialsResponse {
   is_operator: boolean;
   /** 渠道 → ToS 风险（green/gray/red + 理由），导入前提示 */
   tos_risks: Record<string, TosRisk>;
+  /**
+   * 可手工粘贴 Bearer key 的渠道：内置 `generic` + `GENERIC_CHANNELS` 配的
+   * 额外实例。名字随部署变化，前端不可能穷举，故由后端下发；未配通用上游
+   * 时为空数组。
+   */
+  generic_providers: string[];
 }
 
 export interface UpstreamAuthStart {

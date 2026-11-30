@@ -240,7 +240,9 @@ Connects to a **standard OpenAI-compatible endpoint** (Command Code, Kimi Code, 
 # .env
 GENERIC_API_ENDPOINT=https://api.example.com/v1
 GENERIC_MODELS=gpt-6.2,kimi-k3.1-pro     # optional: static list when upstream has no /models
-GENERIC_CHAT_MIN_INTERVAL=0               # optional: lower RPM
+GENERIC_CHAT_MIN_INTERVAL=0
+# Extra instances (multi-channel) - each is its own provider id
+GENERIC_CHANNELS=groq=https://api.groq.com/openai/v1;nvidia=https://integrate.api.nvidia.com/v1
 ```
 
 - **Empty = disabled**: without `GENERIC_API_ENDPOINT` the channel does not exist in that deployment (absent from `/v1/models`, credentials page and ToS notices).
@@ -248,7 +250,7 @@ GENERIC_CHAT_MIN_INTERVAL=0               # optional: lower RPM
 - **Endpoint validation**: with `GENERIC_ALLOWED_ENDPOINTS` set only listed hosts pass; empty allows any `http(s)` (pointing at internal services is the point) but still rejects non-HTTP schemes like `file://`.
 - **Error mapping is the opposite of Zen / Kilo**: those have no credentials, so 401 just means "this model needs a paid key" → skip the channel; here **401/403 = dead key → hard disable**; 402 → out of balance, 429 → rate limited, 5xx → other.
 - **Capabilities**: chat and model listing. No check-in / growth / activity / refresh / quota queries; the corresponding tasks are skipped.
-- **Limit**: one per deployment (fixed channel id `generic`); run multiple deployments for multiple providers.
+- **Multiple channels** (`GENERIC_CHANNELS`): `name=endpoint` pairs separated by `;`. Each instance is a **separate provider** — its own stats key, throttle bucket, `@name` suffix, credential pool and `PROVIDER_PROXIES` entry. The name is the provider id: it must match `[a-z][a-z0-9_-]*`, be unique, and not be `generic` (use `GENERIC_API_ENDPOINT` for that one). Endpoints go through the **same** allowlist check as the built-in one (`GENERIC_ALLOWED_ENDPOINTS` applies to all instances) and share `GENERIC_MODELS`. ToS rating inherits the built-in `generic`'s green. The admin import dropdown lists these names — the backend ships them via `generic_providers` in `GET /api/credentials` rather than hard-coding them in the UI.
 
 ### CodeBuddy international (`codebuddy_intl`)
 
@@ -632,6 +634,7 @@ The authoritative list is `src/config.py`; every item is passed through `docker-
 | `OFFICEACE_ALLOWED_ENDPOINTS` | `https://agentarts.cn-southwest-2.myhuaweicloud.com` | Control plane only (model gateway is issued upstream) |
 | `OFFICEACE_CHAT_MIN_INTERVAL` | `0` | OfficeAce chat min interval; hot-reloadable |
 | `GENERIC_API_ENDPOINT` | `""` | Generic OpenAI-compatible upstream; empty = channel disabled |
+| `GENERIC_CHANNELS` | `""` | Extra generic upstream instances: `name=endpoint;name2=endpoint2`. Each is its own provider id (separate stats / throttle bucket / `@name` suffix / credential pool); endpoints use the same `GENERIC_ALLOWED_ENDPOINTS` check. Names must match `[a-z][a-z0-9_-]*`, be unique, and not be `generic` |
 | `GENERIC_ALLOWED_ENDPOINTS` | `""` | Generic allowlist; empty = any http(s) |
 | `GENERIC_MODELS` | `""` | Static model list when upstream has no `/models` (comma-separated) |
 | `GENERIC_USER_AGENT` | `""` | Override outbound UA; empty = no custom UA |

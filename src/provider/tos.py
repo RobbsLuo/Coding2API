@@ -22,7 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from ..engine.model_resolver import KNOWN_PROVIDERS
+from ..engine.model_resolver import KNOWN_PROVIDERS, provider_catalog
 
 __all__ = ["CHANNEL_TOS", "TosRisk", "tos_for"]
 
@@ -98,14 +98,23 @@ _UNKNOWN = TosRisk("gray", "渠道未登记 ToS 风险（按保守档处理）",
 
 
 def tos_for(provider_id: str) -> TosRisk:
-    """渠道 → 风险登记；未知渠道回落 gray（绝不默认 green）。"""
+    """渠道 → 风险登记；未知渠道回落 gray（绝不默认 green）。
+
+    通用上游的**额外实例**（`GENERIC_CHANNELS` 里配的 `generic_xxx`）沿用
+    `generic` 的登记：同一类东西（部署者自己持有 API key 的标准 OpenAI 端点），
+    没有理由因为名字不同就降级成灰区。这里按「是不是本进程登记的动态渠道」
+    判定，而不是前缀匹配——前缀匹配会把一个叫 `genericrisk` 的内置渠道也放进来。
+    """
     risk = CHANNEL_TOS.get(provider_id)
-    if risk is None:
-        return _UNKNOWN
-    return risk
+    if risk is not None:
+        return risk
+    if provider_id in provider_catalog() and provider_id not in KNOWN_PROVIDERS:
+        return CHANNEL_TOS["generic"]
+    return _UNKNOWN
 
 
 # KNOWN_PROVIDERS 新增渠道时强制同步登记：模块导入即校验，漏登记直接起不来。
+# 只校验**内置**渠道：动态通用实例沿用 `generic` 登记，不逐条进 CHANNEL_TOS。
 _MISSING = sorted(set(KNOWN_PROVIDERS) - set(CHANNEL_TOS))
 if _MISSING:  # pragma: no cover - 配置错误，正常代码路径不会触发
     raise RuntimeError(f"渠道缺少 ToS 风险登记: {_MISSING}")

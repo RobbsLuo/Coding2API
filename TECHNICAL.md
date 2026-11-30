@@ -205,7 +205,15 @@ UNKNOWN = None; EXHAUSTED = -1   # 0-100 已知；None 未知；-1 已耗尽
 `{base}/chat/completions` + `{base}/models`，标准 OpenAI 兼容、非逆向，凭证是部署者自己的 key。
 
 - `GENERIC_API_ENDPOINT` 非空才启用；装配期解析一次，同时决定注册与 base_url。分类与 Zen / Kilo 相反：401/403 = key 失效 → `DEAD`；402 → `CREDIT`，400/404/422 → `INVALID`，429 → `SOFT`，5xx → `OTHER`。
-- `GENERIC_ALLOWED_ENDPOINTS` 非空只放行名单；留空放行任意 `http(s)`，拒绝非 HTTP scheme。请求体深拷 + 强制 `stream=true`；流式复用 `openai_chunk`；`/models` 失败回落 `GENERIC_MODELS`。无签到 / 成长 / 活跃 / 刷新 / 额度探测；一个部署只配一条。
+- `GENERIC_ALLOWED_ENDPOINTS` 非空只放行名单；留空放行任意 `http(s)`，拒绝非 HTTP scheme。请求体深拷 + 强制 `stream=true`；流式复用 `openai_chunk`；`/models` 失败回落 `GENERIC_MODELS`。无签到 / 成长 / 活跃 / 刷新 / 额度探测。
+
+**多渠道（`GENERIC_CHANNELS`）**：`main.py::_generic_channel_endpoints` 解析 `名字=端点` 并用**同一套**端点校验，装配成多条 `GenericProvider`（各带 `id=名字` 与独立 pacer）。渠道 id 不是写到代码里的常量，而是配置值，所以有三处必须跟着动，漏一处就是「功能有但用不了」：
+
+1. `engine/model_resolver.py` 的 `provider_catalog()`——内置渠道静态元组 + 进程内动态登记（`register_dynamic_providers`，装配期写入，**先校验后写入**，与内置重名直接抛）。`resolve()` 用它判定 `@渠道`，`provider_catalog()` 是唯一入口；直接读 `KNOWN_PROVIDERS` 会把动态渠道判成未知。
+2. `provider/tos.py::tos_for`——未登记名字回落 `_UNKNOWN`（gray）。动态渠道按 `provider_catalog() ∩ ¬KNOWN_PROVIDERS` 判定并沿用 `generic` 的 green：同一类凭证（部署者自己的 Bearer key），不因名字不同降级。导入期 `_MISSING` 只校验**内置**渠道。
+3. `api/admin_keys.py::_parse_binding` / `model_alias.py` / `main.py::parse_provider_proxies`——三处都从 `KNOWN_PROVIDERS` 换成 `provider_catalog()`：绑定校验、别名 `@渠道`、`PROVIDER_PROXIES` 否则会把动态渠道一律判未知。
+
+管理台的导入下拉同理不穷举：`GET /api/credentials` 下发 `generic_providers`（registry 里 `isinstance(provider, GenericProvider)` 的 id），前端 `importProviderOptions()` 拼在内置渠道之后，模板共用 `GENERIC_IMPORT_TEMPLATE`（`{"api_key": "sk-…"}`）。
 
 ### 3.13 内置检索工具与 503 拆解
 

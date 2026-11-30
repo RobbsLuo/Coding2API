@@ -17,7 +17,7 @@ from ..auth.access import normalize_allowed_ips, normalize_allowed_models
 from ..compat.openai.request import InvalidRequest
 from ..db.key_update import EDITABLE_COLUMNS, update_api_key_fields
 from ..engine.limits import day_start
-from ..engine.model_resolver import KNOWN_PROVIDERS
+from ..engine.model_resolver import provider_catalog
 from ..key_quota import KeyQuota, parse_key_quota, quota_text
 from .deps import Services, csrf_protected, principal_from_request, request_ip
 
@@ -30,9 +30,12 @@ USAGE_WINDOWS: dict[str, int] = {"today": 1, "7d": 7, "30d": 30}
 def _parse_binding(raw: object) -> str:
     """校验渠道绑定：空 = 自动；否则必须是已注册渠道。"""
     binding = str(raw or "").strip().lower()
-    if binding and binding not in KNOWN_PROVIDERS:
+    # 用 `provider_catalog()` 而非内置常量：`GENERIC_CHANNELS` 配的实例也是
+    # 合法绑定目标，拿内置常量校验会把它们判成「未知渠道」。
+    catalog = provider_catalog()
+    if binding and binding not in catalog:
         raise InvalidRequest(
-            f"provider_binding must be empty or one of {', '.join(KNOWN_PROVIDERS)}")
+            f"provider_binding must be empty or one of {', '.join(catalog)}")
     return binding
 
 
@@ -191,7 +194,10 @@ def create_router(services: Services) -> APIRouter:
                 "cost_usd": round(used.cost_usd, 6) if used else 0.0,
             }
         return {"api_keys": rows, "window": window,
-                "total": api_keys.count_for(principal.username)}
+                "total": api_keys.count_for(principal.username),
+                # 渠道绑定的合法取值：与 `_parse_binding` 同一份目录（内置渠道 +
+                # 本部署的通用上游实例）。前端不能穷举后者，故由后端下发。
+                "providers": list(provider_catalog())}
 
     @router.post("/api/api-keys")
     async def create_key(payload: dict, request: Request,

@@ -186,3 +186,49 @@ def test_load_settings_tolerant_degrades_when_secret_missing(monkeypatch):
 @pytest.mark.parametrize("status", [doctor.PASS, doctor.WARN, doctor.FAIL])
 def test_check_ok_matrix(status):
     assert doctor.Check("x", status).ok is (status != doctor.FAIL)
+
+
+def test_upstream_endpoints_includes_generic_instances(tmp_path):
+    """通用上游（内置 + `GENERIC_CHANNELS` 额外实例）也进探测列表。
+
+    漏掉它们的后果是「doctor 说全通，实际有条渠道连不上」——这几条同样是
+    本部署真实会出网的主机。重复端点仍只探一次。
+    """
+    settings = _settings(
+        tmp_path,
+        CODEBUDDY_API_ENDPOINT="",
+        CODEBUDDY_INTL_API_ENDPOINT="",
+        ZEN_API_ENDPOINT="",
+        KILO_API_ENDPOINT="",
+        QODER_API_ENDPOINT="",
+        CODEARTS_API_ENDPOINT="",
+        OFFICEACE_API_ENDPOINT="",
+        RACCOON_API_ENDPOINT="",
+        LINGXI_API_ENDPOINT="",
+        GENERIC_API_ENDPOINT="https://api.example.com/v1",
+        GENERIC_CHANNELS="groq=https://api.groq.com/v1;"
+                         "twin=https://api.example.com/v1",
+    )
+    assert DOCTOR.upstream_endpoints(settings) == [
+        ("generic", "https://api.example.com/v1"),
+        ("groq", "https://api.groq.com/v1"),
+        # twin 与内置 generic 同端点 → 去重，只探一次
+    ]
+
+
+def test_upstream_endpoints_generic_blank_skipped(tmp_path):
+    """没配通用上游时不产生空条目。"""
+    settings = _settings(
+        tmp_path,
+        CODEBUDDY_API_ENDPOINT="",
+        CODEBUDDY_INTL_API_ENDPOINT="",
+        ZEN_API_ENDPOINT="",
+        KILO_API_ENDPOINT="",
+        QODER_API_ENDPOINT="",
+        CODEARTS_API_ENDPOINT="",
+        OFFICEACE_API_ENDPOINT="",
+        RACCOON_API_ENDPOINT="",
+        LINGXI_API_ENDPOINT="",
+        GENERIC_API_ENDPOINT="  ",
+    )
+    assert DOCTOR.upstream_endpoints(settings) == []

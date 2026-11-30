@@ -1,4 +1,16 @@
-"""模型名解析（扁平 + @provider 后缀）。"""
+"""模型名解析（扁平 + @provider 后缀）。
+
+`KNOWN_PROVIDERS` 是**内置渠道**的静态顺序；通用上游（`generic:*`）是部署
+自己配的多条实例，由 `register_dynamic_providers()` 在装配期追加到
+`provider_catalog()` 的返回值里。两者分开的原因：
+
+- 内置渠道的顺序参与展示排序与 `@渠道` 校验，必须是常量；
+- 通用实例的数量与名字来自配置，每个部署不同，且**只在本次进程内有效**
+  （不是全局可变状态，避免测试之间互相污染）。
+
+调用方一律用 `provider_catalog()`，不要直接读 `KNOWN_PROVIDERS`——后者
+只是内置部分，用它校验 `@generic:xxx` 会误判为未知渠道。
+"""
 
 from __future__ import annotations
 
@@ -6,6 +18,31 @@ from dataclasses import dataclass
 
 KNOWN_PROVIDERS = ("codebuddy", "codebuddy_intl", "trae", "zen", "kilo", "qoder",
                    "codearts", "officeace", "raccoon", "lingxi", "generic")
+
+# 本进程内动态注册的渠道（通用上游实例）：顺序即配置顺序，追加在内置渠道之后。
+_DYNAMIC_PROVIDERS: list[str] = []
+
+
+def register_dynamic_providers(names: list[str] | tuple[str, ...]) -> None:
+    """登记本进程的通用上游实例（幂等；后一次调用整体替换）。
+
+    只登记名字，不校验端点——端点由 `main` 装配期解析，装配失败根本走不到
+    这里。`provider_catalog()` 与 `resolve()` 都读这一份，故管理台下拉、
+    `@渠道` 校验与模型列表排序会在装配后立即对齐。
+    """
+    cleaned = [name for name in names if name]
+    # 静态校验：动态渠道不得与内置渠道重名（重名会让「@trae」指向两处）。
+    # **先校验后写入**：写进去再抛会让注册表停在半污染状态，后续每条请求
+    # 的 `@渠道` 校验都看到这个非法名字。
+    clash = [name for name in cleaned if name in KNOWN_PROVIDERS]
+    if clash:  # pragma: no cover - 装配期已挡，防御重复登记
+        raise ValueError(f"动态渠道与内置渠道重名: {clash}")
+    _DYNAMIC_PROVIDERS[:] = cleaned
+
+
+def provider_catalog() -> tuple[str, ...]:
+    """内置渠道 + 本进程登记的通用实例（每次现读，避免持有旧快照）。"""
+    return (*KNOWN_PROVIDERS, *_DYNAMIC_PROVIDERS)
 
 
 class UnknownModelError(ValueError):
@@ -78,9 +115,9 @@ def resolve(model: str | None, default_model: str) -> ModelTarget:
     if "@" in raw:
         name, _, provider = raw.rpartition("@")
         provider = provider.strip().lower()
-        if provider not in KNOWN_PROVIDERS:
+        if provider not in provider_catalog():
             raise UnknownModelError(f"unknown provider in model {raw!r}")
         if not name.strip():
             raise UnknownModelError(f"model name missing before @ in {raw!r}")
         return ModelTarget(model=name.strip(), providers=(provider,), forced=True)
-    return ModelTarget(model=raw, providers=KNOWN_PROVIDERS, forced=False)
+    return ModelTarget(model=raw, providers=provider_catalog(), forced=False)

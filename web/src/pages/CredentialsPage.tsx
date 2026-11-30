@@ -503,6 +503,7 @@ export function CredentialsPage() {
         hasKilo={hasKilo}
         lingxiCount={credentials.filter((row) => row.provider === "lingxi").length}
         tosRisks={data?.tos_risks ?? {}}
+        genericProviders={data?.generic_providers ?? []}
         showNotice={showNotice}
         showError={showError}
         refresh={refresh}

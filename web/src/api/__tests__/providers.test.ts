@@ -25,8 +25,20 @@ describe("渠道展示元数据", () => {
 
   it("未知渠道回落为原始 id，颜色用兜底色", () => {
     expect(providerLabel("future")).toBe("future");
-    expect(providerAbbr("future")).toBe("future");
+    // 缩写取前两字符大写：它要挤在「缩写 x倍率」里，完整 id 会撑爆下拉
+    expect(providerAbbr("future")).toBe("FU");
     expect(providerChartColor("future")).toBe(FALLBACK_CHART_COLOR);
+  });
+
+  it("动态通用渠道（GENERIC_CHANNELS）不需要进表也能展示", () => {
+    // 名字随部署变化，前端不可能穷举：展示名回落原始 id（渠道名本身可读），
+    // 缩写取前两字符，颜色用兜底色，排序排在内置渠道之后。
+    expect(providerLabel("groq")).toBe("groq");
+    expect(providerAbbr("groq")).toBe("GR");
+    expect(providerChartColor("groq")).toBe(FALLBACK_CHART_COLOR);
+    expect(providerRank("groq")).toBe(PROVIDER_ORDER.length);
+    // 空名字不崩（后端已挡，这里只是不让渲染层抛错）
+    expect(providerAbbr("")).toBe("");
   });
 
   it("每个已知渠道都有标签、缩写与专属配色（三者对齐）", () => {
@@ -53,5 +65,30 @@ describe("渠道展示元数据", () => {
     expect(providerRank("zen")).toBeGreaterThan(providerRank("trae"));
     expect(providerRank("kilo")).toBeGreaterThan(providerRank("trae"));
     expect(providerRank("future")).toBe(PROVIDER_ORDER.length);
+  });
+});
+
+describe("providerBindingOptions（API Key 渠道绑定）", () => {
+  it("没有后端下发时不崩，兜底为内置渠道", async () => {
+    const { providerBindingOptions } = await import("../../pages/apikeys/meta");
+    const options = providerBindingOptions();
+    expect(options[0]).toEqual({ value: "", label: "自动（不限定渠道）" });
+    expect(options.map((o) => o.value)).toEqual(["", ...PROVIDER_ORDER]);
+  });
+
+  it("动态通用渠道追加在内置渠道之后，展示名回落原始 id", async () => {
+    const { providerBindingOptions } = await import("../../pages/apikeys/meta");
+    const options = providerBindingOptions(["groq", "codebuddy"]);
+    // codebuddy 是内置渠道，不该重复出现
+    expect(options.filter((o) => o.value === "codebuddy")).toHaveLength(1);
+    expect(options.at(-1)).toEqual({ value: "groq", label: "groq" });
+    expect(options.length).toBe(PROVIDER_ORDER.length + 2);
+  });
+
+  it("列表里已有的绑定值即使不在内置表里也能显示渠道名", async () => {
+    const { providerBindingLabel } = await import("../../pages/apikeys/meta");
+    expect(providerBindingLabel("groq", ["groq"])).toBe("groq");
+    expect(providerBindingLabel("groq")).toBe("groq");
+    expect(providerBindingLabel(null)).toBe("自动");
   });
 });

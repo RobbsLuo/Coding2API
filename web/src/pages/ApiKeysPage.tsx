@@ -33,7 +33,7 @@ import {
 import { AnthropicEntry, OpenAIEntry } from "./apikeys/clientEntry";
 import { CcSwitchImportButtons } from "./apikeys/ccSwitch";
 import { KeyRow } from "./apikeys/KeyRow";
-import { expiresAtInput, PROVIDER_BINDING_OPTIONS, parseExpiresAt } from "./apikeys/meta";
+import { expiresAtInput, parseExpiresAt, providerBindingOptions } from "./apikeys/meta";
 import { QuotaFields, QuotaSection } from "./apikeys/quota";
 import { CopyButton } from "./apikeys/shared";
 
@@ -50,6 +50,7 @@ export {
   PROVIDER_BINDING_OPTIONS,
   parseExpiresAt,
   providerBindingLabel,
+  providerBindingOptions,
 } from "./apikeys/meta";
 
 export function ApiKeysPage() {
@@ -60,6 +61,8 @@ export function ApiKeysPage() {
   const [usageWindow, setUsageWindow] = useState<ApiKeyWindow>("today");
   const { data, isLoading, isError, error: queryError, refetch, isFetching } = useApiKeys(
     undefined, sort, order, pageSize, page * pageSize, usageWindow);
+  // 可绑定渠道由后端下发（内置 + 通用上游实例）：前端不能穷举动态渠道
+  const bindingOptions = providerBindingOptions(data?.providers ?? []);
   const client = useQueryClient();
   // 换排序 = 换数据集：回到第一页，避免停在越界页码上（空白）
   const toggleSort = (columnKey: string) => {
@@ -351,6 +354,7 @@ export function ApiKeysPage() {
             <TableBody>
               {keys.map((key) => (
                 <KeyRow
+                  providers={data?.providers ?? []}
                   key={key.id}
                   item={key}
                   window={usageWindow}
@@ -461,7 +465,7 @@ export function ApiKeysPage() {
                     data-testid="key-binding"
                     onChange={(event) => setBinding(event.target.value)}
                   >
-                    {PROVIDER_BINDING_OPTIONS.map((option) => (
+                    {bindingOptions.map((option) => (
                       <option key={option.value} value={option.value}>
                         {option.label}
                       </option>
@@ -630,7 +634,7 @@ export function ApiKeysPage() {
                   data-testid="edit-key-binding"
                   onChange={(event) => setEditBinding(event.target.value)}
                 >
-                  {PROVIDER_BINDING_OPTIONS.map((option) => (
+                  {bindingOptions.map((option) => (
                     <option key={option.value} value={option.value}>
                       {option.label}
                     </option>

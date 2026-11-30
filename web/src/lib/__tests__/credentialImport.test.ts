@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  GENERIC_IMPORT_TEMPLATE,
+  IMPORT_PROVIDERS,
   detectProvider,
   headersFromCurl,
+  importProviderOptions,
   parseCredentialInput,
 } from "../credentialImport";
 
@@ -165,5 +168,25 @@ describe("headersFromCurl", () => {
     );
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) expect(parsed.error).toContain("没有 Cookie 或 Authorization");
+  });
+});
+describe("importProviderOptions", () => {
+  it("没有通用上游时只返回内置渠道（老行为逐字节不变）", () => {
+    expect(importProviderOptions()).toEqual([...IMPORT_PROVIDERS]);
+    expect(importProviderOptions([])).toEqual([...IMPORT_PROVIDERS]);
+  });
+
+  it("通用上游实例追加在内置渠道之后，顺序即后端下发顺序", () => {
+    const options = importProviderOptions(["generic", "groq", "nvidia"]);
+    expect(options.slice(0, IMPORT_PROVIDERS.length)).toEqual([...IMPORT_PROVIDERS]);
+    expect(options.slice(IMPORT_PROVIDERS.length)).toEqual([
+      "generic",
+      "groq",
+      "nvidia",
+    ]);
+  });
+
+  it("通用上游的凭证模板是 Bearer key（只有 api_key 一个必填）", () => {
+    expect(JSON.parse(GENERIC_IMPORT_TEMPLATE)).toEqual({ api_key: "sk-…" });
   });
 });

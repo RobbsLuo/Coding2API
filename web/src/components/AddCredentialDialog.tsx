@@ -1,20 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { api } from "../api/client";
-import { PROVIDER_LABEL } from "../api/providers";
-import type { Provider, TosRisk } from "../api/types";
+import { providerLabel } from "../api/providers";
+import type { BuiltinProvider, Provider, TosRisk } from "../api/types";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import {
+  GENERIC_IMPORT_TEMPLATE,
   IMPORT_PROVIDERS,
   detectProvider,
+  importProviderOptions,
   parseCredentialInput,
 } from "../lib/credentialImport";
 import { safeHttpUrl } from "../lib/safeUrl";
 import { errorText } from "../lib/errors";
 import { Button, Field, Input, Notice, Select, Tabs, Textarea } from "../ui";
 
-/** 支持「登录渠道账号」按钮的渠道（有 poll / callback / paste 轨道的渠道）。 */
-const LOGIN_PROVIDERS: Provider[] = [
+/**
+ * 支持「登录渠道账号」按钮的渠道（有 poll / callback / paste 轨道的渠道）。
+ *
+ * 只有内置渠道有 OAuth 轨道：通用上游是标准 Bearer key，没有登录流程，
+ * 故这里用 `BuiltinProvider` 而不是放开后的 `Provider`。
+ */
+const LOGIN_PROVIDERS: BuiltinProvider[] = [
   "codebuddy",
   "codebuddy_intl",
   "trae",
@@ -29,7 +36,9 @@ const IMPORT_PROVIDER_KEY = "coding2api.importProvider";
 function storedImportProvider(): Provider {
   try {
     const saved = localStorage.getItem(IMPORT_PROVIDER_KEY);
-    if (saved && IMPORT_PROVIDERS.includes(saved as Provider)) return saved as Provider;
+    if (saved && IMPORT_PROVIDERS.includes(saved as BuiltinProvider)) {
+      return saved as BuiltinProvider;
+    }
   } catch {
     // 隐私模式 / 存储被禁用：退回默认渠道即可，不影响导入
   }
@@ -97,6 +106,7 @@ export function AddCredentialDialog({
   onNotice,
   onError,
   tosRisks = {},
+  genericProviders = [],
 }: {
   open: boolean;
   onClose: () => void;
@@ -110,6 +120,12 @@ export function AddCredentialDialog({
   onImported: (message: string) => void;
   /** 渠道 → ToS 风险登记（来自 `GET /api/credentials`）：导入前提示灰区。 */
   tosRisks?: Record<string, TosRisk>;
+  /**
+   * 支持贴 Bearer key 的通用上游渠道（后端 `generic_providers` 下发）：
+   * 内置 `generic` + `GENERIC_CHANNELS` 的额外实例。为空 = 本部署没配通用
+   * 上游，导入下拉里只有内置渠道。
+   */
+  genericProviders?: string[];
   /** 登录过程消息透出到页面横幅。 */
   onNotice: (message: string) => void;
   onError: (message: string) => void;
@@ -178,6 +194,17 @@ export function AddCredentialDialog({
   const dialogRef = useDialogFocus<HTMLDivElement>(requestClose, open);
 
   if (!open) return null;
+
+  // 导入下拉的全部候选：内置渠道 + 本部署的通用实例（后者随部署变化）
+  const importOptions = importProviderOptions(genericProviders);
+
+  /**
+   * 导入模板：内置渠道查表；通用上游（含额外实例）共用 Bearer key 模板。
+   * 返回空串 = 该渠道没有模板（保持用户已写内容）。
+   */
+  const templateFor = (provider: string): string =>
+    IMPORT_TEMPLATES[provider as Provider]
+      ?? (genericProviders.includes(provider) ? GENERIC_IMPORT_TEMPLATE : "");
 
   const stopPolling = (provider: Provider) => {
     window.clearInterval(loginTimersRef.current[provider]);
@@ -418,7 +445,7 @@ export function AddCredentialDialog({
                   <div key={item} className="col-span-2 flex items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-1.5">
                     <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
                       <span className="size-1.5 animate-pulse rounded-full bg-primary" aria-hidden />
-                      {PROVIDER_LABEL[item]} 登录中…
+                      {providerLabel(item)} 登录中…
                     </span>
                     <Button
                       size="sm"
@@ -439,7 +466,7 @@ export function AddCredentialDialog({
                       disabled={busy}
                       onClick={() => void startLogin(item)}
                     >
-                      登录 {PROVIDER_LABEL[item]}
+                      登录 {providerLabel(item)}
                     </Button>
                     {item === "officeace" && (
                       // 华为云会话按浏览器走：不先登出，云端会直接放行现有账号，
@@ -468,7 +495,7 @@ export function AddCredentialDialog({
             </ul>
             {pasteProvider && (
               <div className="space-y-2" data-testid="paste-callback">
-                <Field label={`${PROVIDER_LABEL[pasteProvider]} 授权回调链接`} htmlFor="paste-callback-input-el">
+                <Field label={`${providerLabel(pasteProvider)} 授权回调链接`} htmlFor="paste-callback-input-el">
                   <Input
                     id="paste-callback-input-el"
                     data-testid="paste-callback-input"
@@ -666,17 +693,18 @@ export function AddCredentialDialog({
                       setManualProvider(next);
                       setImportProvider(next);
                       // 空内容或仍是上一渠道模板 → 换成新渠道模板；手写内容保留
-                      const template = IMPORT_TEMPLATES[next] ?? "";
+                      const template = templateFor(next);
+                      const previousTemplate = templateFor(importProvider);
                       setRaw((current) =>
-                        current.trim() === "" || current === IMPORT_TEMPLATES[importProvider]
+                        current.trim() === "" || current === previousTemplate
                           ? template
                           : current,
                       );
                     }}
                   >
-                    {IMPORT_PROVIDERS.map((item) => (
+                    {importOptions.map((item) => (
                       <option key={item} value={item}>
-                        {PROVIDER_LABEL[item]}
+                        {providerLabel(item)}
                       </option>
                     ))}
                   </Select>
@@ -738,7 +766,7 @@ export function AddCredentialDialog({
                 className="text-xs text-muted-foreground"
                 data-testid="import-detected"
               >
-                已识别为 {PROVIDER_LABEL[detected]}
+                已识别为 {providerLabel(detected)}
                 {manualProvider !== null && manualProvider !== detected
                   ? "（当前按手选渠道导入）"
                   : ""}

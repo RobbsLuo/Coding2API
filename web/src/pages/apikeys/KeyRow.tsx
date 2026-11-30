@@ -20,6 +20,7 @@ import { providerBindingLabel } from "./meta";
 export function KeyRow({
   item,
   window,
+  providers,
   confirming,
   onRemove,
   onCancelDelete,
@@ -31,6 +32,8 @@ export function KeyRow({
   item: ApiKey;
   /** 用量窗口（today / 7d / 30d）：仅影响「用量」列文案。 */
   window: ApiKeyWindow;
+  /** 可绑定渠道（后端下发）：动态通用渠道的展示名要从这里查。 */
+  providers: string[];
   confirming: boolean;
   onRemove: (id: string) => void;
   onCancelDelete: () => void;
@@ -44,7 +47,7 @@ export function KeyRow({
       <TableCell label="名称">{item.name || "—"}</TableCell>
       <TableCell label="Key" className="font-mono text-xs">{item.preview}</TableCell>
       <TableCell label="渠道" className="text-xs" data-testid={`key-binding-${item.id}`}>
-        {providerBindingLabel(item.provider_binding)}
+        {providerBindingLabel(item.provider_binding, providers)}
       </TableCell>
       <TableCell label="到期" className="text-xs tabular-nums" data-testid={`key-expires-${item.id}`}>
         {item.expires_at ? formatTime(item.expires_at) : "永不过期"}

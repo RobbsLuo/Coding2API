@@ -34,6 +34,7 @@ export function CredentialDialogs({
   hasKilo,
   lingxiCount,
   tosRisks,
+  genericProviders,
   showNotice,
   showError,
   refresh,
@@ -58,6 +59,7 @@ export function CredentialDialogs({
   hasKilo: boolean;
   lingxiCount: number;
   tosRisks: Record<string, TosRisk>;
+  genericProviders: string[];
   showNotice: (content: ReactNode) => void;
   showError: (content: ReactNode) => void;
   refresh: () => Promise<unknown>;
@@ -149,6 +151,7 @@ export function CredentialDialogs({
           hasKilo={hasKilo}
           lingxiCount={lingxiCount}
           tosRisks={tosRisks}
+          genericProviders={genericProviders}
           onImported={(message) => {
             setAddOpen(false);
             showNotice(message);

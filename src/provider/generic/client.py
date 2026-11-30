@@ -13,9 +13,10 @@ Code、MiniMax、智谱、自建 vLLM / LiteLLM 这些**本身就是标准 OpenA
 `_body_kind`）：模型级限额归 INVALID / CREDIT，明确的鉴权失败才 DEAD，
 **判不出时保持 DEAD**。
 
-**一个部署只配一条**：本渠道 id 固定 `generic`，模型表、统计、凭证池都按渠道
-聚合。要同时接两家官方 API，拆成两个部署（或等后续把 `KNOWN_PROVIDERS`
-动态化，见 `docs/oss-feature-migration-scan-2026-11-18.md` §P1-1）。
+**渠道 id 是配置值**：内置那条固定 `generic`（由 `GENERIC_API_ENDPOINT` 定义），
+额外的实例用 `GENERIC_CHANNELS=名字=端点;…` 配，每个实例自带 id、模型表、统计
+与凭证池——`id` 因此是构造参数而不是类常量。要同时接两家官方 API，配两条即可
+（见 `main.py::_generic_channel_endpoints`）。
 """
 
 from __future__ import annotations
@@ -250,6 +251,9 @@ class GenericProvider:
     static_models: list[Model] = field(default_factory=list)
     pacer: Any | None = None
 
+    # 渠道 id：内置那条是 `generic`；`GENERIC_CHANNELS` 配的额外实例各自取名
+    # （`groq` / `nvidia` …）。它同时是统计键、`@后缀` 与节流桶前缀，所以
+    # 必须是构造参数——写死成类属性会让多个实例在报表里合并成一格。
     id: str = "generic"
 
     def import_credential(self, raw: dict) -> dict:
@@ -289,7 +293,9 @@ class GenericProvider:
     async def stream_chat(self, credential_data: dict, payload: dict,
                           model: str) -> AsyncIterator[Event]:
         api_key = str(credential_data.get("api_key") or "")
-        async with paced(self.pacer, "generic"):
+        # 节流桶按渠道 id 分：多条通用实例各自一条上游，共桶会让 A 家的间隔
+        # 拖住 B 家的请求（与 zen / kilo 各自独立同一个理由）。
+        async with paced(self.pacer, self.id):
             async for event in self.client.stream_chat(payload, model, api_key):
                 yield event
 

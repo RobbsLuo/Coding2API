@@ -7,7 +7,7 @@
 
 格式：`对外名=模型@渠道;对外名2=模型`。
 `@渠道` 可省（不钉渠道，目标模型出现在哪些渠道就路由到哪些）；写了就必须是
-`KNOWN_PROVIDERS` 之一。
+`provider_catalog()`（内置渠道 + 本进程登记的通用实例）之一。
 
 解析**宽容**（与 `engine.reasoning.parse_effort_map` /
 `engine.model_resolver.parse_fallback_groups` 同风格）：坏段忽略并记 warning，
@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from .engine.model_resolver import KNOWN_PROVIDERS
+from .engine.model_resolver import provider_catalog
 
 logger = logging.getLogger(__name__)
 
@@ -63,10 +63,11 @@ def parse_model_aliases(raw: str) -> dict[str, ModelAlias]:
             model_raw, _, provider_raw = target.rpartition("@")
             model = model_raw.strip()
             provider = provider_raw.strip().lower()
-            if not model or provider not in KNOWN_PROVIDERS:
+            catalog = provider_catalog()
+            if not model or provider not in catalog:
                 logger.warning(
                     "忽略模型别名 %r：目标 %r 的渠道 %r 未知（应为 %s 之一）",
-                    name, target, provider_raw.strip(), " / ".join(KNOWN_PROVIDERS))
+                    name, target, provider_raw.strip(), " / ".join(catalog))
                 continue
         aliases[name] = ModelAlias(name=name, model=model, provider=provider)
     return aliases

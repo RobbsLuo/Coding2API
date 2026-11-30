@@ -1,16 +1,37 @@
-import { PROVIDER_LABEL, PROVIDER_ORDER } from "../../api/providers";
+import { PROVIDER_LABEL, PROVIDER_ORDER, providerLabel } from "../../api/providers";
 
-/** 渠道绑定的下拉选项：值与后端 KNOWN_PROVIDERS 对齐，空串 = 自动。 */
-export const PROVIDER_BINDING_OPTIONS: { value: string; label: string }[] = [
-  { value: "", label: "自动（不限定渠道）" },
-  // 渠道集合与展示名都来自 providers.ts 的单一来源，新增渠道不再改这里
-  ...PROVIDER_ORDER.map((provider) => ({ value: provider, label: PROVIDER_LABEL[provider] })),
-];
+/**
+ * 渠道绑定的下拉选项：值与后端 `provider_catalog()` 对齐，空串 = 自动。
+ *
+ * `providers` 来自 `GET /api/api-keys` 的响应（内置渠道 + 本部署的通用上游
+ * 实例）。传空 = 只用内置渠道（老后端 / 首次渲染前的兜底），行为与放开
+ * 动态渠道之前一致。顺序：内置渠道按 `PROVIDER_ORDER` 的展示顺序在前，
+ * 动态渠道按后端下发顺序追加在后。
+ */
+export function providerBindingOptions(
+  providers: readonly string[] = [],
+): { value: string; label: string }[] {
+  const builtin = new Set<string>(PROVIDER_ORDER);
+  const extra = providers.filter((provider) => !builtin.has(provider));
+  return [
+    { value: "", label: "自动（不限定渠道）" },
+    ...PROVIDER_ORDER.map((provider) => ({ value: provider, label: PROVIDER_LABEL[provider] })),
+    ...extra.map((provider) => ({ value: provider, label: providerLabel(provider) })),
+  ];
+}
 
-/** 列表里展示绑定渠道：空串 → 「自动」 */
-export function providerBindingLabel(binding: string | null | undefined): string {
+/** 内置渠道的绑定选项（不需要后端数据时的兜底）。 */
+export const PROVIDER_BINDING_OPTIONS = providerBindingOptions();
+
+/** 列表里展示绑定渠道：空串 → 「自动」。 */
+export function providerBindingLabel(
+  binding: string | null | undefined,
+  providers: readonly string[] = [],
+): string {
   if (!binding) return "自动";
-  return PROVIDER_BINDING_OPTIONS.find((o) => o.value === binding)?.label ?? binding;
+  return (
+    providerBindingOptions(providers).find((o) => o.value === binding)?.label ?? binding
+  );
 }
 
 /** `datetime-local` 值（本地时区的 `YYYY-MM-DDTHH:mm`）→ epoch 秒；空串 = 永不过期。 */

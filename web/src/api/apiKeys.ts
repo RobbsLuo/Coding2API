@@ -32,6 +32,12 @@ export interface ApiKeyListResponse {
   total: number;
   /** 服务端回显的窗口（与请求一致；缺省时按 today 处理）。 */
   window: ApiKeyWindow;
+  /**
+   * 可绑定的渠道：内置渠道 + `GENERIC_CHANNELS` 配的通用上游实例。
+   * 后端 `provider_catalog()` 下发，与写入校验同一份——前端不穷举，否则
+   * 动态渠道在绑定下拉里选不到（能写进去但界面上永远空着）。
+   */
+  providers: string[];
 }
 
 /**

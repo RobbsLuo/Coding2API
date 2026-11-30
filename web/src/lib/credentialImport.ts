@@ -1,5 +1,5 @@
 import { providerLabel } from "../api/providers";
-import type { Provider } from "../api/types";
+import type { BuiltinProvider, Provider } from "../api/types";
 
 /**
  * 「JSON 导入」输入解析：把用户粘贴的东西归一成 `{provider, credential}`。
@@ -18,8 +18,15 @@ import type { Provider } from "../api/types";
  * 会把凭证落到错池，直到一次 401 才暴露。
  */
 
-/** 手工导入下拉里的渠道；zen / kilo 无凭证，不在其中。 */
-export const IMPORT_PROVIDERS: Provider[] = [
+/**
+ * 手工导入下拉里的**内置**渠道；zen / kilo 无凭证，不在其中。
+ *
+ * 通用上游（`generic` 及其 `GENERIC_CHANNELS` 额外实例）不在这里：它们的名字
+ * 随部署变化，要由后端 `GET /api/credentials` 的 `generic_providers` 下发
+ * ——见 `importProviderOptions()`。本常量只用于「按特征识别渠道」的那几步
+ * （识别只对内置渠道的专有字段有意义）。
+ */
+export const IMPORT_PROVIDERS: BuiltinProvider[] = [
   "codebuddy",
   "codebuddy_intl",
   "trae",
@@ -29,6 +36,21 @@ export const IMPORT_PROVIDERS: Provider[] = [
   "raccoon",
   "lingxi",
 ];
+
+/** 通用上游的凭证形状与内置渠道不同（只有 Bearer key），模板固定一份。 */
+export const GENERIC_IMPORT_TEMPLATE = '{\n  "api_key": "sk-…"\n}';
+
+/**
+ * 导入下拉的全部候选项 = 内置渠道 + 后端下发的通用实例。
+ *
+ * `genericProviders` 为空时只返回内置渠道（老后端 / 未配通用上游），
+ * 行为与放开动态渠道之前逐字节一致。
+ */
+export function importProviderOptions(
+  genericProviders: readonly string[] = [],
+): string[] {
+  return [...IMPORT_PROVIDERS, ...genericProviders];
+}
 
 export type ParsedCredential =
   | {
@@ -89,8 +111,11 @@ function providerFromObject(value: Record<string, unknown>): Provider | null {
     return "officeace";
   }
   const provider = value.provider;
-  if (typeof provider === "string" && IMPORT_PROVIDERS.includes(provider as Provider)) {
-    return provider as Provider;
+  if (
+    typeof provider === "string"
+    && IMPORT_PROVIDERS.includes(provider as BuiltinProvider)
+  ) {
+    return provider;
   }
   return null;
 }
@@ -247,8 +272,9 @@ export function parseCredentialInput(
     if (typeof nested === "object" && nested !== null && !Array.isArray(nested)) {
       const declared = object.provider;
       const declaredProvider =
-        typeof declared === "string" && IMPORT_PROVIDERS.includes(declared as Provider)
-          ? (declared as Provider)
+        typeof declared === "string"
+        && IMPORT_PROVIDERS.includes(declared as BuiltinProvider)
+          ? declared
           : providerFromObject(object);
       return {
         ok: true,

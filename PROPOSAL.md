@@ -141,7 +141,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 
 ## 7. 路线图未完成项
 
-- **`generic` 多渠道**：一个部署只配一条（渠道 id 固定 `generic`）；多接几家需把 `KNOWN_PROVIDERS` 动态化，未做。
+- **`generic` 多渠道** ✅：`GENERIC_CHANNELS=名字=端点;…` 每个实例一条独立渠道（独立统计/节流/`@名字`/凭证池），渠道目录由 `engine/model_resolver.provider_catalog()` 在装配期动态登记。
 - **Zen 客户端档位**：`ZEN_CLIENT_PROFILE=v2`（复刻官方 2.x 指纹）已实现但默认不切——2026-11-19 上游免费额度耗尽，两档均无法端到端复验，待额度恢复后 A/B。
 - **Responses / Anthropic 出口验证**：仅按官方 SDK 做契约验证，**未经真实 Codex CLI 端到端**。
 - **`cache_control` 透传实测覆盖**：6 家已验证；zen 因 `FreeTierError` 不能验证、OfficeAce 未跑探针，小浣熊与灵犀未验证。

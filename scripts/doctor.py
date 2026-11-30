@@ -53,6 +53,14 @@ def upstream_endpoints(settings: Settings) -> list[tuple[str, str]]:
             continue
         seen.add(url)
         endpoints.append((name, url))
+    # 通用上游：内置那条与 `GENERIC_CHANNELS` 的额外实例都要探——它们同样是
+    # 本部署真实会出网的主机，漏掉等于「doctor 说全通，实际有条渠道连不上」。
+    for name, url in (("generic", settings.generic_api_endpoint.strip()),
+                      *settings.generic_channel_endpoints):
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        endpoints.append((name, url))
     return endpoints
 
 

@@ -232,6 +232,10 @@ services:
       GENERIC_ALLOWED_ENDPOINTS: ${GENERIC_ALLOWED_ENDPOINTS:-}
       GENERIC_USER_AGENT: ${GENERIC_USER_AGENT:-}
       GENERIC_MODELS: ${GENERIC_MODELS:-}
+      # 额外通用上游实例：`名字=端点;名字2=端点2`。名字即渠道 id（进 @名字、
+      # 管理台下拉与统计），须匹配 [a-z][a-z0-9_-]* 且不得重名/叫 generic。
+      # 端点走与 GENERIC_API_ENDPOINT 同一份白名单校验。
+      GENERIC_CHANNELS: ${GENERIC_CHANNELS:-}
       GENERIC_CHAT_MIN_INTERVAL: ${GENERIC_CHAT_MIN_INTERVAL:-0}
       # 11128 内容风控自愈：中和出站正文里的伪装客户端指纹，false 关闭
       CODEBUDDY_SANITIZE_CHANNEL_MARKERS: ${CODEBUDDY_SANITIZE_CHANNEL_MARKERS:-true}

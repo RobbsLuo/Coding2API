@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from functools import cached_property
 from typing import Any
@@ -21,6 +22,9 @@ from .observability.otlp import endpoint_problem as otlp_endpoint_problem
 
 _CODEBUDDY_CN = "https://copilot.tencent.com"
 _CODEBUDDY_INTL = "https://www.codebuddy.ai"
+
+# 通用上游实例名：会进 `@名字` 后缀与统计键，故限制为 URL-safe 小写。
+_GENERIC_CHANNEL_NAME = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 
 def public_base_url_problem(value: str) -> str | None:
@@ -215,6 +219,12 @@ class Settings(BaseSettings):
     generic_user_agent: str = ""
     # 上游没有 `/models` 时的静态模型表（逗号分隔）；留空则只用 `/models`。
     generic_models: str = ""
+    # 额外通用上游实例（多渠道）：`名字=端点;名字2=端点2`。名字即渠道 id
+    # （出现在 `@名字` 后缀、管理台下拉与统计里），须匹配 `[a-z][a-z0-9_-]*`
+    # 且不得与内置渠道重名。留空 = 只有上面那条 `generic`。
+    # 端点校验与 `GENERIC_API_ENDPOINT` 同一口径（`GENERIC_ALLOWED_ENDPOINTS`
+    # 对全部实例生效）；`GENERIC_MODELS` 静态表对全部实例共用。
+    generic_channels: str = ""
     # 按渠道出站代理（启动期项，见 provider/proxy.py）：格式
     # `渠道=代理URL;渠道2=代理URL2`，协议 http/https/socks5/socks5h；留空 = 直连。
     # 代理作用于连接池，运行中改值需重启，故不做热更。
@@ -718,6 +728,43 @@ class Settings(BaseSettings):
         """通用上游白名单；空元组 = 放行任意 http(s)（见校验函数注释）。"""
         return tuple(e.strip().rstrip("/")
                      for e in self.generic_allowed_endpoints.split(",") if e.strip())
+
+    @cached_property
+    def generic_channel_endpoints(self) -> tuple[tuple[str, str], ...]:
+        """额外通用上游实例 → `((名字, 端点), …)`；留空 = 只有内置 `generic`。
+
+        **严格解析**（启动期配置，与 `PROVIDER_PROXIES` 同方针）：名字非法、
+        端点缺失、重名一律 `ValueError`——静默丢掉一条实例会让该渠道的凭证
+        全部落到「未知渠道」，管理台里只是显示成原始 id，排查成本远高于启动
+        失败。名字须匹配 `[a-z][a-z0-9_-]*`：它会进 `@名字` 后缀与统计键，
+        带空格或大写会让 `resolve()` 与报表口径对不上。
+        """
+        raw = self.generic_channels.strip()
+        if not raw:
+            return ()
+        seen: dict[str, str] = {}
+        for segment in raw.split(";"):
+            segment = segment.strip()
+            if not segment:
+                continue
+            name, sep, endpoint = segment.partition("=")
+            name = name.strip().lower()
+            endpoint = endpoint.strip()
+            if not sep or not name or not endpoint:
+                raise ValueError(
+                    f"GENERIC_CHANNELS 段格式非法（应为 名字=端点）: {segment!r}")
+            if not _GENERIC_CHANNEL_NAME.match(name):
+                raise ValueError(
+                    f"GENERIC_CHANNELS 渠道名 {name!r} 非法：须匹配 [a-z][a-z0-9_-]*"
+                    f"（它会出现在 @名字 与统计里）")
+            if name == "generic":
+                raise ValueError(
+                    "GENERIC_CHANNELS 不得重新定义内置渠道名 'generic'："
+                    "内置那条请用 GENERIC_API_ENDPOINT")
+            if name in seen:
+                raise ValueError(f"GENERIC_CHANNELS 渠道名重复: {name!r}")
+            seen[name] = endpoint
+        return tuple(seen.items())
 
     @cached_property
     def raccoon_allowed(self) -> tuple[str, ...]:

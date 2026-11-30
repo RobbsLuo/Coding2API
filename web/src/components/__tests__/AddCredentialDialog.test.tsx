@@ -422,3 +422,57 @@ describe("ToS 风险提示", () => {
     );
   });
 });
+
+describe("AddCredentialDialog：通用上游动态渠道", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("genericProviders 里的渠道出现在导入下拉，且选中后填 Bearer key 模板", async () => {
+    renderDialog({ genericProviders: ["generic", "groq"] });
+    await userEvent.click(screen.getByTestId("add-credential-tab-import"));
+
+    const select = screen.getByTestId("import-provider");
+    // 额外实例是真正的 option，不只是显示出来
+    expect(
+      Array.from(select.querySelectorAll("option")).map((o) => o.getAttribute("value")),
+    ).toEqual(expect.arrayContaining(["generic", "groq"]));
+
+    await userEvent.selectOptions(select, "groq");
+    expect(JSON.parse(String((screen.getByTestId("import-payload") as HTMLTextAreaElement).value)))
+      .toEqual({ api_key: "sk-…" });
+  });
+
+  it("没配通用上游时不出现 generic / 动态渠道的选项", async () => {
+    renderDialog();
+    await userEvent.click(screen.getByTestId("add-credential-tab-import"));
+    const values = Array.from(
+      screen.getByTestId("import-provider").querySelectorAll("option"),
+    ).map((o) => o.getAttribute("value"));
+    expect(values).not.toContain("generic");
+    expect(values).not.toContain("groq");
+  });
+
+  it("切回内置渠道时，通用上游的模板被替换掉（不被当成手写内容保留）", async () => {
+    renderDialog({ genericProviders: ["groq"] });
+    await userEvent.click(screen.getByTestId("add-credential-tab-import"));
+    const select = screen.getByTestId("import-provider");
+
+    await userEvent.selectOptions(select, "groq");
+    const payload = screen.getByTestId("import-payload") as HTMLTextAreaElement;
+    expect(payload.value).toContain("api_key");
+
+    await userEvent.selectOptions(select, "codebuddy");
+    // codebuddy 的模板是 token；旧通用模板没有被当成「用户手写」留下
+    expect(JSON.parse(payload.value)).toEqual({ token: "" });
+  });
+
+  it("手写内容切渠道时不覆盖（模板替换只针对空白或上一模板）", async () => {
+    renderDialog({ genericProviders: ["groq"] });
+    await userEvent.click(screen.getByTestId("add-credential-tab-import"));
+    const payload = screen.getByTestId("import-payload") as HTMLTextAreaElement;
+    await userEvent.click(payload);
+    await userEvent.paste('{"api_key":"sk-real-key"}');
+
+    await userEvent.selectOptions(screen.getByTestId("import-provider"), "trae");
+    expect(payload.value).toBe('{"api_key":"sk-real-key"}');
+  });
+});

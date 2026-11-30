@@ -107,7 +107,11 @@ from .engine.half_open import HalfOpenGuard
 from .engine.inflight import InflightGuard
 from .engine.limits import LimitGuard
 from .engine.model_rate import ModelRateLimiter
-from .engine.model_resolver import KNOWN_PROVIDERS, parse_fallback_groups
+from .engine.model_resolver import (
+    parse_fallback_groups,
+    provider_catalog,
+    register_dynamic_providers,
+)
 from .engine.scheduler import Scheduler
 from .instance_lock import AlreadyRunning, hold_instance_lock
 from .key_quota import KeyQuotaGuard
@@ -277,6 +281,25 @@ def _generic_endpoint(config: Settings) -> str:
                              env_name="GENERIC_API_ENDPOINT",
                              allowed_name="GENERIC_ALLOWED_ENDPOINTS",
                              strip_slash=True)
+
+
+def _generic_channel_endpoints(config: Settings) -> list[tuple[str, str]]:
+    """解析 `GENERIC_CHANNELS` 的额外通用上游实例 → `[(名字, 端点), …]`。
+
+    与内置那条同一套端点校验（`validate_generic_endpoint_allowed`，白名单
+    `GENERIC_ALLOWED_ENDPOINTS` 对全部实例生效）：凭证同样是真 key，发错主机
+    等于泄密，没有理由因为「名字不同」放宽。解析（形状/重名）在
+    `Settings.generic_channel_endpoints`，这里只做端点合法性校验。
+    """
+    resolved: list[tuple[str, str]] = []
+    for name, endpoint in config.generic_channel_endpoints:
+        validated = endpoint.strip().rstrip("/")
+        if not validate_generic_endpoint_allowed(validated, config):
+            raise ValueError(
+                f"GENERIC_CHANNELS {name!r} 的端点 {validated!r} 不合法"
+                f"（需 http(s)，非回环强制 https，且须在 GENERIC_ALLOWED_ENDPOINTS 内）")
+        resolved.append((name, validated))
+    return resolved
 
 
 def _raccoon_endpoint(config: Settings) -> str:
@@ -527,13 +550,23 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     # 空串 = 本部署不启用该渠道（见 `_generic_endpoint`）。
     generic_endpoint = _generic_endpoint(config)
     # 通用上游：用户自行配置的标准端点，默认不节流（上游限流由它自己的 429 表达，
-    # 引擎按 SOFT 冷却凭证）。单桶：一个部署只配一条通用上游。
+    # 引擎按 SOFT 冷却凭证）。内置那条一个部署一条；额外实例见下面的
+    # `GENERIC_CHANNELS`，各自独立节流器。
     generic_pacer = Pacer(lambda: runtime.generic_chat_min_interval,
                           lambda: runtime.generic_chat_min_interval,
                           allow_concurrent=True)
+    # `GENERIC_CHANNELS` 的额外实例：同一套端点校验与静态模型表，各自一条渠道
+    # （独立统计键、独立节流桶、独立 `@名字`）。装配期一次解析，改配置要重启
+    # ——与端点/代理同类，连接池已经建好。
+    extra_generics = _generic_channel_endpoints(config)
+    # 动态渠道登记必须早于 registry 装配：`@名字` 解析、管理台渠道下拉、
+    # 模型目录排序都读 `provider_catalog()`，晚一步就会把新渠道当未知。
+    register_dynamic_providers([name for name, _ in extra_generics])
     # 按渠道出站代理：启动期解析一次，装配时注入到各 provider 的
     # httpx client；运行中改值需重启（连接池已建立，见 provider/proxy.py）。
-    proxies = parse_provider_proxies(config.provider_proxies, KNOWN_PROVIDERS)
+    # 用 `provider_catalog()` 而非内置常量：否则给 `GENERIC_CHANNELS` 里配的
+    # 实例写代理会整段启动失败（提示「未知渠道」），配置项形同不存在。
+    proxies = parse_provider_proxies(config.provider_proxies, provider_catalog())
     # 出口 IP 粘性：池按凭证 id 稳定分配，装配期一次设定（连接池已建，改值需重启）
     set_proxy_pool(CredentialProxyPool(parse_proxy_pool(config.credential_proxy_pool)))
     registry = providers if providers is not None else {
@@ -613,6 +646,22 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                 pacer=generic_pacer)}
             if generic_endpoint else {}
         ),
+        # 额外通用实例：与内置那条同构，仅渠道 id / 端点 / 代理不同。
+        # 节流器各建一个（同渠道同凭证共桶，跨渠道不排队）。
+        **{
+            name: GenericProvider(
+                client=GenericClient(
+                    endpoint=endpoint,
+                    user_agent=config.generic_user_agent,
+                    proxy=proxies.get(name)),
+                static_models=split_models(config.generic_models),
+                pacer=Pacer(lambda: runtime.generic_chat_min_interval,
+                            lambda: runtime.generic_chat_min_interval,
+                            allow_concurrent=True),
+                id=name,
+            )
+            for name, endpoint in extra_generics
+        },
     }
     # 默认装配路径（生产）才种子无凭证渠道的虚拟凭证：测试注入自定义 registry
     # 时不应凭空多出一条无对应 provider 的凭证行。
@@ -1175,7 +1224,7 @@ def _upstream_auth(registry: dict, settings: Settings) -> dict:
     officeAce 走云端授权码轮询（回调由云端承接，同样无本地回调）。
     """
     flows: dict = {}
-    proxies = parse_provider_proxies(settings.provider_proxies, KNOWN_PROVIDERS)
+    proxies = parse_provider_proxies(settings.provider_proxies, provider_catalog())
     for channel in ("codebuddy", "codebuddy_intl"):
         provider = registry.get(channel)
         endpoint = getattr(getattr(provider, "client", None), "endpoint", None)
