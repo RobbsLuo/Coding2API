@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
+from .auth.access import normalize_blocked_ips
 from .config import Settings
 
 logger = logging.getLogger(__name__)
@@ -551,6 +552,14 @@ def _coerce(spec: HotSetting, raw: Any) -> Any:
     if spec.kind is str and len(value) > MAX_STRING_SETTING_LENGTH:
         raise InvalidSetting(
             f"{spec.key} 不能超过 {MAX_STRING_SETTING_LENGTH} 字符")
+    # 全站 IP 黑名单是鉴权前生效的拦截规则：写入期必须逐条解析（否则
+    # `1.2.3.999` 这种脏条目照原样入库，读路径 fail open 静默丢弃，黑名单
+    # 看起来配了实际没生效）。规范化后落库：单地址补 `/32`、去重、保序。
+    if spec.key == "blocked_ips":
+        try:
+            value = normalize_blocked_ips(text)
+        except ValueError as error:
+            raise InvalidSetting(str(error)) from error
     if spec.minimum is not None and value < spec.minimum:
         raise InvalidSetting(f"{spec.key} 不能小于 {spec.minimum}")
     if spec.maximum is not None and value > spec.maximum:

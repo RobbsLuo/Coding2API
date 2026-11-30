@@ -278,6 +278,47 @@ def test_set_blank_string_also_means_restore_default(runtime):
     assert runtime.is_overridden("default_model") is False
 
 
+# ------------------------------------------------------- blocked_ips 写入校验
+
+def test_blocked_ips_rejects_invalid_entry_before_storing(runtime):
+    runtime.set("blocked_ips", "10.0.0.0/8")
+    before = runtime.blocked_ips
+    with pytest.raises(InvalidSetting) as excinfo:
+        runtime.set("blocked_ips", "10.0.0.0/8, 1.2.3.999")
+    message = str(excinfo.value)
+    assert "非法 IP/CIDR" in message
+    assert "1.2.3.999" in message
+    # 拒绝必须发生在落库之前：原有覆盖值保持不变，不写脏数据
+    assert runtime.blocked_ips == before
+    assert runtime._store.rows["blocked_ips"] == before       # noqa: SLF001
+
+
+def test_blocked_ips_enforces_entry_limit(runtime):
+    too_many = ",".join(f"10.0.{index // 256}.{index % 256}" for index in range(33))
+    with pytest.raises(InvalidSetting, match="最多 32 条"):
+        runtime.set("blocked_ips", too_many)
+    assert runtime.is_overridden("blocked_ips") is False
+    exactly = ",".join(f"10.0.{index // 256}.{index % 256}" for index in range(32))
+    runtime.set("blocked_ips", exactly)
+    assert len(runtime.blocked_ips.split(",")) == 32
+
+
+def test_blocked_ips_is_normalized_on_write(runtime):
+    runtime.set("blocked_ips", "10.0.0.1,10.0.0.1,192.168.0.0/16")
+    assert runtime._store.rows["blocked_ips"] == "10.0.0.1/32,192.168.0.0/16"  # noqa: SLF001
+    assert runtime.blocked_ips == "10.0.0.1/32,192.168.0.0/16"
+
+
+def test_blocked_ips_blank_and_none_still_mean_restore_default(runtime):
+    runtime.set("blocked_ips", "10.0.0.0/8")
+    runtime.set("blocked_ips", "")
+    assert runtime.is_overridden("blocked_ips") is False
+    runtime.set("blocked_ips", "10.0.0.0/8")
+    runtime.set("blocked_ips", None)
+    assert runtime.is_overridden("blocked_ips") is False
+    assert runtime.blocked_ips == ""
+
+
 def test_set_many_validates_before_writing_anything(runtime):
     with pytest.raises(InvalidSetting):
         runtime.set_many({"pacer_min_seconds": 30, "pacer_max_seconds": 5})
