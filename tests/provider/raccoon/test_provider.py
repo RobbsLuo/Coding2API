@@ -48,8 +48,8 @@ class FakeClient:
         return {}
 
     async def stream_chat(self, payload: dict, model: str,
-                          token: str) -> AsyncIterator[Event]:
-        self.calls.append(("chat", model, token, payload))
+                          token: str, device_id: str = "") -> AsyncIterator[Event]:
+        self.calls.append(("chat", model, token, payload, device_id))
         for event in self.events:
             yield event
 
@@ -149,6 +149,16 @@ async def test_stream_chat_passes_through_when_catalog_not_loaded():
     provider = RaccoonProvider(client=fake)
     events = [e async for e in provider.stream_chat(DATA, {"messages": []}, "any")]
     assert [e.kind for e in events] == [EventKind.CONTENT]
+
+
+async def test_provider_stream_chat_passes_derived_client_device():
+    """Provider 必须把**客户端派生**的 device id 传给聊天（不是上游记录 id）。"""
+    from src.provider.raccoon.credential import derive_device_id
+
+    fake = FakeClient(events=[Event(kind=EventKind.CONTENT, content="x")])
+    provider = RaccoonProvider(client=fake)
+    [e async for e in provider.stream_chat(DATA, {"messages": []}, "m")]
+    assert fake.calls[0][4] == derive_device_id("u")
 
 
 async def test_provider_aclose_closes_client():

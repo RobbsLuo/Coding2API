@@ -33,6 +33,22 @@ RESTRICTED_COOLDOWN_SECONDS = 2 * 3600
 # 每次到期原样再撞正是上游点名的自动化重试模式（2026-10-27 实测一天撞了 4 轮）。
 # 按命中次数指数退避，封顶 7 天；上游真的给了更晚的 Retry-After 仍按 24h 上限采纳。
 RESTRICTED_COOLDOWN_MAX_SECONDS = 7 * 86400
+# 小浣熊的账号级风控（200108 / 200109）自成一档：它的封禁时长有实测分布，与
+# CodeBuddy 11140 的「定性封号」不是一回事，套用 2h/7d 两边都错。
+#
+# 200109「检测到异常调用或非官方客户端访问…限制将在几小时后自动解除」：只给
+# 「几小时」，没有实测分布，取 4h 作下界（本档的 base）。
+#
+# 200108「检测到当前账号存在异常调用」的封禁有实测标定（2026-11-30 用
+# 11-23~11-29 数据重算，n=36 次命中，量「命中到该账号下一次真正成功」的间隔）：
+# min=0min、p25=248min、中位=388min、p75=731min、max=870min；≤480min 覆盖
+# 24/36，≤1440min 覆盖 36/36——**没有超过 24h 的**。它由 provider 在 raise 时
+# 带上 12h 的 `retry_at` 抬高下界（见 `provider/raccoon/events.py`），不在这里
+# 写死：两个码共用 `ErrKind.RESTRICTED`，调度器分不出来。
+#
+# 天花板取 24h：200108 的实测上界就是 1440min，再长没有依据、只会白闲置。
+RACCOON_CLIENT_BLOCKED_COOLDOWN_SECONDS = 4 * 3600
+RACCOON_RESTRICTED_COOLDOWN_MAX_SECONDS = 24 * 3600
 ERR_THRESHOLD = 3
 MAX_ROTATE = 3
 
@@ -170,6 +186,25 @@ def blocked_backoff_duration(hits: int) -> int:
     """负缓存 TTL：BLOCKED_BASE 起按 `1 << min(hits-1, BLOCKED_SHIFT_MAX)` 放大，封顶。"""
     shift = min(max(hits - 1, 0), BLOCKED_SHIFT_MAX)
     return min(BLOCKED_BASE_SECONDS << shift, BLOCKED_MAX_SECONDS)
+
+
+def restricted_backoff(provider: str | None = None) -> tuple[int, int]:
+    """账号级风控的 (首枪时长, 天花板)：按渠道分档。
+
+    两档差异是**实测分布**决定的，不能共用一个常量：
+
+    * 小浣熊（`raccoon`）：`200108` 的封禁全部落在 24h 内（n=36，中位 388min），
+      故天花板取 24h——7 天会让一次误判把号闲置一周，而 2h 起步又会让大多数
+      命中在「还封着」的时候就去探一次，那次探路本身就是新的「异常调用」。
+      下界按 `200109` 的「几小时」取 4h；`200108` 由 provider 附带的 12h
+      `retry_at` 抬上去（见 `clamp_retry_at`），两者才能同一分类不同时长。
+    * 其余渠道（CodeBuddy 11140 一类「账号被定性」）：2h 起步、7 天封顶，保持
+      历史口径不变。
+    """
+    if provider == "raccoon":
+        return (RACCOON_CLIENT_BLOCKED_COOLDOWN_SECONDS,
+                RACCOON_RESTRICTED_COOLDOWN_MAX_SECONDS)
+    return RESTRICTED_COOLDOWN_SECONDS, RESTRICTED_COOLDOWN_MAX_SECONDS
 
 
 def concurrency_cooldown_cap(provider: str | None = None) -> int:
@@ -478,13 +513,13 @@ class Scheduler:
             return ErrorOutcome(disabled=True, err_count=0)
         if kind is ErrKind.RESTRICTED:
             # 账号级风控限制：只冷却、不禁用。禁用是不可逆的人工状态，而这类
-            # 限制会由上游自行解除；但**冷却时长按命中次数指数退避**（2h 起，
-            # 翻倍封顶 7 天）：固定 2h 会让整批同源账号每 2h 被重试一遍，
-            # 而重复撞击已经被封的账号正是上游判「自动化」的证据。
+            # 限制会由上游自行解除；但**冷却时长按命中次数指数退避**（基数起，
+            # 翻倍封顶）：固定时长会让整批同源账号到期就被重试一遍，而重复撞击
+            # 已经被封的账号正是上游判「自动化」的证据。
             # 上游给 `Retry-After` 时仍夹在 [本次时长, 24h]。
             level = max(candidate.err_count, 0)
-            duration = min(RESTRICTED_COOLDOWN_SECONDS * (2 ** min(level, 8)),
-                           RESTRICTED_COOLDOWN_MAX_SECONDS)
+            base, ceiling = restricted_backoff(candidate.provider)
+            duration = min(base * (2 ** min(level, 8)), ceiling)
             return ErrorOutcome(
                 cooling_until=self._cooling_until(
                     candidate, kind, now, retry_at, duration, None),

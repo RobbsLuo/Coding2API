@@ -83,6 +83,83 @@ def test_classify_status_credit_and_rate_limit():
         is ErrKind.SOFT
 
 
+def test_classify_risk_control_codes_are_account_level():
+    """`200108` / `200109` 是账号级风控，绝不能被 429 + `rate_limit_error` 吞掉。
+
+    上游给的状态码就是 429，正文还带 `"type":"rate_limit_error"`；判成
+    `CONCURRENCY` 会落成**模型级** 30min 冷却，换个模型立刻又能打同一个已被
+    定性的账号（2026-11-30 线上实测的误判）。
+    """
+    for code in (200108, 200109):
+        body = (f'{{"error":{{"code":{code},'
+                f'"message":"检测到异常调用或非官方客户端访问","type":"rate_limit_error"}}}}')
+        assert raccoon_events.classify_status(429, body.encode()) \
+            is ErrKind.RESTRICTED
+        # 流内信封（业务码是字符串形态）同一口径
+        assert raccoon_events.classify_error(body) is ErrKind.RESTRICTED
+
+
+def test_classify_risk_control_ignores_bare_digits():
+    """裸数字不判风控：正文任意位置出现 200109（用户回显 / request id）不算。
+
+    误判代价是账号级 12h 冷却，远大于漏判——这里必须只认 `"code": N` 键值，
+    或上游点名的两句文案。
+    """
+    assert raccoon_events.classify_status(
+        429, b'{"error":{"code":"user_model_rate_limited","message":"200109"}}') \
+        is ErrKind.CONCURRENCY
+    assert raccoon_events.classify_status(
+        429, b'{"error":"plain slow down 200109"}') is ErrKind.SOFT
+    assert raccoon_events.classify_status(
+        400, b'{"error":"request id 200108 failed"}') is ErrKind.INVALID
+
+
+def test_classify_risk_control_phrase_fallback():
+    """上游只给人类可读文案时兜底；`存在异常调用` / `检测到异常调用` 两句分属两码。"""
+    assert raccoon_events.classify_status(
+        429, "系统检测到当前账号存在异常调用".encode()) is ErrKind.RESTRICTED
+    assert raccoon_events.classify_status(
+        429, "检测到异常调用或非官方客户端访问".encode()) is ErrKind.RESTRICTED
+    # 不带那两个短语的普通 429 不升级成账号级
+    assert raccoon_events.classify_status(429, b"too many requests") \
+        is ErrKind.SOFT
+    # 文案兜底只认风控实际出现的状态码：5xx 错误页写「非官方客户端」不算
+    assert raccoon_events.classify_status(
+        502, "非官方客户端".encode()) is ErrKind.OTHER
+    # 大小写混排的英文文案也能命中（`_lower` 已统一转小写）
+    assert raccoon_events.classify_status(
+        429, "Non-Official 客户端".encode()) is ErrKind.SOFT
+    # 403 上的文案仍算（风控可能以 403 形态出现）
+    assert raccoon_events.classify_status(
+        403, "账号存在异常行为".encode()) is ErrKind.REQUEST
+    assert raccoon_events.classify_status(
+        403, "非官方客户端".encode()) is ErrKind.RESTRICTED
+
+
+def test_risk_control_retry_at_only_for_200108():
+    """`200108` 补 12h 恢复时刻（调度器下界只有 4h）；`200109` 留给调度器。"""
+    body = b'{"error":{"code":200108,"message":"x"}}'
+    assert raccoon_events.risk_control_retry_at(body, 1000) == \
+        1000 + raccoon_events.RISK_CONTROL_RETRY_HINT_SECONDS
+    assert raccoon_events.risk_control_retry_at(
+        b'{"error":{"code":200109,"message":"x"}}', 1000) is None
+    assert raccoon_events.risk_control_retry_at(b'{"error":"slow"}', 1000) is None
+
+
+def test_error_body_wraps_digit_codes_only():
+    """流内信封：数字码包成 `{"code": N}` 再交给码解析，字符串码原样保留。"""
+    assert raccoon_events.error_body("200109", "boom") == '{"code": 200109} boom'
+    assert raccoon_events.error_body("200109", None) == '{"code": 200109} '
+    assert raccoon_events.error_body("user_model_rate_limited", None) == \
+        "user_model_rate_limited "
+    assert raccoon_events.error_body("", "") == " "
+    # 字符串码夹带数字也不能被当成业务码（用户回显含 200109）
+    assert raccoon_events.classify_error(
+        raccoon_events.error_body("user_model_rate_limited", "200109")) \
+        is ErrKind.CONCURRENCY
+
+
+
 def test_classify_status_other_statuses():
     for status in (400, 404, 422):
         assert raccoon_events.classify_status(status) is ErrKind.INVALID

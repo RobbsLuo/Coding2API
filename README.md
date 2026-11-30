@@ -220,6 +220,7 @@ curl http://127.0.0.1:8000/v1/chat/completions \
 - **按需登录（可选，默认关）**：凭证行「更多操作 → 账号密码」填手机号与密码（也可在导入 JSON 带 `phone`/`password` / `phone_number`），打开 `RACCOON_AUTO_LOGIN` 后，签到发现「今天没发」就调 `POST /api/web/auth/v1/login_with_password` 换新会话并重核。实测口径：`phone`/`password` 走 **AES-CFB（key `senseraccoon2023`、16 字节随机 IV 前置、Base64）**，密码 ≥8 位，**不需要验证码**。限制：每天每凭证最多一次；上游拒绝（`200004 phone_or_password_verify_error`）→ 标「需重新登录」并停手；`password_status=unset` 的账号填了也登不进。接口 `PUT /api/credentials/{id}/login-secret`（都留空 = 清除），密码加密落库、**不回显**、导出不含。登录成功后调 `devices_current_bind` 绑新会话（不绑则 `trusted=false`、心跳恒 400）；绑定失败不判登录失败。`derive_device_id` ≤64 字符（上游对超长回 `500 value too long for character varying(64)`）。
 - **活跃上报**：`POST /api/web/auth/v1/devices_current_heartbeat`，补 `x-client-*` 头族即 200、幂等。默认关，与 CodeBuddy 共用 `ACTIVITY_REPORT_ENABLED` / `ACTIVITY_REPORT_HOUR`。
 - **并发上限约 5**（第 6 个回 `429 user_model_rate_limited`）→ `RACCOON_MAX_CONCURRENCY` 默认 2，独立节流器。该 429 实为账号×模型频率窗口（恢复中位数 25min），冷却首枪 60s、同链翻倍、封顶 30min。
+- **账号级风控 `200108` / `200109`**（HTTP 429 + `"type":"rate_limit_error"`，但**不是**限流）→ `RESTRICTED`：整号长冷却、跳过整个渠道，同渠道 10 分钟内第二个凭证中招则整渠道暂停 24h。`200108` 的封禁实测全在 24h 内（n=36，中位 388min），故 12h 起步、翻倍封顶 24h；`200109`（「非官方客户端」）按文案「几小时」取 4h 起步。**聊天必须带设备头**（`x-client-device-id` 等），否则上游会把「已绑定设备 + 陌生会话」判成异常调用 —— 这是这两码的主因，不是并发或频率。
 
 ### 灵犀（`lingxi`）
 

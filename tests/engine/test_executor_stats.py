@@ -1437,6 +1437,61 @@ async def test_complete_inband_restricted_skips_channel(repo):
     assert [event["error_type"] for event in collector.events] == ["account_restricted"]
 
 
+async def test_raccoon_200109_is_account_level_not_model_cooldown(repo):
+    """小浣熊 200109（HTTP 429）必须走账号级风控，不是模型级 30min 限流。
+
+    回归 2026-11-30 线上误判：报错体带 `"type":"rate_limit_error"`，旧的宽匹配
+    `rate_limit` 把它判成 `CONCURRENCY` → 只锁那个模型 30min，冷却到期后同一
+    账号又被连撞两次。正确处置是：跳过整个渠道、账号级冷却 4h 起（200109 档），
+    且**不写 disabled**（上游会自行解除）。
+    """
+    from src.compat.openai.request import parse_chat_request
+    from src.engine.executor import Executor, ExecutorDeps
+    from src.engine.scheduler import (
+        RACCOON_CLIENT_BLOCKED_COOLDOWN_SECONDS,
+        Scheduler,
+    )
+    from src.provider.raccoon.client import UpstreamHTTPError
+
+    credentials, db = repo
+    credentials.add(provider="raccoon", credential_data={"access_token": "t"})
+    credentials.add(provider="raccoon", credential_data={"access_token": "u"})
+    collector = RecordingCollector()
+    body = ('{"error":{"code":200109,"message":"检测到异常调用或非官方客户端访问，'
+            '账号已临时限制使用","type":"rate_limit_error"}}').encode()
+
+    class Blocked:
+        id = "raccoon"
+        calls = 0
+
+        async def stream_chat(self, _data, _payload, _model):
+            Blocked.calls += 1
+            raise UpstreamHTTPError(429, body)
+            yield  # pragma: no cover - 抛错后的不可达分支，只为保持异步生成器形态
+
+    executor = Executor(ExecutorDeps(
+        providers={"raccoon": Blocked()}, credentials=credentials,
+        scheduler=Scheduler(), default_model="sn-glm-5-3", stats=collector))
+
+    started = int(time.time())
+    with pytest.raises(NoHealthyCredential):
+        await executor.complete(parse_chat_request(
+            {"messages": [{"role": "user", "content": "hi"}]}))
+
+    # 跳过整个渠道：同渠道第二个号一次都没被打
+    assert Blocked.calls == 1
+    assert [event["error_type"] for event in collector.events] == ["account_restricted"]
+    rows = db.connect().execute(
+        "SELECT disabled, cooling_until, cooling_kind FROM credentials").fetchall()
+    assert all(row["disabled"] == 0 for row in rows)     # 不禁用，等上游解除
+    cooled = [row for row in rows if row["cooling_until"] is not None]
+    assert len(cooled) == 1                              # 账号级，只锁触发那个号
+    assert cooled[0]["cooling_kind"] == "restricted"
+    assert started + RACCOON_CLIENT_BLOCKED_COOLDOWN_SECONDS - 60 \
+        <= cooled[0]["cooling_until"] \
+        <= started + RACCOON_CLIENT_BLOCKED_COOLDOWN_SECONDS + 60
+
+
 def test_restricted_summary_never_echoes_upstream_body():
     """受限日志只打受控标识：业务码 → 状态码 → 异常类名，绝不含 body。
 

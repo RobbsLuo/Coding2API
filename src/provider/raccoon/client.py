@@ -94,19 +94,88 @@ def prepare_body(payload: dict[str, Any], model: str) -> dict[str, Any]:
     return body
 
 
-def request_headers(token: str, *, accept: str = "text/event-stream") -> dict[str, str]:
-    return {
+def request_headers(token: str, *, accept: str = "text/event-stream",
+                    device_id: str = "", origin: str = RACCOON_HOST) -> dict[str, str]:
+    """上游请求头。
+
+    `device_id` 给定时补上浏览器那组客户端头（`x-client-*` 等）。
+
+    **模型调用必须带**（2026-11-23 上游实测根因，见 docs/.scan 与
+    llm011/buddy-proxy 的 `raccoon/upstream.py`）：设备绑定成功后上游按设备认
+    会话，聊天请求却不声明自己属于那台设备，等于「已绑定设备 + 一个不带设备
+    标识的陌生会话在调模型」——正是 200108/200109 风控要抓的形态。补齐后
+    同一账号实测恢复 200。
+
+    头名与 `activity.heartbeat_headers` / `page_boot` 用**同一套值**：两边不
+    一致时上游会认为是两台设备，等于自己把绑定作废。
+    """
+    headers = {
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
         "Accept": accept,
         "User-Agent": OFFICIAL_UA,
     }
+    if device_id:
+        headers.update({
+            "Accept-Language": "zh-CN,zh;q=0.9",
+            "x-client-device-id": device_id,
+            "x-client-platform": "web",
+            "x-client-version": "156.0.0.0",
+            "x-raccoon-language": "zh",
+            "Origin": origin,
+            "Referer": f"{origin}/work/home?lang=zh",
+        })
+    return headers
+
+
+def bind_device_body(device_id: str) -> dict[str, Any]:
+    """设备绑定的请求体（字段名与枚举值都是**上游契约**，改一个就绑不上）。
+
+    2026-11-30 实测对齐（llm011/buddy-proxy 的 `raccoon/upstream.py`
+    `bind_device_body`，逐字段由上游报错反推出来的）：
+
+    * `client_device_id_source` 要的是**来源枚举** `"web"`，不是设备 id。
+      发成设备 id 时上游回 `param client_device_id_source ...`，绑定一直 400；
+    * `push_permission` 只认 `"denied"`，`default` / `granted` 一律
+      `invalid_push_endpoint`。
+
+    绑定失败是**静默**的（调用方 `bind_device` 吞掉 4xx 返回 None），所以这两
+    处错误不会报错、只会让会话一直停在未绑定态——而所有模型调用都来自未绑定
+    会话，正是上游判 200108/200109 的理由。
+    """
+    return {
+        "application": "web",
+        "client_device_id": device_id,
+        "client_device_id_source": "web",
+        "client_platform": "web",
+        "client_version": "156.0.0.0",
+        "device_name": "MacBook Pro",
+        "os": "macOS",
+        "os_version": "15.5",
+        "push_permission": "denied",
+    }
 
 
 class UpstreamHTTPError(base.UpstreamHTTPError):
-    """上游非 2xx；`kind()` 走本渠道的状态码规则。"""
+    """上游非 2xx；`kind()` 走本渠道的状态码规则。
+
+    `retry_at` 在这里补齐一次：`200108` 的恢复时刻由正文业务码算出（见
+    `events.risk_control_retry_at`），否则调度器只能用它自己的 4h 下界。
+    """
 
     classify_status = staticmethod(raccoon_events.classify_status)
+
+    def __init__(self, status: int, body: bytes, *,
+                 retry_at: int | None = None,
+                 retry_after_seconds: float | None = None) -> None:
+        if retry_at is None:
+            now = int(time.time())
+            hint = raccoon_events.risk_control_retry_at(body, now)
+            if hint is not None:
+                retry_at = hint
+                retry_after_seconds = float(hint - now)
+        super().__init__(status, body, retry_at=retry_at,
+                         retry_after_seconds=retry_after_seconds)
 
 
 class UpstreamProtocolViolation(base.UpstreamProtocolViolation):
@@ -155,18 +224,23 @@ class RaccoonClient(LazyClients):
         self._proxy = proxy
 
     async def stream_chat(self, payload: dict[str, Any], model: str,
-                          token: str) -> AsyncIterator[Event]:
+                          token: str, device_id: str = "") -> AsyncIterator[Event]:
         """POST chat/completions 并逐事件产出；非 2xx 抛 UpstreamHTTPError。
 
         **模型回显校验**：上游对未知模型名静默回落默认模型（实测 2026-11-04），
         首帧带 `model` 时立即比对，不一致抛协议违规——宁可这次请求失败，也不让
         客户端「问 A 答 B」。
+
+        `device_id` 是**客户端设备 id**（`credential.derive_device_id` 派生的
+        那个，绑定请求里发的也是它），不是上游分配的设备记录 id——后者发到
+        `x-client-device-id` 上会被判 `device_session_mismatch`。
         """
         body = prepare_body(payload, model)
         expected = model.strip().lower()
         async with self._stream.stream(
             "POST", f"{self.host}{EP_CHAT}", json=body,
-            headers=request_headers(token),
+            headers=request_headers(token, device_id=device_id,
+                                    origin=self.host),
         ) as response:
             if response.status_code >= 400:
                 raw = await base.read_body_bounded(response)
@@ -324,23 +398,9 @@ class RaccoonClient(LazyClients):
         失败返回 None 而不是抛：绑定只影响「会话可信」，登录本身已经成功
         （token 能聊天、能触发当天补发），不该因为绑定失败把登录整体判负。
         """
-        headers = request_headers(token, accept="application/json")
-        headers.update({
-            "x-client-device-id": device_id,
-            "x-client-platform": "web",
-            "x-client-version": "156.0.0.0",
-        })
-        payload = {
-            "application": "web",
-            "client_device_id": device_id,
-            "client_device_id_source": device_id,
-            "client_platform": "web",
-            "client_version": "156.0.0.0",
-            "device_name": "Chrome",
-            "os": "macOS",
-            "os_version": "10.15.7",
-            "push_permission": "granted",
-        }
+        headers = request_headers(token, accept="application/json",
+                                  device_id=device_id, origin=self.host)
+        payload = bind_device_body(device_id)
         try:
             response = await self._short.post(
                 f"{self.host}{EP_BIND_DEVICE}", json=payload, headers=headers)
@@ -424,8 +484,17 @@ class RaccoonClient(LazyClients):
 
         `bind=False` 原样返回（已绑会话：再报一个不同 id 会被判
         `device_session_mismatch` 永久锁死，见 `activity.session_needs_bind`）。
+
         `bind=True` 走 `devices_current_bind`，并**优先采用上游分配的 id**——
         上游首次绑定自己发一台，与传入值无关；后续心跳/页面启动都得沿用那台。
+
+        ⚠ 上游分配的那个是**设备记录 id**（`dev<hex>-<uuid>`，58 字符），只能
+        用于心跳与页面启动；聊天用的 `x-client-device-id` 必须是客户端自己派生
+        的 `client_device_id`——把记录 id 发到聊天头上会被判
+        `device_session_mismatch` → `suspicious` → 账号永久锁死（历史 bug，
+        见 llm011/buddy-proxy 的 `raccoon/devices.py`）。故聊天路径不用本函数
+        的返回值，直接用 `credential.derive_device_id(uid)`。
+
         绑定失败（返回 None / 缺 device_id）时退回传入值，不阻断调用方。
         """
         if not bind:
@@ -842,9 +911,14 @@ class RaccoonProvider:
             raise UpstreamHTTPError(
                 404, b'{"error":{"message":"model not found in raccoon catalog"}}')
         key = credential.uid or "raccoon"
+        # 聊天必须声明自己属于哪台设备：绑定成功后上游按设备认会话，不带
+        # `x-client-device-id` 的请求会被当成「陌生会话」——正是 200108/200109
+        # 风控要抓的形态（见 `request_headers`）。
+        device_id = raccoon_credential.derive_device_id(credential.uid)
         async with paced(self.pacer, key):
             async for event in self.client.stream_chat(
-                    payload, model, credential.access_token):
+                    payload, model, credential.access_token,
+                    device_id=device_id):
                 yield event
 
     async def aclose(self) -> None:

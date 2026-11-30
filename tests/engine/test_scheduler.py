@@ -308,6 +308,49 @@ def test_note_error_restricted_cools_without_disabling():
     long_hit = Scheduler().note_error(cand(err_count=30), ErrKind.RESTRICTED, NOW)
     assert long_hit.cooling_until == NOW + RESTRICTED_COOLDOWN_MAX_SECONDS
 
+def test_note_error_restricted_raccoon_uses_measured_backoff():
+    """小浣熊风控自成一档：4h 下界、24h 封顶，不套 2h/7d。
+
+    它的封禁有实测分布（200108 n=36，中位 388min，最长 870min，**无一超过
+    24h**）。2h 起步会让大多数命中在「还封着」的时候就去探一次，那次探路本身
+    就是新的「异常调用」；7 天封顶则会让一次误判把号闲置一周。
+    """
+    from src.engine.scheduler import (
+        RACCOON_CLIENT_BLOCKED_COOLDOWN_SECONDS,
+        RACCOON_RESTRICTED_COOLDOWN_MAX_SECONDS,
+        RESTRICTED_COOLDOWN_MAX_SECONDS,
+        RESTRICTED_COOLDOWN_SECONDS,
+        restricted_backoff,
+    )
+
+    raccoon = cand(provider="raccoon")
+    out = Scheduler().note_error(raccoon, ErrKind.RESTRICTED, NOW)
+    assert out.cooling_until == NOW + RACCOON_CLIENT_BLOCKED_COOLDOWN_SECONDS
+    assert out.err_count == 1
+
+    second = Scheduler().note_error(
+        cand(provider="raccoon", err_count=1), ErrKind.RESTRICTED, NOW)
+    assert second.cooling_until == \
+        NOW + 2 * RACCOON_CLIENT_BLOCKED_COOLDOWN_SECONDS
+
+    long_hit = Scheduler().note_error(
+        cand(provider="raccoon", err_count=30), ErrKind.RESTRICTED, NOW)
+    assert long_hit.cooling_until == \
+        NOW + RACCOON_RESTRICTED_COOLDOWN_MAX_SECONDS
+
+    # 200108 由 provider 附带的 12h 恢复时刻抬高下界（同分类不同时长）
+    hinted = Scheduler().note_error(
+        cand(provider="raccoon"), ErrKind.RESTRICTED, NOW,
+        retry_at=NOW + 12 * 3600)
+    assert hinted.cooling_until == NOW + 12 * 3600
+    # 其它渠道保持历史口径
+    assert restricted_backoff("codebuddy") == (
+        RESTRICTED_COOLDOWN_SECONDS, RESTRICTED_COOLDOWN_MAX_SECONDS)
+    assert restricted_backoff(None) == (
+        RESTRICTED_COOLDOWN_SECONDS, RESTRICTED_COOLDOWN_MAX_SECONDS)
+
+
+
 def test_note_error_restricted_honours_upstream_retry_at_within_cap():
     """上游给了更晚的恢复时刻就用它，但仍夹在 24h 上界内。"""
     out = Scheduler().note_error(

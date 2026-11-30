@@ -57,12 +57,59 @@ def test_request_headers_bearer_and_json_accept():
     assert "AsyncOpenAI" in headers["User-Agent"]
     assert request_headers("tok", accept="application/json")["Accept"] \
         == "application/json"
+    # 未给 device_id 时不带客户端头族（元数据类请求保持轻量）
+    assert "x-client-device-id" not in headers
+
+
+def test_request_headers_with_device_carry_client_family():
+    """聊天必须带设备头族：缺了就等于「未绑定设备的陌生会话」在调模型。"""
+    headers = request_headers("tok", device_id="dev-x",
+                              origin="https://raccoon.test")
+    assert headers["x-client-device-id"] == "dev-x"
+    assert headers["x-client-platform"] == "web"
+    assert headers["x-client-version"] == "156.0.0.0"
+    assert headers["x-raccoon-language"] == "zh"
+    assert headers["Accept-Language"].startswith("zh-CN")
+    assert headers["Origin"] == "https://raccoon.test"
+    assert headers["Referer"] == "https://raccoon.test/work/home?lang=zh"
+
+
+def test_bind_device_body_matches_upstream_contract():
+    """绑定体是上游契约：`client_device_id_source` 是来源枚举，不是设备 id。"""
+    from src.provider.raccoon.client import bind_device_body
+
+    body = bind_device_body("dev-x")
+    assert body["client_device_id"] == "dev-x"
+    # 发成设备 id 时上游一直回 param 错误、绑定静默失败（见函数 docstring）
+    assert body["client_device_id_source"] == "web"
+    # push_permission 只认 denied
+    assert body["push_permission"] == "denied"
+    assert body["os_version"] == "15.5"
+    assert body["client_platform"] == "web"
+    assert body["application"] == "web"
+
+
+def test_upstream_http_error_fills_200108_retry_hint():
+    """`200108` 自带 12h 恢复时刻；`200109` 留给调度器的 4h 下界。"""
+    before = int(__import__("time").time())
+    risk = UpstreamHTTPError(429, b'{"error":{"code":200108,"message":"x"}}')
+    assert risk.retry_at is not None and risk.retry_at >= before + 12 * 3600 - 5
+    assert risk.kind() is ErrKind.RESTRICTED
+    blocked = UpstreamHTTPError(429, b'{"error":{"code":200109,"message":"x"}}')
+    assert blocked.retry_at is None
+    assert blocked.kind() is ErrKind.RESTRICTED
+    # 显式传入的 retry_at 不被覆盖
+    explicit = UpstreamHTTPError(429, b'{"error":{"code":200108}}',
+                                retry_at=42)
+    assert explicit.retry_at == 42
 
 
 async def test_stream_chat_yields_named_events():
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == EP_CHAT
         assert request.headers["Authorization"] == "Bearer tok"
+        # 聊天必须声明设备：缺了上游当「陌生会话」判风控
+        assert request.headers["x-client-device-id"] == "dev-chat"
         body = json.loads(request.content)
         assert body["stream"] is True
         assert body["model"] == "sn-glm-5-3"
@@ -73,9 +120,11 @@ async def test_stream_chat_yields_named_events():
         ))
 
     events = [e async for e in _client(handler).stream_chat(
-        {"messages": [{"role": "user", "content": "x"}]}, "sn-glm-5-3", "tok")]
+        {"messages": [{"role": "user", "content": "x"}]}, "sn-glm-5-3", "tok",
+        device_id="dev-chat")]
     kinds = [e.kind for e in events]
     assert kinds == [EventKind.REASONING, EventKind.CONTENT, EventKind.FINISH]
+
 
 
 async def test_stream_chat_rejects_model_echo_mismatch():
