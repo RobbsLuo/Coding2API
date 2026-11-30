@@ -20,9 +20,6 @@ export function providerBindingOptions(
   ];
 }
 
-/** 内置渠道的绑定选项（不需要后端数据时的兜底）。 */
-export const PROVIDER_BINDING_OPTIONS = providerBindingOptions();
-
 /** 列表里展示绑定渠道：空串 → 「自动」。 */
 export function providerBindingLabel(
   binding: string | null | undefined,

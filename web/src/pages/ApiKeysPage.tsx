@@ -47,7 +47,6 @@ export {
 } from "./apikeys/clientEntry";
 export { CcSwitchImportButtons } from "./apikeys/ccSwitch";
 export {
-  PROVIDER_BINDING_OPTIONS,
   parseExpiresAt,
   providerBindingLabel,
   providerBindingOptions,
