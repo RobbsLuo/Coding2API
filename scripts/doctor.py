@@ -43,6 +43,19 @@ _UPSTREAM_FIELDS = (
 )
 
 
+def generic_channel_instances(settings: Settings) -> tuple[tuple[str, str], ...]:
+    """`GENERIC_CHANNELS` 解析结果；非法配置降级为空（FAIL 由 `collect` 报）。
+
+    `Settings.generic_channel_endpoints` 是严格解析的 cached_property：非法段
+    直接 `ValueError`。doctor 不能因此整体中断——服务启动时仍会失败，但自检
+    得把这条错变成一条 FAIL 并继续跑完其余检查。
+    """
+    try:
+        return settings.generic_channel_endpoints
+    except ValueError:
+        return ()
+
+
 def upstream_endpoints(settings: Settings) -> list[tuple[str, str]]:
     """配置里当前生效的渠道端点（去重，保持声明顺序）。"""
     seen: set[str] = set()
@@ -55,8 +68,9 @@ def upstream_endpoints(settings: Settings) -> list[tuple[str, str]]:
         endpoints.append((name, url))
     # 通用上游：内置那条与 `GENERIC_CHANNELS` 的额外实例都要探——它们同样是
     # 本部署真实会出网的主机，漏掉等于「doctor 说全通，实际有条渠道连不上」。
+    # 额外实例解析失败时降级为只探内置那条（那条 FAIL 由 collect 单独报）。
     for name, url in (("generic", settings.generic_api_endpoint.strip()),
-                      *settings.generic_channel_endpoints):
+                      *generic_channel_instances(settings)):
         if not url or url in seen:
             continue
         seen.add(url)
@@ -71,6 +85,7 @@ def collect(settings: Settings, *, port: int | None = None,
         doctor.check_python(sys.version_info[:3]),
         doctor.check_dependencies(),
         doctor.check_app_secret(settings),
+        doctor.check_generic_channels(settings),
         doctor.check_data_dir(settings),
         doctor.check_data_permissions(settings),
         doctor.check_host_config(settings),

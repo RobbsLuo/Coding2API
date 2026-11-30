@@ -120,6 +120,23 @@ def check_app_secret(settings: Settings) -> Check:
     return Check("APP_SECRET", PASS, f"已配置（{len(secret)} 字符）")
 
 
+def check_generic_channels(settings: Settings) -> Check:
+    """`GENERIC_CHANNELS` 能否解析成额外通用上游实例。
+
+    解析在 `Settings.generic_channel_endpoints` 里是**严格**的（非法段直接
+    `ValueError`，见 `src/config.py`），服务启动时照旧失败——doctor 只负责把
+    它转成一条 FAIL 并让其余检查跑完，而不是让 traceback 吞掉全部结论。
+    """
+    try:
+        instances = settings.generic_channel_endpoints
+    except ValueError as error:
+        return Check("GENERIC_CHANNELS", FAIL,
+                     f"{error}（改成 名字=端点 的形式或清空该变量）")
+    if not instances:
+        return Check("GENERIC_CHANNELS", PASS, "未配置额外通用渠道")
+    return Check("GENERIC_CHANNELS", PASS, f"{len(instances)} 条额外通用渠道")
+
+
 def check_data_dir(settings: Settings) -> Check:
     """`DATA_DIR` 存在且可写。
 

@@ -232,3 +232,44 @@ def test_upstream_endpoints_generic_blank_skipped(tmp_path):
         GENERIC_API_ENDPOINT="  ",
     )
     assert DOCTOR.upstream_endpoints(settings) == []
+
+
+def _only_generic(tmp_path, **overrides) -> Settings:
+    values = {field.upper(): "" for _name, field in DOCTOR._UPSTREAM_FIELDS}
+    values.update(overrides)
+    return _settings(tmp_path, **values)
+
+
+def test_upstream_endpoints_degrades_when_generic_channels_invalid(tmp_path):
+    """`GENERIC_CHANNELS` 非法时只降级为内置 generic，不抛栈。"""
+    settings = _only_generic(
+        tmp_path,
+        GENERIC_API_ENDPOINT="https://api.example.com/v1",
+        GENERIC_CHANNELS="badentry",
+    )
+    assert DOCTOR.upstream_endpoints(settings) == [
+        ("generic", "https://api.example.com/v1")]
+
+
+def test_collect_reports_invalid_generic_channels_as_fail(tmp_path):
+    """非法配置变成一条 FAIL，其余检查照常跑完。"""
+    checks = DOCTOR.collect(
+        _only_generic(tmp_path, GENERIC_CHANNELS="badentry"),
+        port=0, skip_upstream=True)
+    failed = [c for c in checks if c.name == "GENERIC_CHANNELS"]
+    assert [c.status for c in failed] == [doctor.FAIL]
+    assert "段格式非法" in failed[0].detail
+    assert any(c.name == "Python 版本" for c in checks)
+
+
+def test_main_json_includes_generic_channels_fail(monkeypatch, tmp_path, capsys):
+    """`--json` 输出合法 JSON，并带上这条 FAIL，退出码 1。"""
+    monkeypatch.setenv("APP_SECRET", SECRET)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("GENERIC_CHANNELS", "badentry")
+    monkeypatch.setattr(DOCTOR, "collect", lambda *_a, **_k: [
+        doctor.Check("GENERIC_CHANNELS", doctor.FAIL, "段格式非法")])
+    assert DOCTOR.main(["--skip-upstream", "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == [{"name": "GENERIC_CHANNELS", "status": "FAIL",
+                        "detail": "段格式非法"}]
