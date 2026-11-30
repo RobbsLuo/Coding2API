@@ -306,3 +306,23 @@ def test_detach_root_handler_is_idempotent(clean_root):
     sync_root_handler(buffer, clean_root)
     assert detach_root_handler(buffer, clean_root) is True
     assert detach_root_handler(buffer, clean_root) is False
+
+
+def test_handler_truncation_never_splits_cjk_or_emoji():
+    """截断按**码点**切，不会把汉字 / emoji 劈成半个字符。
+
+    Python 的 `str` 是码点序列，`msg[:N]` 天然不会劈开多字节字符——
+    这条用例把它钉成契约：如果哪天为了「按字节控内存」改成
+    `msg.encode()[:N]`，中文日志尾部会出现替换符（U+FFFD）。
+    """
+    buffer = LogBuffer(capacity=lambda: 5)
+    # 每行都超过上限，且全是多字节字符（含 4 字节的 emoji）
+    text = "中文日志😀" * (MAX_LINE_CHARS // 3)
+    LogBufferHandler(buffer).emit(_record(text))
+    message = buffer.snapshot()[0]["message"]
+
+    assert len(message) == MAX_LINE_CHARS + len("…（已截断）")
+    assert "\ufffd" not in message                     # 没有替换符
+    assert message[:MAX_LINE_CHARS] == text[:MAX_LINE_CHARS]
+    # 重新编码回去也必须成功（半个码点在这里会抛 UnicodeEncodeError）
+    assert message.encode("utf-8").decode("utf-8") == message

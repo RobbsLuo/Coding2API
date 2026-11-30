@@ -129,6 +129,33 @@ def _ladder_text(ladder: list[tuple[int, float]] | None) -> str | None:
     return json.dumps([[end, remaining] for end, remaining in ladder])
 
 
+def _refreshable_flag(credential_data: dict[str, Any]) -> int | None:
+    """该凭证结构上**能不能续期**：None = 未知/可续期，1 = 结构性不可续期。
+
+    判定只看凭证 JSON 里有没有刷新凭据，不看渠道 id——同一渠道两种形态并存
+    （CodeBuddy 既有 OAuth 登录也有手工粘贴的 bearer-only token；灵犀 / 小浣熊
+    是 Cookie 会话）。凭据字段名各渠道不同，这里用**任一出现即算有**的并集：
+
+    - OAuth 系（CodeBuddy / TRAE / Qoder / CodeArts / OfficeAce）：`refresh_token`
+    - 网页 Cookie 会话（灵犀 `wps_sid`、小浣熊 `access_token`）：两者本身就是
+      长期会话凭据，由上游会话续命，不存在「续期」这一步 → 也算可续期
+    - 无凭证渠道（zen / kilo 虚拟凭证）：结构上无到期概念
+
+    因此**只在「有到期时间、却一个刷新凭据都没有」时**判不可续期。这样
+    bearer-only 的手工 token（有 `exp` 但无 `refresh_token`）会被标出来，
+    而「上游没给到期信息」（`token_expires_at` 为 0/未知）的行保持 NULL——
+    没有到期时间就没有「到期后能不能续」的问题，标出来只会制造噪声。
+    """
+    issued_at, expires_at = credential_token_times(credential_data)
+    if expires_at <= 0:
+        return None
+    for key in ("refresh_token", "wps_sid", "access_token"):
+        value = credential_data.get(key)
+        if isinstance(value, str) and value.strip():
+            return None
+    return 1
+
+
 def _login_secret_flag(credential_data: dict[str, Any]) -> int | None:
     """账号密码齐不齐：两个都非空 → 1，否则 None（= 未配置）。
 
@@ -324,11 +351,12 @@ class CredentialRepository:
         with self._db.transaction() as conn:
             conn.execute(
                 "INSERT INTO credentials (id, provider, nickname, data_enc, created_at, added_by, "
-                "token_expires_at, token_issued_at, tags, login_secret) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "token_expires_at, token_issued_at, tags, login_secret, refreshable) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (credential_id, provider, nickname, self._cipher.encrypt(payload),
                  created, added_by, expires_at, issued_at, tags_text(tags or []),
-                 _login_secret_flag(credential_data)),
+                 _login_secret_flag(credential_data),
+                 _refreshable_flag(credential_data)),
             )
         return credential_id
 
@@ -697,9 +725,10 @@ class CredentialRepository:
         with self._db.transaction() as conn:
             conn.execute(
                 "UPDATE credentials SET data_enc = ?, token_expires_at = ?, "
-                "token_issued_at = ?, login_secret = ? WHERE id = ?",
+                "token_issued_at = ?, login_secret = ?, refreshable = ? WHERE id = ?",
                 (self._cipher.encrypt(payload), expires_at, issued_at,
-                 _login_secret_flag(credential_data), credential_id))
+                 _login_secret_flag(credential_data),
+                 _refreshable_flag(credential_data), credential_id))
 
     def set_web_cookie_state(self, credential_id: str, state: str | None) -> None:
         """写入/清除网页 Cookie 状态（管理台提示用，不参与调度）。
@@ -845,12 +874,13 @@ class CredentialRepository:
                            else "cooling_until = NULL, cooling_kind = NULL, ")
             conn.execute(
                 "UPDATE credentials SET data_enc = ?, token_expires_at = ?, "
-                "token_issued_at = ?, login_secret = ?, "
+                "token_issued_at = ?, login_secret = ?, refreshable = ?, "
                 f"nickname = CASE WHEN ? = '' THEN nickname ELSE ? END, "
                 f"disabled = 0, disabled_reason = NULL, {cooling_sql}"
                 "err_count = 0 WHERE id = ?",
                 (self._cipher.encrypt(payload), expires_at, issued_at,
-                 _login_secret_flag(credential_data), nickname, nickname,
+                 _login_secret_flag(credential_data),
+                 _refreshable_flag(credential_data), nickname, nickname,
                  credential_id))
             _clear_model_cooldowns(conn, credential_id)
         return True
@@ -1156,7 +1186,7 @@ class CredentialRepository:
             "token_expires_at, token_issued_at, "
             # 编辑版本号 + 账号级模型白名单：管理台编辑对话框据此带
             # `expected_updated_at`（冲突检测）并回显 glob 列表。
-            "updated_at, allowed_models, blocked_models, "
+            "updated_at, allowed_models, blocked_models, refreshable, "
             "tags "
             "FROM credentials ORDER BY created_at").fetchall()
         cooling_rows = self._db.connect().execute(
@@ -1182,6 +1212,18 @@ class CredentialRepository:
                 issued_at, expires_at = row["token_issued_at"] or 0, row["token_expires_at"]
             rec["token_expires_at"] = expires_at
             rec["token_issued_at"] = issued_at
+            # 不可续期标记：NULL = 老库未判定（不展示），1 = 结构性不可续期。
+            # 老库行没写过这一列时按需从密文派生一次，与 token 时间同一口径——
+            # 否则升级后要等下次刷新才看得到标记。
+            if row["refreshable"] is None and data_enc is not None:
+                try:
+                    blob = json.loads(self._cipher.decrypt(data_enc).decode("utf-8"))
+                except (CredentialDecryptError, ValueError):
+                    blob = None
+                if isinstance(blob, dict):
+                    rec["refreshable"] = _refreshable_flag(blob)
+            else:
+                rec["refreshable"] = row["refreshable"]
             ladder = _ladder_value(row["quota_expiry_ladder"])
             rec["quota_expiry_ladder"] = ladder
             rec["quota_packages"] = _packages_value(row["quota_packages"])

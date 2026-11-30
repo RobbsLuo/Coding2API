@@ -154,6 +154,10 @@ services:
       # 置 true 时把「TRUST_PROXY=true 但名单为空/写坏」变成启动失败。
       # 默认 false 保持旧行为（只由 doctor 给 WARN），升级不打断现有部署。
       REQUIRE_TRUSTED_PROXIES: ${REQUIRE_TRUSTED_PROXIES:-false}
+      # 全站 IP 黑名单（逗号分隔 IP/CIDR）：命中即 403，拦在鉴权之前、所有路径
+      # 生效。与 API Key 的 allowed_ips 是两层独立策略（那个按 Key 配、空=放行；
+      # 这个全站一层、空=不拦）。不替代反代/防火墙，读路径 fail open。可热更。
+      BLOCKED_IPS: ${BLOCKED_IPS:-}
       # 上游端点白名单（逗号分隔）；改 CODEBUDDY_API_ENDPOINT 时必须同时含它
       CODEBUDDY_ALLOWED_ENDPOINTS: ${CODEBUDDY_ALLOWED_ENDPOINTS:-https://copilot.tencent.com,https://www.codebuddy.ai}
       # CodeBuddy 国际版（独立渠道 codebuddy_intl）的端点与**独立**白名单。

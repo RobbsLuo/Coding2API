@@ -9,6 +9,7 @@ from __future__ import annotations
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from ..auth.access import client_ip, ip_blocked
 from ..compat.openai.errors import error_payload
 from ..config import Settings
 
@@ -116,7 +117,7 @@ def content_security_policy(settings: Settings) -> str:
 
 
 async def security_middleware(request: Request, call_next):
-    """Host 校验 + 安全响应头。请求体上限由 BodySizeLimitMiddleware 处理。
+    """Host 校验 + 全站 IP 黑名单 + 安全响应头。请求体上限由 BodySizeLimitMiddleware 处理。
 
     注册方式（app.middleware("http") 装饰器）留在 build_app，因为那是
     FastAPI 的接线细节；返回什么由这里决定。
@@ -126,6 +127,21 @@ async def security_middleware(request: Request, call_next):
         return JSONResponse(status_code=400,
                             content=error_payload("invalid host header",
                                                   "invalid_request", 400))
+    # 全站 IP 黑名单：放在鉴权之前（所有路径、含静态资源），撞库 / 扫描来源
+    # 连一次鉴权 / PBKDF2 都不该白耗。来源 IP 走与限流 / 审计同一解析口径
+    # （受信反代取 XFF 最后条目），否则反代部署下黑名单会退化成「挡代理 IP」。
+    settings = request.app.state.settings
+    blocked = str(getattr(settings, "blocked_ips", "") or "")
+    if blocked:
+        source = client_ip(request.client.host if request.client else None,
+                           request.headers.get("x-forwarded-for"),
+                           trust_proxy=bool(settings.trust_proxy),
+                           trusted_proxies=str(
+                               getattr(settings, "trusted_proxies", "") or ""))
+        if ip_blocked(source, blocked):
+            return JSONResponse(status_code=403,
+                                content=error_payload("source address is blocked",
+                                                      "ip_blocked", 403))
     # 纯读 content-length 会被 chunked 请求绕过，因此上限在 ASGI 层做
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")

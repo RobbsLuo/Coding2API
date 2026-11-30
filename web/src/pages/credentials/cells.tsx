@@ -166,6 +166,9 @@ export function TokenExpiry({
     >
       {view.remaining <= 0 ? "已过期" : view.label}
       {view.expiring && view.remaining > 0 && "，即将到期"}
+      {/* 不可续期是「到点之后有没有救」，与剩余时间正交：到期时间照常显示，
+          另起一句说明无法自动刷新。只在有到期时间时才可能为真（见 display.ts）。 */}
+      {view.unrenewable && "，不可续期"}
     </div>
   );
 }

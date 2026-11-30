@@ -168,3 +168,45 @@ describe("CredentialsPage 模型黑名单", () => {
     expect(calls[0].body).toMatchObject({ blocked_models: "glm-5.3" });
   });
 });
+
+describe("凭证到期列：不可续期标注", () => {
+  it("refreshable=1 时在剩余时间后追加「不可续期」", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      jsonResponse(listBody([
+        makeCredential({
+          id: "cred_1",
+          token_expires_at: now + 30 * 86400,
+          token_issued_at: now,
+          refreshable: 1,
+        }),
+      ])),
+    ));
+
+    renderPage(<CredentialsPage />, ADMIN);
+    await settle();
+    await expandCredentialGroups();
+
+    expect(screen.getByTestId("token-expiry-cred_1")).toHaveTextContent("不可续期");
+  });
+
+  it("可续期（refreshable=null）不标注", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      jsonResponse(listBody([
+        makeCredential({
+          id: "cred_1",
+          token_expires_at: now + 30 * 86400,
+          token_issued_at: now,
+          refreshable: null,
+        }),
+      ])),
+    ));
+
+    renderPage(<CredentialsPage />, ADMIN);
+    await settle();
+    await expandCredentialGroups();
+
+    expect(screen.getByTestId("token-expiry-cred_1")).not.toHaveTextContent("不可续期");
+  });
+});

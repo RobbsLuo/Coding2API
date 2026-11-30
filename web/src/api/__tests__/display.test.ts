@@ -722,3 +722,19 @@ describe("alertScopeLabel 凭证已删除", () => {
     })).toBe("凭证 cred_f44bc 连续 19 轮签到失败：x");
   });
 });
+
+  it("不可续期与剩余时间正交：有到期时间才可能为真", () => {
+    const now = 1_700_000_000;
+    const DAY = 86400;
+    // 没有到期时间 → 无从判断，不标
+    expect(tokenExpiryView(0, 3600, now, 0, 1).unrenewable).toBe(false);
+    expect(tokenExpiryView(null, 3600, now, 0, 1).unrenewable).toBe(false);
+    // 有到期时间 + refreshable=1 → 标
+    const view = tokenExpiryView(now + 30 * DAY, 0, now, now, 1);
+    expect(view.unrenewable).toBe(true);
+    // 剩余时间是另一件事：远未到期也照样标「不可续期」
+    expect(view.expiring).toBe(false);
+    // 可续期（null / 0）不标
+    expect(tokenExpiryView(now + 30 * DAY, 0, now, now, null).unrenewable).toBe(false);
+    expect(tokenExpiryView(now + 30 * DAY, 0, now, now, 0).unrenewable).toBe(false);
+  });

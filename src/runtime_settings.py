@@ -88,6 +88,12 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
                "fnmatch glob，逗号分隔；只影响 /v1/models 与 Playground 列表，"
                "直连指定不受影响。留空表示不过滤。",
                group="model_routing"),
+    HotSetting("blocked_ips", str, "全站 IP 黑名单",
+               "逗号分隔的 IP/CIDR；命中即 403（拦在鉴权之前，所有路径生效）。"
+               "与 API Key 的 allowed_ips 是两层独立策略：那个按 Key 配、空 = 放行；"
+               "这个全站一层、空 = 不拦。用于撞库 / 扫描来源在应用层先挡，"
+               "不替代反代 / 防火墙——读路径 **fail open**（解析不出来就当没配）。",
+               group="gateway_control"),
     HotSetting("trae_account_identities", str, "TRAE 账号身份",
                "本账号拥有的访问身份编号（逗号分隔，`0`=免费档，`1/2/3/5/100` 为"
                "付费会员/团队/内部档）。上游按身份授权模型：白名单不含本账号身份的"
@@ -819,6 +825,10 @@ class RuntimeSettings:
     @property
     def model_blocklist(self) -> str:
         return str(self.get("model_blocklist"))
+
+    @property
+    def blocked_ips(self) -> str:
+        return str(self.get("blocked_ips"))
 
     @property
     def trae_account_identities(self) -> str:

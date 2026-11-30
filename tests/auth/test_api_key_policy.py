@@ -524,3 +524,57 @@ def test_client_ip_trusted_proxies_fails_closed_on_bad_input():
                      trusted_proxies="127.0.0.1/32") == ""
     assert client_ip("not-an-ip", packet, trust_proxy=True,
                      trusted_proxies="127.0.0.1/32") == "not-an-ip"
+
+
+# ---------------------------------------------------------- 全站 IP 黑名单
+
+
+def test_ip_blocked_empty_means_no_match():
+    """黑名单空 = 一条都不命中（与白名单空 = 放行方向相反）。"""
+    from src.auth.access import ip_blocked
+
+    assert ip_blocked("10.0.0.1", "") is False
+    assert ip_blocked("10.0.0.1", None) is False
+    assert ip_blocked("10.0.0.1", "  ,  ") is False
+
+
+def test_ip_blocked_matches_single_address_and_cidr():
+    from src.auth.access import ip_blocked
+
+    assert ip_blocked("1.2.3.4", "1.2.3.4") is True
+    assert ip_blocked("1.2.3.5", "1.2.3.0/24") is True
+    assert ip_blocked("1.2.4.5", "1.2.3.0/24") is False
+    # IPv6 同族匹配；跨族不匹配（不抛错）
+    assert ip_blocked("::1", "::1/128") is True
+    assert ip_blocked("1.2.3.4", "::1/128") is False
+
+
+def test_ip_blocked_fails_open_on_unknown_or_dirty_input():
+    """黑名单是运营工具不是安全边界：拿不到地址 / 脏数据都不能挡全站。"""
+    from src.auth.access import ip_blocked
+
+    assert ip_blocked("", "10.0.0.0/8") is False
+    assert ip_blocked("not-an-ip", "10.0.0.0/8") is False
+    # 一条能解析 + 一条脏数据：脏的丢弃，好的照常生效
+    assert ip_blocked("10.1.2.3", "10.0.0.0/8, garbage") is True
+
+
+def test_normalize_blocked_ips_validates_and_dedupes():
+    from src.auth.access import normalize_blocked_ips
+
+    assert normalize_blocked_ips(" 1.2.3.4 , 1.2.3.0/24 ") == "1.2.3.4/32,1.2.3.0/24"
+    # 完全相同的重复项只留一条
+    assert normalize_blocked_ips("10.0.0.0/8,10.0.0.0/8") == "10.0.0.0/8"
+    assert normalize_blocked_ips("") == ""
+    assert normalize_blocked_ips(None) == ""
+
+
+def test_normalize_blocked_ips_rejects_bad_and_oversized():
+    import pytest
+
+    from src.auth.access import MAX_IP_ENTRIES, normalize_blocked_ips
+
+    with pytest.raises(ValueError, match="非法 IP/CIDR"):
+        normalize_blocked_ips("10.0.0.0/8, nope")
+    with pytest.raises(ValueError, match="最多"):
+        normalize_blocked_ips(",".join(f"10.0.0.{i}" for i in range(MAX_IP_ENTRIES + 1)))

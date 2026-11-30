@@ -396,6 +396,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 - **限额护栏**（行内「设置限额」，四项独立，全空 = 不受限，判定在选号前）：保留积分（剩余 ≤ 值 → 整号停用，余额未知不猜）、每日 token 上限、每日积分上限、按模型 token 上限（`{模型: 上限}`，只停该模型）。当日 = 北京时间自然日。写入 `PUT /api/credentials/{id}/limits`（整体替换，即时生效，审计 `credential.limits`）。
 - **凭证级模型白名单**（同一对话框）：`allowed_models` = fnmatch glob、逗号分隔，`''` = 不限制，语法与 API Key 的模型白名单一致。**只作用于对话 / 推理选号**：不在列表里的模型不选这个号，但不硬禁用、不写冷却，换个模型立即可用；签到 / 刷新 / 探活 / 额度探测 / 模型列表等后台路径不受限。模型名无法判定（空 / `auto`）时放行，避免把池子摘空。
 - **账号级模型黑名单**（`blocked_models`，同语法同语义，与白名单取**交集**、黑名单优先）：某号被某模型封了（`11102` 负缓存 / `6004` 模型限流）时只摘掉那一个模型，不必整号停用。同样只影响选号、不硬禁用、不写冷却；模型名无法判定时**不摘号**（黑名单 fail open —— 摘错号会直接减少可用容量）。
+- **不可续期标注**：凭证行在剩余时间后追加「不可续期」——该凭证**没有刷新凭据**（手工粘贴的 bearer-only token），到期只能重新粘贴。判定在写入口按凭证结构派生（`refresh_token` / `wps_sid` / `access_token` 任一存在即算可续期），**只在有到期时间时**判定；读路径对老库行按需派生一次。与「刷新令牌已失效」（需重新登录，`disabled_reason`）是两回事：前者是结构性的、重试无意义。
 - **凭证批量导出** `POST /api/credentials/export`（`{ids: [...]}`，≤200 条）：输出 `{credentials: [...], failed: [...]}`，条目与「批量导入」同形，可原样回灌；逐条隔离（解密失败 / 不存在只进 `failed`，带受控原因），与单条 `/export` 同一脱敏（去 `web_cookie` / `password`）、同一 `credential.export` 审计、`no-store`。
 - **并发编辑冲突**：编辑端点带 `expected_updated_at`（列表每行已返回），不匹配回 `409 credential_conflict` 并附当前行快照；管理台提示「已被他人修改，请刷新」。版本号只在**人工编辑**时推进，后台轮询/冷却写入不推进，所以打开着的编辑页不会被自己刷成过期。
 - **在途上限** `MAX_INFLIGHT_PER_CREDENTIAL`（默认 0 = 不限，可热更）：同一凭证并发达到该值后不再参与选号；计数进程内，租约在请求结束时释放，另有 600s TTL 兜底。**兼作负载键**：插在「免费优先」之后、到期额度之前 → 并发自动摊到空闲号。
@@ -609,6 +610,7 @@ python3 scripts/restore_db.py data/backups/coding2api-20261014-030000.sqlite3 --
 | `TRUST_PROXY` | `false` | 是否采信 `X-Forwarded-For`；仅「前恰好一层受信反代」时开 |
 | `TRUSTED_PROXIES` | 空 | `TRUST_PROXY=true` 时只对名单内（IP/CIDR，逗号分隔）的对端解析 XFF；留空 = 任意对端 |
 | `REQUIRE_TRUSTED_PROXIES` | `false` | 置 `true` 后「`TRUST_PROXY=true` 且名单为空/写坏」直接启动失败。默认 `false` 是为了不打断存量「名单留空」的部署，只由 doctor 给 WARN 提示 |
+| `BLOCKED_IPS` | `""` | 全站 IP 黑名单（IP/CIDR，逗号分隔）：命中即 403，拦在鉴权之前、所有路径生效。与 API Key 的 `allowed_ips` 是两层独立策略（那个按 Key 配、空 = 放行；这个全站一层、空 = 不拦）。不替代反代 / 防火墙，读路径 **fail open**；可热更 |
 | `ENABLE_DOCS` | `false` | 暴露 `/docs` 与 `/openapi.json` |
 | `DUMP_REQUEST_BODIES` | `false` | `/v1` 原始请求体落盘（含对话，仅排查）。可热更，目录 0700 / 文件 0600 / ≤200 份且不超 24h；改动进审计 |
 | `GATEWAY_PAUSED` | `false` | 全站暂停（kill switch）：所有 Key 鉴权的 `/v1` 端点返 503（`code=service_paused`），管理台照常。可热更，改动进审计并记 WARNING |

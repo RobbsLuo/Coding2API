@@ -839,3 +839,33 @@ def test_migrate_creates_rescue_covering_index(tmp_path):
         apply_schema(db.connect())
     finally:
         db.close()
+
+
+def test_schema_v42_adds_refreshable_on_old_db(tmp_path):
+    """v42：老库补 `refreshable` 列，且**补 NULL 而不是 0**。
+
+    0 会被读成「确认可续期」，而升级前的行并没有这个判定；NULL 才是
+    「未判定、不展示」。补成 0 的后果是管理台对全部老凭证都声称可续期。
+    """
+    from src.db.conn import Database
+    from src.db.migrate import SCHEMA_VERSION, apply_schema
+
+    db = Database(tmp_path / "legacy41.sqlite3")
+    apply_schema(db.connect())
+    db.connect().execute(
+        "INSERT INTO credentials (id, provider, data_enc, created_at)"
+        " VALUES ('c1', 'codebuddy', X'00', 1)")
+    db.connect().execute("ALTER TABLE credentials DROP COLUMN refreshable")
+    db.connect().execute("PRAGMA user_version = 41")
+    db.connect().commit()
+
+    apply_schema(db.connect())
+    columns = {row[1] for row in db.connect().execute(
+        "PRAGMA table_info(credentials)")}
+    assert "refreshable" in columns
+    assert db.connect().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    assert db.connect().execute(
+        "SELECT refreshable FROM credentials WHERE id = 'c1'").fetchone()[0] is None
+    # 幂等
+    apply_schema(db.connect())
+    db.close()

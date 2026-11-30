@@ -301,3 +301,104 @@ def test_credential_read_path_sanitizes_legacy_rows(repo):
                          (credentials._cipher.encrypt(payload), credential_id))
     db.connect().commit()
     assert credentials.credential_data(credential_id) == {"bearer_token": "badvalue"}
+
+
+# ------------------------------------------------------ 不可续期标记（v42）
+
+
+def test_refreshable_none_when_refresh_token_present(repo):
+    """有 refresh_token = 可续期（None，不展示标记）。"""
+    credentials, _db = repo
+    credential_id = credentials.add(
+        provider="codebuddy",
+        credential_data={"bearer_token": "t", "refresh_token": "r",
+                         "expires_at": 2_000_000_000})
+    row = next(item for item in credentials.list_all() if item["id"] == credential_id)
+    assert row["refreshable"] is None
+
+
+def test_refreshable_one_when_expiring_without_refresh_credential(repo):
+    """有到期时间、却一个刷新凭据都没有 → 结构性不可续期（1）。"""
+    credentials, _db = repo
+    credential_id = credentials.add(
+        provider="codebuddy",
+        credential_data={"bearer_token": "t", "expires_at": 2_000_000_000})
+    row = next(item for item in credentials.list_all() if item["id"] == credential_id)
+    assert row["refreshable"] == 1
+
+
+def test_refreshable_none_when_expiry_unknown(repo):
+    """没有到期时间就没有「到期后能不能续」的问题：保持 None，不制造噪声。"""
+    credentials, _db = repo
+    credential_id = credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "t"})
+    row = next(item for item in credentials.list_all() if item["id"] == credential_id)
+    assert row["refreshable"] is None
+
+
+def test_refreshable_cookie_session_counts_as_renewable(repo):
+    """Cookie 会话凭据（灵犀 wps_sid / 小浣熊 access_token）本身就是长期会话。"""
+    credentials, _db = repo
+    for provider, data in (
+            ("lingxi", {"wps_sid": "sid", "expires_at": 2_000_000_000}),
+            ("raccoon", {"access_token": "at", "expires_at": 2_000_000_000})):
+        credential_id = credentials.add(provider=provider, credential_data=data)
+        row = next(item for item in credentials.list_all()
+                   if item["id"] == credential_id)
+        assert row["refreshable"] is None, provider
+
+
+def test_refreshable_derived_on_save_credential_data(repo):
+    """刷新/登录写回时重算：换成可续期凭据后标记必须清掉。"""
+    credentials, _db = repo
+    credential_id = credentials.add(
+        provider="codebuddy",
+        credential_data={"bearer_token": "t", "expires_at": 2_000_000_000})
+    assert next(item for item in credentials.list_all()
+                if item["id"] == credential_id)["refreshable"] == 1
+    credentials.save_credential_data(
+        credential_id, {"bearer_token": "t2", "refresh_token": "r",
+                        "expires_at": 2_000_000_000})
+    assert next(item for item in credentials.list_all()
+                if item["id"] == credential_id)["refreshable"] is None
+
+
+def test_refreshable_derived_on_merge_login_credential(repo):
+    """重新登录合并也要重算（登录后拿到的就是可续期凭据）。"""
+    credentials, _db = repo
+    credential_id = credentials.add(
+        provider="codebuddy",
+        credential_data={"bearer_token": "t", "expires_at": 2_000_000_000})
+    credentials.merge_login_credential(
+        credential_id, {"bearer_token": "t2", "refresh_token": "r",
+                        "expires_at": 2_000_000_000}, "新名字")
+    assert next(item for item in credentials.list_all()
+                if item["id"] == credential_id)["refreshable"] is None
+
+
+def test_refreshable_legacy_row_derived_on_read(repo):
+    """老库行 refreshable 为 NULL：读路径按需从密文派生一次。"""
+    credentials, db = repo
+    credential_id = credentials.add(
+        provider="codebuddy",
+        credential_data={"bearer_token": "t", "expires_at": 2_000_000_000})
+    # 模拟升级前的行：列被清成 NULL
+    db.connect().execute("UPDATE credentials SET refreshable = NULL WHERE id = ?",
+                         (credential_id,))
+    db.connect().commit()
+    row = next(item for item in credentials.list_all() if item["id"] == credential_id)
+    assert row["refreshable"] == 1
+
+
+def test_refreshable_legacy_row_undecryptable_is_skipped(repo):
+    """老库行解不开时不能崩：标记保持 None（不展示），列表照常返回。"""
+    credentials, db = repo
+    credential_id = credentials.add(
+        provider="codebuddy",
+        credential_data={"bearer_token": "t", "expires_at": 2_000_000_000})
+    db.connect().execute(
+        "UPDATE credentials SET refreshable = NULL, data_enc = ? WHERE id = ?",
+        (b"not-a-fernet-token", credential_id))
+    db.connect().commit()
+    row = next(item for item in credentials.list_all() if item["id"] == credential_id)
+    assert row["refreshable"] is None

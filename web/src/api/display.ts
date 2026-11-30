@@ -140,6 +140,11 @@ export interface TokenExpiryView {
   /** 是否处于预警窗口（剩余 < 阈值；已过期为 0） */
   expiring: boolean;
   label: string;
+  /**
+   * 结构性不可续期：到期后无法自动刷新，只能重新粘贴凭证。
+   * 与 `expiring` 是两件事——前者是「还剩多久」，这个是「到点之后有没有救」。
+   */
+  unrenewable: boolean;
 }
 
 /**
@@ -163,9 +168,10 @@ export function tokenExpiryView(
   warningSeconds: number,
   now = Date.now() / 1000,
   issuedAt?: number | null,
+  refreshable?: number | null,
 ): TokenExpiryView {
   if (!expiresAt || expiresAt <= 0) {
-    return { remaining: null, expiring: false, label: "—" };
+    return { remaining: null, expiring: false, label: "—", unrenewable: false };
   }
   const remaining = Math.max(0, Math.floor(expiresAt - now));
   const lifetime = issuedAt && issuedAt > 0 ? expiresAt - issuedAt : 0;
@@ -176,7 +182,14 @@ export function tokenExpiryView(
     warningSeconds > 0 &&
     remaining <= warningSeconds &&
     (!structurallyShortLived || remaining <= 0);
-  return { remaining, expiring, label: formatDuration(remaining) };
+  return {
+    remaining,
+    expiring,
+    label: formatDuration(remaining),
+    // 只在「有到期时间」时才谈得上不可续期：没有到期时间的行无从判断，
+    // 后端也给 null（见 `_refreshable_flag`）。
+    unrenewable: refreshable === 1,
+  };
 }
 
 export type CredentialState =

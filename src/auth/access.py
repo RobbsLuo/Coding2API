@@ -99,6 +99,58 @@ def ip_allowed(client_ip: str, allowed_ips: str | None) -> bool:
     return any(address in network for network in networks)
 
 
+def ip_blocked(client_ip: str, blocked_ips: str | None) -> bool:
+    """来源 IP 是否命中黑名单；黑名单为空 = 不拦截。
+
+    与 `ip_allowed`（Key 级白名单）是**两层独立策略**，不是同一层的正反写法：
+
+    - 白名单解决「这把 Key 只允许从哪来」，按 Key 配，空 = 放行；
+    - 黑名单解决「这批地址根本不许进」，全站一层，空 = 不拦。
+
+    所以这里的空列表语义是「一条都不命中」（返回 False），与 `ip_allowed`
+    的空列表语义（返回 True）正好相反——两者不可互换，也不该合并成一个函数。
+
+    **fail open 是刻意的**：黑名单是「减少噪声」的运营工具，不是安全边界
+    （真边界在反代 / 防火墙）。写入口已校验格式，读路径解析不出来就当没配，
+    宁可放过也不能因为一条脏数据把全站挡在门外——那正是「防护措施变成
+    事故」的经典形态。
+    """
+    raw_entries = split_entries(blocked_ips)
+    if not raw_entries:
+        return False
+    address_text = (client_ip or "").strip()
+    if not address_text:
+        return False                    # 拿不到对端地址：不拦（与白名单相反）
+    try:
+        address = ipaddress.ip_address(address_text)
+    except ValueError:
+        return False
+    return any(address in network for network in _parse_networks(blocked_ips))
+
+
+def normalize_blocked_ips(raw: str | None) -> str:
+    """校验并规范化全站 IP 黑名单；非法条目抛 ValueError（消息可直接回给用户）。
+
+    与 `normalize_allowed_ips` 同一套解析与拼接规则（单个地址补 `/32`、
+    去重、保持输入顺序），但**不做**「一条都解析不出就拒绝」的判定：黑名单
+    的读路径 fail open，写入期多拦一次没有收益，反而让「清空黑名单」这种
+    常见操作因为一个笔误被整体拒绝。
+    """
+    entries = split_entries(raw)
+    if len(entries) > MAX_IP_ENTRIES:
+        raise ValueError(f"blocked_ips 最多 {MAX_IP_ENTRIES} 条")
+    normalized: list[str] = []
+    for entry in entries:
+        try:
+            network = ipaddress.ip_network(entry, strict=False)
+        except ValueError as error:
+            raise ValueError(f"blocked_ips 含非法 IP/CIDR: {entry!r}") from error
+        text = str(network)
+        if text not in normalized:
+            normalized.append(text)
+    return ",".join(normalized)
+
+
 def normalize_allowed_models(raw: str | None) -> str:
     """校验并规范化模型白名单；非法条目抛 ValueError（消息可直接回给用户）。
 

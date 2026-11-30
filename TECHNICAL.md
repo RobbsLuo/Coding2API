@@ -385,6 +385,10 @@ ERR_THRESHOLD = 3
 
 `MAX_INFLIGHT_PER_CREDENTIAL`（默认 0 不限）：达上限后该凭证不参与选号。在途计数兼作负载键，按「最少连接」排（免费档之后、到期额度之前）。`InflightTracker` = `credential_id → 活跃租约开始时刻`，同步实现，选号 → 登记间无 await；`LEASE_TTL_SECONDS = 600` 兜底。与 pacer `max_concurrency` 正交：后者按渠道分，这里是跨渠道凭证级上限。
 
+**全站 IP 黑名单**（`BLOCKED_IPS`，可热更）：`webapp/security.py` 在 Host 校验之后、`call_next` 之前判定，命中回 403 `ip_blocked`。来源 IP 走与限流 / 审计同一解析口径（受信反代取 XFF 最后条目），否则反代部署下黑名单会退化成「挡代理 IP」。与 API Key 的 `allowed_ips` 是**两层独立策略**：白名单 `ip_allowed` 空 = 放行、无法归因 fail closed；黑名单 `ip_blocked` 空 = 不命中、无法归因 **fail open**（运营工具，不是安全边界；一条脏数据不该挡全站）。
+
+**不可续期标记**（`credentials.refreshable`）：NULL = 未判定 / 可续期，1 = 结构性不可续期。派生逻辑在 `db/repo.py::_refreshable_flag`：**只在有到期时间时**判定，凭证 JSON 里 `refresh_token` / `wps_sid` / `access_token` 任一存在即算可续期，否则记 1。三个写入口（`add` / `merge_login_credential` / `save_credential_data`）都重算；读路径对老库 NULL 行按需从密文派生一次。与 `disabled_reason` 那类「刷新令牌已失效」分开：前者结构性、重试无意义，后者票据被消费。
+
 `PRIVACY_RULES`（默认空 = 关）：压缩 / 档位映射之后、发上游之前对请求体副本打码；规则 `url_credentials` / `email` / `cn_mobile` / `private_ip`。只处理 `messages[].content` 文本与 `tools[].function.description`；`request.raw`、`tool_calls.arguments`、JSON Schema 不动。占位符单向、不还原；规则名错误一律忽略。
 
 ## 7. 请求时序（chat completions 主链路）
@@ -417,7 +421,7 @@ ERR_THRESHOLD = 3
 
 ## 8. 数据库
 
-DDL 以 [src/db/schema.sql](src/db/schema.sql) 为准。`SCHEMA_VERSION = 41`（v33 `web_cookie_state`、v34 `routing_weight`、v35 `login_secret`、v36 `log_events`、v37 `credential_events`、v38 `access_freezes`、v39 `credentials.updated_at` + `credentials.allowed_models`、v40 `usage_hourly.cached_input_tokens`、v41 `credentials.blocked_models`），17 张表：
+DDL 以 [src/db/schema.sql](src/db/schema.sql) 为准。`SCHEMA_VERSION = 42`（v33 `web_cookie_state`、v34 `routing_weight`、v35 `login_secret`、v36 `log_events`、v37 `credential_events`、v38 `access_freezes`、v39 `credentials.updated_at` + `credentials.allowed_models`、v40 `usage_hourly.cached_input_tokens`、v41 `credentials.blocked_models`、v42 `credentials.refreshable`），17 张表：
 
 `api_keys` / `credentials` / `credential_limits` / `users` / `audit_events` / `usage_events` / `usage_hourly` / `growth_events` / `checkin_events` / `credit_events` / `credential_model_cooldowns` / `credential_events` / `access_freezes` / `model_probes` / `runtime_settings` / `alert_events` / `log_events`。
 

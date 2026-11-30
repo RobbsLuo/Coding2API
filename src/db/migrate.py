@@ -117,7 +117,11 @@ SCHEMA_NAME = "schema.sql"
 # 41：credentials 新增 blocked_models（账号级模型黑名单，fnmatch glob，''=不
 # 限制）。与 allowed_models 取交集、黑名单优先：某号被某模型封了（11102 负缓存 /
 # 6004 模型限流）时只摘掉那一个模型，不必整号停用。老库补 '' 后行为完全不变。
-SCHEMA_VERSION = 41
+# 42：credentials 新增 refreshable（不可续期标记）。NULL = 未知/可续期，1 =
+# 该渠道这类凭证天生没有 refresh 能力（手工 bearer token / Cookie 会话），
+# 到期只能重新粘贴。**老库补 NULL 而非 0**：0 会被读成「确认可续期」，而
+# 升级前的行并没有这个判定，NULL 才等于「未判定、不展示」。
+SCHEMA_VERSION = 42
 
 # (表, 列定义)：历史库升级时逐条补列
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -198,6 +202,9 @@ _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("credentials", "allowed_models TEXT NOT NULL DEFAULT ''"),
     # 账号级模型黑名单（''=不限制）：老库补 '' 后与补列前完全一致（没有号被摘掉）。
     ("credentials", "blocked_models TEXT NOT NULL DEFAULT ''"),
+    # 不可续期标记（NULL=未知/可续期，1=结构性不可续期）：老库补 NULL 而不是 0，
+    # 因为升级前的行没有这个判定，NULL 才是「未判定、不展示」。
+    ("credentials", "refreshable INTEGER"),
 )
 
 # 已废弃的表：schema.sql 里已删定义，但老库里可能还留着，必须显式清理。

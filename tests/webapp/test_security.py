@@ -630,3 +630,121 @@ def test_at_limit_returns_false_for_global_key():
 
     throttle = LoginThrottle()
     assert throttle._at_limit(("g", "")) is False
+
+
+# ---------------------------------------------------- 全站 IP 黑名单（应用层）
+
+
+def _blocked_app(tmp_path, blocked_ips: str):
+    settings = Settings(_env_file=None, APP_SECRET=SECRET, DATA_DIR=str(tmp_path),
+                        ADMIN_USERNAMES="root", BLOCKED_IPS=blocked_ips)
+    return build_app(settings)
+
+
+# TestClient 的 ASGI 对端 host 是 `testclient`（不是合法 IP）。黑名单读路径对
+# 非 IP 地址 **fail open**（黑名单是运营工具、不是安全边界），所以「按对端
+# 地址命中」在 ASGI 单测里测不出来——只能用 XFF 路径（受信反代形态）。
+# 对端地址命中的真实验证见 `test_blocked_ip_peer_with_real_ip`（直接调中间件）。
+
+
+def _blocked_app_via_xff(tmp_path, blocked_ips: str = "203.0.113.9"):
+    """反代形态的 app：黑名单按 X-Forwarded-For 判定。
+
+    名单留空 = 采信任意对端（旧行为）——TestClient 的对端 host 是
+    `testclient`，配不上受信名单，配了反而会 fail closed 不读 XFF。
+    「对端命中名单才读 XFF」由 `test_blocked_ip_ignores_xff_from_untrusted_peer`
+    单独验证。
+    """
+    return build_app(Settings(
+        _env_file=None, APP_SECRET=SECRET, DATA_DIR=str(tmp_path),
+        ADMIN_USERNAMES="root", BLOCKED_IPS=blocked_ips,
+        TRUST_PROXY=True))
+
+
+def test_blocked_ip_gets_403_before_auth(tmp_path):
+    """命中黑名单 → 403，且**不需要**任何凭据（拦在鉴权之前）。
+
+    这是关键语义：撞库 / 扫描来源不该白耗一次 PBKDF2 或 API Key 摘要比对。
+    用受信反代 + XFF 表达来源地址（TestClient 的对端 host 不是合法 IP）。
+    """
+    app = _blocked_app_via_xff(tmp_path)
+    with TestClient(app) as client:
+        response = client.post("/api/auth/login",
+                               headers={"X-Forwarded-For": "203.0.113.9"},
+                               json={"username": "root", "password": "x"})
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ip_blocked"
+
+
+def test_blocked_ip_applies_to_static_and_v1(tmp_path):
+    """所有路径都拦，含静态资源与 /v1（不是只挡登录）。"""
+    app = _blocked_app_via_xff(tmp_path)
+    forwarded = {"X-Forwarded-For": "203.0.113.9"}
+    with TestClient(app) as client:
+        assert client.get("/v1/models", headers=forwarded).status_code == 403
+        assert client.get("/", headers=forwarded).status_code == 403
+
+
+def test_blocked_ip_peer_with_real_ip(tmp_path):
+    """对端地址命中（不需要 XFF）：直接调中间件，用真实 IP 对端。"""
+    import asyncio
+
+    from src.webapp.security import security_middleware
+
+    application = _blocked_app_via_xff(tmp_path)
+
+    class _Client:
+        host = "203.0.113.9"
+
+    class _Headers(dict):
+        def get(self, key, default=""):  # noqa: A003 - 模拟 Starlette 的取值
+            return super().get(key, default)
+
+    class _Request:
+        app = application
+        # Host 必须先过白名单，否则先被 400 挡下（这条用例只验黑名单那一层）
+        headers = _Headers({"host": "127.0.0.1"})
+        client = _Client()
+
+    async def call_next(_request):
+        raise AssertionError("命中黑名单时不该走到下游")
+
+    response = asyncio.run(security_middleware(_Request(), call_next))
+    assert response.status_code == 403
+    assert b"ip_blocked" in response.body
+
+
+def test_blocked_ip_absent_keeps_normal_behaviour(tmp_path):
+    """未配置黑名单：行为逐字节不变（登录照常走到 401/200）。"""
+    app = _blocked_app_via_xff(tmp_path, "")
+    with TestClient(app) as client:
+        assert client.get("/health").status_code == 200
+
+
+def test_blocked_ip_non_matching_cidr_passes(tmp_path):
+    app = _blocked_app(tmp_path, "10.0.0.0/8")
+    with TestClient(app) as client:
+        assert client.get("/health").status_code == 200
+
+
+def test_blocked_ip_respects_trusted_proxy_header(tmp_path):
+    """反代部署下按 XFF **最后条目**判定（多层 XFF 只有最近一跳可信）。"""
+    app = _blocked_app_via_xff(tmp_path)
+    with TestClient(app) as client:
+        # 最后一条命中黑名单 → 403
+        assert client.get("/health", headers={
+            "X-Forwarded-For": "198.51.100.1, 203.0.113.9"}).status_code == 403
+        # 命中项在前面（客户端自己写的）→ 不采信 → 放行
+        assert client.get("/health", headers={
+            "X-Forwarded-For": "203.0.113.9, 198.51.100.1"}).status_code == 200
+
+
+def test_blocked_ip_ignores_xff_from_untrusted_peer(tmp_path):
+    """对端不在受信名单 → 不读 XFF：否则任何人自带一个头就能绕开 / 触发黑名单。"""
+    app = build_app(Settings(
+        _env_file=None, APP_SECRET=SECRET, DATA_DIR=str(tmp_path),
+        ADMIN_USERNAMES="root", BLOCKED_IPS="203.0.113.9",
+        TRUST_PROXY=True, TRUSTED_PROXIES="10.9.9.9/32"))
+    with TestClient(app) as client:
+        assert client.get("/health", headers={
+            "X-Forwarded-For": "203.0.113.9"}).status_code == 200

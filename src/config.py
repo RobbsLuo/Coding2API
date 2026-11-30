@@ -118,6 +118,13 @@ class Settings(BaseSettings):
     # 否则攻击者可自带 `X-Forwarded-For: <白名单IP>` 绕过 Key 的 allowed_ips。
     trusted_proxies: str = ""
 
+    # 全站 IP 黑名单（逗号分隔 IP/CIDR，可热更）：命中即 403，拦在鉴权之前。
+    # 与 API Key 的 `allowed_ips`（白名单）是两层独立策略：那个按 Key 配、
+    # 空 = 放行；这个是全站一层、空 = 不拦。用于撞库 / 扫描来源在应用层先挡，
+    # 不替代反代 / 防火墙——它 **fail open**（读路径解析不出来就当没配），
+    # 宁可放过也不能因为一条脏数据把全站挡在门外。
+    blocked_ips: str = ""
+
     # 是否把「TRUST_PROXY=true 但 TRUSTED_PROXIES 为空」当成启动失败。
     # 环境变量 `REQUIRE_TRUSTED_PROXIES`。
     # **默认 false = 保持旧行为**：存量部署大量是「前恰好一层受信反代 + 名单

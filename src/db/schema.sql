@@ -70,6 +70,12 @@ CREATE TABLE IF NOT EXISTS credentials (
     quota_probed_at  INTEGER,
     token_expires_at INTEGER,                   -- access token 到期 epoch；NULL=老库未回填，0=未知
     token_issued_at  INTEGER,                   -- access token 签发 epoch（JWT iat）：进度条满量程与「最后续期」
+    -- 不可续期标记（第 42 版补列）：NULL=未知/可续期，1=该渠道这类凭证**天生
+    -- 没有 refresh 能力**（手工导入的 bearer-only token / Cookie 会话），到期只能
+    -- 重新粘贴。与「刷新令牌已失效」（`disabled_reason` 那类，需重新登录）分开：
+    -- 前者是结构性的、重试无意义，后者是票据被消费。
+    -- 只由写入口按渠道能力派生，读路径不猜（NULL 不展示，避免老库全标成不可续期）。
+    refreshable      INTEGER,
     growth_last_run_at INTEGER,                    -- 成长中心最近一轮执行时间（仅 CodeBuddy）
     growth_last_result TEXT,                       -- 该轮一行中文汇报
     tags             TEXT NOT NULL DEFAULT '',     -- 逗号分隔的运维标签（纯展示筛选，不参与调度）
