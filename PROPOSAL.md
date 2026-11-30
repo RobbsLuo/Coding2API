@@ -70,7 +70,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 
 ### 3.4 模型名与出口
 
-三字段派生：**原代号**（`raw_id`，转发时经别名表换回，永不改动）、**归一键**（合并键 / 对外 id）、**展示名**。`/v1/models` 的 `id` 一律归一键，原代号进 `by_provider.{渠道}.raw_id`；同模型异名由 `MODEL_SYNONYMS` 收敛，只登记人工核实；聚合身份键删掉多余分隔符（`-` / `_` / `.` / 空白）后比较（`hy4flash` = `hy4-flash`、`kimi-k3-1-pro` = `kimi-k3.1-pro`），等价写法都登记进别名表，对外 id 保留原写法；哨兵名（`auto` / `default`）不跨渠道合并。
+三字段派生：**原代号**（`raw_id`，转发时经别名表换回，永不改动）、**归一键**（合并键 / 对外 id）、**展示名**。`/v1/models` 的 `id` 一律归一键，原代号进 `by_provider.{渠道}.raw_id`；同模型异名由 `MODEL_SYNONYMS` 收敛，只登记人工核实；渠道层另有「只改展示名、不改 raw id」的收敛（CodeArts 只挂 `deepseek-v4.1-flash-1017` → 展示名收敛成 `deepseek-v4.1-flash`，转发仍发 `-1017`）；聚合身份键删掉多余分隔符（`-` / `_` / `.` / 空白）后比较（`hy4flash` = `hy4-flash`、`kimi-k3-1-pro` = `kimi-k3.1-pro`），等价写法都登记进别名表，对外 id 保留原写法；哨兵名（`auto` / `default`）不跨渠道合并。
 
 中性事件层（`EventKind`：`content` / `reasoning` / `tool_calls` / `usage` / `finish` / `error`）之上挂三个出口适配器：OpenAI chat、Responses（Codex CLI）、Anthropic Messages（Claude Code）。**入口语义收口**：`response_format` 只放行 `text` / `json_object` / `json_schema`；Anthropic `cache_control` 默认原样透传，只校验结构，无标记时映射逐字节不变。
 

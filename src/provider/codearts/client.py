@@ -42,6 +42,7 @@ from ...provider.base import (
     Quota,
     UpstreamReloginRequired,
 )
+from .. import naming
 from ..http_json import json_or_raise
 from ..lazy_clients import LazyClients
 from . import auth as codearts_auth
@@ -700,12 +701,32 @@ class CodeArtsClient(LazyClients):
         return data
 
 
+# 上游把同一模型按快照日 / 分发口径挂成不同 id 时，**只改展示名**、不改 raw id：
+# raw id 是请求 key，上游只认带快照日的那条，改了直接 404；但展示名是合并键
+# （`api.model_merge` 按展示名归一键跨渠道合并），不改就会让同一模型对外多出
+# 一条、并在渠道间拆成两套统计。
+# 2026-11-30 实测：CodeArts 内置目录只挂 `deepseek-v4.1-flash-1017`
+# （`DeepSeek-V4.1-Flash-1017`，0.18x），而其余渠道都叫 `deepseek-v4.1-flash`。
+_DISPLAY_NAME_ALIASES: dict[str, str] = {
+    "deepseek-v4.1-flash-1017": "deepseek-v4.1-flash",
+}
+# 查表用去分隔符形式：上游写 `v4.1` / `v4-1` 两种拼法都归到同一条，不必为每种
+# 写法各登记一次。刻意**不**走 `aggregation_key`——它会先过 `MODEL_SYNONYMS`
+# （`deepseek-v4-1-flash-1017` 已被收敛成 `deepseek-v4.1-flash`，快照日丢了）。
+_DISPLAY_NAME_ALIAS_INDEX: dict[str, str] = {
+    naming.separator_free(alias): canonical
+    for alias, canonical in _DISPLAY_NAME_ALIASES.items()}
+
+
 def _models_from_items(items: Any) -> list[Model]:
     """内置模型条目 → 中立 Model；畸形条目跳过。
 
     倍率：条目带 `credit[]`，其中 `ratio_display`（如 `"0.7x"`）是官方对外
     展示的消耗倍率，取首条可解析项作为本渠道 `credit_rate`；上游不给该字段时
     保持 `None`（**不**冒充 zen/kilo 的 x0「免费」——免费层是另一回事）。
+
+    展示名先过 `_DISPLAY_NAME_ALIASES`：上游按快照日挂 id 时收敛到通用名，
+    与其余渠道的同模型合并成一条（raw id 仍是上游那条，见上表注释）。
     """
     if not isinstance(items, list):
         return []
@@ -716,10 +737,15 @@ def _models_from_items(items: Any) -> list[Model]:
         model_id = _first_str(item, ("model_id", "modelId", "id", "model_name", "name"))
         if not model_id:
             continue
+        # 命中别名：展示名由通用 id 现派生（`deepseek-v4.1-flash` →
+        # `DeepSeek V4.1 Flash`），忽略上游自带的 `-1017` 后缀名。
+        canonical = _DISPLAY_NAME_ALIAS_INDEX.get(
+            naming.separator_free(model_id.strip()))
         models.append(Model(
             id=model_id,
-            name=_first_str(item, ("model_name", "modelName", "name", "display_name"))
-            or model_id,
+            name=(naming.display_model_name(canonical) if canonical else
+                  _first_str(item, ("model_name", "modelName", "name", "display_name"))
+                  or model_id),
             credit_rate=_credit_rate(item.get("credit")),
             max_input_tokens=_first_int(item, ("context_window", "contextWindow",
                                                "max_input_tokens")),

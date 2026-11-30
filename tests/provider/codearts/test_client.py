@@ -185,6 +185,27 @@ def test_client_models_from_items_and_helpers():
     assert none_models[0].max_input_tokens is None
     assert none_models[0].max_output_tokens is None
 
+def test_client_models_snapshot_id_maps_to_generic_display_name():
+    """快照日 id（`-1017`）只改展示名，raw id 保持上游那条。
+
+    实测 2026-11-30：CodeArts 内置目录只挂 `deepseek-v4.1-flash-1017`
+    （`DeepSeek-V4.1-Flash-1017`），其余渠道都叫 `deepseek-v4.1-flash`。展示名
+    是跨渠道合并键，不收就会对外多出一条、并把同一模型拆成两套统计；raw id
+    是请求 key，改了上游 404，故必须原样保留。
+    分隔符两种写法（`v4.1` / `v4-1`）都命中同一条。
+    """
+    models = _models_from_items([
+        {"model_id": "deepseek-v4.1-flash-1017",
+         "model_name": "DeepSeek-V4.1-Flash-1017"},
+        {"id": "deepseek-v4-1-flash-1017"},
+        # 未登记的 id 原样透传上游名
+        {"model_id": "glm-5.3", "model_name": "GLM-5.3"},
+    ])
+    assert [m.id for m in models] == ["deepseek-v4.1-flash-1017",
+                                      "deepseek-v4-1-flash-1017", "glm-5.3"]
+    assert [m.name for m in models] == ["DeepSeek V4.1 Flash",
+                                        "DeepSeek V4.1 Flash", "GLM-5.3"]
+
 def test_client_credit_rate_and_ratio_parsing():
     # 多档取首条；缺 ratio_display 时继续找下一个可解析项
     assert _credit_rate([{"ratio": "0.05"}, {"ratio_display": "0.32x"}]) == 0.32

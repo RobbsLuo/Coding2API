@@ -300,6 +300,65 @@ def test_models_synonym_merges_qoder_deepseek_flash(tmp_path):
     assert aliases["qoder"]["deepseek-v4.1-flash"] == "dfmodel"
     assert aliases["qoder"]["dfmodel"] == "dfmodel"
 
+def test_models_codearts_snapshot_id_merges_into_generic_entry(tmp_path):
+    """CodeArts 只挂快照日 id（`-1017`）时，仍并入通用的 `deepseek-v4.1-flash`。
+
+    实测 2026-11-30：CodeArts 内置目录给的是 `deepseek-v4.1-flash-1017`
+    （展示名 `DeepSeek-V4.1-Flash-1017`），其余渠道都叫 `deepseek-v4.1-flash`。
+    展示名不收会让同一模型对外多出一条；raw id 不能改（上游只认带快照日的
+    那条），故由 `provider.codearts.client` 在发现阶段把展示名收敛到通用名，
+    合并按展示名自然发生，请求转发仍换回 `-1017`。
+    """
+    settings = Settings(_env_file=None, APP_SECRET=SECRET, DATA_DIR=str(tmp_path),
+                        MODEL_BLOCKLIST="")
+
+    class Stub:
+        def __init__(self, pid: str, models):
+            self.id = pid
+            self._models = models
+
+        async def list_models(self, _data):
+            return list(self._models)
+
+        def import_credential(self, raw):  # pragma: no cover - 未使用
+            return raw
+
+    from src.provider.base import Model
+
+    # 走真实的 codearts 目录解析（`_models_from_items` 的展示名收敛）
+    from src.provider.codearts.client import _models_from_items
+
+    codearts_models = _models_from_items([
+        {"model_id": "deepseek-v4.1-flash-1017",
+         "model_name": "DeepSeek-V4.1-Flash-1017",
+         "credit": [{"time_slot_id": "default", "ratio_display": "0.18x"}]},
+    ])
+    app = build_app(settings, providers={
+        "codebuddy": Stub("codebuddy", [Model(id="deepseek-v4.1-flash",
+                                             name="DeepSeek-V4.1-Flash",
+                                             credit_rate=0.11)]),
+        "codearts": Stub("codearts", codearts_models),
+    })
+    for provider_id in ("codebuddy", "codearts"):
+        app.state.credentials.add(provider=provider_id, credential_data={"t": "x"})
+    key = app.state.api_keys.create("root")["api_key"]
+    with TestClient(app) as client:
+        data = client.get("/v1/models", headers={
+            "Authorization": f"Bearer {key}"}).json()["data"]
+
+    assert [m["id"] for m in data] == ["deepseek-v4.1-flash"]   # 并成一条
+    entry = data[0]
+    assert entry["providers"] == ["codearts", "codebuddy"]
+    assert entry["name"] == "DeepSeek V4.1 Flash"
+    # raw id 仍是上游那条（改名上游 404）
+    assert entry["by_provider"]["codearts"] == {
+        "raw_id": "deepseek-v4.1-flash-1017", "credit_rate": 0.18}
+    # 别名表：对外 id 映射回 codearts 的快照日原代号
+    aliases = app.state.services.model_aliases
+    assert aliases["codearts"]["deepseek-v4.1-flash"] == "deepseek-v4.1-flash-1017"
+    assert aliases["codearts"]["deepseek-v4.1-flash-1017"] == \
+        "deepseek-v4.1-flash-1017"
+
 def test_models_synonym_merges_cb_xiaomi_mimo_pro(tmp_path):
     """CB 的 `Xiaomi MiMo-V2.6-Pro` 与 TRAE 的 `MiMo-V2.6-Pro` 并成一条。
 
