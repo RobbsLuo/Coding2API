@@ -108,3 +108,44 @@ def test_set_limits_requires_operator(tmp_path):
         # viewer 用户不存在 → 401；补一个真实 viewer 用户再验证 403
         assert client.put(f"/api/credentials/{credential_id}/limits",
                           json={"daily_tokens": 1}).status_code == 401
+
+
+def test_blocked_models_round_trip_and_conflict_snapshot(admin_client):
+    """账号级模型黑名单：与白名单同一整表替换语义、同一条 UPDATE 原子写。
+
+    覆盖三件容易写错的事：① 缺省时不动这一列（只看限额的调用方不该清掉它）；
+    ② 显式空串 = 清空；③ 409 的 `current` 快照里带上黑名单，否则前端刷新前
+    无法显示「别人改成了什么」。
+    """
+    app, client = admin_client
+    credential_id = _add(app)
+
+    # ① 只写白名单：黑名单保持默认空
+    first = client.put(f"/api/credentials/{credential_id}/limits",
+                       json={"allowed_models": "glm-*"})
+    assert first.status_code == 200
+    assert first.json()["blocked_models"] == ""
+
+    # 再写黑名单（不带 allowed_models）：白名单必须保留
+    second = client.put(f"/api/credentials/{credential_id}/limits",
+                        json={"blocked_models": "glm-5.3, kimi-k3"})
+    assert second.status_code == 200
+    assert second.json()["allowed_models"] == "glm-*"
+    assert second.json()["blocked_models"] == "glm-5.3,kimi-k3"
+
+    # ② 显式空串 = 清空
+    cleared = client.put(f"/api/credentials/{credential_id}/limits",
+                         json={"blocked_models": ""})
+    assert cleared.json()["blocked_models"] == ""
+
+    # ③ 陈旧版本 → 409 + 当前快照带黑名单
+    client.put(f"/api/credentials/{credential_id}/limits",
+               json={"blocked_models": "glm-5.3"})
+    stale = client.put(f"/api/credentials/{credential_id}/limits",
+                       json={"blocked_models": "kimi-*", "expected_updated_at": 0})
+    assert stale.status_code == 409
+    assert stale.json()["current"]["blocked_models"] == "glm-5.3"
+
+    # 非法条目（超长）→ 400，与白名单同一校验
+    assert client.put(f"/api/credentials/{credential_id}/limits",
+                      json={"blocked_models": "x" * 500}).status_code == 400

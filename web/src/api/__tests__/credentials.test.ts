@@ -8,6 +8,7 @@ const input = {
   daily_credits: null,
   per_model_tokens: {},
   allowed_models: "",
+  blocked_models: "",
   expected_updated_at: 0,
 };
 
@@ -32,6 +33,7 @@ describe("saveCredentialLimits", () => {
       limits: { keep_credits: 10, daily_tokens: 1000, daily_credits: null,
                 per_model_tokens: {}, updated_at: 3, updated_by: "root" },
       allowed_models: "glm-*",
+      blocked_models: "glm-5.3",
       updated_at: 7,
     });
 
@@ -41,6 +43,7 @@ describe("saveCredentialLimits", () => {
       limits: { keep_credits: 10, daily_tokens: 1000, daily_credits: null,
                 per_model_tokens: {}, updated_at: 3, updated_by: "root" },
       allowed_models: "glm-*",
+      blocked_models: "glm-5.3",
       updated_at: 7,
     });
   });
@@ -52,6 +55,7 @@ describe("saveCredentialLimits", () => {
       kind: "ok",
       limits: null,
       allowed_models: "",
+      blocked_models: "",
       updated_at: 0,
     });
   });
@@ -72,7 +76,8 @@ describe("saveCredentialLimits", () => {
   it("409 冲突不走会话过期出口，返回当前快照", async () => {
     const handler = vi.fn();
     setUnauthorizedHandler(handler);
-    const current = { id: "cred_1", updated_at: 9, allowed_models: "", limits: null };
+    const current = { id: "cred_1", updated_at: 9, allowed_models: "",
+                      blocked_models: "", limits: null };
     stubResponse(409, { error: { code: "credential_conflict" }, current });
 
     await expect(saveCredentialLimits("cred_1", input)).resolves.toEqual({

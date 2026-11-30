@@ -91,6 +91,9 @@ CONTROLLED_ERROR_TYPES = frozenset({
     "network_error",
     "upstream_first_event_timeout", "upstream_idle_timeout",
     "truncated_stream",
+    # 上游收下请求、走到终态却没有任何正文 / 思考 / 工具调用 / 用量
+    # （executor `_record_empty_output` / 非流式 `empty` 分支）。零冷却。
+    "empty_output",
 })
 MAX_MODEL_LENGTH = 64
 

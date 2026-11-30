@@ -1559,3 +1559,172 @@ def test_restricted_burst_needs_two_distinct_credentials(repo):
     assert all(row["disabled"] == 0 for row in rows)       # 只冷却，不禁用
     assert all(now + 3600 <= row["cooling_until"] <= now + 24 * 3600 + 60
                for row in rows)
+
+
+# ---------------------------------------------------- 零输出假成功（empty_output）
+
+
+async def test_stream_empty_output_retries_then_records_failure(repo):
+    """上游收下请求、走到 FINISH 却零输出：同号重试一次，仍空则记失败。
+
+    修复前这类响应落成 `ok=True`：健康度不降、成功率虚高，客户端只看到空
+    回复却没有任何可观测痕迹（`10router` `861c6660` 同一现象）。
+    """
+    credentials, _db = repo
+    credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"})
+    collector = RecordingCollector()
+    empty = [Event(kind=EventKind.FINISH, finish_reason="stop")]
+    executor = _exec_with_stats(repo, [empty, empty], collector)
+
+    from src.compat.openai.request import parse_chat_request
+
+    chunks = [c async for c in executor.stream(parse_chat_request(
+        {"messages": [{"role": "user", "content": "hi"}], "stream": True}))]
+    # 客户端仍拿到合法收尾帧（不改响应形状），但统计必须记失败
+    assert b"[DONE]" in b"".join(chunks)
+    recorded = [e for e in collector.events if e["error_type"] == "empty_output"]
+    assert len(recorded) == 1
+    assert recorded[0]["ok"] is False
+    # 同号重试一次（不是换号，也不是直接放弃）
+    assert executor._deps.providers["codebuddy"].calls == 2
+
+
+async def test_stream_empty_then_content_is_success(repo):
+    """首次零输出、重试拿到正文：按成功记账（偶发不污染成功率）。"""
+    credentials, _db = repo
+    credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"})
+    collector = RecordingCollector()
+    empty = [Event(kind=EventKind.FINISH, finish_reason="stop")]
+    executor = _exec_with_stats(repo, [empty, GOOD_EVENTS], collector)
+
+    from src.compat.openai.request import parse_chat_request
+
+    body = b"".join([c async for c in executor.stream(parse_chat_request(
+        {"messages": [{"role": "user", "content": "hi"}], "stream": True}))])
+    assert b"hi" in body
+    assert not [e for e in collector.events
+                if e.get("error_type") == "empty_output"]
+    assert collector.events[-1]["ok"] is True
+
+
+async def test_stream_tool_calls_only_is_not_empty(repo):
+    """只有工具调用、没有正文：不算零输出（否则正常工具回合被判失败）。"""
+    credentials, _db = repo
+    credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"})
+    collector = RecordingCollector()
+    tool_only = [
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "call_1", "type": "function",
+                           "function": {"name": "read", "arguments": "{}"}}]),
+        Event(kind=EventKind.FINISH, finish_reason="tool_calls"),
+    ]
+    executor = _exec_with_stats(repo, [tool_only], collector)
+
+    from src.compat.openai.request import parse_chat_request
+
+    body = b"".join([c async for c in executor.stream(parse_chat_request(
+        {"messages": [{"role": "user", "content": "hi"}], "stream": True}))])
+    assert b"call_1" in body
+    assert not [e for e in collector.events
+                if e.get("error_type") == "empty_output"]
+    assert executor._deps.providers["codebuddy"].calls == 1
+
+
+async def test_complete_empty_output_retries_then_records_failure(repo):
+    """非流式同一口径：重试一次，仍空则 `ok=False` + `empty_output`。"""
+    credentials, _db = repo
+    credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"})
+    collector = RecordingCollector()
+    empty = [Event(kind=EventKind.FINISH, finish_reason="stop")]
+    executor = _exec_with_stats(repo, [empty, empty], collector)
+
+    from src.compat.openai.request import parse_chat_request
+
+    await executor.complete(parse_chat_request(
+        {"messages": [{"role": "user", "content": "hi"}]}))
+    recorded = [e for e in collector.events if e["error_type"] == "empty_output"]
+    assert len(recorded) == 1 and recorded[0]["ok"] is False
+    assert executor._deps.providers["codebuddy"].calls == 2
+
+
+async def test_complete_empty_then_content_is_success(repo):
+    credentials, _db = repo
+    credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"})
+    collector = RecordingCollector()
+    empty = [Event(kind=EventKind.FINISH, finish_reason="stop")]
+    executor = _exec_with_stats(repo, [empty, GOOD_EVENTS], collector)
+
+    from src.compat.openai.request import parse_chat_request
+
+    result = await executor.complete(parse_chat_request(
+        {"messages": [{"role": "user", "content": "hi"}]}))
+    assert result["choices"][0]["message"]["content"] == "hi"
+    assert collector.events[-1]["ok"] is True
+
+
+async def test_stream_empty_output_after_retry_emits_finish_frames(repo):
+    """重试后仍零输出：仍要补 finish 帧（否则客户端挂住等 [DONE]）。
+
+    这条分支在 `_record_empty_output` 之后单独发帧，容易只记账不发帧。
+    """
+    credentials, _db = repo
+    credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"})
+    collector = RecordingCollector()
+    empty = [Event(kind=EventKind.FINISH, finish_reason="stop")]
+    executor = _exec_with_stats(repo, [empty, empty], collector)
+
+    from src.compat.openai.request import parse_chat_request
+
+    body = b"".join([c async for c in executor.stream(parse_chat_request(
+        {"messages": [{"role": "user", "content": "hi"}], "stream": True}))])
+    assert b'"finish_reason": "stop"' in body
+    assert b"data: [DONE]" in body
+
+
+async def test_model_rate_failure_does_not_break_request(repo):
+    """按模型节流抛异常：只告警，请求照常走（节流不是正确性依赖）。"""
+    credentials, _db = repo
+    credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"})
+    collector = RecordingCollector()
+
+    class BrokenLimiter:
+        async def wait(self, provider, model):
+            raise RuntimeError("limiter down")
+
+    credentials_pkg, db = repo
+    from src.engine.executor import Executor, ExecutorDeps
+    from src.engine.scheduler import Scheduler
+    from tests.helpers.providers import ScriptedProvider
+
+    executor = Executor(ExecutorDeps(
+        providers={"codebuddy": ScriptedProvider([GOOD_EVENTS])},
+        credentials=credentials_pkg, scheduler=Scheduler(), default_model="glm-5.2",
+        stats=collector, model_rate=BrokenLimiter()))
+    from src.compat.openai.request import parse_chat_request
+
+    body = b"".join([c async for c in executor.stream(parse_chat_request(
+        {"messages": [{"role": "user", "content": "hi"}], "stream": True}))])
+    assert b"hi" in body
+    assert collector.events[-1]["ok"] is True
+
+
+async def test_stream_empty_output_retry_does_not_duplicate_done(repo):
+    """重试不得让客户端收到第二次 `[DONE]`。
+
+    `translate(FINISH)` 会立刻写出收尾帧 + `[DONE]`；若在它之后才判零输出并
+    重试，客户端会看到两份收尾（第二份来自重试后的 `finish()`）。判据必须
+    在转发 FINISH **之前**，所以这条用例直接数 `[DONE]` 出现次数。
+    """
+    credentials, _db = repo
+    credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"})
+    collector = RecordingCollector()
+    empty = [Event(kind=EventKind.FINISH, finish_reason="stop")]
+    executor = _exec_with_stats(repo, [empty, empty], collector)
+
+    from src.compat.openai.request import parse_chat_request
+
+    body = b"".join([c async for c in executor.stream(parse_chat_request(
+        {"messages": [{"role": "user", "content": "hi"}], "stream": True}))])
+    assert body.count(b"data: [DONE]") == 1
+    # 收尾帧也只应出现一次
+    assert body.count(b'"finish_reason": "stop"') == 1

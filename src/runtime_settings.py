@@ -133,6 +133,12 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
                "`对外名=模型@渠道;对外名2=模型`；列表与请求解析用同一份。"
                "与真实模型 id 或自动别名撞车视为配置错误，不静默覆盖。"
                "留空 = 不启用。", group="model_routing"),
+    HotSetting("model_chat_min_intervals", str, "按模型最小间隔（秒）",
+               "按 (渠道, 模型) 的事前节流：`渠道:模型=秒`，渠道可省（= 所有渠道），"
+               "模型支持 glob，条目用 `;` 或 `,` 分隔（如 `codebuddy:glm-*=6`）。"
+               "与「聊天节流」的渠道/凭证桶正交：上游按模型限速时，只拖慢命中的"
+               "模型，不连累同号其它模型。留空 = 关闭（零开销、行为不变）。",
+               group="chat_throttle"),
     HotSetting("stream_first_event_timeout_seconds", float, "流式首事件超时（秒）",
                "上游接了连接却长时间不吐第一个数据帧时，在**出帧前**换号重试"
                "（此时切换安全）。注释帧/心跳不重置计时。0 = 关闭；实测慢上下文"
@@ -840,6 +846,10 @@ class RuntimeSettings:
     @property
     def model_aliases(self) -> str:
         return str(self.get("model_aliases"))
+
+    @property
+    def model_chat_min_intervals(self) -> str:
+        return str(self.get("model_chat_min_intervals"))
 
     @property
     def stream_first_event_timeout_seconds(self) -> float:

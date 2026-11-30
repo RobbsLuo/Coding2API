@@ -813,7 +813,7 @@ def test_schema_v40_adds_cached_input_tokens_on_old_db(tmp_path):
     columns = {row[1] for row in db.connect().execute(
         "PRAGMA table_info(usage_hourly)")}
     assert "cached_input_tokens" in columns
-    assert db.connect().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 40
+    assert db.connect().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     # 既有值原样保留；新列取默认 0（不做数据回填）
     row = db.connect().execute(
         "SELECT requests, ok_count, input_tokens, output_tokens, cached_tokens,"

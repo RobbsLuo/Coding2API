@@ -60,6 +60,8 @@ describe("CredentialsPage 限额护栏", () => {
       per_model_tokens: { "glm-5": 500000 },
       // v39：账号级模型白名单（'' 清空/不限制）+ 乐观并发版本号
       allowed_models: "",
+      // v41：账号级模型黑名单（'' = 不限制）
+      blocked_models: "",
       expected_updated_at: 0,
     });
     // 成功后关闭对话框并播报（对话框由父组件按 id 卸载）
@@ -74,6 +76,8 @@ describe("CredentialsPage 限额护栏", () => {
           id: "cred_1",
           limits: { keep_credits: 50, daily_tokens: 1000, daily_credits: null,
                     per_model_tokens: { "glm-5": 200 }, updated_at: 1, updated_by: "root" },
+          allowed_models: "glm-*",
+          blocked_models: "glm-5.3",
         }),
       ])),
     ));
@@ -90,6 +94,9 @@ describe("CredentialsPage 限额护栏", () => {
     expect(screen.getByTestId("limits-keep-credits")).toHaveValue(50);
     expect(screen.getByTestId("limits-daily-tokens")).toHaveValue(1000);
     expect(screen.getByTestId("limits-per-model")).toHaveValue("glm-5=200");
+    // v41：账号级模型黑名单同样预填（与白名单同一整表替换语义）
+    expect(screen.getByTestId("limits-allowed-models")).toHaveValue("glm-*");
+    expect(screen.getByTestId("limits-blocked-models")).toHaveValue("glm-5.3");
   });
 
   it("保存失败时显示错误、对话框保持打开", async () => {
@@ -130,5 +137,34 @@ describe("CredentialsPage 限额护栏", () => {
       expect(screen.queryByTestId("credential-limits-dialog")).not.toBeInTheDocument(),
     );
     expect(fetchSpy.mock.calls.every(([input]) => !String(input).includes("/limits"))).toBe(true);
+  });
+});
+
+describe("CredentialsPage 模型黑名单", () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("编辑黑名单后随 PUT 一起提交", async () => {
+    const calls: { body?: unknown }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/limits")) {
+        calls.push({ body: JSON.parse(String(init?.body)) });
+        return jsonResponse({ limits: null, allowed_models: "",
+                              blocked_models: "glm-5.3", updated_at: 1 });
+      }
+      return jsonResponse(listBody([makeCredential({ id: "cred_1" })]));
+    }));
+
+    renderPage(<CredentialsPage />, ADMIN);
+    await settle();
+    await expandCredentialGroups();
+    await openLimits();
+
+    await userEvent.type(screen.getByTestId("limits-blocked-models"), "glm-5.3");
+    await userEvent.click(screen.getByTestId("limits-save"));
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toMatchObject({ blocked_models: "glm-5.3" });
   });
 });

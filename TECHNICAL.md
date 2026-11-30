@@ -186,6 +186,7 @@ UNKNOWN = None; EXHAUSTED = -1   # 0-100 已知；None 未知；-1 已耗尽
 | `provider_binding` | `KNOWN_PROVIDERS` | 空 = 跨渠道 |
 | `allowed_ips` | 逗号分隔 IP/CIDR | 空 = 不限 |
 | `allowed_models` | fnmatch glob | 空 = 不限 |
+| `blocked_models` | fnmatch glob | 空 = 不限；命中即摘掉该模型（与白名单取交集、黑名单优先） |
 | `quota` | 六项 `daily_requests` / `daily_tokens` / `daily_cost_usd` / `rpm` / `tpm` / `max_concurrency` | 空 / 0 = 关闭 |
 | `expires_at` | epoch 秒 | NULL = 永不过期 |
 
@@ -376,7 +377,11 @@ ERR_THRESHOLD = 3
 
 - `quota_remaining ≤ keep_credits` 停整号；`daily_*` 当日累计 `≥ 上限` 停整号；`per_model_tokens` 只停该模型；`None` / `≤0` 关闭。当日口径 = 北京自然日 0 点；聚合 `usage_events`（不用 `usage_hourly`，主键无 `credential_id`），失败请求也计入。`LimitGuard` 快照 TTL 15s，写入即失效；全部因限额跳过 → `no_healthy_credential`。
 
-### 6.6 凭证在途租约与隐私脱敏
+### 6.6 按模型节流（渠道 × 模型）
+
+`MODEL_CHAT_MIN_INTERVALS`（默认空 = 关）：按 (渠道, 模型) 的事前最小间隔，`渠道:模型=秒`（渠道可省 = 所有渠道，模型支持 glob，`;` / `,` 分隔）。实现在 `engine/model_rate.py` 的 `ModelRateLimiter`：配置现读（天然热更），桶 = `(渠道, 模型)` 小写元组，LRU 上限 512（模型名来自客户端请求，属不可信输入）。等待发生在 `_lease` **之前**，不占在途名额——否则「模型限速」会被误算成「并发已满」，把同号其它模型一起挤掉。与 `tasks/pacer.py` 正交：那边是账号级频率风控（渠道 + 凭证身份），这边是模型级限速（`ErrKind.MODEL` 的 6004 现象——同号换模型立即可用）。
+
+### 6.7 凭证在途租约与隐私脱敏
 
 `MAX_INFLIGHT_PER_CREDENTIAL`（默认 0 不限）：达上限后该凭证不参与选号。在途计数兼作负载键，按「最少连接」排（免费档之后、到期额度之前）。`InflightTracker` = `credential_id → 活跃租约开始时刻`，同步实现，选号 → 登记间无 await；`LEASE_TTL_SECONDS = 600` 兜底。与 pacer `max_concurrency` 正交：后者按渠道分，这里是跨渠道凭证级上限。
 
@@ -407,12 +412,12 @@ ERR_THRESHOLD = 3
   7. scheduler.note_success：清 err_count，重绑粘性
 ```
 
-- 客户端断连 → `error_type=client_disconnect` + 关闭上游流；`[DONE]` 后收尾断开按成功记账。流截断（HTTP 200 但从未产出 FINISH）→ `ok=False` + `error_type=truncated_stream`，凭证照常 `save_success`。
+- 客户端断连 → `error_type=client_disconnect` + 关闭上游流；`[DONE]` 后收尾断开按成功记账。流截断（HTTP 200 但从未产出 FINISH）→ `ok=False` + `error_type=truncated_stream`，凭证照常 `save_success`。「收下请求却零输出」（走到 FINISH 但没有任何正文 / 思考 / 工具调用 / 用量）→ 同号重试一次（钉住原号，不占轮换预算），仍空则 `ok=False` + `error_type=empty_output`，零冷却（见 `executor._empty_output` / `_record_empty_output`；非流式同一口径）。
 - 上游模型观测：`Event.model` 与请求模型先无损归一（去 `models/`、`sn-`、`ep-…`、`.`/`_`→`-`、版本尾缀），双向前缀匹配；真替换才 WARNING，不进失败归因。TRAE 模型只在元数据帧回显；Qoder 实测只有 `model:"auto"`。
 
 ## 8. 数据库
 
-DDL 以 [src/db/schema.sql](src/db/schema.sql) 为准。`SCHEMA_VERSION = 39`（v33 `web_cookie_state`、v34 `routing_weight`、v35 `login_secret`、v36 `log_events`、v37 `credential_events`、v38 `access_freezes`、v39 `credentials.updated_at` + `credentials.allowed_models`），17 张表：
+DDL 以 [src/db/schema.sql](src/db/schema.sql) 为准。`SCHEMA_VERSION = 41`（v33 `web_cookie_state`、v34 `routing_weight`、v35 `login_secret`、v36 `log_events`、v37 `credential_events`、v38 `access_freezes`、v39 `credentials.updated_at` + `credentials.allowed_models`、v40 `usage_hourly.cached_input_tokens`、v41 `credentials.blocked_models`），17 张表：
 
 `api_keys` / `credentials` / `credential_limits` / `users` / `audit_events` / `usage_events` / `usage_hourly` / `growth_events` / `checkin_events` / `credit_events` / `credential_model_cooldowns` / `credential_events` / `access_freezes` / `model_probes` / `runtime_settings` / `alert_events` / `log_events`。
 
@@ -429,7 +434,7 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 - 模型目录不占表：进程内 TTL + `DATA_DIR/model_catalog.json` / `openrouter_catalog.json`（默认 `DATA_DIR=./data`）。
 - **备份**：`VACUUM INTO` + `PRAGMA integrity_check`，产物 0600 / 目录 0700；每 `BACKUP_INTERVAL_MINUTES`（默认 1440）备份，保留 `BACKUP_KEEP`（默认 7）。恢复 `scripts/restore_db.py`：校验 → `.pre-restore-<ts>` → `os.replace`；默认预览，`--apply` 才写。
 - **凭证标签**：逗号分隔，`MAX_TAGS=16` / `MAX_TAG_LENGTH=24`；写入校验、读取容错；不参与调度与鉴权。
-- **凭证级模型白名单**：`credentials.allowed_models`（fnmatch glob，逗号分隔，`''` = 不限制，与 `api_keys` 同语法）。在 `candidates(model=...)` 生成候选时收窄，**不硬禁用、不写冷却**——换个模型立刻可用。不传 `model` 的后台路径（签到 / 刷新 / 探活 / 额度 / 模型列表）看到全量。
+- **凭证级模型白名单 / 黑名单**：`credentials.allowed_models` / `credentials.blocked_models`（fnmatch glob，逗号分隔，`''` = 不限制，与 `api_keys` 同语法）。两者在 `candidates(model=...)` 生成候选时取**交集**、黑名单优先，**不硬禁用、不写冷却**——换个模型立刻可用。不传 `model` 的后台路径（签到 / 刷新 / 探活 / 额度 / 模型列表）看到全量。黑名单匹配走 `auth.access.model_matched`（空列表恒不命中、无法归因时 fail open），白名单走 `model_allowed`（空列表恒命中、无法归因时 fail closed）——方向相反是刻意的。
 - **编辑版本号**：`credentials.updated_at` 只有**人工编辑**推进（`MAX(now, 旧值+1)`），后台自动写（冷却 / 额度 / 探活 / 心跳）不推进——否则 30s 轮询会让打开中的编辑页永远 409。编辑端点带 `expected_updated_at` 做乐观并发，不匹配回 409 + 当前行快照；不传 = 兼容旧调用方（最后写入者赢）。
 - **统计写入**：`record()` 先入队、由抢到写锁的写者一次写空（每批 20 行），保持 read-after-write；停机前 `flush()` 排空。失败行回填队首并计入 `stats_write_failures_total`（不再只留一行 WARNING）。
 - **救援判定索引**：`idx_usage_request_rescue (request_id, username, ok)`。刻意不改 SQL（先聚合成功集、把全表成功行物化出来反而更慢——实测 5 个场景 4 个更慢），改用覆盖索引消掉回表。
@@ -447,6 +452,7 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 
 - 归一键剥免费标记（`-free` / `_free` / `/free` / `:free` / `(free)`）、`new`、命名空间前缀（路径取末段、冒号前缀、`sn-`）后 slug 化；点号不是分隔符。
 - 合并键 = 归一键，十渠道统一；同模型异名走 `MODEL_SYNONYMS`，只登记人工核实等价；哨兵 `auto` / `default` 不跨渠道合并。
+- 渠道层还有一处「只改展示名、不改 raw id」的收敛（`provider/codearts/_DISPLAY_NAME_ALIASES`）：上游按快照日挂 id 时（CodeArts 只挂 `deepseek-v4.1-flash-1017`），发现阶段把展示名换回通用名，合并按展示名自然发生，转发仍是上游那条 id。
 - 对外 id 一律归一键，原代号经 `services.model_aliases` 映射回；每渠道登记对外 id / 原代号 / 展示名三键；撞车按 `_fallback_ids` 消歧。展示顺序 `_PROVIDER_RANK` 只影响展示，调度选号顺序（`KNOWN_PROVIDERS`）不变；自定义别名见 §3.6。
 
 ### 9.2 加载、SWR 与探活

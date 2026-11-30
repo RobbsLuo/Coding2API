@@ -94,3 +94,45 @@ def test_model_name_may_contain_at_when_provider_is_known():
     """`rpartition("@")` 语义：最后一个 `@` 才是渠道分隔符。"""
     parsed = parse_model_aliases("odd=weird@name@trae")
     assert parsed["odd"] == ModelAlias(name="odd", model="weird@name", provider="trae")
+
+
+# ------------------------------------------- 黑名单匹配（model_matched）
+
+
+def test_model_matched_empty_patterns_never_matches():
+    """黑名单语义：空列表 = 一条都不命中（与白名单 `model_allowed` 相反）。"""
+    from src.auth.access import model_matched
+
+    assert model_matched("glm-5", "") is False
+    assert model_matched("glm-5", None) is False
+    assert model_matched("glm-5", "  ,  ") is False
+
+
+def test_model_matched_globs_case_insensitive_and_variants():
+    from src.auth.access import model_matched
+
+    assert model_matched("glm-5.3", "GLM-*") is True
+    assert model_matched("glm-4.6", "glm-5.3") is False
+    # 分隔符变体：kimi-k3.1-pro 与 kimi-k3-1-pro 视为同一模型
+    assert model_matched("kimi-k3-1-pro", "kimi-k3.1-pro") is True
+    # `@渠道` 后缀不参与匹配
+    assert model_matched("glm-5.3@trae", "glm-5.3") is True
+
+
+def test_model_matched_uses_default_model_when_omitted():
+    from src.auth.access import model_matched
+
+    assert model_matched("", "glm-5", default_model="glm-5") is True
+    assert model_matched("auto", "glm-5", default_model="glm-5") is True
+
+
+def test_model_matched_fails_open_when_model_unknown():
+    """无法归因（请求省略且默认模型也是 auto/空）→ 黑名单不摘号。
+
+    与白名单 fail closed 方向相反：白名单是安全边界，黑名单是「省一次必失败
+    的请求」，摘错号会直接减少可用容量。
+    """
+    from src.auth.access import model_matched
+
+    assert model_matched("", "*", default_model="") is False
+    assert model_matched("auto", "*", default_model="auto") is False

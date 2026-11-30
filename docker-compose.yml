@@ -302,6 +302,9 @@ services:
       MODEL_FALLBACK_GROUPS: ${MODEL_FALLBACK_GROUPS:-}
       # 用户自定义模型别名：对外名=模型@渠道;...；留空关闭（列表与执行侧同一份）
       MODEL_ALIASES: ${MODEL_ALIASES:-}
+      # 按 (渠道, 模型) 的事前最小间隔：`渠道:模型=秒`（渠道可省=所有渠道，模型
+      # 支持 glob，`;` 或 `,` 分隔）；留空关闭
+      MODEL_CHAT_MIN_INTERVALS: ${MODEL_CHAT_MIN_INTERVALS:-}
       # 按渠道出站代理（启动期）：渠道=代理URL;渠道2=代理URL2，留空直连
       PROVIDER_PROXIES: ${PROVIDER_PROXIES:-}
       # 出口 IP 粘性：全局代理池，按凭证 id 稳定哈希分配；留空 = 直连/渠道代理

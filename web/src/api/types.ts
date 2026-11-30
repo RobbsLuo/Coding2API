@@ -104,6 +104,8 @@ export interface Credential {
   updated_at?: number;
   /** 账号级模型白名单（fnmatch glob，逗号分隔；'' = 不限制） */
   allowed_models?: string;
+  /** 账号级模型黑名单（同语法；命中即不参与该模型选号） */
+  blocked_models?: string;
   created_at: number;
   added_by: string | null;
   /** 凭证级限额护栏；null = 未配置（不受限） */

@@ -153,6 +153,38 @@ def model_allowed(model: str | None, allowed_models: str | None, *,
                for pattern in exact_patterns)
 
 
+def model_matched(model: str | None, patterns_text: str | None, *,
+                  default_model: str = "") -> bool:
+    """请求模型是否**命中**给定 glob 列表；列表为空 = 不命中。
+
+    与 `model_allowed` 的区别只在「空列表」的语义：那个是白名单（空 = 放行
+    一切），这个是黑名单（空 = 一条都不命中）。匹配逻辑（`@` 后缀剥离、
+    大小写不敏感、分隔符变体）与白名单共用，否则两套白名单/黑名单对同一个
+    模型名会给出矛盾结论。
+    """
+    patterns = [item.lower() for item in split_entries(patterns_text)]
+    if not patterns:
+        return False
+    name = (model or "").strip().lower()
+    if not name or name == "auto":
+        name = (default_model or "").strip().lower()
+    if not name or name == "auto":
+        # 无法确定具体模型名：黑名单 fail open（摘号需要具体模型），
+        # 白名单那边 fail closed——方向不同，理由不同，不要合并。
+        return False
+    base = name.split("@", 1)[0]
+    glob_patterns = [p for p in patterns if _GLOB_CHARS & set(p)]
+    exact_patterns = [p for p in patterns if not _GLOB_CHARS & set(p)]
+    if any(name_matches(candidate, pattern)
+           for candidate in (name, base)
+           for pattern in glob_patterns):
+        return True
+    candidates = model_key_variants(name) | model_key_variants(base)
+    return any(name_matches(candidate, pattern)
+               for candidate in candidates
+               for pattern in exact_patterns)
+
+
 def client_ip(peer: str | None, forwarded_for: str | None, *,
               trust_proxy: bool, trusted_proxies: str = "") -> str:
     """解析请求来源 IP。

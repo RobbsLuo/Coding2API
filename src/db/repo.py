@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from ..auth.access import model_allowed
+from ..auth.access import model_allowed, model_matched
 from ..auth.api_key import digest_api_key, generate_api_key, preview_api_key
 from ..db.crypto import CredentialCipher, CredentialDecryptError
 from ..engine.scheduler import (
@@ -24,6 +24,7 @@ from ..engine.scheduler import (
     expiry_windows,
 )
 from ..provider.base import ErrKind, Quota, health_score
+from ..provider.credential_fields import sanitize_credential_data
 from ..provider.token_expiry import credential_token_times
 from ..request_context import get_request_id
 from ..sorting import sort_rows, sql_order
@@ -97,8 +98,9 @@ def _record_credential_event(
 _LAST_USED_THROTTLE_SECONDS = 60
 
 
-def _model_glob_ok(allowed_models: str, model: str | None) -> bool:
-    """该凭证的账号级模型白名单是否放行本次请求模型。
+def _model_glob_ok(allowed_models: str, model: str | None,
+                   blocked_models: str = "") -> bool:
+    """该凭证的账号级模型白名单 / 黑名单是否放行本次请求模型。
 
     为什么选在**候选生成层**（`candidates()`）而不是调度器：调度器只拿
     `Candidate` 快照排序，模型名要到 `executor` 才知道；而候选集是「本次请求
@@ -106,12 +108,18 @@ def _model_glob_ok(allowed_models: str, model: str | None) -> bool:
     都自然只看到合规的号，且**不产生任何状态副作用**（不硬禁用、不写冷却），
     与「模型被封就整号停用」的旧做法正好相反。
 
+    白名单与黑名单是**交集**、黑名单优先：一个号被某模型封了（11102 负缓存 /
+    6004 模型限流）时只摘掉那一个模型，其余模型照常可用。
+
     `model` 为空或 `auto`（请求没点名具体模型）：无法归因，放行——模型名由
     引擎解析后再收窄，不能因为「暂时不知道」就把整个池子摘空。
     """
     if not model or model.strip().lower() == "auto":
         return True
-    return model_allowed(model, allowed_models)
+    if not model_allowed(model, allowed_models):
+        return False
+    # 黑名单语义相反：**命中**才摘掉（`model_matched` 在空列表时恒 False）。
+    return not model_matched(model, blocked_models)
 
 
 def _ladder_text(ladder: list[tuple[int, float]] | None) -> str | None:
@@ -306,6 +314,10 @@ class CredentialRepository:
             added_by: str = "", now: int | None = None,
             tags: list[str] | None = None) -> str:
         credential_id = _new_id("cred")
+        # 落库前清掉裸控制字符：它们会进 `Authorization` 等上游请求头，
+        # h11 抛 `LocalProtocolError`（httpx.TransportError 子类）→ 被判 SOFT
+        # 冷却换号，表现为「这个号每次被选中都失败一次」而不是导入报错。
+        credential_data = sanitize_credential_data(credential_data)
         payload = json.dumps(credential_data, ensure_ascii=False).encode("utf-8")
         created = _now(now)
         issued_at, expires_at = credential_token_times(credential_data)
@@ -679,7 +691,8 @@ class CredentialRepository:
         自己的寿命（`exp - iat`）才是对的量纲，拿固定值会把 50 天的 token 画成
         永远满格。签发时间取 JWT 的 `iat`（上游不会单独回传），拿不到就是 0。
         """
-        payload = json.dumps(credential_data, ensure_ascii=False).encode("utf-8")
+        payload = json.dumps(sanitize_credential_data(credential_data),
+                             ensure_ascii=False).encode("utf-8")
         issued_at, expires_at = credential_token_times(credential_data)
         with self._db.transaction() as conn:
             conn.execute(
@@ -700,6 +713,7 @@ class CredentialRepository:
 
     def apply_credential_edit(self, credential_id: str, *,
                               allowed_models: str | None = None,
+                              blocked_models: str | None = None,
                               expected_updated_at: int | None = None,
                               now: int | None = None) -> int | None:
         """写入账号级模型白名单并推进编辑版本号（乐观并发）。
@@ -726,15 +740,20 @@ class CredentialRepository:
         with self._db.transaction() as conn:
             if expected_updated_at is None:
                 cursor = conn.execute(
-                    "UPDATE credentials SET allowed_models = COALESCE(?, allowed_models), "
+                    "UPDATE credentials SET "
+                    "allowed_models = COALESCE(?, allowed_models), "
+                    "blocked_models = COALESCE(?, blocked_models), "
                     "updated_at = MAX(?, updated_at + 1) WHERE id = ?",
-                    (allowed_models, stamp, credential_id))
+                    (allowed_models, blocked_models, stamp, credential_id))
             else:
                 cursor = conn.execute(
-                    "UPDATE credentials SET allowed_models = COALESCE(?, allowed_models), "
+                    "UPDATE credentials SET "
+                    "allowed_models = COALESCE(?, allowed_models), "
+                    "blocked_models = COALESCE(?, blocked_models), "
                     "updated_at = MAX(?, updated_at + 1) "
                     "WHERE id = ? AND updated_at = ?",
-                    (allowed_models, stamp, credential_id, expected_updated_at))
+                    (allowed_models, blocked_models, stamp, credential_id,
+                     expected_updated_at))
             if cursor.rowcount == 0:
                 return None
             row = conn.execute("SELECT updated_at FROM credentials WHERE id = ?",
@@ -749,7 +768,8 @@ class CredentialRepository:
         调用方用 `.get(..., 默认值)` 读，不必再判 None。
         """
         row = self._db.connect().execute(
-            "SELECT id, updated_at, allowed_models FROM credentials WHERE id = ?",
+            "SELECT id, updated_at, allowed_models, blocked_models "
+            "FROM credentials WHERE id = ?",
             (credential_id,)).fetchone()
         return dict(row) if row is not None else {}
 
@@ -811,7 +831,8 @@ class CredentialRepository:
 
         昵称为空时保留旧值（登录接口偶尔拿不到用户名，不能因此清空展示名）。
         """
-        payload = json.dumps(credential_data, ensure_ascii=False).encode("utf-8")
+        payload = json.dumps(sanitize_credential_data(credential_data),
+                             ensure_ascii=False).encode("utf-8")
         issued_at, expires_at = credential_token_times(credential_data)
         with self._db.transaction() as conn:
             row = conn.execute(
@@ -943,7 +964,7 @@ class CredentialRepository:
         rows = self._db.connect().execute(
             "SELECT id, provider, health, cooling_until, disabled, enabled, err_count, pinned, "
             "quota_remaining, quota_cycle_end, quota_expiry_ladder, routing_weight, "
-            "allowed_models "
+            "allowed_models, blocked_models "
             "FROM credentials").fetchall()
         allowed = set(providers) if providers is not None else None
         # 模型级冷却整表读一次（表很小：只在模型限流/负缓存时才有行），
@@ -972,7 +993,7 @@ class CredentialRepository:
             )
             for row in rows
             if (allowed is None or row["provider"] in allowed)
-            and _model_glob_ok(row["allowed_models"], model)
+            and _model_glob_ok(row["allowed_models"], model, row["blocked_models"])
         ]
         if selectable_only:
             result = [c for c in result if c.enabled and not c.disabled]
@@ -1055,7 +1076,9 @@ class CredentialRepository:
         if row is None:
             return None
         plaintext = self._cipher.decrypt(row["data_enc"])
-        return json.loads(plaintext.decode("utf-8"))
+        # 读路径也清一遍：老库里的行是在导入期过滤之前落盘的，不清就会继续
+        # 拿坏值去拼上游请求头（见 `sanitize_credential_data`）。
+        return sanitize_credential_data(json.loads(plaintext.decode("utf-8")))
 
     def export_entry(self, credential_id: str) -> dict[str, Any] | None:
         """单条凭证导出：与 `POST /api/credentials` 的导入项同形，可原样再导入。
@@ -1070,7 +1093,7 @@ class CredentialRepository:
         if row is None:
             return None
         plaintext = self._cipher.decrypt(row["data_enc"])
-        credential = json.loads(plaintext.decode("utf-8"))
+        credential = sanitize_credential_data(json.loads(plaintext.decode("utf-8")))
         # 网页 Cookie 是浏览器会话凭据（能读账号页全部数据，权限比推理 token
         # 更宽），导出件默认不带：少一处明文泄漏面，重装后重新粘贴即可。
         if row["provider"] in ("qoder", "codearts"):
@@ -1133,7 +1156,7 @@ class CredentialRepository:
             "token_expires_at, token_issued_at, "
             # 编辑版本号 + 账号级模型白名单：管理台编辑对话框据此带
             # `expected_updated_at`（冲突检测）并回显 glob 列表。
-            "updated_at, allowed_models, "
+            "updated_at, allowed_models, blocked_models, "
             "tags "
             "FROM credentials ORDER BY created_at").fetchall()
         cooling_rows = self._db.connect().execute(

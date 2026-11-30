@@ -408,6 +408,9 @@ class ExecutorDeps:
     access_freezes: Any | None = None
     # 冻结阈值（整数；0 = 只记录不冻结）。标量或零参 callable（热更）。
     access_freeze_threshold: Any = 0
+    # 按 (渠道, 模型) 的事前节流（`engine/model_rate.py` 的 ModelRateLimiter）：
+    # 上游按模型限速时只拖慢命中的模型。None = 关闭（零开销，行为不变）。
+    model_rate: Any | None = None
 
     def record(self, **fields: Any) -> None:
         """统计写入失败绝不能影响聊天响应。"""
@@ -1317,6 +1320,7 @@ class Executor:
                 tried.add(credential_id)
                 attempts += 1
                 _note_upstream_attempts(attempts)
+            await self._wait_model_rate(provider_id, target.model)
             # 按实际服务渠道压缩（未启用/未知窗口/未超限时原样返回）：窗口
             # 取该渠道自己的上限，不再被更小窗口的兄弟渠道拖累误裁
             payload = self._compress_payload(request, provider_id, target.model)
@@ -1343,7 +1347,9 @@ class Executor:
             state.deadline = None
             # 终态标记按尝试重置：上一次尝试的 FINISH 不能替这一次背书
             state.saw_finish = False
-            broken = False
+            state.saw_output = False
+            broke_out = False
+            empty_final = False
             queued_wait: float | None = None
             try:
                 while True:
@@ -1372,7 +1378,7 @@ class Executor:
                                 "upstream rejected the request content "
                                 f"({_content_rejection_reason(rejection)})")
                             content_rejected = True
-                            broken = True
+                            broke_out = True
                             break
                         kind = await self._credit_if_exhausted(
                             _event_kind(event), credential_id, provider_id)
@@ -1390,7 +1396,7 @@ class Executor:
                                 attempts = plan.attempts
                                 pinned = plan.pinned
                                 queued_wait = plan.wait
-                                broken = True
+                                broke_out = True
                                 break
                             kind = ErrKind.SOFT
                         if kind in REJECT_KINDS:
@@ -1406,7 +1412,7 @@ class Executor:
                                     credential_id, lower)
                                 effort_cap, effort_retried = lower, True
                                 pinned = (credential_id, credential_data)
-                                broken = True
+                                broke_out = True
                                 break
                             # 流内 4001 等参数/模型错误：换凭证没用，
                             # 跳过该上游继续试其他上游；全部拒绝才以 400 结束
@@ -1419,7 +1425,7 @@ class Executor:
                             last_error = UpstreamStreamError(event)
                             last_kind = kind
                             self._skip_provider(provider_id, tried)
-                            broken = True
+                            broke_out = True
                             break
                         if kind is ErrKind.RESTRICTED:
                             # 账号被上游风控限制：同渠道其余号大概率同样被限，
@@ -1431,7 +1437,7 @@ class Executor:
                                 attributed=attributed, tried=tried)
                             last_error = UpstreamStreamError(event)
                             last_kind = kind
-                            broken = True
+                            broke_out = True
                             break
                         logger.warning(
                             "上游 %s 流内错误（凭证 %s，kind=%s）: code=%s %s",
@@ -1441,23 +1447,59 @@ class Executor:
                             credential_id, kind, provider_id, target.model, event,
                             username=state.username, started=state.started) or attributed
                         last_error = UpstreamStreamError(event)
-                        broken = True
+                        broke_out = True
                         break
                     if event.kind is EventKind.FINISH:
                         state.saw_finish = True
                     if event.kind is EventKind.CONTENT and event.content:
                         state.content_chars += len(event.content)
+                    if _empty_output(event):
+                        state.saw_output = True
+                    # 「收下请求却零输出」：上游走到终态但没有任何正文 / 思考 /
+                    # 工具调用 / 用量。此前会落成 `ok=True`（健康度不降、成功率
+                    # 虚高），客户端只看到空回复。
+                    #
+                    # **必须在把 FINISH 交给 translator 之前判**：`translate(FINISH)`
+                    # 会立刻写出收尾帧与 `[DONE]`（`_close`），之后重试就会对同一
+                    # 个客户端重复发 `[DONE]`。这里不罚号（不是账号的错）、不换号
+                    # （同号重试才能判断是不是偶发），每个链项重试一次；仍空则按
+                    # 失败留痕 `empty_output`（受控统计类型，零冷却）。
+                    if (event.kind is EventKind.FINISH and not state.saw_output
+                            and not state.empty_retried):
+                        state.empty_retried = True
+                        logger.warning(
+                            "上游 %s 收下请求但零输出（凭证 %s，模型 %s）"
+                            "——同号重试一次", provider_id, credential_id,
+                            target.model)
+                        # 必须钉住原号：`tried` 已含它，直接 continue 会让
+                        # `_pick` 排除掉唯一候选，把「重试一次」错判成整池耗尽。
+                        pinned = (credential_id, credential_data)
+                        broke_out = True
+                        break
+                    if (event.kind is EventKind.FINISH and not state.saw_output
+                            and state.empty_retried):
+                        # 重试一次后仍零输出：上游「收下请求却不出内容」。
+                        # 仍然要把终态帧写给客户端（否则它会挂住等 [DONE]），
+                        # 但按失败留痕、零冷却（见 `_record_empty_output`）。
+                        logger.warning(
+                            "上游 %s 重试后仍零输出（凭证 %s，模型 %s）"
+                            "——按失败记账，不冷却凭证",
+                            provider_id, credential_id, target.model)
+                        empty_final = True
                     for frame in state.translator.translate(event):
                         state.mark_first_byte()
                         emitted = True
                         yield frame
-                if not broken:
-                    # 上游正常结束：清错误累计、重新粘定、按成功记账并收尾
+                if not broke_out:
                     self._deps.credentials.save_success(
                         credential_id, model=self._model_scope(provider_id, target.model))
                     self._confirm_probe(credential_id)
                     self._remember(request, state.username, credential_id,
                                    keep_existing=last_kind in STICKY_KEEP_KINDS)
+                    if empty_final:
+                        self._record_empty_output(
+                            target, state, provider_id, credential_id)
+                        return
                     truncated = not state.saw_finish
                     if truncated:
                         # 连接正常结束但没走到终态事件：响应不完整，但上游没报错，
@@ -1834,6 +1876,29 @@ class Executor:
             content_chars=state.content_chars,
             output_tokens=_usage_field(usage, "output_tokens"))
 
+    def _record_empty_output(self, target: ModelTarget, state: _StreamState,
+                             provider_id: str, credential_id: str) -> None:
+        """「收下请求却零输出」记账：`ok=False` + `empty_output`，**零冷却**。
+
+        与 `_record_success` 字段同款（上游可能已真实计费，token 照记），只把
+        `ok` 翻成 False 并带上受控 `error_type`。刻意**不**调
+        `credentials.save_error`：这不是账号故障（同号重试一次仍空，说明是
+        上游对这类请求形态的处理问题），冷却它只会把健康号踢出池子。
+        """
+        state.recorded = True
+        usage = state.translator.usage
+        self._deps.record(
+            username=state.username, provider=provider_id, credential_id=credential_id,
+            model=target.model, ok=False, error_type="empty_output",
+            input_tokens=_usage_field(usage, "input_tokens"),
+            output_tokens=_usage_field(usage, "output_tokens"),
+            reasoning_tokens=_usage_field(usage, "reasoning_tokens"),
+            cached_tokens=_usage_field(usage, "cached_tokens"),
+            cached_tokens_effective=_usage_field(usage, "cached_tokens_effective"),
+            credit=_usage_field(usage, "credit"),
+            credit_estimated=bool(_usage_field(usage, "credit_estimated")),
+            ttfb_ms=state.ttfb_ms(), latency_ms=_elapsed_ms(state.started))
+
     def _check_usage_consistency(self, *, provider_id: str, credential_id: str,
                                  model: str, content_chars: int,
                                  output_tokens: int | None) -> None:
@@ -1989,6 +2054,8 @@ class Executor:
         # 推理档位降级：与 _stream_loop 同口径（上游拒档 → 原号降一档重试一次）
         effort_cap: str | None = None
         effort_retried = False
+        # 「收下请求却零输出」已同号重试过（每链项只重试一次，与 _stream_loop 同口径）
+        empty_retried = False
 
         while True:
             if pinned is not None:
@@ -2026,6 +2093,7 @@ class Executor:
                 _note_upstream_attempts(attempts)
                 provider_id = self._deps.credentials.provider_of(credential_id)
                 last_provider, last_credential = provider_id or "-", credential_id
+            await self._wait_model_rate(provider_id, target.model)
             # 与 _stream_loop 同理：按实际服务渠道压缩（对同一请求可能压多次，
             # 但实现必须无副作用——每轮都从原文出发），再按实际服务渠道映射档位
             payload = self._compress_payload(request, provider_id, target.model)
@@ -2036,6 +2104,7 @@ class Executor:
             events: list[Event] = []
             # 上游自报模型名（首个带 model 的事件）：只用于静默替换观测
             observed_model: str | None = None
+            saw_output = False
             # 与 _stream_loop 同理：显式关闭上游流，让节流名额在每次尝试
             # 结束时同步归还，不依赖 GC 的 asyncgen finalize
             iterator = self._stream_source(
@@ -2092,6 +2161,8 @@ class Executor:
                             # 轮次用尽：降级为普通瞬态错误，交给既有路径处理
                             event = replace(event, error_kind=ErrKind.SOFT)
                         events.append(event)
+                        if _empty_output(event):
+                            saw_output = True
                         # 事件条数上限：超长/死循环输出下 events 会无界
                         # 增长直到 OOM，超时兜不住「快而无穷」。按瞬态错误换号。
                         if (self._deps.complete_max_events > 0
@@ -2267,6 +2338,19 @@ class Executor:
                             username=username, started=started) or attributed
                         last_error, last_kind = error, kind
                 else:
+                    # 「收下请求却零输出」（非流式，与 _stream_loop 同一口径）：
+                    # 不罚号、不换号，同号重试一次；仍空则按失败留痕
+                    # `empty_output`（零冷却）后照常返回，客户端看到的是空回复。
+                    empty = not saw_output and any(
+                        event.kind is EventKind.FINISH for event in events)
+                    if empty and not empty_retried:
+                        empty_retried = True
+                        logger.warning(
+                            "上游 %s 收下请求但零输出（凭证 %s，模型 %s）"
+                            "——同号重试一次", provider_id, credential_id,
+                            target.model)
+                        pinned = (credential_id, credential_data)
+                        continue
                     self._deps.credentials.save_success(
                         credential_id, model=self._model_scope(provider_id, target.model))
                     self._confirm_probe(credential_id)
@@ -2284,7 +2368,9 @@ class Executor:
                          if e.kind is EventKind.USAGE and e.usage is not None), None)
                     self._deps.record(
                         username=username, provider=provider_id,
-                        credential_id=credential_id, model=target.model, ok=True,
+                        credential_id=credential_id, model=target.model,
+                        ok=not empty,
+                        error_type="empty_output" if empty else None,
                         input_tokens=usage.get("prompt_tokens"),
                         output_tokens=usage.get("completion_tokens"),
                         reasoning_tokens=(usage.get("completion_tokens_details") or {})
@@ -2812,6 +2898,22 @@ class Executor:
             for c in selected
         ]
 
+    async def _wait_model_rate(self, provider_id: str, model: str) -> None:
+        """按 (渠道, 模型) 补足事前间隔（未装配 = 立即返回，零开销）。
+
+        调用点在 `_lease` **之前**：等待期间不占在途名额，否则「模型限速」会
+        被误算成「并发已满」，把同号其它模型也一起挤掉。异常绝不上抛——节流
+        失败最多是这一次没睡，不影响请求本身。
+        """
+        limiter = self._deps.model_rate
+        if limiter is None:
+            return
+        try:
+            await limiter.wait(provider_id, model)
+        except Exception as error:  # noqa: BLE001 - 节流异常不得影响请求
+            logger.warning("按模型节流失败（渠道 %s，模型 %s）: %s",
+                           provider_id, model, str(error)[:200])
+
     def _lease(self, credential_id: str) -> None:
         """请求开始：登记一个在途租约（未装配护栏则跳过）。"""
         if self._deps.inflight is not None:
@@ -3082,6 +3184,11 @@ class _StreamState:
     saw_finish: bool = False
     # 上游自报的模型名（首个带 model 的事件）：只用于「静默替换」观测
     observed_model: str | None = None
+    # 本次尝试是否产出过任何非空输出（正文 / 思考 / 工具调用 / 用量）。
+    # 与 `content_chars` 分开：后者只数正文，工具调用/思考不该被当成「空回复」。
+    saw_output: bool = False
+    # 「收下请求却零输出」已同号重试过（每链项只重试一次，见 `_stream_loop`）
+    empty_retried: bool = False
 
     def mark_first_byte(self) -> None:
         if self._first_byte_at is None:
@@ -3248,6 +3355,23 @@ def _last_usage(events: list[Event]) -> Usage | None:
     """事件流里最后一个 usage（收尾帧才有真值；与成功路径同一口径）。"""
     return next((event.usage for event in reversed(events)
                  if event.kind is EventKind.USAGE and event.usage is not None), None)
+
+
+def _empty_output(event: Event) -> bool:
+    """该事件是否带了「非空输出」（正文 / 思考 / 工具调用 / 用量）。
+
+    只用于判定「收下请求却零输出」：上游回了 FINISH、但全程没有任何正文、
+    思考、工具调用，也没上报用量。这类响应在客户端表现为「空回复」，但
+    此前被记成成功——健康度不降、不换号、成功率虚高（`10router` `861c6660`
+    实测同一现象：0-token 假成功）。
+    """
+    if event.kind is EventKind.CONTENT or event.kind is EventKind.REASONING:
+        return bool(event.content)
+    if event.kind is EventKind.TOOL_CALLS:
+        return bool(event.tool_calls)
+    if event.kind is EventKind.USAGE:
+        return event.usage is not None
+    return False
 
 
 def _classify(error: Exception) -> ErrKind | None:

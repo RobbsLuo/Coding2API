@@ -37,6 +37,7 @@ from ..auth.access import normalize_allowed_models
 from ..auth.rbac import require_operator
 from ..compat.openai.errors import error_payload
 from ..compat.openai.request import InvalidRequest
+from ..db.crypto import CredentialDecryptError
 from ..engine.limits import day_start
 from ..provider.base import CheckinResult, GrowthResult, GrowthStep, StepStatus
 from ..provider.login_identity import (
@@ -551,12 +552,14 @@ def create_router(services: Services) -> APIRouter:
     async def set_credential_limits(credential_id: str, payload: dict,
                                     _csrf: None = Depends(csrf_protected),
                                     principal=Depends(principal_from_request)):
-        """设置/清除一条凭证的限额护栏 + 账号级模型白名单（整体替换）。
+        """设置/清除一条凭证的限额护栏 + 账号级模型白/黑名单（整体替换）。
 
         四个护栏全关时（提交空配置 / 全 0）删除配置行，凭证回到「不受限」；
-        `allowed_models` 同一整表替换语义（与 `api_keys.allowed_models` 同一
-        fnmatch glob 语法，`''` = 不限制）。**该字段缺省时不动它**——只看限额
-        的老调用方不该把别人设的白名单静默清掉；要清必须显式传空串。
+        `allowed_models` / `blocked_models` 同一整表替换语义（与
+        `api_keys.allowed_models` 同一 fnmatch glob 语法，`''` = 不限制）。
+        **这两个字段缺省时不动它**——只看限额的老调用方不该把别人设的白/黑名单
+        静默清掉；要清必须显式传空串。两者取**交集**、黑名单优先：一个号被某
+        模型封了（11102 负缓存 / 6004 模型限流）时只摘掉那一个模型。
 
         **乐观并发**（P2-19）：请求可带 `expected_updated_at`（列表接口每行的
         `updated_at`）。与库里不一致 = 别人先保存了，回 409 + 当前快照
@@ -570,12 +573,18 @@ def create_router(services: Services) -> APIRouter:
         if credentials.provider_of(credential_id) is None:
             raise InvalidRequest("credential not found")
         expected = _expected_version(payload)
-        # `allowed_models` 缺省 = 不动这一列（只看限额的老调用方不该清掉白名单）；
+        # 白/黑名单缺省 = 不动这一列（只看限额的老调用方不该清掉它们）；
         # 显式传（含空串 = 清空）才写。
         allowed_models: str | None = None
         if "allowed_models" in payload:
             try:
                 allowed_models = normalize_allowed_models(payload.get("allowed_models"))
+            except ValueError as error:
+                raise InvalidRequest(str(error)) from error
+        blocked_models: str | None = None
+        if "blocked_models" in payload:
+            try:
+                blocked_models = normalize_allowed_models(payload.get("blocked_models"))
             except ValueError as error:
                 raise InvalidRequest(str(error)) from error
         limits = {
@@ -584,11 +593,11 @@ def create_router(services: Services) -> APIRouter:
             "daily_credits": _optional_limit(payload, "daily_credits"),
             "per_model_tokens": _per_model_limits(payload),
         }
-        # 先做版本比对写入（模型白名单与凭证行同一条 UPDATE，天然原子）；
+        # 先做版本比对写入（模型白/黑名单与凭证行同一条 UPDATE，天然原子）；
         # 冲突时一行都不改，直接把当前快照回给客户端。
         version = credentials.apply_credential_edit(
             credential_id, allowed_models=allowed_models,
-            expected_updated_at=expected)
+            blocked_models=blocked_models, expected_updated_at=expected)
         if version is None:
             record = services.limits.get(credential_id)
             current = credentials.edit_snapshot(credential_id)
@@ -598,6 +607,7 @@ def create_router(services: Services) -> APIRouter:
                 "id": credential_id,
                 "updated_at": current.get("updated_at", 0),
                 "allowed_models": current.get("allowed_models", ""),
+                "blocked_models": current.get("blocked_models", ""),
                 "limits": record.as_dict() if record is not None else None,
             }
             return JSONResponse(status_code=409, content=content)
@@ -607,6 +617,9 @@ def create_router(services: Services) -> APIRouter:
         if allowed_models is not None:
             detail = (f"{detail}；模型白名单 {allowed_models}" if allowed_models
                       else f"{detail}；清除模型白名单")
+        if blocked_models is not None:
+            detail = (f"{detail}；模型黑名单 {blocked_models}" if blocked_models
+                      else f"{detail}；清除模型黑名单")
         logger.info("管理员 %s 设置凭证 %s 限额: %s", principal.username, credential_id,
                     detail)
         services.audit.record(actor=principal.username, action=ACTION_CREDENTIAL_LIMITS,
@@ -615,6 +628,7 @@ def create_router(services: Services) -> APIRouter:
         snapshot = credentials.edit_snapshot(credential_id)
         return {"limits": record.as_dict() if record is not None else None,
                 "allowed_models": snapshot.get("allowed_models", ""),
+                "blocked_models": snapshot.get("blocked_models", ""),
                 "updated_at": version}
 
     @router.put("/api/credentials/{credential_id}/weight")
@@ -949,6 +963,61 @@ def create_router(services: Services) -> APIRouter:
             offset=max(0, offset))
         return {"events": events, "limit": effective,
                 "has_more": len(events) == effective}
+
+    @router.post("/api/credentials/export")
+    async def export_credentials(payload: dict,
+                                 _csrf: None = Depends(csrf_protected),
+                                 principal=Depends(principal_from_request)):
+        """批量导出（JSON 数组）：每项与「批量导入」的条目同形，可原样回灌。
+
+        为什么需要它：单条 `/export` 一次一个号，换机 / 迁移几十个号只能手点；
+        而整库备份（`/api/backups`）把用户、API Key、审计一起带走，用途完全
+        不同——迁移凭证不该顺手复制一份全站密钥。
+
+        **逐条隔离**：某条解密失败（APP_SECRET 换过 / 密文损坏）只进 `failed`，
+        不影响其余条；与 `batch-import` 的 `failed[{index, reason}]` 对称。
+        导出的是**明文凭证**，因此与单条端点同口径：仅 admin/operator、逐条
+        落 `credential.export` 审计、`no-store` 禁缓存。
+        """
+        require_operator(principal)
+        raw_ids = payload.get("ids")
+        if not isinstance(raw_ids, list) or not raw_ids:
+            raise InvalidRequest("ids must be a non-empty list")
+        ids: list[str] = []
+        seen: set[str] = set()
+        for item in raw_ids:
+            credential_id = str(item).strip()
+            if credential_id and credential_id not in seen:
+                seen.add(credential_id)
+                ids.append(credential_id)
+        if not ids:
+            raise InvalidRequest("ids must be a non-empty list")
+        if len(ids) > BATCH_MAX_IDS:
+            raise InvalidRequest(f"too many credentials (max {BATCH_MAX_IDS})")
+
+        exported: list[dict] = []
+        failed: list[dict] = []
+        for credential_id in ids:
+            try:
+                entry = credentials.export_entry(credential_id)
+            except CredentialDecryptError:
+                # 坏凭证（密钥换过 / 密文损坏）：只报下标与受控原因，不回显密文
+                failed.append({"id": credential_id, "reason": "credential undecryptable"})
+                continue
+            if entry is None:
+                failed.append({"id": credential_id, "reason": "credential not found"})
+                continue
+            exported.append(entry)
+            services.audit.record(actor=principal.username,
+                                  action=ACTION_CREDENTIAL_EXPORT,
+                                  target=credential_id,
+                                  detail=f"批量导出（上游 {entry['provider']}）")
+        logger.info("管理员 %s 批量导出凭证：成功 %d，失败 %d",
+                    principal.username, len(exported), len(failed))
+        return JSONResponse({"credentials": exported, "failed": failed}, headers={
+            "Content-Disposition": 'attachment; filename="coding2api-credentials.json"',
+            "Cache-Control": "no-store",
+        })
 
     @router.get("/api/credentials/{credential_id}/export")
     async def export_credential(credential_id: str,

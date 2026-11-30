@@ -672,6 +672,7 @@ export type UsageErrorType =
   | "client_disconnect"
   | "context_overflow"
   | "credential_unavailable"
+  | "empty_output"
   | "invalid_request"
   | "model_capability"
   | "model_not_found"
@@ -692,6 +693,7 @@ export const USAGE_ERROR_LABEL: Record<UsageErrorType, string> = {
   client_disconnect: "客户端中断",
   context_overflow: "上下文超限",
   credential_unavailable: "凭证失效",
+  empty_output: "上游零输出",
   invalid_request: "请求无效",
   model_capability: "模型不支持该形态",
   model_not_found: "上游无此模型",

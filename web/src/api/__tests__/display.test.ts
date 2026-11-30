@@ -474,6 +474,8 @@ describe("display helpers", () => {
     expect(usageErrorLabel("upstream_idle_timeout")).toBe("上游流中断");
     // 截断流：上游正常关闭但没走到终态（2026-10-28 新增，不冷却凭证）
     expect(usageErrorLabel("truncated_stream")).toBe("上游截断");
+    // 零输出：收下请求、走到终态却无正文/思考/工具调用（2026-11-30 新增）
+    expect(usageErrorLabel("empty_output")).toBe("上游零输出");
     expect(usageErrorLabel(null)).toBe("失败");
     expect(usageErrorLabel(undefined)).toBe("失败");
     // 后端新增枚举时前端不能显示空白：兜底文案带原值便于对照排查

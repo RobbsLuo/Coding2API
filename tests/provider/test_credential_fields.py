@@ -78,3 +78,46 @@ def test_relogin_required_matches_markers_only():
 def test_jwk_from_raw_roundtrip_json_string():
     payload = {"kty": "EC", "crv": "P-256", "d": "s"}
     assert jwk_from_raw(json.dumps(payload)) == payload
+
+
+# ------------------------------------------------------------ 控制字符清理
+
+
+def test_sanitize_header_value_strips_control_chars():
+    """CR / LF / NUL / TAB / DEL 会进上游请求头：h11 抛 LocalProtocolError，
+    而它是 httpx.TransportError 子类 → 被判 SOFT 冷却换号（每次选中都失败一次）。
+    导入期清掉，行为变成「值被修正」而不是「这个号永远炸」。"""
+    from src.provider.credential_fields import sanitize_header_value
+
+    assert sanitize_header_value("tok\nen") == "token"
+    assert sanitize_header_value("tok\r\nen") == "token"
+    assert sanitize_header_value("tok\x00en") == "token"
+    assert sanitize_header_value("tok\ten") == "token"
+    assert sanitize_header_value("tok\x7fen") == "token"
+    # 非 ASCII 原样保留（httpx 按 UTF-8 编码，h11 只拒控制字符）
+    assert sanitize_header_value("令牌-token_1.2") == "令牌-token_1.2"
+    # 幂等
+    assert sanitize_header_value(sanitize_header_value("a\nb")) == "ab"
+
+
+def test_sanitize_credential_data_recurses_and_keeps_shape():
+    from src.provider.credential_fields import sanitize_credential_data
+
+    raw = {
+        "access_token": "a\nb",
+        "nested": {"jwk": {"d": "x\x00y"}, "list": ["p\rq", 1, None]},
+        "count": 3,
+        "flag": True,
+    }
+    assert sanitize_credential_data(raw) == {
+        "access_token": "ab",
+        "nested": {"jwk": {"d": "xy"}, "list": ["pq", 1, None]},
+        "count": 3,
+        "flag": True,
+    }
+    # 键名不进请求头，不动
+    assert list(sanitize_credential_data({"a\nb": "v"})) == ["a\nb"]
+
+
+def test_text_field_strips_control_chars():
+    assert text_field({"a": " tok\nen "}, "a") == "token"

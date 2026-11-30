@@ -858,3 +858,97 @@ def test_zen_import_holds_edit_lock_around_merge(admin_client, monkeypatch):
     assert imported["id"] == seeded
     assert acquired and set(acquired) == {seeded}
     assert locked_while_merging == [True]
+
+
+def test_batch_export_round_trips_through_batch_import(admin_client):
+    """批量导出：JSON 数组 + 逐条隔离 + 可原样回灌批量导入。
+
+    迁移凭证不该顺手复制整库备份（那会带走用户与 API Key），所以这条路径
+    必须与单条导出口径一致：同样的脱敏（去 web_cookie / password）、同样的
+    审计、`no-store`。
+    """
+    from src.audit.actions import ACTION_CREDENTIAL_EXPORT
+
+    app, client = admin_client
+    first = app.state.credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "t1"},
+        nickname="一号", tags=["a"])
+    second = app.state.credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "t2"}, nickname="二号")
+
+    response = client.post("/api/credentials/export",
+                           json={"ids": [first, second, "ghost"]})
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["content-disposition"].startswith("attachment;")
+    body = response.json()
+    assert [item["provider"] for item in body["credentials"]] == ["codebuddy", "codebuddy"]
+    assert body["credentials"][0]["credential"] == {"bearer_token": "t1"}
+    # 不存在的 id 进 failed，不拖垮整批
+    assert body["failed"] == [{"id": "ghost", "reason": "credential not found"}]
+
+    # 逐条落审计（每条一个 target）
+    rows = app.state.services.audit.query(action=ACTION_CREDENTIAL_EXPORT)
+    assert {row["target"] for row in rows} == {first, second}
+
+    # 原样回灌：与批量导入同一形状
+    imported = client.post("/api/credentials/batch-import",
+                           json={"items": body["credentials"]})
+    assert imported.status_code == 200
+    payload = imported.json()
+    assert len(payload["created"]) == 2
+    assert payload["failed"] == []
+
+
+def test_batch_export_validates_ids_and_permissions(admin_client):
+    app, client = admin_client
+    credential_id = app.state.credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "t"})
+
+    assert client.post("/api/credentials/export", json={}).status_code == 400
+    assert client.post("/api/credentials/export",
+                       json={"ids": []}).status_code == 400
+    assert client.post("/api/credentials/export",
+                       json={"ids": "cred"}).status_code == 400
+    # 去重后为空（全是空白串）→ 400
+    assert client.post("/api/credentials/export",
+                       json={"ids": ["  ", ""]}).status_code == 400
+    # 超上限
+    from src.api.admin_credentials import BATCH_MAX_IDS
+
+    too_many = [f"c{i}" for i in range(BATCH_MAX_IDS + 1)]
+    assert client.post("/api/credentials/export",
+                       json={"ids": too_many}).status_code == 400
+
+    # 重复 id 只导一次
+    deduped = client.post("/api/credentials/export",
+                          json={"ids": [credential_id, credential_id]})
+    assert len(deduped.json()["credentials"]) == 1
+
+    # viewer 不能批量把令牌带出系统
+    client.cookies.set("coding2api_session", create_session_token("guest", SECRET))
+    assert client.post("/api/credentials/export",
+                       json={"ids": [credential_id]}).status_code == 403
+
+
+def test_batch_export_reports_undecryptable_credential(admin_client, monkeypatch):
+    """解密失败只进 failed（受控原因），不影响其余条、不回显密文。"""
+    from src.db.crypto import CredentialDecryptError
+
+    app, client = admin_client
+    good = app.state.credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "t"})
+    bad = app.state.credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "u"})
+    real = app.state.credentials.export_entry
+
+    def fake_export(credential_id):
+        if credential_id == bad:
+            raise CredentialDecryptError("boom")
+        return real(credential_id)
+
+    monkeypatch.setattr(app.state.credentials, "export_entry", fake_export)
+    body = client.post("/api/credentials/export",
+                       json={"ids": [good, bad]}).json()
+    assert [item["provider"] for item in body["credentials"]] == ["codebuddy"]
+    assert body["failed"] == [{"id": bad, "reason": "credential undecryptable"}]

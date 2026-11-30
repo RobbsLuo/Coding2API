@@ -54,6 +54,7 @@ from ...provider.base import (
     Quota,
 )
 from ...tasks.pacer import paced
+from ..credential_fields import sanitize_header_value
 from ..lazy_clients import LazyClients
 from . import events as zen_events
 
@@ -898,7 +899,7 @@ class ZenProvider:
         for key in API_KEY_FIELDS:
             value = raw.get(key)
             if isinstance(value, str) and value.strip():
-                return {"api_key": value.strip()}
+                return {"api_key": sanitize_header_value(value.strip())}
         return {}
 
     def classify(self, status: int, body: bytes) -> ErrKind:

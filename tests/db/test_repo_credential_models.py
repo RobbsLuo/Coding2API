@@ -169,3 +169,135 @@ def test_list_all_exposes_edit_version_and_whitelist(repo):
     row = credentials.list_all()[0]
     assert row["updated_at"] == 42
     assert row["allowed_models"] == "glm-*"
+
+# ------------------------------------------------------------ 账号级模型黑名单
+
+
+def test_candidates_filters_by_model_blacklist(repo):
+    """黑名单命中 → 被摘掉；其余模型照常可选（不整号停用）。"""
+    credentials, _db = repo
+    credential_id = _add(credentials)
+    assert credentials.apply_credential_edit(
+        credential_id, blocked_models="glm-5.3") is not None
+
+    assert credentials.candidates(model="glm-5.3") == []
+    # 换一个模型立即可用：库里状态一点没动
+    assert {c.credential_id for c in credentials.candidates(model="glm-4.6")} == {
+        credential_id}
+
+
+def test_candidates_empty_blacklist_means_no_exclusion(repo):
+    """`''` = 不限制（黑名单语义：空列表一条都不命中）。"""
+    credentials, _db = repo
+    credential_id = _add(credentials)
+    assert credentials.apply_credential_edit(
+        credential_id, blocked_models="") is not None
+    assert {c.credential_id for c in credentials.candidates(model="anything")} == {
+        credential_id}
+
+
+def test_blacklist_wins_over_whitelist(repo):
+    """两者是交集、黑名单优先：同时命中时该模型不可选。"""
+    credentials, _db = repo
+    credential_id = _add(credentials)
+    credentials.apply_credential_edit(credential_id, allowed_models="glm-*",
+                                      blocked_models="glm-5.3")
+    assert credentials.candidates(model="glm-5.3") == []
+    assert {c.credential_id for c in credentials.candidates(model="glm-4.6")} == {
+        credential_id}
+
+
+def test_blacklist_supports_globs_and_case_insensitive(repo):
+    credentials, _db = repo
+    credential_id = _add(credentials)
+    credentials.apply_credential_edit(credential_id, blocked_models="GLM-*, kimi-k3")
+    for model in ("glm-4.6", "Kimi-K3", "glm-5.3@trae"):
+        assert credentials.candidates(model=model) == []
+    assert {c.credential_id
+            for c in credentials.candidates(model="gpt-5")} == {credential_id}
+
+
+def test_blacklist_without_model_does_not_filter(repo):
+    """不传 model（签到/刷新/探活）看到全量：与白名单同一口径。"""
+    credentials, _db = repo
+    credential_id = _add(credentials)
+    credentials.apply_credential_edit(credential_id, blocked_models="glm-*")
+    assert {c.credential_id for c in credentials.candidates()} == {credential_id}
+
+
+def test_empty_or_auto_model_bypasses_blacklist(repo):
+    """无法归因（空 / auto）时黑名单 fail open：摘号需要具体模型名。"""
+    credentials, _db = repo
+    credential_id = _add(credentials)
+    credentials.apply_credential_edit(credential_id, blocked_models="*")
+    for model in (None, "", "auto"):
+        assert {c.credential_id for c in credentials.candidates(model=model)} == {
+            credential_id}
+
+
+def test_edit_snapshot_and_conflict_include_blocked_models(repo):
+    """快照带上黑名单（409 响应体要能显示「别人改成了什么」）。"""
+    credentials, _db = repo
+    credential_id = _add(credentials)
+    version = credentials.apply_credential_edit(
+        credential_id, allowed_models="glm-*", blocked_models="glm-5.3", now=1_000)
+    snapshot = credentials.edit_snapshot(credential_id)
+    assert snapshot == {"id": credential_id, "updated_at": version,
+                        "allowed_models": "glm-*", "blocked_models": "glm-5.3"}
+    # 冲突时一行不改：黑名单仍是旧值
+    assert credentials.apply_credential_edit(
+        credential_id, blocked_models="kimi-*", expected_updated_at=0,
+        now=1_001) is None
+    assert credentials.edit_snapshot(credential_id)["blocked_models"] == "glm-5.3"
+
+
+def test_apply_credential_edit_leaves_untouched_columns(repo):
+    """只写白名单时黑名单不动；只写黑名单时白名单不动（None = 不写）。"""
+    credentials, _db = repo
+    credential_id = _add(credentials)
+    credentials.apply_credential_edit(credential_id, allowed_models="glm-*",
+                                      blocked_models="glm-5.3")
+    credentials.apply_credential_edit(credential_id, allowed_models="kimi-*")
+    snapshot = credentials.edit_snapshot(credential_id)
+    assert snapshot["allowed_models"] == "kimi-*"
+    assert snapshot["blocked_models"] == "glm-5.3"
+
+
+def test_list_rows_expose_blocked_models(repo):
+    """列表页要能回显黑名单（编辑对话框预填）。"""
+    credentials, _db = repo
+    credential_id = _add(credentials)
+    credentials.apply_credential_edit(credential_id, blocked_models="glm-5.3")
+    rows = credentials.list_all()
+    row = next(item for item in rows if item["id"] == credential_id)
+    assert row["blocked_models"] == "glm-5.3"
+
+
+def test_credential_add_strips_header_control_chars(repo):
+    """落库前清掉裸控制字符：CR/LF/NUL 进上游请求头会让 h11 抛
+    `LocalProtocolError`（httpx.TransportError 子类）→ 被判 SOFT 冷却换号，
+    表现为「这个号每次被选中都失败一次」。读路径也清一遍（老库遗留行）。"""
+    credentials, db = repo
+    credential_id = credentials.add(
+        provider="codebuddy",
+        credential_data={"bearer_token": "tok\nen\r", "nested": {"k": "a\x00b"}})
+    stored = credentials.credential_data(credential_id)
+    assert stored == {"bearer_token": "token", "nested": {"k": "ab"}}
+    # 导出件同样干净（迁移/回灌不会把坏字符带回去）
+    assert credentials.export_entry(credential_id)["credential"] == {
+        "bearer_token": "token", "nested": {"k": "ab"}}
+
+
+def test_credential_read_path_sanitizes_legacy_rows(repo):
+    """老库里的行是过滤前落盘的：读路径必须再清一遍，否则继续拿坏值拼请求头。"""
+    import json
+
+    credentials, db = repo
+    credential_id = credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "ok"})
+    # 直接把坏密文写回去，模拟「升级前导入的凭证」
+    payload = json.dumps({"bearer_token": "bad\nvalue"}, ensure_ascii=False).encode()
+    db.connect().execute("UPDATE credentials SET data_enc = ? WHERE id = ?",
+                         (credentials._cipher.encrypt(payload), credential_id))
+    db.connect().commit()
+    assert credentials.credential_data(credential_id) == {"bearer_token": "badvalue"}

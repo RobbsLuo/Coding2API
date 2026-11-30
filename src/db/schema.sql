@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
     preview       TEXT NOT NULL,
     created_at    INTEGER NOT NULL,
     last_used_at  INTEGER,
-    -- 多 Key 出口：绑定渠道（见 KNOWN_PROVIDERS 九渠道 | ''=自动）与来源 IP
+    -- 多 Key 出口：绑定渠道（见 KNOWN_PROVIDERS 十一渠道 | ''=自动）与来源 IP
     -- 白名单（逗号分隔 IP/CIDR，''=不限制）。空值即老库/未设置时的原行为。
     provider_binding TEXT NOT NULL DEFAULT '',
     allowed_ips   TEXT NOT NULL DEFAULT '',
@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
 
 CREATE TABLE IF NOT EXISTS credentials (
     id               TEXT PRIMARY KEY,
-    provider         TEXT NOT NULL,          -- 见 KNOWN_PROVIDERS（九渠道）
+    provider         TEXT NOT NULL,          -- 见 KNOWN_PROVIDERS（十一渠道）
     nickname         TEXT NOT NULL DEFAULT '',
     data_enc         BLOB NOT NULL,          -- Fernet 加密的凭证 JSON
     enabled          INTEGER NOT NULL DEFAULT 1,   -- 用户软开关
@@ -85,6 +85,10 @@ CREATE TABLE IF NOT EXISTS credentials (
     -- 请求模型不在列表里时该凭证**不参与本次选号**（不硬禁用、不写冷却）；只影响
     -- 对话/推理流量的候选集，签到/刷新/探活等后台任务照常看到全部凭证。
     allowed_models   TEXT NOT NULL DEFAULT '',
+    -- 账号级模型黑名单（同语法）：命中即不参与该模型的选号。与白名单是
+    -- **交集**（先过白名单再排黑名单），黑名单优先——一个号被某模型封了
+    -- （11102 负缓存 / 6004 模型限流）时不必整号停用，只摘掉那一个模型。
+    blocked_models   TEXT NOT NULL DEFAULT '',
     added_by         TEXT                          -- 应用层校验存在于 users 表
 );
 

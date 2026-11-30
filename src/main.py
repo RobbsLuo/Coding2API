@@ -106,6 +106,7 @@ from .engine.executor import Executor, ExecutorDeps
 from .engine.half_open import HalfOpenGuard
 from .engine.inflight import InflightGuard
 from .engine.limits import LimitGuard
+from .engine.model_rate import ModelRateLimiter
 from .engine.model_resolver import KNOWN_PROVIDERS, parse_fallback_groups
 from .engine.scheduler import Scheduler
 from .instance_lock import AlreadyRunning, hold_instance_lock
@@ -751,7 +752,12 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                                      # 阈值 0（默认）只记录不拦截
                                      access_freezes=access_freezes,
                                      access_freeze_threshold=lambda: (
-                                         runtime.access_freeze_threshold)))
+                                         runtime.access_freeze_threshold),
+                                     # 按 (渠道, 模型) 的事前节流：配置留空时
+                                     # wait() 立即返回（零开销），见
+                                     # `engine/model_rate.py`
+                                     model_rate=ModelRateLimiter(
+                                         lambda: runtime.model_chat_min_intervals)))
 
     # 即时额度探测：新增凭证 / OAuth 保存 / 账号切换 / 签到成功后重探测。
     # 定义在 lifespan 之前：签到任务要在装配时拿到它（签到=积分变化的那一刻，

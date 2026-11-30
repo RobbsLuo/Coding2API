@@ -24,6 +24,8 @@ export interface CredentialEditMeta {
   updated_at: number;
   /** 账号级模型白名单（fnmatch glob，逗号分隔，'' = 不限制） */
   allowed_models: string;
+  /** 账号级模型黑名单（同语法）：命中即不参与该模型选号 */
+  blocked_models: string;
 }
 
 /**
@@ -36,6 +38,7 @@ export function editMeta(row: Credential): CredentialEditMeta {
   return {
     updated_at: row.updated_at ?? 0,
     allowed_models: row.allowed_models ?? "",
+    blocked_models: row.blocked_models ?? "",
   };
 }
 
@@ -44,6 +47,7 @@ export interface CredentialConflictSnapshot {
   id: string;
   updated_at: number;
   allowed_models: string;
+  blocked_models: string;
   limits: CredentialLimits | null;
 }
 
@@ -54,6 +58,8 @@ export interface CredentialLimitsSaveInput {
   per_model_tokens: Record<string, number>;
   /** 账号级模型白名单（'' = 不限制） */
   allowed_models: string;
+  /** 账号级模型黑名单（'' = 不限制；与白名单取交集、黑名单优先） */
+  blocked_models: string;
   /**
    * 打开编辑器时看到的版本号。
    *
@@ -67,6 +73,7 @@ export interface CredentialLimitsSaveInput {
 export interface CredentialLimitsSaved {
   limits: CredentialLimits | null;
   allowed_models: string;
+  blocked_models: string;
   updated_at: number;
 }
 
@@ -107,7 +114,7 @@ export async function saveCredentialLimits(
     return {
       kind: "conflict",
       current: conflict?.current ?? {
-        id, updated_at: 0, allowed_models: "", limits: null,
+        id, updated_at: 0, allowed_models: "", blocked_models: "", limits: null,
       },
     };
   }
@@ -126,6 +133,7 @@ export async function saveCredentialLimits(
     kind: "ok",
     limits: saved?.limits ?? null,
     allowed_models: saved?.allowed_models ?? "",
+    blocked_models: saved?.blocked_models ?? "",
     updated_at: saved?.updated_at ?? 0,
   };
 }

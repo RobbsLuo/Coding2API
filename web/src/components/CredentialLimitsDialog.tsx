@@ -38,9 +38,10 @@ function formatPerModel(mapping: Record<string, number>): string {
  * 是账户剩余积分护栏（与当日用量无关，给号留底），其余三个按当日用量判定。
  * 判定在服务端选号前完成，因此保存后需刷新列表才能看到效果。
  *
- * **模型白名单**（`allowed_models`）：fnmatch glob、逗号分隔，留空 = 不限制。
- * 不命中的凭证只是不参与**本次**选号——不会被停用、不会进冷却，换别的模型
- * 照常能用它（与「模型被封就整号停用」的旧做法相反）。
+ * **模型白名单 / 黑名单**（`allowed_models` / `blocked_models`）：fnmatch glob、
+ * 逗号分隔，留空 = 不限制。两者取**交集**、黑名单优先：被某模型封号的号只摘掉
+ * 那一个模型，其余照常可用。不命中的凭证只是不参与**本次**选号——不会被停用、
+ * 不会进冷却（与「模型被封就整号停用」的旧做法相反）。
  *
  * **乐观并发**：打开时记下列表里的 `updated_at`，提交时回传。别人先保存过时
  * 后端回 409，这里提示「已被他人修改」并关掉编辑器让用户刷新后再改。
@@ -68,6 +69,9 @@ export function CredentialLimitsDialog({
   const [allowedModels, setAllowedModels] = useState(
     () => editMeta(credential).allowed_models,
   );
+  const [blockedModels, setBlockedModels] = useState(
+    () => editMeta(credential).blocked_models,
+  );
   const [busy, setBusy] = useState(false);
   const dialogRef = useDialogFocus<HTMLDivElement>(busy ? undefined : onClose);
 
@@ -80,6 +84,7 @@ export function CredentialLimitsDialog({
         daily_credits: parseLimit(dailyCredits),
         per_model_tokens: parsePerModel(perModel),
         allowed_models: allowedModels.trim(),
+        blocked_models: blockedModels.trim(),
         expected_updated_at: baseVersion,
       });
       if (result.kind === "conflict") {
@@ -204,6 +209,21 @@ export function CredentialLimitsDialog({
               placeholder="例如 glm-*,kimi-k3"
               className="font-mono"
               onChange={(event) => setAllowedModels(event.target.value)}
+            />
+          </Field>
+
+          <Field
+            label="模型黑名单"
+            htmlFor="limits-blocked-models-input"
+            hint="逗号分隔的模型名或 glob（如 glm-*）。命中即不参与该模型选号——被某模型封号时只摘掉那一个，其余模型照常可用；与白名单取交集、黑名单优先。留空 = 不限制。"
+          >
+            <Input
+              id="limits-blocked-models-input"
+              value={blockedModels}
+              data-testid="limits-blocked-models"
+              placeholder="例如 glm-5.3"
+              className="font-mono"
+              onChange={(event) => setBlockedModels(event.target.value)}
             />
           </Field>
         </div>

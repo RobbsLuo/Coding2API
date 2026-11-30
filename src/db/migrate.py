@@ -114,7 +114,10 @@ SCHEMA_NAME = "schema.sql"
 # 不进分母，避免把全站命中率稀释。**迁移不做回填**：老库补 0，查询侧对
 # 「cached_input_tokens=0 且 cached_known>0」的历史小时回退用 input_tokens 兜底
 # （旧口径就是 input_tokens 作分母）；下次 rollup 会按明细精确重算。
-SCHEMA_VERSION = 40
+# 41：credentials 新增 blocked_models（账号级模型黑名单，fnmatch glob，''=不
+# 限制）。与 allowed_models 取交集、黑名单优先：某号被某模型封了（11102 负缓存 /
+# 6004 模型限流）时只摘掉那一个模型，不必整号停用。老库补 '' 后行为完全不变。
+SCHEMA_VERSION = 41
 
 # (表, 列定义)：历史库升级时逐条补列
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -193,6 +196,8 @@ _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     # 账号级模型白名单（''=不限制）：老库补 '' 后所有凭证参与全部模型的选号，
     # 与补列前完全一致。
     ("credentials", "allowed_models TEXT NOT NULL DEFAULT ''"),
+    # 账号级模型黑名单（''=不限制）：老库补 '' 后与补列前完全一致（没有号被摘掉）。
+    ("credentials", "blocked_models TEXT NOT NULL DEFAULT ''"),
 )
 
 # 已废弃的表：schema.sql 里已删定义，但老库里可能还留着，必须显式清理。

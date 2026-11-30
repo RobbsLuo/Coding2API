@@ -79,6 +79,7 @@ def test_stale_version_returns_409_with_current_snapshot(admin_client):
         "id": credential_id,
         "updated_at": version,
         "allowed_models": "glm-*",
+        "blocked_models": "",
         "limits": body["current"]["limits"],
     }
     assert body["current"]["limits"]["daily_tokens"] == 1000
