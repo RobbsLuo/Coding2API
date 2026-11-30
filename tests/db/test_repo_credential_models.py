@@ -377,17 +377,21 @@ def test_refreshable_derived_on_merge_login_credential(repo):
 
 
 def test_refreshable_legacy_row_derived_on_read(repo):
-    """老库行 refreshable 为 NULL：读路径按需从密文派生一次。"""
+    """老库行（三列全 NULL）：读路径按需从密文派生一次并回写。"""
     credentials, db = repo
     credential_id = credentials.add(
         provider="codebuddy",
         credential_data={"bearer_token": "t", "expires_at": 2_000_000_000})
-    # 模拟升级前的行：列被清成 NULL
-    db.connect().execute("UPDATE credentials SET refreshable = NULL WHERE id = ?",
-                         (credential_id,))
+    # 模拟升级前的行：派生列全被清成 NULL
+    db.connect().execute(
+        "UPDATE credentials SET refreshable = NULL, token_expires_at = NULL, "
+        "token_issued_at = NULL WHERE id = ?", (credential_id,))
     db.connect().commit()
     row = next(item for item in credentials.list_all() if item["id"] == credential_id)
     assert row["refreshable"] == 1
+    assert tuple(db.connect().execute(
+        "SELECT token_expires_at, refreshable FROM credentials WHERE id = ?",
+        (credential_id,)).fetchone()) == (2_000_000_000, 1)
 
 
 def test_refreshable_legacy_row_undecryptable_is_skipped(repo):
@@ -397,7 +401,8 @@ def test_refreshable_legacy_row_undecryptable_is_skipped(repo):
         provider="codebuddy",
         credential_data={"bearer_token": "t", "expires_at": 2_000_000_000})
     db.connect().execute(
-        "UPDATE credentials SET refreshable = NULL, data_enc = ? WHERE id = ?",
+        "UPDATE credentials SET refreshable = NULL, token_expires_at = NULL, "
+        "token_issued_at = NULL, data_enc = ? WHERE id = ?",
         (b"not-a-fernet-token", credential_id))
     db.connect().commit()
     row = next(item for item in credentials.list_all() if item["id"] == credential_id)
