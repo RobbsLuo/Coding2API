@@ -459,6 +459,21 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
                "24 小时。只用于排查客户端差异，**排查完立刻关**：这是本服务唯一"
                "把用户对话落盘的开关。改动会进审计。默认关。",
                group="observability"),
+    HotSetting("response_cache_enabled", bool, "精确响应缓存",
+               "同一 API Key + 同模型 + 同请求体（忽略 `stream` 开关）在首帧前"
+               "直接返回上次的响应，不再打上游。只做**精确匹配**（不做语义/"
+               "跨 Key 共享）：带工具调用、流内错误、已出首帧的响应都不缓存"
+               "也不命中。命中记 `cache_hit`，token/credit/成本列留空——上游"
+               "未被调用即零额度消耗、零扣费。**默认关**：开启后同一 prompt 的"
+               "重复调用不再消耗额度，但用户会把缓存当新回答（多轮对话若原样"
+               "重发同一 messages 也会命中）。",
+               group="gateway_control"),
+    HotSetting("response_cache_ttl_seconds", int, "响应缓存 TTL（秒）",
+               "缓存条目存活时长；到期即视为未命中并删除。0 = 等价于关闭缓存。",
+               minimum=0, maximum=7 * 24 * 3600, group="gateway_control"),
+    HotSetting("response_cache_max_entries", int, "响应缓存容量（条）",
+               "进程内最多保留的缓存条目数（LRU 淘汰最久未用的）。0 = 不缓存。",
+               minimum=0, maximum=100000, group="gateway_control"),
     HotSetting("privacy_rules", str, "出站隐私脱敏规则",
                "逗号/空格分隔：`url_credentials` / `email` / `cn_mobile` / "
                "`private_ip`。只改**出站副本**（messages 正文与 tools 描述），"
@@ -1236,6 +1251,18 @@ class RuntimeSettings:
     @property
     def metrics_enabled(self) -> bool:
         return bool(self.get("metrics_enabled"))
+
+    @property
+    def response_cache_enabled(self) -> bool:
+        return bool(self.get("response_cache_enabled"))
+
+    @property
+    def response_cache_ttl_seconds(self) -> int:
+        return int(self.get("response_cache_ttl_seconds"))
+
+    @property
+    def response_cache_max_entries(self) -> int:
+        return int(self.get("response_cache_max_entries"))
 
     @property
     def privacy_rules(self) -> str:

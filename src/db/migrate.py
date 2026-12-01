@@ -121,7 +121,10 @@ SCHEMA_NAME = "schema.sql"
 # 该渠道这类凭证天生没有 refresh 能力（手工 bearer token / Cookie 会话），
 # 到期只能重新粘贴。**老库补 NULL 而非 0**：0 会被读成「确认可续期」，而
 # 升级前的行并没有这个判定，NULL 才等于「未判定、不展示」。
-SCHEMA_VERSION = 42
+# 43：usage_events 新增 cache_hit，usage_hourly 新增 cache_hits（精确响应缓存）。
+# 老库补 0 = 「升级前无命中」，命中率读路径按 0 处理，出口行为与补列前一致
+# （缓存默认关闭，见 runtime_settings 的 response_cache_enabled）。
+SCHEMA_VERSION = 43
 
 # (表, 列定义)：历史库升级时逐条补列
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -205,6 +208,10 @@ _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     # 不可续期标记（NULL=未知/可续期，1=结构性不可续期）：老库补 NULL 而不是 0，
     # 因为升级前的行没有这个判定，NULL 才是「未判定、不展示」。
     ("credentials", "refreshable INTEGER"),
+    # 响应缓存命中标记（1=命中，默认 0=未命中/老库）：老库补 0 即「历史上
+    # 没有命中」，命中率与统计读路径与补列前一致（缓存默认关闭）。
+    ("usage_events", "cache_hit INTEGER NOT NULL DEFAULT 0"),
+    ("usage_hourly", "cache_hits INTEGER NOT NULL DEFAULT 0"),
 )
 
 # 已废弃的表：schema.sql 里已删定义，但老库里可能还留着，必须显式清理。

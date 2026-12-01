@@ -34,6 +34,9 @@ EXPORT_HEADERS: tuple[str, ...] = (
     # 窗口可测的成功请求，不可测的行留空（不是 0）。
     "正文速度 tok/s", "总产出速度 tok/s",
     "请求 ID",
+    # 精确响应缓存命中（1=命中，上游未被调用；token/成本列为空是该口径的
+    # 直接结果，不是缺数据）。放在最后：既有列的位置不变，老脚本对不上号。
+    "缓存命中",
 )
 
 # 文本单元格里会被表格软件当公式起点的前缀字符。
@@ -91,6 +94,7 @@ def event_cells(row: dict[str, Any]) -> list[str]:
         format_cell(row.get("tps_visible")),
         format_cell(row.get("tps")),
         format_cell(row.get("request_id")),
+        "是" if row.get("cache_hit") else "",
     ]
 
 

@@ -661,6 +661,13 @@ class Settings(BaseSettings):
     # 的 messages 正文与 tools 描述，`request.raw` 与 `tool_calls` 参数不动；
     # 占位符单向、不做还原。实现见 `engine/privacy.py`。可热更。
     privacy_rules: str = ""
+    # 精确响应缓存（`engine/response_cache.py`）：**默认关闭**。开启后同一
+    # API Key + 同模型 + 同请求体（忽略 stream 开关）在首帧前直接返回上次的
+    # 事件序列，不触达上游；命中记 `cache_hit` 且不落 token/成本（上游没被
+    # 调用）。TTL 与容量都是运行态可热更项。关闭时行为与加缓存前逐字节一致。
+    response_cache_enabled: bool = False
+    response_cache_ttl_seconds: int = 3600
+    response_cache_max_entries: int = 600
     # Anthropic 入站 `thinking.budget_tokens` → `reasoning_effort` 的映射
     # （默认空 = 完全不映射，`thinking` 照旧被忽略）。格式
     # `预算:档位,预算:档位,disabled:档位`：`disabled` 匹配 `thinking.type==

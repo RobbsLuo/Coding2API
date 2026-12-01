@@ -63,6 +63,7 @@ from .reasoning import (
     map_effort,
     parse_effort_map,
 )
+from .response_cache import ResponseCache, cache_key
 from .scheduler import Candidate, ErrorOutcome, Scheduler
 from .sse import SSEFrameTooLarge
 
@@ -90,6 +91,10 @@ RESTRICTED_PROVIDER_PAUSE_SECONDS = 24 * 3600
 # 只影响「复探失败 / 复探仍是正数」两种情形（结论都是 DEAD，去重安全）：
 # 复探出 0 会立刻写回，后续请求在 `_quota_exhausted` 处就短路，不会进这里。
 DEAD_QUOTA_PROBE_TTL_SECONDS = 60.0
+# 响应缓存命中的统计标记（`usage_events.error_type`）：成功行的 `error_type`
+# 平时为 NULL，命中时填这个受控字符串供统计页/明细/导出筛选（见
+# `stats/collector.CONTROLLED_ERROR_TYPES`）。
+CACHE_HIT_ERROR_TYPE = "cache_hit"
 # 与账号无关、但会触发换号的失败：换号成功后**不把会话粘性搬到新号**。
 # 上游前缀缓存按账号隔离（`misakano7545/workbuddy2api-panel` 实测换号后
 # 命中 97–99% → 0–12%），而这些错误下一轮大概率不再出现，搬走等于白丢缓存。
@@ -422,6 +427,10 @@ class ExecutorDeps:
     # 装配期算好一次注入。**不读进程级全局量**——同进程第二个 build_app
     # （测试、多实例嵌载）不得改变先建 app 的 `@渠道` 校验结果。
     provider_catalog: ProviderCatalog = field(default_factory=ProviderCatalog)
+    # 精确响应缓存（`engine/response_cache.py`）：None = 关闭（零开销，行为
+    # 与加入缓存前逐字节一致）。开启后同 Key + 同模型 + 同请求体在首帧前
+    # 短路返回，命中记 `cache_hit`；计费口径见该模块 docstring。
+    response_cache: ResponseCache | None = None
 
     def record(self, **fields: Any) -> None:
         """统计写入失败绝不能影响聊天响应。"""
@@ -1341,6 +1350,27 @@ class Executor:
         # 外层既保住续写质量，又对三个出口（chat/Anthropic/Responses）一致。
         hide_reasoning = self._thinking_disabled()
 
+        # 精确缓存：开关关着时这里恒为 None，下面读写全部零开销。
+        cache_key_value = self._cache_key(request)
+        cached_events = self._cache_get(cache_key_value)
+        if cached_events is not None:
+            # 命中：把缓存的事件序列重放成当前出口的帧，绝不碰上游。命中发生在
+            # 首帧之前（`_cache_get` 只在整个请求开头查一次），故「已发出首帧
+            # 则正常走上游」这条边界由构造保证。
+            for event in cached_events:
+                for frame in state.translator.translate(event):
+                    state.mark_first_byte()
+                    emitted = True
+                    yield frame
+            for frame in state.translator.finish():
+                emitted = True
+                yield frame
+            self._record_cache_hit(target, state=state)
+            return
+        # 本次尝试产出的可缓存事件：只有**成功收尾**才写回（工具调用 / 流内
+        # 错误由 `is_cacheable` 拦掉）。
+        recorded_events: list[Event] = []
+
         # 排队重开（F3）：上游回「排队中 + retryAfterSeconds」时，等它点名的
         # 秒数后在**原号**上重开，不冷却、不换号、不占轮换预算。
         # `pinned` 是被点名的凭证（下一轮跳过 `_pick` 直接用），
@@ -1572,6 +1602,10 @@ class Executor:
                             "——按失败记账，不冷却凭证",
                             provider_id, credential_id, target.model)
                         empty_final = True
+                    # 收集可缓存事件：剥思考已在循环顶部 `continue`，能到这里
+                    # 的事件就是客户端实际收到的内容（缓存重放必须与真实响应
+                    # 同口径，否则开关切换后命中会把隐藏的 reasoning 吐出来）。
+                    recorded_events.append(event)
                     for frame in state.translator.translate(event):
                         state.mark_first_byte()
                         emitted = True
@@ -1596,6 +1630,10 @@ class Executor:
                             provider_id, credential_id, target.model)
                     self._record_success(target, state, provider_id, credential_id,
                                          truncated=truncated)
+                    # 缓存写回：只存完整成功响应（截断的没有终态帧，`is_cacheable`
+                    # 会拒掉；这里再显式跳过，语义更直白）。
+                    if not truncated:
+                        self._cache_put(cache_key_value, recorded_events)
                     for frame in state.translator.finish():
                         emitted = True
                         yield frame
@@ -2132,6 +2170,21 @@ class Executor:
         # `reasoning_content`；三个出口共用 complete 路径，故一致生效。
         hide_reasoning = self._thinking_disabled()
 
+        # 精确缓存：与非流式同口径（同一份缓存，流式/非流式共用）。命中时跳
+        # 过选号 → 不占凭证租约 → 不写成功/冷却。
+        cache_key_value = self._cache_key(request)
+        cached_events = self._cache_get(cache_key_value)
+        if cached_events is not None:
+            try:
+                result = aggregate(cached_events, target.model)
+            except UpstreamStreamError:  # pragma: no cover - 按构造不可达（写回前已滤）
+                cached_events = None
+            else:
+                self._record_cache_hit(
+                    target, username=username, started=started,
+                    provider=target.providers[0] if target.providers else "-")
+                return result
+
         # 排队重开：与 `_stream_loop` 同一套语义（不冷却、不换号、不占轮换预算）。
         # 非流式同样要处理：排队信号在上游流里，聚合前不拦就会被 `aggregate`
         # 当成流内错误，直接冷却换号。
@@ -2471,6 +2524,11 @@ class Executor:
                         ttfb_ms=(int((first_event_at - started) * 1000)
                                  if first_event_at is not None else None),
                         latency_ms=_elapsed_ms(started))
+                    # 缓存写回：`events` 已经是剥掉 reasoning 后的客户端视角事件，
+                    # 直接可作重放源；工具调用 / 零输出 / 截断由 `is_cacheable`
+                    # 与下面两个条件拦掉。
+                    if not empty:
+                        self._cache_put(cache_key_value, events)
                     # 与流式路径同一口径：成功请求的用量 ↔ 正文体量对账
                     self._check_usage_consistency(
                         provider_id=provider_id, credential_id=credential_id,
@@ -2507,6 +2565,50 @@ class Executor:
                 raise NoHealthyCredential(
                     self._unavailable_text(target, last_error),
                     retry_after=self._recovery_seconds(target))
+
+    # -------------------------------------------------------------- 缓存
+
+    def _cache_key(self, request: ChatRequest) -> str | None:
+        """当前请求的缓存键；缓存未装配 / 关闭 / 无 Key 归属时返回 None。"""
+        cache = self._deps.response_cache
+        if cache is None or not cache.active():
+            return None
+        return cache_key(request, get_api_key_id())
+
+    def _cache_get(self, key: str | None) -> list[Event] | None:
+        cache = self._deps.response_cache
+        if cache is None or key is None:
+            return None
+        return cache.get(key, time.time())
+
+    def _cache_put(self, key: str | None, events: list[Event]) -> None:
+        cache = self._deps.response_cache
+        if cache is None or key is None:
+            return
+        cache.put(key, events, time.time())
+
+    def _record_cache_hit(self, target: ModelTarget, *, username: str = "",
+                          started: float = 0.0, provider: str = "-",
+                          state: _StreamState | None = None) -> None:
+        """命中记账：`error_type='cache_hit'`，token/credit/成本一律不落。
+
+        为什么不把上游的 token 填回去：上游根本没被调用（零额度消耗、零扣费），
+        落 token 会让月度账单与 Key 配额把一个没发生的调用算成已发生。命中
+        行本身就是「有一次请求、零上游开销」的事实，统计页按 `cache_hit`
+        错误类型单独可见。
+        """
+        if state is not None:
+            state.recorded = True
+            self._deps.record(
+                username=state.username, provider=provider, credential_id=None,
+                model=target.model, ok=True, error_type=CACHE_HIT_ERROR_TYPE,
+                ttfb_ms=state.ttfb_ms(), latency_ms=_elapsed_ms(state.started),
+                cache_hit=True)
+            return
+        self._deps.record(
+            username=username, provider=provider, credential_id=None,
+            model=target.model, ok=True, error_type=CACHE_HIT_ERROR_TYPE,
+            latency_ms=_elapsed_ms(started), cache_hit=True)
 
     # -------------------------------------------------------------- 内部
 

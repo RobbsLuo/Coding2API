@@ -148,7 +148,11 @@ CREATE TABLE IF NOT EXISTS usage_events (
     -- 发起请求的 API Key id（api_keys.id）。NULL = 老库历史行、Cookie 会话调用
     -- 或未带 Key 的调用。只由鉴权层写入（请求头不可信），供按 Key 计量与自助
     -- 用量查询；`usage_hourly` 刻意不加该维度（会炸维度，聚合走明细表）。
-    api_key_id       TEXT
+    api_key_id       TEXT,
+    -- 精确响应缓存命中（1=命中，0/NULL=未命中）。命中行没有真实上游调用：
+    -- token / credit / 成本四列为 NULL，`error_type` 记 'cache_hit'。单列存是
+    -- 为了能在小时汇总里数命中率（明细 90 天裁剪后仍要能算）。
+    cache_hit        INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(ts);
@@ -184,6 +188,9 @@ CREATE TABLE IF NOT EXISTS usage_hourly (
     cost_known    INTEGER NOT NULL DEFAULT 0,
     latency_sum   INTEGER NOT NULL DEFAULT 0,
     ttfb_sum      INTEGER NOT NULL DEFAULT 0,
+    -- 响应缓存命中数（含在 requests 里）：命中率 = cache_hits / requests。
+    -- 命中行不贡献 token / 成本（口径见 PROPOSAL「响应缓存」）。
+    cache_hits    INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (hour_utc, username, provider, model)
 );
 

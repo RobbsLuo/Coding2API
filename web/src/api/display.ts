@@ -698,7 +698,8 @@ export type UsageErrorType =
   | "upstream_protocol"
   | "upstream_timeout"
   | "upstream_first_event_timeout"
-  | "upstream_idle_timeout";
+  | "upstream_idle_timeout"
+  | "cache_hit";
 
 /** 明细失败类型的中文说明（TECHNICAL §11.2：界面只展示稳定枚举的翻译）。 */
 export const USAGE_ERROR_LABEL: Record<UsageErrorType, string> = {
@@ -720,6 +721,8 @@ export const USAGE_ERROR_LABEL: Record<UsageErrorType, string> = {
   upstream_timeout: "上游超时",
   upstream_first_event_timeout: "上游首字超时",
   upstream_idle_timeout: "上游流中断",
+  // 命中行是成功行（ok=1），这里的文案只在按 error_type 裸读的地方兜底用
+  cache_hit: "响应缓存命中",
 };
 
 /** 未知取值不得原样透传（TECHNICAL §11.2），兜底为「失败」。 */
