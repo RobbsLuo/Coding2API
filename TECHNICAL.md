@@ -89,7 +89,7 @@ class Usage:
 
 - 回退链未出帧就用尽 → `invalid_request` 改判 400 JSON，含 11128 / 11115 / 11135 / 11129 / 4001 语义。
 - 业务码只从 `"code": N` 键值形态提取；`429+6004` 先于 429，`402/14018` 先于状态码兜底。`11158`（套餐不允许）与 `11102` 共用 `MODEL_BLOCKED_CODES`。
-- **RESTRICTED 拦在 `401/403 → DEAD` 之前**：否则写不可逆 `disabled=1`。`Retry-After` 夹在 `[now + 本次时长, now + 24h]`；窗口内第二个不同凭证也命中 → 渠道级暂停 24h（`cool_provider`，不写 disabled）。
+- **RESTRICTED 拦在 `401/403 → DEAD` 之前**：否则写不可逆 `disabled=1`。`Retry-After` 夹在 `[now + 本次时长, now + 24h]`；窗口内**全部**凭证都命中受限 → 渠道级暂停（`cool_provider`，不写 disabled），时长按渠道分档：默认 24h，raccoon 1h（它的风控是账号级，实测第三个号照常 200）。
 - **QUEUE 不换号**：`pinned` 记住被点名凭证；`QUEUE_MAX_ROUNDS = 3`、单轮封顶 `QUEUE_MAX_WAIT_SECONDS = 60s`；`queueCount == 0` 不等，`null` 是未上报；已出帧不重开。
 - **短冷却原地等**：无立即可用候选、最短剩余冷却 ≤ `SHORT_COOLDOWN_WAIT_SECONDS`（默认 60）时等它到期重取一次；本轮 `tried` 中的号也参与，等到的号先 `tried.discard`。
 - **TLS 中断 → SOFT**：`executor._classify` 与 `httpx.TransportError` 并列兜住 `ssl.SSLError`，不泛化到 `OSError`。上游 `Retry-After` / `Try again in …` 经 `parse_retry_after` 覆盖常量，钳 `[now + 常量, now + 24h]`。
@@ -316,7 +316,7 @@ class Provider(Protocol):
 标准 OpenAI + 网页会话 JWT。凭据接受裸 JWT / `{"access_token":…}` / `{"token":…}` / `{"xhx_token":…}` / 整段 cookie；`uid`、`expires_at` 从 claims 解出，不验签；无登录轨道。
 
 - **未知模型防护**：发请求前按最近目录校验，流首帧再比对上游回显 `model`，不一致即失败（上游会静默回落默认模型并回 200）。额度 `available_points` 即积分，`Quota.total = remaining`；`billing_effective_multiplier` 当 `credit_rate`；按请求计费（`points=-1`）。
-- 分类：401 / `user identity could not be verified` → DEAD；账号级风控 `200108` / `200109` → RESTRICTED（整号冷却、跳过渠道；`200108` 12h 起、`200109` 4h 起，翻倍封顶 24h，同渠道 10min 内第二个凭证中招则整渠道 24h）；积分耗尽 → CREDIT；`429 user_model_rate_limited` → CONCURRENCY（首枪 60s、同链翻倍、封顶 30min）；其余 429 → SOFT；400/404/422 → INVALID。并发 `RACCOON_MAX_CONCURRENCY`（默认 2）+ 独立 pacer。聊天请求带 `x-client-device-id` / `x-client-platform` / `X-Raccoon-Language` / Origin / Referer 与 Cookie，与心跳、页面启动同一套值；绑定体 `client_device_id_source="web"`、`push_permission="denied"`（发错时绑定静默 400，会话永远停在未绑定态，正是风控主因）。
+- 分类：401 / `user identity could not be verified` → DEAD；账号级风控 `200108` / `200109` → RESTRICTED（整号冷却、跳过渠道；`200108` 12h 起、`200109` 4h 起，翻倍封顶 24h；同渠道 10min 内**全部**凭证都中招才整渠道暂停，raccoon 停 1h、其余 24h）；积分耗尽 → CREDIT；`429 user_model_rate_limited` → CONCURRENCY（首枪 60s、同链翻倍、封顶 30min）；其余 429 → SOFT；400/404/422 → INVALID。并发 `RACCOON_MAX_CONCURRENCY`（默认 2）+ 独立 pacer。聊天请求带 `x-client-device-id` / `x-client-platform` / `X-Raccoon-Language` / Origin / Referer 与 Cookie，与心跳、页面启动同一套值；绑定体 `client_device_id_source="web"`、`push_permission="denied"`（发错时绑定静默 400，会话永远停在未绑定态，正是风控主因）。
 - 签到＝`user_info` → `fetch_quota` → `fetch_bills` → `checkin_result()`；只认流水 `daily_grant`，今天没有 = 失败。`trusted_device` 三态分流：`suspicious`（不可自愈，只能重登）/ `unbound`（差一次 bind，绑完即 trusted）/ 缺字段（保守按 `trusted=false`）。设备 id 取 `bound_device_id(user_info)`，**仅 `session_needs_bind` 为真时 bind**（重复 bind 会判 `device_session_mismatch` 永久锁死），心跳沿用上游那台。按需登录（`raccoon_auto_login`，默认关）：密码经 `PUT /api/credentials/{id}/login-secret` 录入；登录成功后 `devices_current_bind` 绑设备；`derive_device_id` 必须 ≤ 64 字符。
 - 活跃上报：`GET /api/web/auth/v1/user_info` → `POST /api/web/auth/v1/devices_current_heartbeat`，头族 `x-client-device-id` 等；心跳不补积分。
 
@@ -326,7 +326,8 @@ WPS 账号 cookie + 一次对话三条请求。凭据接受整段 Cookie / 裸 `
 
 - `POST /api/aioffice/v1/cowork/sessions` → `POST /api/public/v1/credits/runs` → `POST /api/public/v1/agent-runtime/chat/completions`；按 run 计费，且**一个 run 只能跑一次对话**（同一 `run_id` 的第二次 chat 一律 409 `ResourceConflict`，实测 2026-11-21；并发两条只有先到的成立）→ 每个请求现领一个 run，不做跨请求缓存；重复建会话上游照收（实测连发两次均 200）。409 在出帧前换新 run 重试一次。伪装桌面端：`X-Client-Type: lingxi_claw` + `x-kso-app-name/app-version/device-id`；端点默认 `https://lingxi.wps.cn`，账号面回落 `lingxi.kdocs.cn`（白名单两者都要含）。
 - SSE：正文在 `choices[].text`（非 `delta.content`）、不发 `[DONE]`；`usage.total_tokens` 是当前上下文大小 → 自算 `prompt+completion`；每帧单行 `data:{…}`，不能空行分帧。工具 schema 压平（`anyOf` / `oneOf` / `$ref` / 数组型 `type` 会让整轮失败）；`max_tokens` 注入 `base_llm_arguments`。
-- 分类：401 → DEAD；402 / 额度文案 → CREDIT；403 → SOFT；404/422 → INVALID；429 → MODEL；`AuditFailed` → INVALID。额度＝智点；`bonus_credits[].expire_time` 进到期阶梯（15 天窗口）；签到 `daily_check_in` 按领前 / 领后余额差算，绝不看 HTTP 200。
+- 分类：401 → DEAD；402 / 额度文案 → CREDIT；403 → SOFT，**除非 body 点名 `PermissionDenied` / `403000001` / 「无权限」→ RESTRICTED**；404/422 → INVALID；429 → MODEL；`AuditFailed` → INVALID。额度＝智点；`bonus_credits[].expire_time` 进到期阶梯（15 天窗口）；签到 `daily_check_in` 按领前 / 领后余额差算，绝不看 HTTP 200。
+- **`PermissionDenied` = 账号对话通路被收回，不是瞬时故障**：cookie 有效（`profile` / `balance` / `tasks` / `plans` 全 200、额度在），只有对话面被拒；换号与重贴都无效。处置 `RESTRICTED`：账号级冷却按渠道分档 6h 起、翻倍、封顶 3 天（`scheduler.restricted_backoff("lingxi")`），当前请求不换号。2026-12-01 穷举确认无替代通路：agent-runtime HTTP / `cowork_web` WS（`session_type=cowork_web`）/ `cowork_client` WS / `ai-gateway.wps.cn`（`Bearer` 鉴权，与 cookie 非同一套）/ 15 条候选路径 / 10 个 `X-Client-Type` 枚举值，全部 403 或 404。故 magpie 的「403 回落 cowork_web」在此不成立。
 
 ### 5.9 CodeBuddy 国内（`codebuddy`）
 

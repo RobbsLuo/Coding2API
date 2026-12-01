@@ -58,12 +58,40 @@ def test_session_expired_and_audit_predicates():
 def test_classify_status_matrix():
     assert lingxi_events.classify_status(401) is ErrKind.DEAD
     assert lingxi_events.classify_status(402) is ErrKind.CREDIT
+    # 403 无 body 时仍是 SOFT（单次接口拒绝 / 风控抖动，换号有意义）
     assert lingxi_events.classify_status(403) is ErrKind.SOFT
     assert lingxi_events.classify_status(404) is ErrKind.INVALID
     assert lingxi_events.classify_status(400) is ErrKind.REQUEST
     assert lingxi_events.classify_status(422) is ErrKind.REQUEST
     assert lingxi_events.classify_status(429) is ErrKind.MODEL
     assert lingxi_events.classify_status(500) is ErrKind.OTHER
+
+
+def test_classify_status_permission_denied_is_account_restricted():
+    """403 + `PermissionDenied` = 账号对话通路被收回，不是可重试的软限流。
+
+    2026-12-01 实测：cookie 有效（账号面 profile / balance / tasks / plans
+    全 200、额度也在），但 agent-runtime / cowork_web / cowork_client 全 403。
+    判 SOFT 会让调度器每 10 分钟换号重撞同池账号，界面还显示「可调度」。
+    """
+    body = b'{"code":"PermissionDenied","message":"\xe6\x97\xa0\xe6\x9d\x83\xe9\x99\x90"}'
+    assert lingxi_events.classify_status(403, body) is ErrKind.RESTRICTED
+    # 上游也可能只给中文文案
+    assert lingxi_events.classify_status(403, "无权限".encode()) is ErrKind.RESTRICTED
+    # 其它 403 文案不受影响
+    assert lingxi_events.classify_status(403, b'{"message":"forbidden"}') is ErrKind.SOFT
+    # str 形态（部分调用点传文本）
+    assert lingxi_events.classify_status(403, "PermissionDenied") is ErrKind.RESTRICTED
+
+
+def test_classify_code_permission_denied_is_account_restricted():
+    """HTTP 200 帧内 / WS `event:error` 的同一语义走帧内分类，必须同判。"""
+    assert lingxi_events.classify_code("PermissionDenied") is ErrKind.RESTRICTED
+    assert lingxi_events.classify_code("PermissionDenied", "无权限") \
+        is ErrKind.RESTRICTED
+    assert lingxi_events.classify_code("403000001") is ErrKind.RESTRICTED
+    # 401 那条「登录态失效」不能被这条抢走
+    assert lingxi_events.classify_code("x", "wps_sid is required") is ErrKind.DEAD
 
 
 def test_usage_computes_total_and_moves_flat_fields():

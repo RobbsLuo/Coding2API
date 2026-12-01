@@ -11,6 +11,7 @@ import {
   importProviderOptions,
   parseCredentialInput,
 } from "../lib/credentialImport";
+import { openInviteLink } from "../lib/inviteLinks";
 import { safeHttpUrl } from "../lib/safeUrl";
 import { errorText } from "../lib/errors";
 import { Button, Field, Input, Notice, Select, Tabs, Textarea } from "../ui";
@@ -222,6 +223,11 @@ export function AddCredentialDialog({
     // 会脱离用户手势上下文而被浏览器弹窗拦截。
     const popup = window.open("", "_blank");
     if (popup) popup.opener = null;               // 切断对管理台 window 的引用
+    // 渠道有专属邀请链接时先开邀请页，再走原登录流程（没链接 = 什么都不做，
+    // 与改动前一致）。顺序放在占位窗之后：授权窗才是流程必需的那个，
+    // 浏览器只放行一次弹窗时不能让它被邀请页挤掉。
+    // 「换账号」是有账号的人要换号，不重复推邀请；用户主动取消弹窗也不影响登录。
+    if (!forceLogin) openInviteLink(provider);
     try {
       const started = await api.upstreamStart(provider, forceLogin);
       loginStatesRef.current[provider] = started.state;

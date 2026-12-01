@@ -46,6 +46,20 @@ _AUTH_FAILED = re.compile(
     r"unauthor|unauthenticated|login required|not logged in|"
     r"wps_sid (?:is )?(?:required|invalid|expired)|"
     r"登录(?:态)?(?:已)?失效", re.I)
+#: 账号级**通路**权限被收回（`PermissionDenied` / `403000001`）。
+#:
+#: 与 401（登录态失效）的区别是决定性的：401 说明 cookie 死了，重贴能好；
+#: 这里 cookie 完全有效（账号面 profile / balance / tasks / plans 全 200，
+#: 额度也在），但**对话面**被上游拒绝。2026-12-01 实测三个账号全部命中，
+#: 且四条已知通路（agent-runtime HTTP / cowork_web WS / cowork_client WS /
+#: ai-gateway）与 10 个 `X-Client-Type` 枚举值无一例外——是账号侧被收回
+#: 权限，不是我们请求写错。
+#:
+#: 故：**换号无用**（同池账号通常同源）、**重贴 cookie 无用**（cookie 没坏）。
+#: 判 SOFT 会让它每 10 分钟换号重撞一次且界面显示「健康度 96 / 可调度」，
+#: 用户请求必然失败却看不出原因——这是本次改造要修的核心症状。
+_PERMISSION_DENIED = re.compile(
+    r"PermissionDenied|403000001|无权限|没有使用.{0,8}权限", re.I)
 
 
 def text_of(payload: Any) -> str:
@@ -92,6 +106,7 @@ def classify_code(code: str | None, message: str = "") -> ErrKind:
 
     * 审核拦截 → INVALID（换号无用，直接 400）；
     * 鉴权失效 → DEAD（需重新粘贴 Cookie）；
+    * 对话通路权限被收回 → RESTRICTED（cookie 有效，重贴/换号都无效）；
     * 额度不足 → CREDIT（冷却到次日签到恢复）；
     * 模型不存在 / 套餐不允许 → BLOCKED（(账号, 模型) 负缓存）；
     * 其余 → OTHER（4xx/5xx 里最保守的一档，累计 3 次冷却）。
@@ -100,10 +115,16 @@ def classify_code(code: str | None, message: str = "") -> ErrKind:
     if _SESSION_EXPIRED.search(text):
         # run 过期：重建一次即可，不是账号故障（调用方在首帧前会重建）
         return ErrKind.SOFT
+    # 顺序要紧：401 那条的文案是「用户无权限」（`UserUnauthorized`），与通路
+    # 被收回的「无权限」只差两个字。鉴权失效必须先判，否则重贴 Cookie 能好的
+    # 号会被当成「重贴也无效」的长冷却。
+    if _AUTH_FAILED.search(text) or "UserUnauthorized" in text:
+        return ErrKind.DEAD
     if is_audit_blocked(text):
         return ErrKind.INVALID
-    if _AUTH_FAILED.search(text):
-        return ErrKind.DEAD
+    if _PERMISSION_DENIED.search(text):
+        # 对话面权限被收回：cookie 有效但通路全封，换号/重贴都无用
+        return ErrKind.RESTRICTED
     if _CREDIT_EXHAUSTED.search(text):
         return ErrKind.CREDIT
     if _MODEL_MISSING.search(text):
@@ -112,24 +133,35 @@ def classify_code(code: str | None, message: str = "") -> ErrKind:
 
 
 def classify_status(status: int, body: bytes = b"") -> ErrKind:
-    """HTTP 状态码分类。
+    """HTTP 状态码 + body 语义分类。
 
     灵犀的拒绝几乎都来自**凭证或请求**，不是渠道级故障：
 
     * 401 → DEAD（登录态失效，只能重新粘贴 Cookie）；
     * 402 → CREDIT（余额/积分不足）；
-    * 403 → SOFT：可能是风控抖动，也可能是接口权限；按可换号重试处理，
-      不承认它是「账号被拉黑」（没有取证支持 RESTRICTED）；
+    * 403 → 先看 body：`PermissionDenied` / `无权限` 是**账号对话通路被
+      收回**（cookie 有效、额度也在，账号面全 200），判 RESTRICTED——账号级
+      长冷却、当前请求不再换号。其余 403 仍是 SOFT（风控抖动 / 单次接口
+      拒绝，换号重试有意义）；
     * 404 / 400 / 422 → 模型或参数问题（上游把「模型不可用」回 404）；
       400 归 REQUEST（不冷却、换号重试）——上游 400 多是请求形态问题；
     * 429 → MODEL（限流点名模型；同号其他模型仍可用，与 CB 的 6004 同型）；
     * 其余 → OTHER。
+
+    `body` 是后加的判据（此前只看状态码）：`PermissionDenied` 以 **HTTP
+    200 帧内错误**、HTTP 403、WS `event:error` 三种形态出现，三处必须同判。
     """
     if status == 401:
         return ErrKind.DEAD
     if status == 402:
         return ErrKind.CREDIT
     if status == 403:
+        if body and _PERMISSION_DENIED.search(
+                body.decode("utf-8", errors="replace") if isinstance(body, bytes)
+                else str(body)):
+            # 对话面权限被收回（2026-12-01 实测：三个账号、四条通路全 403，
+            # 账号面照常 200）。按风控抖动处理会让调度器每 10 分钟换号重撞。
+            return ErrKind.RESTRICTED
         return ErrKind.SOFT
     if status == 404:
         return ErrKind.INVALID

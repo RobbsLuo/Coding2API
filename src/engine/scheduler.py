@@ -49,6 +49,19 @@ RESTRICTED_COOLDOWN_MAX_SECONDS = 7 * 86400
 # 天花板取 24h：200108 的实测上界就是 1440min，再长没有依据、只会白闲置。
 RACCOON_CLIENT_BLOCKED_COOLDOWN_SECONDS = 4 * 3600
 RACCOON_RESTRICTED_COOLDOWN_MAX_SECONDS = 24 * 3600
+# 灵犀的「对话通路权限被收回」（`PermissionDenied`）自成一档。
+#
+# 与上面两档的区别是**不会自己好**：CodeBuddy 11140 / 小浣熊 200108 都是上游
+# 按账号/IP 的临时限制，到期自动解除；灵犀这一条是账号的**通路权限**没了
+# （cookie 完全有效、账号面 profile/balance/tasks/plans 全 200、额度也在），
+# 2026-12-01 实测三个账号 × 四条通路（agent-runtime HTTP / cowork_web WS /
+# cowork_client WS / ai-gateway）× 10 个 X-Client-Type 枚举值全 403。
+#
+# 故：首枪 6h 起步（比 2h 保守——反复重撞是上游判「自动化」的证据，而这次
+# 已经不是临时限制），按命中次数翻倍、封顶 3 天（不是 7 天：若上游只是灰度
+# 回滚，一周的静默代价太大；3 天后半开撞一次的成本可以接受）。
+LINGXI_PERMISSION_DENIED_COOLDOWN_SECONDS = 6 * 3600
+LINGXI_PERMISSION_DENIED_MAX_SECONDS = 3 * 86400
 ERR_THRESHOLD = 3
 MAX_ROTATE = 3
 
@@ -198,12 +211,18 @@ def restricted_backoff(provider: str | None = None) -> tuple[int, int]:
       命中在「还封着」的时候就去探一次，那次探路本身就是新的「异常调用」。
       下界按 `200109` 的「几小时」取 4h；`200108` 由 provider 附带的 12h
       `retry_at` 抬上去（见 `clamp_retry_at`），两者才能同一分类不同时长。
+    * 灵犀（`lingxi`）：`PermissionDenied` 是**账号对话通路权限被收回**，
+      cookie 与额度都还在（见 `LINGXI_PERMISSION_DENIED_COOLDOWN_SECONDS`）。
+      6h 起步、3 天封顶：它不像临时风控那样会自己好，但也不能锁一周。
     * 其余渠道（CodeBuddy 11140 一类「账号被定性」）：2h 起步、7 天封顶，保持
       历史口径不变。
     """
     if provider == "raccoon":
         return (RACCOON_CLIENT_BLOCKED_COOLDOWN_SECONDS,
                 RACCOON_RESTRICTED_COOLDOWN_MAX_SECONDS)
+    if provider == "lingxi":
+        return (LINGXI_PERMISSION_DENIED_COOLDOWN_SECONDS,
+                LINGXI_PERMISSION_DENIED_MAX_SECONDS)
     return RESTRICTED_COOLDOWN_SECONDS, RESTRICTED_COOLDOWN_MAX_SECONDS
 
 
