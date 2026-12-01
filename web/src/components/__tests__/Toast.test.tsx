@@ -17,6 +17,8 @@ function Harness() {
       <button onClick={() => push({ tone: "ok", testId: "same", content: "第一条" })}>push1</button>
       <button onClick={() => push({ tone: "ok", testId: "same", content: "第二条" })}>push2</button>
       <button onClick={() => push({ tone: "danger", testId: "other", content: "错误" })}>push3</button>
+      <button onClick={() => push({ tone: "danger", testId: "other", content: "" })}>clear3</button>
+      <button onClick={() => push({ tone: "ok", testId: "noTestId", content: null })}>pushNull</button>
       <ToastViewport toasts={toasts} onDismiss={dismiss} />
     </div>
   );
@@ -91,5 +93,24 @@ describe("useToasts", () => {
     await userEvent.click(screen.getByText("push1"));
     await userEvent.click(screen.getAllByRole("button", { name: "关闭提示" })[0]);
     expect(screen.queryByTestId("same")).not.toBeInTheDocument();
+  });
+
+  // 渠道登录点「完成登录」会先 onError("") 清旧提示，再发成功文案；
+  // 空串若被当成内容推入，用户就先看到一条红色空 alert。
+  it("空内容不推入，只用作清空同类提示", async () => {
+    render(<Harness />);
+    await userEvent.click(screen.getByText("push3"));
+    expect(screen.getByTestId("other")).toHaveTextContent("错误");
+
+    await userEvent.click(screen.getByText("clear3"));
+    expect(screen.queryByTestId("other")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("空内容且无 testId 时不产生任何提示", async () => {
+    render(<Harness />);
+    await userEvent.click(screen.getByText("pushNull"));
+    expect(screen.queryAllByRole("status")).toHaveLength(0);
+    expect(screen.queryByTestId("toast-viewport")?.childElementCount).toBe(0);
   });
 });
