@@ -640,6 +640,7 @@ python3 scripts/restore_db.py data/backups/coding2api-20261014-030000.sqlite3 --
 | `ZEN_USER_AGENT` | 空 | UA 模板（`{version}` 代入）；空 = legacy `opencode/<version>`、v2 `opencode/latest/<version>/cli` |
 | `ZEN_PROBE_ENABLED` | `false` | 免费档模型探活开关。探活每模型真发一次推理、吃上游免费额度（按请求计），开启会让真实对话恒 429；清单带 `type`/`cost` 时无需探活 |
 | `ZEN_BRIDGE_URL` | `http://127.0.0.1:18799` | 免费档出站桥（Bun 侧车）基址。上游按出站 TLS/HTTP 栈指纹分桶免费层，Python/OpenSSL 恒 429，必须经 Bun 侧车；空 = 免费档直连（仅付费档可用） |
+| `ZEN_BRIDGE_PROXY` | 空 | 侧车出站代理（如 `http://host.docker.internal:7897`）。免费额度还按**出口 IP** 分桶：本机 IP 耗尽时换出口即可继续 |
 | `KILO_API_ENDPOINT` | `https://api.kilo.ai/api/gateway` | Kilo 上游地址 |
 | `KILO_ALLOWED_ENDPOINTS` | `https://api.kilo.ai/api/gateway` | Kilo 白名单 |
 | `QODER_API_ENDPOINT` | `https://openapi.qoder.com.cn` | Qoder openapi（额度 / 登录）；国际站 `https://openapi.qoder.sh` |

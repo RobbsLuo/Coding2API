@@ -186,6 +186,8 @@ services:
       # 免费档出站桥（Bun 侧车）：上游按出站 TLS 栈指纹分桶免费层，
       # Python/OpenSSL 恒 429，必须经 Bun 侧车（见 bridge/zen/bridge.ts）
       ZEN_BRIDGE_URL: ${ZEN_BRIDGE_URL:-http://127.0.0.1:18799}
+      # 侧车出站代理（可选）：免费额度按出口 IP 分桶，本机 IP 耗尽时可换出口
+      ZEN_BRIDGE_PROXY: ${ZEN_BRIDGE_PROXY:-}
       # Kilo Gateway 免费层端点与其白名单（无凭证；白名单仅防误配）
       KILO_API_ENDPOINT: ${KILO_API_ENDPOINT:-https://api.kilo.ai/api/gateway}
       KILO_ALLOWED_ENDPOINTS: ${KILO_ALLOWED_ENDPOINTS:-https://api.kilo.ai/api/gateway}

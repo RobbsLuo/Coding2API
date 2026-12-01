@@ -50,6 +50,7 @@ coding2api 的 zen **免费档**出站通道。Python 进程只把 OpenAI 形状
 | `ZEN_UPSTREAM_CHAT` | `https://opencode.ai/inference/openai/v1/chat/completions` | 上游对话 |
 | `ZEN_UPSTREAM_MODELS` | `https://opencode.ai/inference/v1/models` | 上游清单 |
 | `ZEN_BRIDGE_PASSTHROUGH_KEY` | 未设 | `=1` 时把入站 `Bearer <key>` 透传上游（仅付费档需要，默认关） |
+| `ZEN_BRIDGE_PROXY` | 未设 | 出站代理，如 `http://host.docker.internal:7897`。免费额度按出口 IP 分桶，本机 IP 耗尽时换出口 |
 
 ## 运行
 
@@ -67,3 +68,11 @@ bun bridge/zen/bridge.ts
 
 上游口径是移动靶（UA 版本、工具名、preamble 文本），全部经环境变量覆盖，
 改完重启侧车即生效。这是对抗上游反滥用门禁，随时可能失效。
+
+## 出口 IP 也会分桶
+
+除了指纹，免费额度还**按出口 IP** 计：实测同一请求本机直连 429、经
+`http://127.0.0.1:7897` 代理 200。本机 IP 跑光后用 `ZEN_BRIDGE_PROXY` 换
+出口即可继续。注意不同出口节点对**具体模型**的可用性不同（实测某节点上
+`big-pickle` 可用、`hy4-flash`/`iceman` 回 `Model is unavailable`），这是
+上游区域策略，不是本仓问题。

@@ -28,6 +28,9 @@
  *
  * 上游口径是移动靶：UA 版本、工具名、preamble 文本都做成环境变量覆盖，
  * 改完重启侧车即生效，无需改代码。
+ *
+ * **出口 IP 也分桶**：实测同一请求本机直连 429、经代理 200。`ZEN_BRIDGE_PROXY`
+ * 指定出站代理（如 `http://host.docker.internal:7897`），本机 IP 耗尽时换出口。
  */
 
 const PREAMBLE_PATH = process.env.ZEN_AGENT_PREAMBLE_PATH
@@ -41,6 +44,15 @@ const UPSTREAM_MODELS = process.env.ZEN_UPSTREAM_MODELS
 const USER_AGENT = process.env.ZEN_BRIDGE_UA || "opencode/latest/2.1.4/cli";
 const PORT = Number(process.env.ZEN_BRIDGE_PORT || 18799);
 const HOST = process.env.ZEN_BRIDGE_HOST || "127.0.0.1";
+/**
+ * 出站代理（可选，`ZEN_BRIDGE_PROXY`，如 `http://127.0.0.1:7897`）。
+ *
+ * 免费额度按**出口 IP** 分桶：实测同一请求本机直连 429、经代理 200。
+ * 本机 IP 跑光后换一个出口即可继续用，故做成配置而不是绑死直连。
+ * 传给 Bun 的 `fetch` 用 `proxy` 选项（Bun 内置支持，不需要额外依赖）。
+ */
+const PROXY = process.env.ZEN_BRIDGE_PROXY || "";
+const FETCH_OPTS: { proxy?: string } = PROXY ? { proxy: PROXY } : {};
 
 /** 门禁要求的工具名（可经 `ZEN_BRIDGE_TOOLS` 覆盖，逗号分隔）。 */
 const GATE_TOOL_NAMES = (process.env.ZEN_BRIDGE_TOOLS || "bash,glob,grep,read")
@@ -259,6 +271,7 @@ const server = Bun.serve({
       const response = await fetch(UPSTREAM_MODELS, {
         headers: gateHeaders(),
         signal: AbortSignal.timeout(30_000),
+        ...FETCH_OPTS,
       });
       if (!response.ok) {
         return jsonError(502, `upstream models ${response.status}`);
@@ -285,6 +298,7 @@ const server = Bun.serve({
         method: "POST",
         headers,
         body: JSON.stringify(body),
+        ...FETCH_OPTS,
       });
       // **不缓冲**：SSE 边收边转，避免长回答把侧车内存与首字延迟一起放大。
       return new Response(response.body, {
@@ -302,3 +316,5 @@ const server = Bun.serve({
 });
 
 console.log(`zen bridge listening on http://${server.hostname}:${server.port}`);
+if (PROXY) console.log(`zen bridge egress proxy: ${PROXY}`);
+else console.log("zen bridge egress: direct (no proxy)");
