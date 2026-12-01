@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import logging
 import secrets
 import string
@@ -44,6 +45,7 @@ from typing import Any
 
 import httpx
 
+from ...engine.affinity import resolve_explicit
 from ...engine.sse import iter_frames
 from ...provider import base, naming
 from ...provider.base import (
@@ -165,6 +167,13 @@ GATE_403_RETRY_DELAY = 1.0
 # session id 的 base62 字母表（12 位 hex + 14 位 base62，共 26 位）
 _SESSION_ALPHABET = string.ascii_letters + string.digits
 
+# 会话 id 时间前缀的取整粒度（秒）：同一桶内同一对话得到同一个 id，跨桶才换。
+# 取 5 分钟是「够稳」与「够新」的折中——上游对时间前缀只校验「近期」，
+# 没有公开阈值，故取小档：桶越大越省 prompt cache，但越可能被判过期。
+# 这是门禁的移动靶参数，改常量即生效（与 ZEN_GATE_TOOLS 同一性质，故不做成
+# 热更配置，避免运维把它调到小时级后静默失效）。
+SESSION_TIME_BUCKET_SECONDS = 300
+
 # 会话 id 前 12 位 hex 的**时间编码**（2026-10-09 上游收紧，实测）：
 # 门禁不只校验形态（`ses_` + 12 hex + 14 base62），还要求该 12 位 hex 能解码回
 # **近期时间**。官方 `Identifier.create` 的做法是把毫秒时间戳左移 12 位（`*0x1000`）
@@ -204,6 +213,44 @@ def new_session_id(*, now_ms: int | None = None) -> str:
     millis = int(time.time() * 1000) if now_ms is None else int(now_ms)
     suffix = "".join(secrets.choice(_SESSION_ALPHABET) for _ in range(14))
     return f"ses_{_session_time_prefix(millis)}{suffix}"
+
+
+def conversation_session_id(payload: dict[str, Any], *,
+                            now_ms: int | None = None) -> str | None:
+    """请求体 → **同一对话稳定**的 session id；无会话线索返回 None。
+
+    上游口径（Console 文档 `x-opencode-session`）：同一段对话要带同一个值，
+    否则每轮都开新会话、prompt cache 全失效；Go 档更是硬性要求（缺失 →
+    `400 MissingSessionID`）。
+
+    值必须**同时**满足两件事，故不能直接用哈希：
+    1. 门禁形态：`^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$`，且前 12 位 hex 要能
+       解码回**近期**时间戳——所以时间前缀仍由 `_session_time_prefix` 生成；
+    2. 稳定性：后 14 位由会话线索派生（而不是随机），同一对话反复请求得到
+       同一个 id。
+
+    时间前缀按 `SESSION_TIME_BUCKET_SECONDS` 取整：同一小时内固定，跨桶才变。
+    取整的原因：前缀每毫秒都变的话，「稳定」只存在于理论里（两次请求必然
+    不同值），而取整后既满足「近期」校验，又能让整段对话复用同一个会话。
+    跨桶换 id 的代价只是一次 cache 重建，不影响正确性。
+
+    线索优先级与引擎的会话粘性口径一致（`engine.affinity.resolve_explicit`：
+    显式会话键 > 请求头会话标识），保证「粘同一凭证」和「粘同一上游会话」
+    是同一个对话定义。两者都没有时返回 None，调用方回落随机新 session
+    （与历史行为一致，不制造假稳定）。
+
+    后缀只取 base62（`_SESSION_ALPHABET`），用哈希字节对字母表取模——
+    哈希空间远大于 62^14，取模偏差可忽略，且保证字符集一定合法。
+    """
+    seed = resolve_explicit(payload)
+    if seed is None:
+        return None
+    millis = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    bucket = SESSION_TIME_BUCKET_SECONDS * 1000
+    digest = hashlib.sha256(seed.encode("utf-8")).digest()
+    suffix = "".join(_SESSION_ALPHABET[byte % len(_SESSION_ALPHABET)]
+                     for byte in digest[:14])
+    return f"ses_{_session_time_prefix(millis - millis % bucket)}{suffix}"
 
 
 def _trace_headers(trace_id: str) -> dict[str, str]:
@@ -284,6 +331,50 @@ def pretty_model_name(model_id: str,
     if suffix and stem.lower().endswith(suffix):
         stem = stem[: -len(suffix)]
     return naming.display_model_name(stem)
+
+
+def model_name(item: dict[str, Any],
+               free_suffix: str = FREE_MODEL_SUFFIX) -> str:
+    """清单条目 → 展示名：优先上游 `name`，缺失/畸形才从 id 派生。
+
+    2026-12-01 实测：`/inference/v1/models` 的 109 条**全部**带 `name`
+    （`Claude Sonnet 5.5`、`MiMo-V2.6-Flash Free`），比从 id 机械切词准；
+    旧实现一律从 id 派生是把早期「无 name」的口径当成了常态。
+    """
+    name = item.get("name")
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    model_id = item.get("id")
+    return pretty_model_name(model_id, free_suffix) if isinstance(model_id, str) else ""
+
+
+def is_chat_model(item: dict[str, Any]) -> bool:
+    """条目是否是对话模型（`type == "chat"`）。
+
+    清单是**多模态目录**：chat 之外还有 decision / embedding / image / video /
+    realtime / transcription。本项目出口只有 chat 四协议，其余模型选进来只会
+    400。`type` 缺失**或为空串**时按 chat 处理（旧清单没有这个字段，不能因此
+    清空渠道；空白值同样是「没声明」，不该当成「声明了非 chat」）。
+    """
+    kind = item.get("type")
+    if not isinstance(kind, str) or not kind.strip():
+        return True
+    return kind.strip().lower() == "chat"
+
+
+def is_free_model(item: dict[str, Any],
+                  free_suffix: str = FREE_MODEL_SUFFIX) -> bool:
+    """条目在匿名免费层是否可用：`-free` 后缀**或**零价。
+
+    旧口径只认后缀，2026-12-01 实测 109 条里后缀 10 条、零价 11 条，
+    `big-pickle` 零价但无后缀会整条漏掉。反过来零价也确实是免费层专属
+    （带 Key 请求同样 429 `FreeUsageLimitError`），两个判据取并集最稳。
+    价格无法判定（字段缺失/畸形）时只靠后缀，不做臆测。
+    """
+    model_id = item.get("id")
+    if isinstance(model_id, str) and model_id.lower().endswith(free_suffix.lower()):
+        return True
+    return input_price(item) == 0
 
 
 def _empty_tool(name: str,
@@ -582,15 +673,20 @@ class ZenClient(LazyClients):
         root = PAID_MODELS_ROOT if api_key else self.models_root
         return f"{self.host}{root}/models"
 
-    def _gate_headers(self, api_key: str = "") -> dict[str, str]:
+    def _gate_headers(self, api_key: str = "", *,
+                      session_id: str | None = None) -> dict[str, str]:
         """请求头：免费层门禁头 + 认证。
 
         带 Key 时把 `Authorization` 换成 `Bearer <key>`（官方付费档的鉴权），
         其余门禁头保留——它们对上游是多余的，但改掉会让「同一条渠道两种档位」
         出现两套行为，排障时难以对照。
+
+        `session_id` 非空时用它替换随机 session（同一对话稳定，见
+        `conversation_session_id`）；为空仍按旧行为每次新建。
         """
         headers = gate_headers(version=self.version, user_agent=self.user_agent,
-                               profile=self.profile, trace_id=self._trace_id)
+                               profile=self.profile, trace_id=self._trace_id,
+                               session_id=session_id)
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         return headers
@@ -601,12 +697,20 @@ class ZenClient(LazyClients):
 
         `api_key` 非空 = 付费档：不带门禁工具/`<env>` 伪装，走 `/inference/openai/v1`
         并以 `Bearer <key>` 鉴权；空 = 免费匿名档，行为与历史版本一致。
+
+        两档都优先带**同一对话稳定**的 `x-opencode-session`（见
+        `conversation_session_id`）：上游口径要求同一对话复用同一个值才能命中
+        prompt cache，Go 档缺它直接 `400 MissingSessionID`。没有会话线索
+        （空 messages 且无会话头）时回落每次新建，与历史行为一致。
         """
         paid = bool(api_key)
         body, injected = prepare_body(payload, model, self.gate_tools,
                                       profile=self.profile, gate=not paid)
         tool_filter = _InjectedToolFilter(
             injected, gate_aliases(body.get("tools"), injected))
+        # 会话 id 只算一次：403 抖动重试要换新 session（旧连接可能已被上游
+        # 记住），故重试分支显式传空 → 走随机新建；其余情况保持对话稳定。
+        session_id = conversation_session_id(payload)
         # 有实际（保留或改写）tool_call 时才允许 finish_reason=tool_calls；
         # 全是无法映射的伪工具调用时收敛为 stop，避免客户端收到空的收尾。
         kept_tool_calls = False
@@ -614,7 +718,8 @@ class ZenClient(LazyClients):
         while True:
             async with self._stream.stream(
                 "POST", self._chat_url(api_key), json=body,
-                headers=self._gate_headers(api_key),
+                headers=self._gate_headers(
+                    api_key, session_id="" if attempt else session_id),
             ) as response:
                 if (response.status_code == 403 and not paid
                         and attempt < GATE_403_RETRIES):
@@ -691,16 +796,22 @@ class ZenClient(LazyClients):
             if not isinstance(item, dict):
                 continue
             model_id = item.get("id")
-            if (isinstance(model_id, str) and model_id
-                    and model_id.lower().endswith(self.free_suffix)):
-                # 上游 `owned_by` 恒为 `opencode`（不是模型名），展示名一律从
-                # id 派生，否则 Zen 所有模型在列表里都叫「opencode」。
-                # 免费层不消耗额度：显式给 0（而非 None），让列表 UI 显示 x0，
-                # 排序时也天然排在最省的一档。
-                candidates.append(Model(id=model_id,
-                                        name=pretty_model_name(model_id,
-                                                                self.free_suffix),
-                                        credit_rate=0.0))
+            if not (isinstance(model_id, str) and model_id):
+                continue
+            if not is_chat_model(item):
+                # 清单同时含 decision / embedding / image / video / realtime /
+                # transcription：本项目只做 chat 出口，混进来只会让 Playground
+                # 出现选了必 400 的条目（2026-12-01 实测 109 条里 27 条非 chat）。
+                continue
+            if not is_free_model(item, self.free_suffix):
+                continue
+            # 上游 `owned_by` 恒为 `opencode`（不是模型名），`name` 才是官方可读名
+            # （109 条全部带）；缺失时才从 id 派生，否则 Zen 所有模型同名。
+            # 免费层不消耗额度：显式给 0（而非 None），让列表 UI 显示 x0，
+            # 排序时也天然排在最省的一档。
+            candidates.append(Model(id=model_id,
+                                    name=model_name(item, self.free_suffix),
+                                    credit_rate=0.0))
         if not candidates:
             raise zen_events.UpstreamProtocolViolation("models api returned no free candidates")
         available = await self._probe_cached([model.id for model in candidates])

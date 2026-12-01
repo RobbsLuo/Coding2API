@@ -163,11 +163,15 @@ curl http://127.0.0.1:8000/v1/chat/completions \
 
 ### OpenCode Zen（`zen`）
 
-[opencode.ai/zen](https://opencode.ai) 免费模型，免登录。上游清单混付费、无免费标记 → `-free` 后缀收窄 → 逐个探活 → **只剔除确定不可用**（付费 401 / 下线 400 / 区域 403）；`429` / 5xx / 超时**保留**（判活缓存 30 分钟；免费模型 **x0**）。
+[opencode.ai](https://opencode.ai) 免费模型，免登录。清单是**多模态目录**（chat / decision / embedding / image / video / realtime / transcription）→ 只留 `type=chat`；免费判定取「`-free` 后缀 **或** 零价」的并集（2026-12-01 实测 109 条里后缀 10 条、零价 11 条，`big-pickle` 零价无后缀必须认出来）→ 逐个探活 → **只剔除确定不可用**（付费 401 / 下线 400 / 区域 403）；`429` / 5xx / 超时**保留**（判活缓存 30 分钟；免费模型 **x0**）。展示名优先用上游 `name`（109 条全带），缺失才从 id 派生。
+
+**稳定会话**：请求带 `x-opencode-session`，同一对话复用同一个值（`conversation_id` / `conversationId` / `prompt_cache_key` / 会话头 → 哈希成 14 位 base62，时间前缀按 5 分钟取整）。这样上游 prompt cache 才可能命中；无会话线索时回落每次新建（与历史行为一致）。
 
 **免费层门禁**：上游要伪装官方客户端（UA、会话头、`stream:true`、tools 含门禁工具）→ 自动满足；注入空壳工具，真调用被过滤。门禁是移动靶，全部做成配置（改完重启即换）：`ZEN_USER_AGENT`、`ZEN_API_ROOT`、`ZEN_MODELS_ROOT`、`ZEN_GATE_TOOLS`、`ZEN_CLIENT_PROFILE`（`legacy` 默认 / `v2`）。`v2` 复刻官方 2.x 头集合（4 个 session 副本、`x-opencode-client/project`、`b3`/`traceparent`）并注入 `<env>` 块；2.x 端点拆分时配 `ZEN_API_ROOT=/inference/openai/v1` + `ZEN_MODELS_ROOT=/inference/v1`。付费模型强制 `模型@zen` 也只报不可用。
 
-**付费档（Console 充值 + API Key）**：凭证内容写 `{"api_key": "sk-…"}`（面板「Zen API Key」输入框，或批量导入同名字段）即切付费档——对话走 `/inference/openai/v1`、鉴权 `Bearer <key>`、不再注入门禁工具/`<env>`；模型清单走 `/inference/v1`，**摘掉 `-free` 与零价模型**（这两类带 Key 仍回 429，且那条 429 按账号记，会把付费凭证一起冷却）、不逐个探活。账号没开通任何付费模型时清单为空 → zen 不参与路由（管理台不再显示必撞的免费模型）。zen 是**单槽**渠道：带 Key 导入会更新既有虚拟凭证（不新增第二行），并清掉旧冷却——否则匿名行会先被调度选中、反复撞 429。Key 留空 = 保持匿名免费层。
+> 2026-12-01 实测：`/zen/v1/*` 与 `/inference/*` 是**同一个网关**（清单逐条同 id、假 key 同 401、免费模型同 429），`/zen/v1` 只是别名根；匿名额度耗尽时 `429 FreeUsageLimitError` **在身份校验之前**返回，不带任何门禁头也一样，故门禁伪装暂不是瓶颈。详见 `docs/zen-console-scan-2026-12-01.md`。
+
+**付费档（Console 充值 + API Key）**：凭证内容写 `{"api_key": "sk-…"}`（面板「Zen API Key」输入框，或批量导入同名字段）即切付费档——对话走 `/inference/openai/v1`、鉴权 `Bearer <key>`、不再注入门禁工具/`<env>`；模型清单走 `/inference/v1`，**摘掉 `-free` 与零价模型**（这两类带 Key 仍回 429，且那条 429 按账号记，会把付费凭证一起冷却）、不逐个探活。`401` 按正文分两套语义：匿名档 `Missing API key` → `INVALID`（只是这个模型要付费 key），付费档 `Invalid credential` → `DEAD`（key 真废了，交刷新任务/人工复活）。`usage.cost`（Console 给的真实美元扣费）映射成 `credit`，`opencode.estimated` 为真时标 `≈`。账号没开通任何付费模型时清单为空 → zen 不参与路由（管理台不再显示必撞的免费模型）。zen 是**单槽**渠道：带 Key 导入会更新既有虚拟凭证（不新增第二行），并清掉旧冷却——否则匿名行会先被调度选中、反复撞 429。Key 留空 = 保持匿名免费层。
 
 ### Kilo（`kilo`）
 

@@ -59,7 +59,26 @@ def _error_event(error: dict[str, Any]) -> Event:
 
 
 def _usage(raw: dict[str, Any]) -> Usage:
-    return usage_from_openai(raw, credit=True)
+    """`usage` 对象 → 中立 Usage；Console 的 `cost` 一并映射成 credit。
+
+    Console 在 `usage` 里直接给本次请求的美元扣费（免费模型与 Go 限额内为 0），
+    并在 `usage.opencode` 里给账单来源。对 Zen 来说这是**上游真值**，
+    比按 OpenRouter 刊例价估算准得多，故装进 `Usage.credit`（统计侧现有列，
+    零 schema 变更）。
+
+    `opencode.estimated` 为真（BYOK：用自己的 provider key，金额是推算值）
+    时标 `credit_estimated`，展示层会加 `≈`——与本项目对 Credit 估算的既有
+    约定一致。`cost` 缺失或非数值则不填，绝不量化成 0（0 是「免费」的语义）。
+    """
+    usage = usage_from_openai(raw, credit=True)
+    cost = raw.get("cost")
+    if (isinstance(cost, (int, float)) and not isinstance(cost, bool)
+            and usage.credit is None):
+        usage.credit = float(cost)
+    info = raw.get("opencode")
+    if isinstance(info, dict) and info.get("estimated") is True and usage.credit is not None:
+        usage.credit_estimated = True
+    return usage
 
 
 def classify_status(status: int, body: bytes = b"") -> ErrKind:
@@ -69,12 +88,22 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
     凭证问题；把它归成 DEAD 会把无凭证渠道直接打停，归成 REQUEST 则只
     轮换不惩罚。400 表示模型不可用（如已下线的 free 模型）→ INVALID，
     跳过该渠道而不是冷却虚拟凭证。
-    401（`Missing API key.`）同理：Zen 无凭证，401 只说明**这个模型需要
-    付费 key**，不是虚拟凭证失效——归 DEAD 会因一次付费模型请求把整条
-    zen 渠道硬禁用，故同样按 INVALID 跳过。
+
+    401 是**两套语义**，按响应体证据分流（2026-12-01 实测两种文案）：
+
+    * 匿名档 `Missing API key.`：Zen 无凭证，401 只说明**这个模型需要付费
+      key**，不是虚拟凭证失效——归 DEAD 会因一次付费模型请求把整条 zen
+      渠道硬禁用，故按 INVALID 跳过；
+    * 付费档 `Invalid credential`：key 真废了，归 INVALID 会让它永远留在池里
+      每次换号再撞一次，必须按 DEAD 交由刷新任务/人工复活（与 `generic`
+      渠道同一纪律）。
+
+    不看状态码、只看正文的原因：`classify` 的协议签名是 `(status, body)`，
+    引擎层不会把「这次凭证有没有 key」传进来；而 body 文案是上游自己的口径，
+    比在分类器里猜凭证内容更可靠。判不出时保持历史行为（INVALID）。
     """
     if status == 401:
-        return ErrKind.INVALID
+        return _auth_kind(body)
     if status == 429:
         return ErrKind.SOFT
     if status in (400, 404, 422):
@@ -82,6 +111,22 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
     if status == 403:
         return ErrKind.REQUEST
     return ErrKind.OTHER
+
+
+# 付费档 key 失效的正文证据。用「否定式词汇 + credential」组合而不是单个
+# `credential`：`Missing API key` 那种匿名档文案里也可能出现 key 字样。
+_INVALID_CREDENTIAL_MARKS: tuple[str, ...] = (
+    "invalid credential", "invalid api key", "incorrect api key",
+    "invalid token", "authentication_error",
+)
+
+
+def _auth_kind(body: bytes) -> ErrKind:
+    """401 的正文分类：明确的「key 无效」→ DEAD，其余（缺 key / 无正文）→ INVALID。"""
+    text = body.decode("utf-8", "ignore").lower()
+    if any(mark in text for mark in _INVALID_CREDENTIAL_MARKS):
+        return ErrKind.DEAD
+    return ErrKind.INVALID
 
 
 def classify_error_code(code: int | None) -> ErrKind:

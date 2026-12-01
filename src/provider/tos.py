@@ -43,8 +43,9 @@ class TosRisk:
 CHANNEL_TOS: dict[str, TosRisk] = {
     "zen": TosRisk(
         "green",
-        "官方公开网关 /zen/v1，免费层免鉴权，调用不依赖逆向客户端",
-        basis="docs/competitor-scan-2026-10-22.md"),
+        "官方公开 AI 网关（/zen/v1 是 /inference 的别名根），免费层免鉴权，"
+        "另有官方 Console 按量/订阅档位可走 API Key",
+        basis="docs/zen-console-scan-2026-12-01.md"),
     "kilo": TosRisk(
         "green",
         "标准 OpenAI 兼容网关，官方 /models 带 isFree 标记",
