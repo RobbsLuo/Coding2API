@@ -56,6 +56,7 @@ from .model_resolver import (
     ordered_fallback_chain,
     resolve,
 )
+from .model_tier import TierRule, match_tier
 from .reasoning import (
     downgrade_effort,
     is_effort_rejection,
@@ -331,6 +332,11 @@ class ExecutorDeps:
     # provider → {小写模型名: 上游原始 id}；api/models.list_models 拉取后就地更新。
     # 用于把独有模型的候选上游收窄到真正登记了它的上游，避免白打一次请求
     model_aliases: dict[str, dict[str, str]] | None = None
+    # 按请求特征分档选模型（`MODEL_TIER_RULES`）：配置文本 → `{档位: TierRule}`。
+    # 命中就先把请求解析到档位指定的廉价模型，再照常走原选号流程；None / 空 =
+    # 不分档（默认，零行为变化）。零参 callable 时每次请求现读（热更）。
+    # 解析与判定见 src/engine/model_tier.py。
+    tier_rules: Any | None = None
     # provider → {小写原始 id: Model}：模型目录原始表（api/models 的进程内缓存）。
     # 与 model_aliases 一起构成「对外 id → 渠道 → 倍率」查询，供调度器的
     # 免费优先档（候选中存在 x0 渠道时优先选它）注入 credit_rate；None / 空
@@ -920,8 +926,82 @@ class Executor:
             return model
         return self._deps.upstream_model_name(provider_id, model)
 
+    def _tier_rules(self) -> dict[str, TierRule]:
+        """当前生效的分档规则（热更：每次请求现读）。"""
+        raw = self._deps.tier_rules
+        if raw is None:
+            return {}
+        return live(raw)()
+
+    def _tier_target(self, request: ChatRequest,
+                     provider_binding: str | None = None) -> ModelTarget | None:
+        """请求特征命中的档位 → 该档目标模型；未命中 / 目标无可用凭证 → None。
+
+        回落到原模型的条件只有一个：**档位目标模型一个已注册上游都没有**（配置
+        写了个本部署不存在的模型、或该渠道凭证池空）。此时记一条 warning 并返回
+        None，调用方照原模型解析——小请求降级失败不该让主请求流程变成 5xx。
+        档位目标模型有上游但全在冷却时**不**回落：那是正常选号结果（503 会带
+        Retry-After），静默换回贵模型等于悄悄烧掉稀缺额度。
+
+        API Key 钉了渠道时按该渠道判可用性：档位目标不在这个渠道上同样回落，
+        而不是让 `_apply_binding` 抛 400——分档是可选优化，不该把原本能成的
+        请求变失败。
+        """
+        rules = self._tier_rules()
+        if not rules:
+            return None
+        rule = match_tier(request, rules)
+        if rule is None:
+            return None
+        try:
+            tier_target = resolve(rule.model, rule.model, self._deps.provider_catalog)
+        except UnknownModelError:
+            logger.warning("分档规则 %s → %r 含未知渠道，已忽略并沿用原模型",
+                           rule.tier, rule.model)
+            return None
+        if not self._tier_available(tier_target, provider_binding):
+            logger.warning("分档规则 %s → %r 无可用上游凭证%s，回落到请求模型 %r",
+                           rule.tier, tier_target.model,
+                           f"（渠道绑定 {provider_binding}）" if provider_binding else "",
+                           request.model)
+            return None
+        logger.info("请求特征命中档位 %s，模型 %r → %r", rule.tier,
+                    request.model, tier_target.model)
+        return tier_target
+
+    def _tier_available(self, target: ModelTarget,
+                        provider_binding: str | None) -> bool:
+        """档位目标模型在本部署是否真的能发出去（否则回落原模型）。
+
+        两道判据，都只读现状、不产生副作用：
+
+        1. 渠道级：`_registered` 收窄后的候选渠道里，要有**凭证行**能服务它。
+           API Key 钉了渠道时按该渠道判——档位是可选优化，不该把原本能成的
+           请求变成 400。
+        2. 目录级：目录已就绪（`model_aliases` 非空）时，目标模型必须登记在
+           某个候选渠道上。"写错的模型名" 与 "没凭证" 对调用方是同一件事：
+           档位没生效，照原模型走，另记一条 warning 供运维查配置。
+        """
+        providers = self._registered(target)
+        if provider_binding:
+            providers = [pid for pid in providers if pid == provider_binding]
+        if not providers:
+            return False
+        aliases = self._deps.model_aliases
+        if aliases:
+            lower = target.model.lower()
+            providers = [pid for pid in providers if lower in aliases.get(pid, {})]
+            if not providers:
+                return False
+        return bool(self._scope().all_rows(providers))
+
     def resolve_target(self, request: ChatRequest,
                        provider_binding: str | None = None) -> ModelTarget:
+        # 分档先于扁平名解析：命中即把「这次请求该用哪个模型」定下来，随后
+        # `_apply_binding` / 兼容组链 / 选号全部照旧作用在这个模型上。
+        tier = self._tier_target(request, provider_binding)
+        if tier is not None:
+            return self._apply_binding(tier, provider_binding)
         target = resolve(request.model, live(self._deps.default_model)(),
                          self._deps.provider_catalog)
         return self._apply_binding(target, provider_binding)

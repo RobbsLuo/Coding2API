@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import tempfile
 
 import pytest
 
@@ -81,18 +82,22 @@ def test_audit_logger_reaches_handler_after_build_app():
     handler 收到了记录（不配 root 时 caplog 也可能“通过”）。这里直接看
     真实 handler 的 emit。
     """
-    settings = Settings(_env_file=None, APP_SECRET=SECRET, DATA_DIR="/tmp/unused",
-                        ADMIN_USERNAMES="root")
-    logging.getLogger().handlers = []
-    build_app(settings)
+    # 每个用例独占临时 DATA_DIR：写死 /tmp/unused 会让上一个跑过的
+    # worktree（SCHEMA 更晚的一代）留下的库在这里被读到，整条用例挂成
+    # "schema 版本 43 高于本程序支持的 42"——与原子测试无关，但失败得像真 bug。
+    with tempfile.TemporaryDirectory() as data_dir:
+        settings = Settings(_env_file=None, APP_SECRET=SECRET, DATA_DIR=data_dir,
+                            ADMIN_USERNAMES="root")
+        logging.getLogger().handlers = []
+        build_app(settings)
 
-    handler = _root_handlers()[0]
-    captured: list[str] = []
-    handler.emit = lambda record: captured.append(handler.format(record))   # type: ignore[method-assign]
-    logger = logging.getLogger("src.api.admin_credentials")   # 审计日志用的 logger
-    logger.info("管理员 root 删除凭证 cred_9")
-    assert any("管理员 root 删除凭证 cred_9" in line for line in captured)
-    assert logger.getEffectiveLevel() == logging.INFO
+        handler = _root_handlers()[0]
+        captured: list[str] = []
+        handler.emit = lambda record: captured.append(handler.format(record))   # type: ignore[method-assign]
+        logger = logging.getLogger("src.api.admin_credentials")   # 审计日志用的 logger
+        logger.info("管理员 root 删除凭证 cred_9")
+        assert any("管理员 root 删除凭证 cred_9" in line for line in captured)
+        assert logger.getEffectiveLevel() == logging.INFO
 
 
 def test_root_handler_streams_to_stderr():

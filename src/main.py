@@ -111,6 +111,7 @@ from .engine.model_resolver import (
     ProviderCatalog,
     parse_fallback_groups,
 )
+from .engine.model_tier import parse_tier_rules
 from .engine.scheduler import Scheduler
 from .instance_lock import AlreadyRunning, hold_instance_lock
 from .key_quota import KeyQuotaGuard
@@ -812,7 +813,13 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                                      # wait() 立即返回（零开销），见
                                      # `engine/model_rate.py`
                                      model_rate=ModelRateLimiter(
-                                         lambda: runtime.model_chat_min_intervals)))
+                                         lambda: runtime.model_chat_min_intervals),
+                                     # 按请求特征分档选模型（`MODEL_TIER_RULES`）：
+                                     # 命中就把小请求 / 思考 / 长上下文解析到
+                                     # 档位指定的模型，再走原选号。留空 = 不分档，
+                                     # 见 `engine/model_tier.py`
+                                     tier_rules=lambda: parse_tier_rules(
+                                         runtime.model_tier_rules)))
 
     # 即时额度探测：新增凭证 / OAuth 保存 / 账号切换 / 签到成功后重探测。
     # 定义在 lifespan 之前：签到任务要在装配时拿到它（签到=积分变化的那一刻，

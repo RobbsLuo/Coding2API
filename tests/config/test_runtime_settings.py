@@ -131,6 +131,20 @@ def test_floor_clamps_env_value_and_stale_override_is_dropped():
     assert parse_value("default_model", "glm-5.2") == "glm-5.2"
 
 
+def test_model_tier_rules_roundtrip_and_strict_validation():
+    """分档规则：合法值原样落地（写入即可生效），非法值写入即拒。"""
+    runtime = RuntimeSettings(_base(), MemoryStore())
+    assert runtime.model_tier_rules == ""
+    runtime.set("model_tier_rules", "background:512=cheap;think=reasoner")
+    assert runtime.model_tier_rules == "background:512=cheap;think=reasoner"
+    for bad in ("think", "unknown=model", "background=cheap", "think="):
+        with pytest.raises(InvalidSetting, match="model_tier_rules"):
+            runtime.set("model_tier_rules", bad)
+    # 空文本 = 恢复默认（分档关闭）
+    runtime.set("model_tier_rules", "")
+    assert runtime.model_tier_rules == ""
+
+
 def test_parse_value_rejects_unknown_key():
     with pytest.raises(InvalidSetting, match="unknown setting"):
         parse_value("app_secret", "x")
