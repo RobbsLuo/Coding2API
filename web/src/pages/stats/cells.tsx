@@ -87,10 +87,12 @@ export function sourceCell(row: UsageEventRow) {
  */
 export function statusCell(row: UsageEventRow) {
   if (row.ok) {
+    // 缓存命中仍是成功（客户端拿到了完整响应），但上游没被调用：单独标出来，
+    // 否则这一行与真实上游调用在明细里长得一样，看不出省下的是哪一次。
     return (
       <span className="inline-flex items-center gap-1.5 text-muted-foreground">
         <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-ok" />
-        成功
+        {row.cache_hit ? "缓存命中" : "成功"}
       </span>
     );
   }

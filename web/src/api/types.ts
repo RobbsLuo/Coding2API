@@ -343,6 +343,8 @@ export interface UsageEventRow {
   credential_name: string | null;
   ok: number;
   error_type: string | null;
+  /** 精确响应缓存命中（1=命中，上游未被调用；token/成本列为空是该口径的结果） */
+  cache_hit: number;
   input_tokens: number | null;
   output_tokens: number | null;
   cached_tokens: number | null;

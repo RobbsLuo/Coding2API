@@ -16,7 +16,7 @@ import { renderStandalone, userEvent } from "@/test-utils";
 import type { StatsOverview } from "../../../api/types";
 import { StatsOverviewCards } from "../StatsOverviewCards";
 import { GroupStatsPanel } from "../GroupStatsPanel";
-import { tokenCell } from "../cells";
+import { statusCell, tokenCell } from "../cells";
 import {
   GROUP_DIMENSIONS,
   type GroupRow,
@@ -192,6 +192,7 @@ describe("分组行 / 明细行缓存口径", () => {
               credential_name: null,
               ok: 1,
               error_type: null,
+              cache_hit: 0,
               input_tokens: 120,
               output_tokens: 480,
               cached_tokens: null,
@@ -275,6 +276,7 @@ describe("未上报但带校准命中率（TRAE ≈ 推算）", () => {
               credential_name: null,
               ok: 1,
               error_type: null,
+              cache_hit: 0,
               input_tokens: 1000,
               output_tokens: 100,
               cached_tokens: null,
@@ -299,5 +301,47 @@ describe("未上报但带校准命中率（TRAE ≈ 推算）", () => {
     expect(cell).not.toHaveTextContent(" · —");
     await userEvent.hover(cell);
     expect(await screen.findByRole("tooltip")).toHaveTextContent("按校准命中率推算");
+  });
+
+  it("命中行仍是成功，但状态列标出「缓存命中」（上游没被调用）", () => {
+    const base = {
+      rowid: 1,
+      ts: 1_700_000_000,
+      username: "root",
+      provider: "trae",
+      model: "deepseek-v4",
+      credential_id: null,
+      credential_name: null,
+      ok: 1,
+      error_type: "cache_hit",
+      input_tokens: null,
+      output_tokens: null,
+      cached_tokens: null,
+      credit: null,
+      credit_estimated: 0,
+      cost_usd: null,
+      cost_cny: null,
+      latency_ms: 3,
+      ttfb_ms: 1,
+      tps: null,
+      tps_visible: null,
+      request_id: "req",
+    };
+    const { rerender } = render(
+      <table>
+        <tbody>
+          <tr>{statusCell({ ...base, cache_hit: 1 })}</tr>
+        </tbody>
+      </table>,
+    );
+    expect(screen.getByText("缓存命中")).toBeInTheDocument();
+    rerender(
+      <table>
+        <tbody>
+          <tr>{statusCell({ ...base, cache_hit: 0, error_type: null })}</tr>
+        </tbody>
+      </table>,
+    );
+    expect(screen.getByText("成功")).toBeInTheDocument();
   });
 });

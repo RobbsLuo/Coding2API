@@ -418,6 +418,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 - **标签**：逗号分隔，≤16 个、单个 ≤24 字符，仅筛选 / 展示，不参与选号。
 - **组排序**：只重排渠道组，默认额度降序，可切回固定渠道顺序；无额度接口的免费层垫底。
 - **按渠道分组**：组头 = 紧凑仪表盘（图标、渠道名、账号数、模型数与最低倍率、状态分布、额度合计、到期积分、今日签到）。默认全折叠，筛选生效展开。列头在各展开组内部渲染并吸顶，表格限高 70vh。「成长中心」列仅 CodeBuddy 出现。
+- **邀请链接**：「添加凭证 → 登录 <渠道>」时，若该渠道配了邀请链接，先在新标签页打开邀请页，再走原登录流程（「换账号」不重复推）。链接靠构建期环境变量注入、默认全空 = 行为与未配时完全一致：`VITE_INVITE_CODEBUDDY` / `_CODEBUDDY_INTL` / `_TRAE` / `_QODER` / `_CODEARTS` / `_OFFICEACE` / `_ZEN` / `_KILO` / `_RACCOON` / `_LINGXI`（见 `web/src/lib/inviteLinks.ts`，只收 http(s)，未注入的渠道不跳）。
 
 ## 模型列表
 
@@ -661,6 +662,9 @@ python3 scripts/restore_db.py data/backups/coding2api-20261014-030000.sqlite3 --
 | `PROVIDER_PROXIES` | `""` | 按渠道出站代理；启动期项 |
 | `CREDENTIAL_PROXY_POOL` | `""` | 出口 IP 粘性：全局代理池（分号分隔），按凭证 id 稳定哈希分配；启动期项 |
 | `PRIVACY_RULES` | `""` | 出站隐私脱敏规则（连接串 userinfo / 邮箱 / 手机号 / 内网 IP），只改出站副本；`request.raw`、`tool_calls` 参数与 JSON Schema 不动，占位符不还原。`""` = 关闭 |
+| `RESPONSE_CACHE_ENABLED` | `false` | 精确响应缓存：同一 API Key + 同模型 + 同请求体（忽略 `stream` / `stream_options`）在首帧前直接返回上次的事件序列，不触达上游。只做**精确匹配**（无语义缓存、不跨 Key / 跨用户共享）；带工具调用、流内错误、已出首帧的响应都**不缓存也不命中**。命中记 `error_type=cache_hit`、`usage_events.cache_hit=1`，token / credit / 成本列为 **NULL**——上游没被调用，零额度消耗、零扣费（月度账单与 Key 配额因此不会把一个没发生的调用算成已发生）。缓存键含 API Key id，无 Key 的调用（Playground 会话直连）不入缓存。进程内 LRU，重启清空；企业合规要求「同 prompt 必出新答案」时保持关闭。可热更 |
+| `RESPONSE_CACHE_TTL_SECONDS` | `3600` | 缓存条目存活时长；`0` = 等价关闭。可热更 |
+| `RESPONSE_CACHE_MAX_ENTRIES` | `600` | 进程内缓存条数上限（LRU 淘汰最久未用）；`0` = 不缓存。可热更 |
 | `MODEL_CHAT_MIN_INTERVALS` | `""` | 按 (渠道, 模型) 的事前最小间隔：`渠道:模型=秒`（渠道可省 = 所有渠道，模型支持 glob，`;` 或 `,` 分隔，如 `codebuddy:glm-*=6`）。与下面的渠道/凭证桶正交：上游按模型限速时只拖慢命中的模型。`""` = 关闭；可热更 |
 | `CODEBUDDY_CHAT_MIN_INTERVAL` | `5` | CB 聊天节流（按凭证分桶）；可热更 |
 | `CODEBUDDY_INTL_CHAT_MIN_INTERVAL` | `5` | CB 国际节流，独立；可热更 |
