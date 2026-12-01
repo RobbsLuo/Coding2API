@@ -169,7 +169,7 @@ curl http://127.0.0.1:8000/v1/chat/completions \
 
 **稳定会话**：请求带 `x-opencode-session`，同一对话复用同一个值（`conversation_id` / `conversationId` / `prompt_cache_key` / 会话头 → 哈希成 14 位 base62，时间前缀按 5 分钟取整）。这样上游 prompt cache 才可能命中；无会话线索时回落每次新建（与历史行为一致）。
 
-**免费层门禁**：上游要伪装官方客户端（UA、会话头、`stream:true`、tools 含门禁工具）→ 自动满足；注入空壳工具，真调用被过滤。门禁是移动靶，全部做成配置（改完重启即换）：`ZEN_USER_AGENT`、`ZEN_API_ROOT`、`ZEN_MODELS_ROOT`、`ZEN_GATE_TOOLS`、`ZEN_CLIENT_PROFILE`（`legacy` 默认 / `v2`）。**模型探活默认关**（`ZEN_PROBE_ENABLED=false`）：探活对每个免费模型真发推理、按请求吃免费额度，开启会把额度打光导致真实对话恒 429；清单带 `type`/`cost` 时按目录判定即可。`v2` 复刻官方 2.x 头集合（4 个 session 副本、`x-opencode-client/project`、`b3`/`traceparent`）并注入 `<env>` 块；2.x 端点拆分时配 `ZEN_API_ROOT=/inference/openai/v1` + `ZEN_MODELS_ROOT=/inference/v1`。付费模型强制 `模型@zen` 也只报不可用。
+**免费层门禁**：上游要伪装官方客户端（UA、会话头、`stream:true`、tools 含门禁工具）→ 自动满足；注入空壳工具，真调用被过滤。门禁是移动靶，全部做成配置（改完重启即换）：`ZEN_USER_AGENT`、`ZEN_API_ROOT`、`ZEN_MODELS_ROOT`、`ZEN_GATE_TOOLS`、`ZEN_CLIENT_PROFILE`（`legacy` 默认 / `v2`）。**模型探活默认关**（`ZEN_PROBE_ENABLED=false`）：探活对每个免费模型真发推理、按请求吃免费额度，开启会把额度打光导致真实对话恒 429；清单带 `type`/`cost` 时按目录判定即可。**免费档必须经 Bun 侧车**（`ZEN_BRIDGE_URL`，默认 `http://127.0.0.1:18799`，镜像内随容器启动 `bridge/zen/bridge.ts`）：2026-12-01 实测上游按**出站 TLS/HTTP 栈指纹**分桶免费层——同 body/header/IP 下 Bun fetch 200、Python(OpenSSL) 恒 `429 FreeUsageLimitError`。侧车负责补齐官方 harness 形态（`stream:true`、`You are an AI agent running in OpenCode` preamble、`bash/glob/grep/read` 四件套 tools、session 头）。`v2` 复刻官方 2.x 头集合（4 个 session 副本、`x-opencode-client/project`、`b3`/`traceparent`）并注入 `<env>` 块；2.x 端点拆分时配 `ZEN_API_ROOT=/inference/openai/v1` + `ZEN_MODELS_ROOT=/inference/v1`。付费模型强制 `模型@zen` 也只报不可用。
 
 > 2026-12-01 实测：`/zen/v1/*` 与 `/inference/*` 是**同一个网关**（清单逐条同 id、假 key 同 401、免费模型同 429），`/zen/v1` 只是别名根；匿名额度耗尽时 `429 FreeUsageLimitError` **在身份校验之前**返回，不带任何门禁头也一样，故门禁伪装暂不是瓶颈。详见 `docs/zen-console-scan-2026-12-01.md`。
 
@@ -639,6 +639,7 @@ python3 scripts/restore_db.py data/backups/coding2api-20261014-030000.sqlite3 --
 | `ZEN_GATE_TOOLS` | `bash,read` | 门禁 tools 集合；可切 `bash,glob,grep,read`（v2 实测只需 `read`） |
 | `ZEN_USER_AGENT` | 空 | UA 模板（`{version}` 代入）；空 = legacy `opencode/<version>`、v2 `opencode/latest/<version>/cli` |
 | `ZEN_PROBE_ENABLED` | `false` | 免费档模型探活开关。探活每模型真发一次推理、吃上游免费额度（按请求计），开启会让真实对话恒 429；清单带 `type`/`cost` 时无需探活 |
+| `ZEN_BRIDGE_URL` | `http://127.0.0.1:18799` | 免费档出站桥（Bun 侧车）基址。上游按出站 TLS/HTTP 栈指纹分桶免费层，Python/OpenSSL 恒 429，必须经 Bun 侧车；空 = 免费档直连（仅付费档可用） |
 | `KILO_API_ENDPOINT` | `https://api.kilo.ai/api/gateway` | Kilo 上游地址 |
 | `KILO_ALLOWED_ENDPOINTS` | `https://api.kilo.ai/api/gateway` | Kilo 白名单 |
 | `QODER_API_ENDPOINT` | `https://openapi.qoder.com.cn` | Qoder openapi（额度 / 登录）；国际站 `https://openapi.qoder.sh` |

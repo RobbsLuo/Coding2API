@@ -197,6 +197,22 @@ async def test_fetch_models_keeps_only_live_free_candidates():
     # 免费层显式标 0 倍率（列表 UI 显示 x0，排序时也排最省的一档）
     assert all(m.credit_rate == 0.0 for m in models)
 
+def test_bridge_url_routes_free_tier_only():
+    """免费档对话与清单打到本地桥；付费档仍直连上游（桥不参与）。"""
+    client = ZenClient(bridge_url="http://127.0.0.1:18799/")
+
+    # 免费档：对话与清单都走桥
+    assert client._chat_url() == "http://127.0.0.1:18799/v1/chat/completions"
+    assert client._models_url() == "http://127.0.0.1:18799/v1/models"
+    # 付费档：一律直连上游，桥的配置不影响付费路径
+    assert client._chat_url("oc_sk_x").endswith("/inference/openai/v1/chat/completions")
+    assert client._models_url("oc_sk_x").endswith("/inference/v1/models")
+    # 未配置桥时保持历史行为（免费档直连）
+    plain = ZenClient()
+    assert plain.bridge_url == ""
+    assert plain._chat_url().endswith("/chat/completions")
+    assert "127.0.0.1" not in plain._chat_url()
+
 async def test_fetch_models_probe_disabled_skips_chat_probes():
     """探活关闭：只打清单 GET，绝不向对话端点发探活请求。
 

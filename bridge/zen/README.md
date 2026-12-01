@@ -1,0 +1,69 @@
+# zen 免费档出站桥（Bun）
+
+coding2api 的 zen **免费档**出站通道。Python 进程只把 OpenAI 形状的请求
+打到本地 `127.0.0.1:18799`，由这个 Bun 侧车真正出站。
+
+## 为什么必需
+
+2026-12-01 实测：同一个请求（同 IP / 同 body / 同 header），
+
+| 出站栈 | 结果 |
+|---|---|
+| Bun `fetch` | `200` |
+| Python `httpx`（OpenSSL） | `429 FreeUsageLimitError` |
+| Node `fetch`（undici） | `429 FreeUsageLimitError` |
+
+上游免费层按**出站 TLS/HTTP 栈指纹**分桶，与额度无关。GitHub 上同类反代
+（`12errh/zen-proxy`、`jcleng/opencode-free-provider`）也都要求用 Bun 出站。
+因此 Python 直连永远 429，必须经本侧车。
+
+## 上游还要求的「官方 harness 形态」
+
+缺任一项都会被 403/429 拒：
+
+- `stream: true`
+- system 首条以 `You are an AI agent running in OpenCode` 开头（完整文本见
+  `agent-preamble.txt`，逐字对齐官方 CLI）
+- `tools` 同时含 `bash` / `glob` / `grep` / `read`
+- `x-opencode-session` = `ses_` + 12 位时间 hex + 14 位 base62
+- `x-opencode-session` / `x-opencode-session-id` / `x-session-affinity` /
+  `x-session-id` 四头同名
+- `x-opencode-client: cli`、`x-opencode-project`、`Authorization: Bearer public`
+
+侧车全部自动补齐，调用方只需发普通 OpenAI 请求。
+
+## 接口
+
+- `GET /v1/models`：上游免费 chat 模型（保留 `type`/`cost`/`name`，供下游二次过滤）
+- `POST /v1/chat/completions`：流式透传上游 SSE
+- `GET /healthz`：存活探针
+
+## 配置（环境变量）
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `ZEN_BRIDGE_PORT` | `18799` | 监听端口（仅 `127.0.0.1`） |
+| `ZEN_BRIDGE_HOST` | `127.0.0.1` | 监听地址，**不要**改成 `0.0.0.0` |
+| `ZEN_BRIDGE_UA` | `opencode/latest/2.1.4/cli` | 门禁 UA |
+| `ZEN_BRIDGE_TOOLS` | `bash,glob,grep,read` | 门禁工具名（逗号分隔） |
+| `ZEN_AGENT_PREAMBLE_PATH` | 同目录 `agent-preamble.txt` | 自定义 preamble 文件 |
+| `ZEN_UPSTREAM_CHAT` | `https://opencode.ai/inference/openai/v1/chat/completions` | 上游对话 |
+| `ZEN_UPSTREAM_MODELS` | `https://opencode.ai/inference/v1/models` | 上游清单 |
+| `ZEN_BRIDGE_PASSTHROUGH_KEY` | 未设 | `=1` 时把入站 `Bearer <key>` 透传上游（仅付费档需要，默认关） |
+
+## 运行
+
+容器内由 `Dockerfile` 的 `CMD` 与 Python 一起启动：
+
+```
+bun /app/bridge/zen/bridge.ts & exec python -m src.main
+```
+
+本地：
+
+```bash
+bun bridge/zen/bridge.ts
+```
+
+上游口径是移动靶（UA 版本、工具名、preamble 文本），全部经环境变量覆盖，
+改完重启侧车即生效。这是对抗上游反滥用门禁，随时可能失效。

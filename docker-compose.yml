@@ -183,6 +183,9 @@ services:
       # 免费档模型探活（默认关）：探活每模型真发一次推理、吃免费额度，
       # 开启会让真实对话恒 429
       ZEN_PROBE_ENABLED: ${ZEN_PROBE_ENABLED:-false}
+      # 免费档出站桥（Bun 侧车）：上游按出站 TLS 栈指纹分桶免费层，
+      # Python/OpenSSL 恒 429，必须经 Bun 侧车（见 bridge/zen/bridge.ts）
+      ZEN_BRIDGE_URL: ${ZEN_BRIDGE_URL:-http://127.0.0.1:18799}
       # Kilo Gateway 免费层端点与其白名单（无凭证；白名单仅防误配）
       KILO_API_ENDPOINT: ${KILO_API_ENDPOINT:-https://api.kilo.ai/api/gateway}
       KILO_ALLOWED_ENDPOINTS: ${KILO_ALLOWED_ENDPOINTS:-https://api.kilo.ai/api/gateway}

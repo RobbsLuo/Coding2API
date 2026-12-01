@@ -1,0 +1,304 @@
+/**
+ * OpenCode Zen 免费层桥接（Bun）—— coding2api 的 zen 出站通道。
+ *
+ * ## 为什么必须有它
+ *
+ * 2026-12-01 实测：同一个请求（同 body、同 header、同出口 IP），
+ * **Bun 的 fetch 得到 200，Python/OpenSSL 与 Node/undici 得到
+ * `429 FreeUsageLimitError`**。上游免费层门禁按**出站 TLS/HTTP 栈指纹**
+ * 分桶，与额度无关——官方 CLI 直连一直可用，而任何非官方栈都被判超额。
+ * 因此本仓的 zen 免费档不能由 Python 直连上游，必须经这个 Bun 侧车。
+ *
+ * 上游还要求请求体是**官方 harness 形态**，缺一项就被 403/429 拒：
+ * - `stream: true`；
+ * - system 首条以 `You are an AI agent running in OpenCode` 开头的 harness
+ *   提示词（见 `agent-preamble.txt`，逐字对齐官方 CLI）；
+ * - `tools` 同时含 `bash` / `glob` / `grep` / `read`；
+ * - `x-opencode-session` 为 `ses_` + 12 位时间 hex + 14 位 base62；
+ * - 四个 session 头同名、`x-opencode-client=cli`、`x-opencode-project`。
+ *
+ * ## 约定
+ *
+ * - 入站：`127.0.0.1:<port>/v1/models`、`/v1/chat/completions`（OpenAI 形状，
+ *   与 coding2api 的 zen 客户端一致：`stream=true` 的 SSE 原样透传）。
+ * - 出站：`/inference/openai/v1/chat/completions`、`/inference/v1/models`。
+ * - 只处理**免费档**：带 `Authorization: Bearer <真 key>` 的请求原样透传
+ *   （付费档不需要指纹伪装，也不该被注入 preamble）。
+ * - 仅监听 127.0.0.1，不对公网暴露。
+ *
+ * 上游口径是移动靶：UA 版本、工具名、preamble 文本都做成环境变量覆盖，
+ * 改完重启侧车即生效，无需改代码。
+ */
+
+const PREAMBLE_PATH = process.env.ZEN_AGENT_PREAMBLE_PATH
+  || new URL("./agent-preamble.txt", import.meta.url).pathname;
+const PREAMBLE = await Bun.file(PREAMBLE_PATH).text().catch(() => "");
+
+const UPSTREAM_CHAT = process.env.ZEN_UPSTREAM_CHAT
+  || "https://opencode.ai/inference/openai/v1/chat/completions";
+const UPSTREAM_MODELS = process.env.ZEN_UPSTREAM_MODELS
+  || "https://opencode.ai/inference/v1/models";
+const USER_AGENT = process.env.ZEN_BRIDGE_UA || "opencode/latest/2.1.4/cli";
+const PORT = Number(process.env.ZEN_BRIDGE_PORT || 18799);
+const HOST = process.env.ZEN_BRIDGE_HOST || "127.0.0.1";
+
+/** 门禁要求的工具名（可经 `ZEN_BRIDGE_TOOLS` 覆盖，逗号分隔）。 */
+const GATE_TOOL_NAMES = (process.env.ZEN_BRIDGE_TOOLS || "bash,glob,grep,read")
+  .split(",").map((s) => s.trim()).filter(Boolean);
+
+/** 官方 harness 提示词的开头：已带则不再重复注入。 */
+const PREAMBLE_MARKER = "You are an AI agent running in OpenCode";
+/** 已注入的判定：必须带够长的一段真 preamble 前缀（不能只匹配开头）。 */
+const PREAMBLE_FINGERPRINT = PREAMBLE.slice(0, 120);
+
+function hasPreamble(text: string): boolean {
+  if (!text.startsWith(PREAMBLE_MARKER)) return false;
+  return text.startsWith(PREAMBLE_FINGERPRINT);
+}
+
+/**
+ * 去掉调用方可能注入的「精简版」preamble：它以官方开头起头但没有正文，
+ * 会被上游判成伪造。只剥掉我们自己的这段，用户真实 system 原样保留。
+ */
+function stripShallowPreamble(text: string): string {
+  if (!text.startsWith(PREAMBLE_MARKER)) return text;
+  if (text.startsWith(PREAMBLE_FINGERPRINT)) return text; // 已经是完整的
+  const idx = text.indexOf("\n\n");
+  return idx >= 0 ? text.slice(idx + 2).trimStart() : "";
+}
+
+const SESSION_ALPHABET =
+  "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+const SESSION_TIME_SHIFT = 0x1000n;
+const SESSION_TIME_MASK = (1n << 48n) - 1n;
+
+const TOOL_DESCRIPTIONS: Record<string, string> = {
+  bash: "Run a shell command in the workspace",
+  glob: "Find files by glob pattern",
+  grep: "Search file contents by pattern",
+  read: "Read a file from the workspace",
+};
+
+/** 会话 id：`ses_` + 12 位时间 hex（按位取反编码）+ 14 位 base62。 */
+function mintSessionId(): string {
+  const millis = BigInt(Date.now());
+  const masked = (~(millis * SESSION_TIME_SHIFT + 1n)) & SESSION_TIME_MASK;
+  let hex = "";
+  for (let i = 0; i < 6; i++) {
+    hex += Number((masked >> BigInt(40 - 8 * i)) & 0xffn).toString(16).padStart(2, "0");
+  }
+  let tail = "";
+  for (const b of crypto.getRandomValues(new Uint8Array(14))) {
+    tail += SESSION_ALPHABET[b % 62];
+  }
+  return `ses_${hex}${tail}`;
+}
+
+function randomHex(bytes: number): string {
+  let out = "";
+  for (const b of crypto.getRandomValues(new Uint8Array(bytes))) {
+    out += b.toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
+/**
+ * 一次请求的门禁头。
+ *
+ * `sessionId` 由调用方按对话传入（稳定复用 → 命中上游 prompt cache）；
+ * 缺省时新建一个。四个 session 头写同一个值：官方 CLI 就是这么发的，
+ * 上游按「四个头是否一致」校验。
+ */
+function gateHeaders(sessionId?: string): Record<string, string> {
+  const session = sessionId || mintSessionId();
+  return {
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+    authorization: "Bearer public",
+    "user-agent": USER_AGENT,
+    "x-opencode-client": "cli",
+    "x-opencode-project": randomHex(20),
+    "x-opencode-session": session,
+    "x-opencode-session-id": session,
+    "x-session-affinity": session,
+    "x-session-id": session,
+  };
+}
+
+function gateTool(name: string) {
+  return {
+    type: "function",
+    function: {
+      name,
+      description: TOOL_DESCRIPTIONS[name] || name,
+      parameters: {
+        type: "object",
+        properties: {
+          command: { type: "string" },
+          pattern: { type: "string" },
+          filePath: { type: "string" },
+        },
+      },
+    },
+  };
+}
+
+function messageText(message: any): string {
+  if (typeof message?.content === "string") return message.content;
+  if (Array.isArray(message?.content)) {
+    return message.content
+      .map((part: any) => (typeof part?.text === "string" ? part.text : ""))
+      .filter(Boolean).join("\n\n");
+  }
+  return "";
+}
+
+/**
+ * 把 OpenAI 请求体改写成上游接受的 harness 形态。
+ *
+ * 只补门禁需要的东西：`stream`、preamble、四件套 tools。用户自带的工具与
+ * messages 一律保留（顺序、条数、角色都不动），避免破坏多轮与工具语义。
+ */
+function shapeRequest(raw: any): any {
+  const body = { ...(raw || {}) };
+  body.stream = true;
+
+  const messages = Array.isArray(body.messages) ? [...body.messages] : [];
+  const systemIndex = messages.findIndex((m: any) => m?.role === "system");
+  if (systemIndex >= 0) {
+    const existing = stripShallowPreamble(messageText(messages[systemIndex]));
+    messages[systemIndex] = {
+      ...messages[systemIndex],
+      content: hasPreamble(existing)
+        ? existing
+        : (existing ? `${PREAMBLE}\n\n${existing}` : PREAMBLE),
+    };
+  } else if (PREAMBLE) {
+    messages.unshift({ role: "system", content: PREAMBLE });
+  }
+  body.messages = messages;
+
+  const tools = Array.isArray(body.tools) ? [...body.tools] : [];
+  const present = new Set(tools.map((t: any) => t?.function?.name));
+  for (const name of GATE_TOOL_NAMES) {
+    if (!present.has(name)) tools.push(gateTool(name));
+  }
+  if (tools.length) body.tools = tools;
+  return body;
+}
+
+/** 免费模型：`-free` 后缀或零价，且 `type` 为 chat（缺失按 chat 处理）。 */
+function isFreeModel(model: any): boolean {
+  if (!model || typeof model.id !== "string") return false;
+  if (model.type && model.type !== "chat") return false;
+  if (model.id.toLowerCase().endsWith("-free")) return true;
+  return model.cost?.text?.input?.price === 0;
+}
+
+/**
+ * 免费模型清单。
+ *
+ * **原样保留 `type` / `cost` / `name`**：下游 coding2api 的 zen 客户端会按
+ * 「`type=chat` 且（`-free` 后缀或零价）」再过滤一次，并优先用上游 `name`
+ * 做展示名。这里只裁剪字段的话，零价无后缀的 `big-pickle` 会被误判成付费
+ * 而在下游消失。
+ */
+function toModelList(payload: any) {
+  const items = Array.isArray(payload?.data) ? payload.data : [];
+  return {
+    object: "list",
+    data: items.filter(isFreeModel).map((m: any) => ({
+      id: m.id,
+      object: "model",
+      created: Number(m.created) || 0,
+      owned_by: "opencode",
+      ...(m.name ? { name: m.name } : {}),
+      ...(m.type ? { type: m.type } : {}),
+      ...(m.cost ? { cost: m.cost } : {}),
+    })),
+  };
+}
+
+/**
+ * 判断入站是否真要按**付费档**透传。
+ *
+ * 只有显式开启 `ZEN_BRIDGE_PASSTHROUGH_KEY=1` 才透传上游 Key。默认关：
+ * 本仓的匿名免费凭证历史上可能残留一把失效的 `oc_sk_`（付费档遗留），
+ * 若原样透传就会被上游判 `Invalid credential` 并把整条渠道判死，而实际
+ * 免费模型本来不需要任何 Key。宁可忽略它，也不要因一把死 key 连累免费层。
+ */
+function upstreamAuth(authorization: string | null): string | null {
+  if (process.env.ZEN_BRIDGE_PASSTHROUGH_KEY !== "1") return null;
+  if (!authorization) return null;
+  const value = authorization.trim();
+  if (!/^Bearer\s+/i.test(value)) return null;
+  const token = value.replace(/^Bearer\s+/i, "");
+  if (!token || token === "public") return null;
+  return value;
+}
+
+function jsonError(status: number, message: string) {
+  return Response.json(
+    { error: { message, type: "api_error", code: status } },
+    { status },
+  );
+}
+
+const server = Bun.serve({
+  hostname: HOST,
+  port: PORT,
+  idleTimeout: 255,
+  async fetch(request) {
+    const url = new URL(request.url);
+
+    if (url.pathname === "/healthz") {
+      return new Response("ok");
+    }
+
+    if (url.pathname === "/v1/models" && request.method === "GET") {
+      const response = await fetch(UPSTREAM_MODELS, {
+        headers: gateHeaders(),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) {
+        return jsonError(502, `upstream models ${response.status}`);
+      }
+      return Response.json(toModelList(await response.json()));
+    }
+
+    if (url.pathname === "/v1/chat/completions" && request.method === "POST") {
+      let raw: any;
+      try {
+        raw = await request.json();
+      } catch {
+        return jsonError(400, "invalid JSON body");
+      }
+      const paid = upstreamAuth(request.headers.get("authorization"));
+      const body = paid ? raw : shapeRequest(raw);
+      const session = paid
+        ? undefined
+        : (request.headers.get("x-opencode-session") || undefined);
+      const headers = gateHeaders(session);
+      if (paid) headers.authorization = paid;
+
+      const response = await fetch(UPSTREAM_CHAT, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+      // **不缓冲**：SSE 边收边转，避免长回答把侧车内存与首字延迟一起放大。
+      return new Response(response.body, {
+        status: response.status,
+        headers: {
+          "content-type": response.headers.get("content-type") || "text/event-stream",
+          "cache-control": "no-cache",
+          "x-upstream-status": String(response.status),
+        },
+      });
+    }
+
+    return new Response("not found", { status: 404 });
+  },
+});
+
+console.log(`zen bridge listening on http://${server.hostname}:${server.port}`);

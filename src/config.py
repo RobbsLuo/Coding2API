@@ -173,6 +173,11 @@ class Settings(BaseSettings):
     # 就把额度打光，真实对话因此恒 429。清单已带 `type`/`cost`，免费候选
     # 无需探活即可判定；官方客户端也不探活。需要验证上游是否真能用时再开。
     zen_probe_enabled: bool = False
+    # 免费档出站桥（Bun 侧车）基址。上游按**出站 TLS/HTTP 栈指纹**分桶
+    # 免费层：同 body/header/IP 下 Bun fetch 200，Python(OpenSSL) 与
+    # Node(undici) 恒 `429 FreeUsageLimitError`。故免费档必须转发给本地 Bun
+    # 侧车（`bridge/zen/bridge.ts`），由它出站；空 = 直连上游（仅付费档可用）。
+    zen_bridge_url: str = ""
     # Kilo Gateway 免费层：标准 OpenAI 协议、无门禁、无凭证，端点白名单同样
     # 只为防误配。免费模型由上游 `isFree` 标记识别（见 provider/kilo/client.py）。
     kilo_api_endpoint: str = "https://api.kilo.ai/api/gateway"

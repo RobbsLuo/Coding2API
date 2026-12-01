@@ -30,8 +30,15 @@ FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e
 # tzdata 是 CHECKIN_HOUR / 额度周期正确性的前提：任务用 time.localtime() 判断
 # "今天 9 点"，基础镜像不带 zoneinfo 时 TZ 会被静默忽略、退回 UTC。
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tzdata \
+    && apt-get install -y --no-install-recommends tzdata procps ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+
+# Bun：zen 免费档必须由 Bun 出站（上游按出站 TLS/HTTP 栈指纹分桶，Python 恒
+# 429，见 bridge/zen/bridge.ts）。从官方镜像复制单个二进制，不引入包管理器。
+# **必须用 slim(glibc) 而不是 alpine(musl)**：运行镜像是 debian，musl 版会
+# `not found`（缺解释器），且 glibc 版才是与官方 CLI 一致的 TLS 栈。
+COPY --from=oven/bun:1.4.5-slim /usr/local/bin/bun /usr/local/bin/bun
+RUN chmod 755 /usr/local/bin/bun
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -48,6 +55,8 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 COPY src/ ./src/
 COPY scripts/ ./scripts/
+# zen 免费档的出站桥（Bun 侧车）：preamble 是门禁指纹的一部分，必须随镜像走
+COPY bridge/ ./bridge/
 # 从构建阶段取前端产物：web/dist 是 gitignored，CI 检出后不存在
 COPY --from=web /web/dist ./web/dist/
 RUN uv sync --frozen --no-dev
@@ -62,7 +71,8 @@ ENV DATA_DIR=/app/data \
     USERS_FILE=/app/secrets/users.txt \
     TZ=Asia/Shanghai \
     HOST=0.0.0.0 \
-    PORT=8000
+    PORT=8000 \
+    ZEN_BRIDGE_PORT=18799
 
 EXPOSE 8000
 # 端口跟随上面的 PORT（默认 8000）：写死 8000 会让非默认 PORT 的
@@ -71,6 +81,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
     CMD python -c "import os,urllib.request;urllib.request.urlopen(f\"http://127.0.0.1:{os.environ.get('PORT','8000')}/health\")"
 
-# CMD 走 src.main:run（而非硬编码 --host/--port）：HOST/PORT 是文档化配置项
-# （config.py + README），硬编码会让它们只对本地启动生效、在容器里静默失效。
-CMD ["python", "-m", "src.main"]
+# 一个容器两个进程：Python 服务 + zen 出站桥（Bun）。`exec` 让 Python 接管
+# PID 1 并接收 docker stop 的 SIGTERM；桥随容器退出（孤儿进程由内核回收）。
+# 桥失败不拖垮主服务——zen 只是其中一条渠道，其余渠道必须照常可用。
+CMD ["sh", "-c", "bun /app/bridge/zen/bridge.ts & exec python -m src.main"]

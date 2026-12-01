@@ -627,6 +627,7 @@ class ZenClient(LazyClients):
         models_cache_ttl: float = MODEL_LIST_DEDUPE_SECONDS,
         probe_cache_ttl: float = PROBE_CACHE_TTL_SECONDS,
         probe_enabled: bool = True,
+        bridge_url: str = "",
         stream_client: httpx.AsyncClient | None = None,
         short_client: httpx.AsyncClient | None = None,
         proxy: str | None = None,
@@ -654,6 +655,9 @@ class ZenClient(LazyClients):
         # 默认在服务层关掉（`ZEN_PROBE_ENABLED`），否则每次刷新清单就把额度
         # 打光，真实对话恒 429。构造默认 True 只为保持既有单测行为。
         self.probe_enabled = probe_enabled
+        # 免费档的出站桥（Bun 侧车）。非空时免费档的对话与清单都改打到它，
+        # 由侧车负责 TLS 指纹与 harness 形态；付费档不受影响（仍直连上游）。
+        self.bridge_url = bridge_url.strip().rstrip("/")
         # v2 的 trace 每进程一条、span 每请求一条（官方抓包行为）
         self._trace_id = secrets.token_hex(16)
         # 上次**判活**的 (monotonic 时间, 探过的 id 集合, 其中判活的 id 集合)：
@@ -670,11 +674,17 @@ class ZenClient(LazyClients):
         self._proxy = proxy
 
     def _chat_url(self, api_key: str = "") -> str:
-        """对话端点：带 Key 走付费根，否则走配置的免费根。"""
+        """对话端点：带 Key 走付费根，否则走配置的免费根（或本地桥）。"""
+        if not api_key and self.bridge_url:
+            # 免费档交给 Bun 侧车出站（见 `bridge_url`）。路径沿用 OpenAI 形状，
+            # 侧车负责补 preamble/四件套 tools/指纹头。
+            return f"{self.bridge_url}/v1/chat/completions"
         root = PAID_API_ROOT if api_key else self.api_root
         return f"{self.host}{root}/chat/completions"
 
     def _models_url(self, api_key: str = "") -> str:
+        if not api_key and self.bridge_url:
+            return f"{self.bridge_url}/v1/models"
         root = PAID_MODELS_ROOT if api_key else self.models_root
         return f"{self.host}{root}/models"
 
