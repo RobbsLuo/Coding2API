@@ -100,7 +100,9 @@ export function buildActions(deps: ActionsDeps): Actions {
         // 文案与「已暂停」状态一致：只摘对话流量，后台任务不受影响
         credential.enabled === 1
           ? "已暂停该凭证的对话流量；签到 / 刷新 / 探测照常。"
-          : "已恢复该凭证的对话流量。",
+          // 取消暂停会一并解除硬禁用（见 repo.set_enabled），提示里要说清，
+          // 否则运维看到「已禁用」的号点了取消暂停却没意识到已被放回池子
+          : "已恢复该凭证的对话流量（若原先被禁用，硬禁用也一并解除）。",
       ),
     pin: (credential) =>
       void run(

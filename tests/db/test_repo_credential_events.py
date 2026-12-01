@@ -65,6 +65,30 @@ def test_set_enabled_records_switch_events(repo):
     assert len(_events(db)) == 2
 
 
+def test_set_enabled_true_clears_hard_disable(repo):
+    """启用一并解除硬禁用：否则会留下 enabled=1 且 disabled=1 的僵尸态。
+
+    复现 2026-12-01 officeace：硬禁用后管理台点「取消暂停」只翻 enabled，
+    界面仍显示 session dead。启用是「我要它可用」的明确意图，两列必须自洽。
+    """
+    credentials, db = repo
+    cid = _add(credentials)
+    credentials.mark_relogin_required(cid, "session dead")
+    row = db.connect().execute(
+        "SELECT disabled, disabled_reason, err_count FROM credentials WHERE id = ?",
+        (cid,)).fetchone()
+    assert (row["disabled"], row["disabled_reason"]) == (1, "session dead")
+
+    assert credentials.set_enabled(cid, True) is True
+    row = db.connect().execute(
+        "SELECT enabled, disabled, disabled_reason, err_count "
+        "FROM credentials WHERE id = ?", (cid,)).fetchone()
+    assert (row["enabled"], row["disabled"], row["disabled_reason"], row["err_count"]) == (
+        1, 0, None, 0)
+    # 启用清硬禁用：detail 点明「同时解除硬禁用」，运维能从时间线看出发生了什么
+    assert _events(db)[-1]["detail"] == "管理台启用（同时解除硬禁用）"
+
+
 def test_save_error_records_model_and_account_cooldowns(repo):
     """冷却开始：模型级带 model，账号级 model 为空；本次不动冷却时不落行。"""
     credentials, db = repo

@@ -200,6 +200,7 @@ curl http://127.0.0.1:8000/v1/chat/completions \
 - **开通前提**：账号须先在 OfficeAce 客户端登录并兑换邀请码，否则登录「成功」但拿不到模型密钥 → 点名报「账号未开通 OfficeAce 服务」。
 - **两套凭据**：`Basic model_app_key:model_app_secret`（不过期，聊天转发）与临时 AK/SK + `security_token` + `project_id`（约 2 小时，积分查询 / 签到）。混用得 `APIG.0303 app not found`。临时凭据由预刷新续期；`refresh_token` 一次性轮换，绑 `client_id=pdp5_for_agentarts` + DPoP 私钥（与 CodeArts 票不通用）。
 - **重新登录合并**：同 `account_id` 就地更新并解除「需重新登录」，冷却保留，不新增重复账号。
+- **`APIG.1009` 重登救不回来**：模型网关回 `401 AppKey or AppSecret is invalid` 时，OAuth 登录链路里的 `client-permission-validate` 原样下发**同一对** `model_app_key/secret`（实测 2026-12-01 连登三次、每次拿回的都是库里那把已在网关 401 的 key）。故登录落库后会额外用只读 `list_models` 校验聊天凭据：仍被上游判 DEAD 就写回「重登无效、需到 OfficeAce 客户端『模型 → 接入模型』重新接入」，并把该原因回给前端（`warning`）。硬禁用原因也据此区分，不再一律 `session dead`。
 - **三处协议特例**：限流走伪 200（`data:{"error":…}`，`81111/81114` 只冷却「该凭据 × 该模型」）；`81004` / `81009` 业务码先于状态码判定 → 模型级负缓存（成功即撤销）；`max_tokens` = 推理 + 正文总预算（`≥16` 自动加 1024 余量再夹到硬上限，`<16` 原样，未给不补）。
 - **积分即主账**：单位 `officeace_points`，每笔奖励独立到期不合并 → 「逐笔到期」。
 - **签到**：`POST /v1/subscription/bonus/claim`（写操作，body 必须 `{}` 且带 JSON `Content-Type`；上游当日幂等）。收获按剩余量增量算，封账到下个北京时间 0 点。
@@ -386,11 +387,11 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 
 ### 凭证暂停与批量运维
 
-- **暂停** = 摘出对话 + 签到 / 预刷新跳过；其余后台任务（额度探测、成长、活跃上报）照常。适用「不接聊天、积分继续领」。≠「已禁用」（渠道判定会话失效后的系统禁用，需重登后「恢复」）。同一开关 `POST /api/credentials/{id}/toggle`。Zen / Kilo 是虚拟占位行，**暂停是永久停用的唯一方式**；暂停也会把该渠道从模型列表摘掉。
+- **暂停** = 摘出对话 + 签到 / 预刷新跳过；其余后台任务（额度探测、成长、活跃上报）照常。适用「不接聊天、积分继续领」。≠「已禁用」（渠道判定会话失效后的系统禁用）。同一开关 `POST /api/credentials/{id}/toggle`；**`enabled=true` 会一并解除硬禁用**（否则留下 `enabled=1` 且 `disabled=1` 的僵尸态：点了「取消暂停」界面仍显示 session dead）。Zen / Kilo 是虚拟占位行，**暂停是永久停用的唯一方式**；暂停也会把该渠道从模型列表摘掉。
 - **批量**：`POST /api/credentials/batch`，`{action: "probe"|"toggle"|"checkin"|"revive", ids: [...], enabled?, force?}`，一次 ≤200 条，重复 id 去重。
 - **批量导入**：`POST /api/credentials/batch-import`，`{items: [{provider, credential, nickname?, tags?}]}`，一次 ≤100 条；坏条目进 `failed`（带 `index` 与原因），同渠道解密后内容一致进 `skipped`。支持粘贴 JSON 数组 / JSONL 或选文件。
 - **单条导出**：`GET /api/credentials/{id}/export` 返回与导入同形的 JSON（含明文凭证，仅 admin / operator，落 `credential.export` 审计）。
-- **「恢复」≠「取消暂停」**：`revive` 解系统硬禁用（需先重新登录），`toggle enabled=true` 才取消暂停。
+- **「恢复」≠「取消暂停」**：`revive` 解系统硬禁用（需先重新登录），`toggle enabled=true` 才取消暂停（顺带清硬禁用，但不动冷却）。
 - **`revive` 默认保留上游点名的冷却**（限流 / 余额 / 权益 / 风控）：清掉只会立刻再撞一次。强制清除走 `force=true`（前端「强制恢复」）。签到失败回 `ok=false` + 可读 `message`，不 500。审计只记一条汇总，写失败只 warning。
 
 ### 凭证限额与在途
@@ -706,6 +707,7 @@ python3 scripts/restore_db.py data/backups/coding2api-20261014-030000.sqlite3 --
 ## 部署注意
 
 - **平台范围：仅 Linux / macOS**。单实例锁（`src/instance_lock.py`）依赖 `flock`，Windows 直接跑会以可读中文退出；请用 WSL2 / Docker。`data/` 的 `0700` 信任边界在 Windows 下由 `src/security/private_files.py` 改用 `icacls` 收紧 ACL。
+- **同一 `DATA_DIR` 只能一个写者**：宿主进程（`python -m src.main` / launchd）与 Docker 容器若共用 `./data`，**不要同时运行**。macOS virtiofs 挂载下 `flock` 不跨宿主/容器：宿主已持锁时容器照样拿到锁，单实例保护失效，两个进程双写 SQLite 会损坏库（实测 `database disk image is malformed`）。切换部署形态时先停一侧（`launchctl bootout` 或 `docker compose stop`），确认另一侧未运行再启动。容器运行时也不要在宿主删改 `-wal`/`-shm`，否则容器报 `disk I/O error`；维护前先停容器。
 - **挂载属主**：容器内 uid 1001（`appuser`）→ `mkdir -p data secrets && sudo chown -R 1001:1001 data secrets`。
 - **时区**：镜像默认 `TZ=Asia/Shanghai`；签到 / 额度周期按「今天 9 点」判断 → 必须与宿主一致。
 - **TRAE 回调地址**：`PUBLIC_BASE_URL` 默认只在本机可用，远程 / 容器部署改成浏览器能开的地址。忘改也不会静默失败：基址落回环 / `0.0.0.0` → 回调改用当前请求 origin；「添加凭证」显示实际地址。浏览器侧打不开回调时（NAS / 远程常见「网络错误」），把地址栏整条链接粘回 TRAE 粘贴框即可完成登录。

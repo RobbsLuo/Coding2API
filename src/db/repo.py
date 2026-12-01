@@ -441,17 +441,40 @@ class CredentialRepository:
 
     def set_enabled(self, credential_id: str, enabled: bool,
                     *, now: int | None = None) -> bool:
+        """用户软开关。**启用会一并解除硬禁用**，停用不动硬禁用。
+
+        为什么启用要清 `disabled`：硬禁用（`disabled=1` + `disabled_reason`）
+        与软开关是两列，原先「启用」只翻 `enabled`，于是出现 `enabled=1` 且
+        `disabled=1` 的僵尸态——管理台点「取消暂停」后凭证仍在池外，界面继续
+        显示「已禁用 / session dead」，运维只会反复重登或反复点启用。启用是
+        「我要它可用」的明确意图，必须让两列自洽。它**不清冷却**（`cooling_*`）
+        与模型级负缓存——那是「恢复 / 强制恢复」的职责，语义不同。
+        """
         with self._db.transaction() as conn:
-            cursor = conn.execute(
-                "UPDATE credentials SET enabled = ?, "
-                "updated_at = MAX(?, updated_at + 1) WHERE id = ?",
-                (1 if enabled else 0, _now(now), credential_id))
-            if cursor.rowcount > 0:
-                # 用户软开关（与 disabled 的硬禁用是两回事）：时间线按 event 分开。
+            row = conn.execute(
+                "SELECT disabled FROM credentials WHERE id = ?",
+                (credential_id,)).fetchone()
+            if row is None:
+                return False
+            if enabled:
+                cleared = bool(row["disabled"])
+                conn.execute(
+                    "UPDATE credentials SET enabled = 1, disabled = 0, "
+                    "disabled_reason = NULL, err_count = 0, "
+                    "updated_at = MAX(?, updated_at + 1) WHERE id = ?",
+                    (_now(now), credential_id))
                 _record_credential_event(
-                    conn, credential_id, "enabled" if enabled else "disabled",
-                    detail="管理台启用" if enabled else "管理台停用")
-        return cursor.rowcount > 0
+                    conn, credential_id, "enabled",
+                    detail=("管理台启用（同时解除硬禁用）" if cleared
+                            else "管理台启用"))
+            else:
+                conn.execute(
+                    "UPDATE credentials SET enabled = 0, "
+                    "updated_at = MAX(?, updated_at + 1) WHERE id = ?",
+                    (_now(now), credential_id))
+                _record_credential_event(
+                    conn, credential_id, "disabled", detail="管理台停用")
+        return True
 
     def set_pinned(self, credential_id: str | None) -> bool:
         """指定唯一被 pin 的凭证（`None` = 取消指定）。

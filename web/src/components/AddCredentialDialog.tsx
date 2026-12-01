@@ -79,10 +79,13 @@ function safeAuthUrl(raw: string | undefined): string | null {
 }
 
 /** 登录成功提示：合并更新与新增必须区分，否则用户不知道池子里是否多了一条。 */
-function loginSuccessNotice(merged: boolean | undefined): string {
-  return merged
+function loginSuccessNotice(merged: boolean | undefined, warning?: string): string {
+  const base = merged
     ? "登录成功，已更新该账号的凭证。"
     : "登录成功，凭证已保存。";
+  // 上游网关拒绝该凭据（如 officeAce APIG.1009）时，登录动作本身成功但凭据
+  // 用不了、重登也拿不回新的：必须显式告知，否则用户会以为「已修好」。
+  return warning ? `${base} 但${warning}` : base;
 }
 
 /**
@@ -295,7 +298,7 @@ export function AddCredentialDialog({
           const result = await api.upstreamPoll(provider, started.state);
           if (result.status === "success") {
             stopPolling(provider);
-            const message = loginSuccessNotice(result.merged);
+            const message = loginSuccessNotice(result.merged, result.warning);
             onNotice(message);
             onImported(message);
           }
@@ -351,7 +354,7 @@ export function AddCredentialDialog({
       stopPolling(pasteProvider);
       setPasteProvider(null);
       setPasteUrl("");
-      const message = loginSuccessNotice(result.merged);
+      const message = loginSuccessNotice(result.merged, result.warning);
       onNotice(message);
       onImported(message);
     } catch (caught) {

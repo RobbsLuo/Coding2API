@@ -168,3 +168,176 @@ def test_upstream_poll_merges_relogin_and_revives_credential(admin_client):
     assert len([row for row in app.state.credentials.list_all()
                 if row["provider"] == "codearts"]) == 1
     assert app.state.credentials.credential_data(credential_id)["token"] == "new"
+
+# ------------------------------------------------ 登录后聊天凭据校验
+
+def _officeace_provider(*, error=None, disabled_reason=None):
+    class _P:
+        id = "officeace"
+
+        async def list_models(self, _data):
+            if error is not None:
+                raise error
+            return []
+
+        async def probe_quota(self, _data):
+            return Quota(remaining=1, total=1, probed_at=1)
+
+    if disabled_reason is not None:
+        _P.disabled_reason = staticmethod(disabled_reason)
+    return _P()
+
+
+def _officeace_data():
+    return {"account_id": "acc1", "model_app_key": "k", "model_app_secret": "s",
+            "model_base_url": "https://modelgw-0009.officeace.cn-southwest-2.huaweicloud-agentarts.com"}
+
+
+def _dead_error():
+    from src.provider.officeace.client import UpstreamHTTPError
+    return UpstreamHTTPError(
+        401, b'{"error_code":"APIG.1009","error_msg":"AppKey or AppSecret is invalid"}')
+
+
+async def test_validate_login_skips_providers_without_chat_probe(admin_client):
+    """只有 officeAce 这类「控制面与聊天两套凭据」的渠道才额外校验。"""
+    from src.api.credential_login import validate_login_credential
+
+    services = _services(admin_client)
+    cid = services.credentials.add(provider="codearts",
+                                   credential_data={"uid": "u", "token": "t"})
+    assert await validate_login_credential(services, cid, "codearts") == ""
+
+
+async def test_validate_login_flags_dead_officeace_and_marks_disabled(admin_client):
+    """网关 401 APIG.1009 → 返回「重登无效」原因，并把凭证写回硬禁用。"""
+    from src.api.credential_login import validate_login_credential
+
+    app, _ = admin_client
+    services = app.state.services
+    from src.provider.officeace import events as officeace_events
+
+    services.registry["officeace"] = _officeace_provider(
+        error=_dead_error(), disabled_reason=officeace_events.disabled_reason)
+    cid = services.credentials.add(provider="officeace",
+                                   credential_data=_officeace_data())
+
+    reason = await validate_login_credential(services, cid, "officeace")
+    assert "APIG.1009" in reason and "重登无效" in reason
+    row = {r["id"]: r for r in services.credentials.list_all()}[cid]
+    assert row["disabled"] == 1 and row["disabled_reason"] == reason
+
+
+async def test_validate_login_treats_success_and_transient_errors_as_ok(admin_client):
+    """探测成功 / 网络等非 DEAD 失败 → 视为通过，不阻断也不误禁用。"""
+    import httpx
+
+    from src.api.credential_login import validate_login_credential
+
+    app, _ = admin_client
+    services = app.state.services
+
+    services.registry["officeace"] = _officeace_provider()
+    ok_id = services.credentials.add(provider="officeace", credential_data=_officeace_data())
+    assert await validate_login_credential(services, ok_id, "officeace") == ""
+
+    services.registry["officeace"] = _officeace_provider(
+        error=httpx.ConnectError("boom"))
+    net_id = services.credentials.add(provider="officeace", credential_data=_officeace_data())
+    assert await validate_login_credential(services, net_id, "officeace") == ""
+    row = {r["id"]: r for r in services.credentials.list_all()}[net_id]
+    assert row["disabled"] == 0
+
+
+async def test_validate_login_falls_back_to_generic_reason(admin_client):
+    """provider 没有 disabled_reason / 其返回空串时，退回通用可操作文案。"""
+    from src.api.credential_login import validate_login_credential
+
+    app, _ = admin_client
+    services = app.state.services
+
+    # 没实现 disabled_reason → 通用文案
+    services.registry["officeace"] = _officeace_provider(error=_dead_error())
+    cid = services.credentials.add(provider="officeace", credential_data=_officeace_data())
+    reason = await validate_login_credential(services, cid, "officeace")
+    assert reason and "登录态失效" in reason
+
+    # 实现了但返回空串 → 仍要回通用文案（不能把 DEAD 当通过）
+    services.registry["officeace"] = _officeace_provider(
+        error=_dead_error(), disabled_reason=lambda _body: "")
+    cid2 = services.credentials.add(provider="officeace", credential_data=_officeace_data())
+    assert "登录态失效" in await validate_login_credential(services, cid2, "officeace")
+
+
+async def test_validate_login_skips_when_credential_data_unavailable(admin_client):
+    """取不到凭证明文（解密失败 / 不存在）→ 跳过校验，不阻断登录。"""
+    from src.api.credential_login import validate_login_credential
+
+    app, _ = admin_client
+    services = app.state.services
+    services.registry["officeace"] = _officeace_provider(error=_dead_error())
+
+    # 不存在的 id → credential_data 返回 None
+    assert await validate_login_credential(services, "cred_missing", "officeace") == ""
+
+    # 解密抛异常 → 被吞掉
+    original = services.credentials.credential_data
+
+    def _boom(_cid):
+        raise RuntimeError("decrypt failed")
+
+    services.credentials.credential_data = _boom
+    try:
+        assert await validate_login_credential(services, "cred_x", "officeace") == ""
+    finally:
+        services.credentials.credential_data = original
+
+
+def test_upstream_poll_reports_warning_when_gateway_rejects_new_key(admin_client):
+    """登录成功但网关 401：响应带 warning，且凭证被标记硬禁用。"""
+    app, client = admin_client
+    from src.provider.officeace import events as officeace_events
+
+    dead = _dead_error()
+
+    class _Provider:
+        id = "officeace"
+
+        async def list_models(self, _data):
+            raise dead
+
+        def disabled_reason(self, body):
+            return officeace_events.disabled_reason(body)
+
+        async def probe_quota(self, _data):
+            return Quota(remaining=0, total=0, probed_at=1)
+
+    app.state.services.registry["officeace"] = _Provider()
+
+    class _OAuth:
+        async def poll(self, _state, _username):
+            return AuthResult(credential_data=_officeace_data(), nickname="robbsluo")
+
+    app.state.upstream_auth["officeace"] = _OAuth()
+
+    body = client.post("/api/auth/upstream/poll",
+                       json={"provider": "officeace", "state": "s1"}).json()
+    assert body["status"] == "success" and body["merged"] is False
+    assert "APIG.1009" in body["warning"]
+    row = {r["id"]: r for r in app.state.credentials.list_all()}[body["credential_id"]]
+    assert row["disabled"] == 1 and row["disabled_reason"] == body["warning"]
+
+
+async def test_validate_login_skips_provider_without_list_models(admin_client):
+    """provider 没实现 list_models（测试替身 / 未来简化渠道）→ 跳过校验。"""
+    from src.api.credential_login import validate_login_credential
+
+    app, _ = admin_client
+    services = app.state.services
+
+    class _Bare:
+        id = "officeace"
+
+    services.registry["officeace"] = _Bare()
+    cid = services.credentials.add(provider="officeace", credential_data=_officeace_data())
+    assert await validate_login_credential(services, cid, "officeace") == ""

@@ -32,3 +32,27 @@ def test_other_provider_dead_gets_generic_reason():
     reason = relogin_reason("codebuddy", LingxiHTTPError(401, b""))
     assert "登录态失效" in reason
     assert "WPS" not in reason
+
+class _WithReason:
+    def __init__(self, text: str) -> None:
+        self._text = text
+
+    def disabled_reason(self, _body: bytes) -> str:
+        return self._text
+
+
+def test_provider_specific_reason_wins_over_generic():
+    """渠道自带 disabled_reason 时优先用它（officeAce 的「重登无效」）。"""
+    error = LingxiHTTPError(401, b'{"error_code":"APIG.1009"}')
+    reason = relogin_reason("officeace", error, _WithReason("重登无效，去重新接入"))
+    assert reason == "重登无效，去重新接入"
+
+
+def test_provider_empty_reason_falls_back_to_generic():
+    error = LingxiHTTPError(401, b"{}")
+    assert "登录态失效" in relogin_reason("codebuddy", error, _WithReason(""))
+
+
+def test_provider_without_disabled_reason_falls_back_to_generic():
+    error = LingxiHTTPError(401, b"{}")
+    assert "登录态失效" in relogin_reason("codebuddy", error, object())

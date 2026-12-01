@@ -22,8 +22,15 @@ _LINGXI_REASON = (
 _GENERIC_REASON = "登录态失效（额度探测返回 DEAD），请重新登录或重新粘贴凭证"
 
 
-def relogin_reason(provider_id: str, error: Exception) -> str:
-    """DEAD 失败 → 可操作原因；其他失败返回空串（调用方保持「未知」）。"""
+def relogin_reason(provider_id: str, error: Exception,
+                   provider: object | None = None) -> str:
+    """DEAD 失败 → 可操作原因；其他失败返回空串（调用方保持「未知」）。
+
+    `provider` 可选：渠道自己实现了 `disabled_reason(body)` 时优先用它——
+    同一份 401 在不同渠道的含义不同（officeAce `APIG.1009` 是「网关拒绝这把
+    key，重登也拿回同一把」，通用文案却让人去重新登录）。渠道认不出来时回落
+    通用文案，绝不因为缺实现就不给原因。
+    """
     if not isinstance(error, UpstreamHTTPError):
         return ""
     try:
@@ -33,4 +40,11 @@ def relogin_reason(provider_id: str, error: Exception) -> str:
         return ""
     if kind is not ErrKind.DEAD:
         return ""
+    if provider is not None:
+        resolver = getattr(provider, "disabled_reason", None)
+        body = getattr(error, "body", None)
+        if callable(resolver) and isinstance(body, bytes):
+            specific = str(resolver(body) or "")
+            if specific:
+                return specific
     return _LINGXI_REASON if provider_id == "lingxi" else _GENERIC_REASON
