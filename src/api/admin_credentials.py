@@ -233,7 +233,7 @@ async def probe_credential_once(credentials, provider, data, credential_id: str)
         # DEAD（401）已经是确定性结论：和聊天路径一样硬禁用，管理台直接显示
         #「重新粘贴 Cookie」，而不是停留在「未探测到额度」继续被调度。
         login_reason = relogin_reason(
-            credentials.provider_of(credential_id) or "", error)
+            credentials.provider_of(credential_id) or "", error, provider)
         if login_reason:
             credentials.mark_relogin_required(credential_id, login_reason)
         else:

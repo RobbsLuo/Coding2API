@@ -71,6 +71,22 @@ def test_classify_status_model_reject_wins_over_403():
     assert events.classify_status(403, b'{"code":"ModelArts.81004"}') is ErrKind.BLOCKED
 
 
+# ------------------------------------------------------- 硬禁用可操作原因
+
+def test_disabled_reason_flags_apig_1009_as_relogin_useless():
+    """APIG.1009 的硬禁用原因必须点明「重登无效」，否则运维会反复白登。"""
+    reason = events.disabled_reason(
+        b'{"error_msg":"AppKey or AppSecret is invalid","error_code":"APIG.1009"}')
+    assert "APIG.1009" in reason
+    assert "重登无效" in reason
+    assert "接入模型" in reason
+
+
+def test_disabled_reason_empty_for_unrecognised_body():
+    assert events.disabled_reason(b'{"error_msg":"boom"}') == ""
+    assert events.disabled_reason(b"") == ""
+
+
 @pytest.mark.parametrize("code, message, want", [
     (None, "ModelArts.81004", ErrKind.BLOCKED),
     (None, "ModelArts.81009", ErrKind.BLOCKED),

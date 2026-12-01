@@ -593,6 +593,10 @@ export interface UpstreamAuthPoll {
   credential_id?: string;
   /** true = 同一上游账号重新登录，已更新既有凭证而非新建。 */
   merged?: boolean;
+  /** 非空 = 登录凭据被上游网关拒绝（如 officeAce APIG.1009）：登录本身成功，
+   * 但这把凭据用不了，重新登录也拿不回新的。前端要显式提示，别让用户以为
+   * 「登录成功」就等于能用。 */
+  warning?: string;
 }
 
 /** 后端保证是稳定的机器可读枚举，不是 Python 异常类名。 */

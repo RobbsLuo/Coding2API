@@ -113,6 +113,10 @@ class OfficeAceProvider:
     def classify(self, status: int, body: bytes) -> ErrKind:
         return officeace_events.classify_status(status, body)
 
+    def disabled_reason(self, body: bytes) -> str:
+        """DEAD 时交给管理台的可操作原因（APIG.1009 重登无效，见 events 注释）。"""
+        return officeace_events.disabled_reason(body)
+
     # ------------------------------------------------------------ 登录
     #
     # 登录**不**经 provider 方法：`api/admin_auth` 对 poll 轨道的渠道直接调用

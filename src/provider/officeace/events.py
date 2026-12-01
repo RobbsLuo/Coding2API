@@ -110,6 +110,12 @@ _AUTH_DEAD_MARKERS: tuple[str, ...] = (
     "appkey or appsecret is invalid",
     "apig.0303",
 )
+#: 其中**只能靠重新接入**解决的（网关 app key 真坏 / 积分耗尽）：
+#: `APIG.0303` 不算——控制面临时 AK/SK 过期也回这个码，等预刷新即可。
+_APP_KEY_DEAD_MARKERS: tuple[str, ...] = (
+    "apig.1009",
+    "appkey or appsecret is invalid",
+)
 #: 请求体过大（81113 带 `^C` 前缀）。
 _REQUEST_TOO_LARGE_MARKERS: tuple[str, ...] = ("81113",)
 #: 参数非法（81001：max_tokens 越界等）→ 请求问题，换号也没用。
@@ -204,6 +210,32 @@ def classify_error_code(code: int | None, message: str = "") -> ErrKind:
     if code in (400, 404, 422):
         return ErrKind.INVALID
     return ErrKind.OTHER
+
+
+def disabled_reason(body: bytes = b"") -> str:
+    """401/403 响应体 → 硬禁用时展示的可操作原因；识别不到返回空串。
+
+    为什么需要它：officeAce 的 `APIG.1009 AppKey or AppSecret is invalid`
+    既可能是 AppKey 真坏，也可能是积分耗尽（见模块 docstring）。但**不论哪种，
+    OAuth 重新登录都救不回来**——登录链路里的 `client-permission-validate`
+    原样下发同一对 `model_app_key` / `model_app_secret`，重登拿回的就是库里
+    那把已经在网关 401 的 key（实测 2026-12-01 robbsluo 连登三次仍 401，且
+    每次登录后的 app_key 与库内一字不差）。管理台若只显示 "session dead"，
+    运维会把它读成「重登就好」而反复白登。这里只回受控文案、不拼上游正文
+    （与 `codebuddy.events.disabled_reason` / `relogin_required` 同口径）。
+
+    **只认网关的 app-key 失效**：`APIG.0303 app not found` 不在此列——控制面
+    临时 AK/SK 过期也是这个码，那种情况等预刷新续期即可，说「重登无效」会
+    误导运维去重新接入。
+    """
+    text = body.decode("utf-8", errors="replace").lower()
+    if any(marker in text for marker in _APP_KEY_DEAD_MARKERS):
+        return (
+            "上游模型网关拒绝该凭据（APIG.1009：AppKey/AppSecret 无效或积分耗尽）；"
+            "OAuth 重新登录从控制面拿回的是同一把 key，重登无效，"
+            "请到 OfficeAce 客户端「模型 → 接入模型」重新接入，或核对积分/套餐状态"
+        )
+    return ""
 
 
 # ---------------------------------------------------------------- SSE 解析

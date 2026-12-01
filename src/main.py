@@ -837,7 +837,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                 quota = await provider.probe_quota(data)
             except Exception as error:  # noqa: BLE001 - 探测失败标记为未探测
                 logger.warning("即时额度探测失败 %s: %s", credential_id, error)
-                reason = relogin_reason(provider_id or "", error)
+                reason = relogin_reason(provider_id or "", error, provider)
                 if reason:
                     # 刚导入 / 刚签到的号若已 401，立即停用：否则下一轮调度
                     # 还会挑中它再撞一次，管理台也要等聊天失败才知道要重贴。

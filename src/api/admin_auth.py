@@ -30,7 +30,7 @@ from ..provider.base import AuthResult
 from ..provider.trae.callback import login_trace_id
 from ..webapp.security import session_cookie_secure
 from .authorize import PENDING_CALLBACK_TTL_SECONDS
-from .credential_login import save_login_credential
+from .credential_login import save_login_credential, validate_login_credential
 from .deps import (
     SESSION_COOKIE,
     Principal,
@@ -100,6 +100,19 @@ def _record_oauth_import(services: Services, principal: Principal, provider_id: 
     services.audit.record(actor=principal.username, action=ACTION_CREDENTIAL_IMPORT,
                           target=credential_id,
                           detail=f"上游 {provider_id}；来源 OAuth {outcome}")
+
+
+def _login_success(credential_id: str, merged: bool, warning: str) -> dict:
+    """登录成功响应；`warning` 非空 = 上游仍拒绝该凭据（重登可能无效）。
+
+    单独成函数：poll / complete 两条登录路径必须同形，否则前端只能从其中
+    一条读到 `warning`。`warning` 为空时**不落键**，保持既有响应逐字节不变。
+    """
+    body: dict = {"status": "success", "credential_id": credential_id,
+                  "merged": merged}
+    if warning:
+        body["warning"] = warning
+    return body
 
 
 def resolve_public_callback_url(settings: Settings,
@@ -363,7 +376,9 @@ def create_router(services: Services) -> APIRouter:
         _record_oauth_import(services, principal, provider_id, credential_id,
                              merged=merged)
         services.schedule_probe(credential_id)
-        return {"status": "success", "credential_id": credential_id, "merged": merged}
+        warning = await validate_login_credential(
+            services, credential_id, provider_id)
+        return _login_success(credential_id, merged, warning)
 
     @router.post("/api/auth/upstream/cancel")
     async def upstream_auth_cancel(request: Request, payload: dict,
@@ -424,6 +439,8 @@ def create_router(services: Services) -> APIRouter:
         _record_oauth_import(services, principal, provider_id, credential_id,
                              merged=merged)
         services.schedule_probe(credential_id)
-        return {"status": "success", "credential_id": credential_id, "merged": merged}
+        warning = await validate_login_credential(
+            services, credential_id, provider_id)
+        return _login_success(credential_id, merged, warning)
 
     return router

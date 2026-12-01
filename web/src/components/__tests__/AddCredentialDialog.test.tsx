@@ -224,6 +224,34 @@ it("记住上次成功导入的渠道", async () => {
     vi.useRealTimers();
   });
 
+  it("登录成功但上游拒绝该凭据 → 提示里带上 warning（别让用户以为已可用）", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/upstream/start")) {
+        return jsonResponse({ flow: "poll", state: "s", auth_url: "https://a", interval: 1 });
+      }
+      if (url.includes("/upstream/poll")) {
+        return jsonResponse({
+          status: "success",
+          credential_id: "cred_old",
+          merged: true,
+          warning: "上游模型网关拒绝该凭据（APIG.1009）；重登无效。",
+        });
+      }
+      return jsonResponse({ credentials: [], viewer: "root", is_admin: true });
+    }));
+    vi.stubGlobal("open", () => null);
+    const props = renderDialog();
+    await userEvent.click(screen.getByTestId("start-login-codebuddy"));
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(props.onImported).toHaveBeenCalledWith(
+      "登录成功，已更新该账号的凭证。 但上游模型网关拒绝该凭据（APIG.1009）；重登无效。",
+    );
+    vi.useRealTimers();
+  });
+
   it("poll 失败时透出上游可行动原因，而不是兜底文案", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {

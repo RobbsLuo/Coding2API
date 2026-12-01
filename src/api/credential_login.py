@@ -14,10 +14,26 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 from ..provider.login_identity import login_identities_for
+from ..provider.probe_failure import relogin_reason
+from ..request_context import credential_scope
 from .deps import Services
+
+logger = logging.getLogger(__name__)
+
+#: 登录后需要额外校验「聊天凭据」的渠道。
+#:
+#: 这些渠道的控制面（额度/签到，用临时 AK/SK）与模型网关（用不过期的
+#: Basic app_key）是**两套凭据**：额度探测走控制面永远通过，会掩盖网关侧
+#: Basic key 已失效。officeAce 尤其如此——APIG.1009 既可能是 key 真坏，也
+#: 可能是积分耗尽，而 OAuth 重登从 `client-permission-validate` 拿回的是
+#: **同一把** key，于是「登录成功 → 下次聊天 session dead」反复发生（实测
+#: 2026-12-01 robbsluo 连登三次仍 401）。其余渠道登录下发的就是聊天凭据
+#: 本身，无须重复探测。
+_CHAT_CREDENTIAL_PROBES = frozenset({"officeace"})
 
 #: 登录落库的渠道锁：单进程内同一渠道的「查 → 合并 → 新增」串行化。
 #:
@@ -81,3 +97,39 @@ async def save_login_credential(
             provider=provider_id, credential_data=credential_data,
             nickname=nickname, added_by=added_by)
         return credential_id, False
+
+
+async def validate_login_credential(services: Services, credential_id: str,
+                                    provider_id: str) -> str:
+    """登录落库后校验「聊天凭据」是否真被上游接受；返回空串=可用。
+
+    与 `schedule_probe`（只读额度、走控制面）互补：额度健康不代表聊天网关
+    认这把 key。仅对 `_CHAT_CREDENTIAL_PROBES` 里的渠道执行；用只读的
+    `list_models` 做校验（各渠道都是 GET）。
+
+    只在失败被上游明确判 **DEAD** 时写回「需重新登录」并返回原因；网络 /
+    限流 / 协议异常等瞬时问题一律视为通过，绝不因一次抖动阻断登录，也绝不
+    把登录本身弄失败（任何异常都吞掉）。
+    """
+    if provider_id not in _CHAT_CREDENTIAL_PROBES:
+        return ""
+    provider = services.registry.get(provider_id)
+    lister = getattr(provider, "list_models", None)
+    if not callable(lister):
+        return ""
+    try:
+        data = services.credentials.credential_data(credential_id)
+    except Exception:  # noqa: BLE001 - 解密失败等不阻断登录
+        logger.warning("登录后校验跳过 %s：取不到凭证明文", credential_id)
+        return ""
+    if data is None:
+        return ""
+    try:
+        with credential_scope(credential_id):
+            await lister(data)
+    except Exception as error:  # noqa: BLE001 - 校验失败不影响登录结果
+        reason = relogin_reason(provider_id, error, provider)
+        if reason:
+            services.credentials.mark_relogin_required(credential_id, reason)
+            return reason
+    return ""

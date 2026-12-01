@@ -151,6 +151,13 @@ def test_classify_delegates_to_events():
     assert provider.classify(401, b"APIG.1009") is ErrKind.DEAD
 
 
+def test_disabled_reason_delegates_to_events():
+    provider = OfficeAceProvider()
+    body = b'{"error_code":"APIG.1009","error_msg":"AppKey or AppSecret is invalid"}'
+    assert "重登无效" in provider.disabled_reason(body)
+    assert provider.disabled_reason(b"nope") == ""
+
+
 # ------------------------------------------------------------------ 执行
 
 async def test_stream_chat_passes_events_through():
