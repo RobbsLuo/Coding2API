@@ -108,9 +108,8 @@ from .engine.inflight import InflightGuard
 from .engine.limits import LimitGuard
 from .engine.model_rate import ModelRateLimiter
 from .engine.model_resolver import (
+    ProviderCatalog,
     parse_fallback_groups,
-    provider_catalog,
-    register_dynamic_providers,
 )
 from .engine.scheduler import Scheduler
 from .instance_lock import AlreadyRunning, hold_instance_lock
@@ -559,14 +558,18 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     # （独立统计键、独立节流桶、独立 `@名字`）。装配期一次解析，改配置要重启
     # ——与端点/代理同类，连接池已经建好。
     extra_generics = _generic_channel_endpoints(config)
-    # 动态渠道登记必须早于 registry 装配：`@名字` 解析、管理台渠道下拉、
-    # 模型目录排序都读 `provider_catalog()`，晚一步就会把新渠道当未知。
-    register_dynamic_providers([name for name, _ in extra_generics])
+    # 本 app 的渠道目录（内置 + 本次装配的通用实例）：**app 作用域**的不可变
+    # 值，随装配结果构造一次，注入 executor / 管理台 / 别名解析。刻意不做
+    # 进程级登记：同一进程里第二次 build_app 会整体覆盖那份全局表，先建的
+    # app 就会把后建 app 的渠道当成自家合法渠道（串味）。
+    # 重名校验在构造里做（先校验后返回，不留下半污染状态）。
+    provider_catalog = ProviderCatalog(
+        tuple(name for name, _ in extra_generics))
     # 按渠道出站代理：启动期解析一次，装配时注入到各 provider 的
     # httpx client；运行中改值需重启（连接池已建立，见 provider/proxy.py）。
-    # 用 `provider_catalog()` 而非内置常量：否则给 `GENERIC_CHANNELS` 里配的
+    # 用本 app 的 catalog 而非内置常量：否则给 `GENERIC_CHANNELS` 里配的
     # 实例写代理会整段启动失败（提示「未知渠道」），配置项形同不存在。
-    proxies = parse_provider_proxies(config.provider_proxies, provider_catalog())
+    proxies = parse_provider_proxies(config.provider_proxies, provider_catalog.names)
     # 出口 IP 粘性：池按凭证 id 稳定分配，装配期一次设定（连接池已建，改值需重启）
     set_proxy_pool(CredentialProxyPool(parse_proxy_pool(config.credential_proxy_pool)))
     registry = providers if providers is not None else {
@@ -776,6 +779,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                                      force_disable_thinking=lambda: runtime.force_disable_thinking,
                                      reasoning_effort_map=lambda: runtime.reasoning_effort_map,
                                      privacy_rules=lambda: runtime.privacy_rules,
+                                     provider_catalog=provider_catalog,
                                      model_aliases=model_aliases,
                                      # 同一份 dict 的引用：模型目录恢复 / 拉取后
                                      # executor 立即可见（倍率查询走它）
@@ -1063,7 +1067,8 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     # SSE 实时流的订阅中心（与 StatsCollector 的 on_record 同源）
     app.state.live_events = live_events
     app.state.log_buffer = log_buffer
-    app.state.upstream_auth = _upstream_auth(registry, config)
+    app.state.upstream_auth = _upstream_auth(registry, config,
+                                             provider_catalog)
     app.state.pending_probes = []
     app.state.model_aliases = model_aliases
     app.state.model_list_cache = model_cache
@@ -1109,6 +1114,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
         log_buffer=log_buffer,
         log_repo=log_repo,
         upstream_auth=app.state.upstream_auth,
+        provider_catalog=provider_catalog,
         model_aliases=model_aliases,
         # executor 拿的就是这一份引用：目录恢复 / 拉取 / TTL 刷新写进来后，
         # 聊天路径的倍率查询立即看到新数据
@@ -1215,7 +1221,8 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     return app
 
 
-def _upstream_auth(registry: dict, settings: Settings) -> dict:
+def _upstream_auth(registry: dict, settings: Settings,
+                   catalog: ProviderCatalog | None = None) -> dict:
     """返回支持 poll 轨道的 provider 的 OAuth 实现。
 
     CodeBuddy 走设备码轮询（国内站与国际站各一套：endpoint 不同、登录域名不同）；
@@ -1224,7 +1231,9 @@ def _upstream_auth(registry: dict, settings: Settings) -> dict:
     officeAce 走云端授权码轮询（回调由云端承接，同样无本地回调）。
     """
     flows: dict = {}
-    proxies = parse_provider_proxies(settings.provider_proxies, provider_catalog())
+    proxies = parse_provider_proxies(
+        settings.provider_proxies,
+        catalog.names if catalog is not None else ProviderCatalog().names)
     for channel in ("codebuddy", "codebuddy_intl"):
         provider = registry.get(channel)
         endpoint = getattr(getattr(provider, "client", None), "endpoint", None)

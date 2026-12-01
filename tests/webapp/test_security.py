@@ -748,3 +748,97 @@ def test_blocked_ip_ignores_xff_from_untrusted_peer(tmp_path):
     with TestClient(app) as client:
         assert client.get("/health", headers={
             "X-Forwarded-For": "203.0.113.9"}).status_code == 200
+
+
+# ------------------------------------- 黑名单热更（管理台改完不重启即生效）
+
+
+def test_blocked_ip_hot_update_takes_effect_without_restart(tmp_path):
+    """写入运行时设置后，同进程的下一次请求立刻被拦；移除后立刻恢复。"""
+    app = _blocked_app_via_xff(tmp_path, "")
+    forwarded = {"X-Forwarded-For": "203.0.113.9"}
+    with TestClient(app) as client:
+        assert client.get("/health", headers=forwarded).status_code == 200
+        app.state.runtime_settings.set("blocked_ips", "203.0.113.9")
+        assert client.get("/health", headers=forwarded).status_code == 403
+        app.state.runtime_settings.reset("blocked_ips")
+        assert client.get("/health", headers=forwarded).status_code == 200
+
+
+def test_blocked_ip_hot_update_response_shape_unchanged(tmp_path):
+    """热更命中与 env 命中的拦截响应逐字段一致（状态码 / 错误码 / 文案）。"""
+    app = _blocked_app_via_xff(tmp_path, "")
+    forwarded = {"X-Forwarded-For": "203.0.113.9"}
+    with TestClient(app) as client:
+        app.state.runtime_settings.set("blocked_ips", "203.0.113.0/24")
+        hot = client.post("/api/auth/login",
+                          headers=forwarded,
+                          json={"username": "root", "password": "x"})
+    assert hot.status_code == 403
+    assert hot.json()["error"]["code"] == "ip_blocked"
+    assert hot.json()["error"]["message"] == "source address is blocked"
+
+
+def test_blocked_ip_falls_back_to_snapshot_without_runtime_settings(tmp_path):
+    """运行时设置不可用 → 回退启动期快照，拦截行为与修复前一致。"""
+    import asyncio
+
+    from src.webapp.security import security_middleware
+
+    application = _blocked_app_via_xff(tmp_path, "203.0.113.9")
+    del application.state.runtime_settings      # 模拟热更层未装配
+
+    class _Client:
+        host = "testclient"
+
+    class _Headers(dict):
+        def get(self, key, default=""):  # noqa: A003 - 模拟 Starlette 的取值
+            return super().get(key, default)
+
+    class _Request:
+        app = application
+        headers = _Headers({"host": "127.0.0.1",
+                            "x-forwarded-for": "203.0.113.9"})
+        client = _Client()
+
+    async def call_next(_request):
+        raise AssertionError("快照命中黑名单时不该走到下游")
+
+    response = asyncio.run(security_middleware(_Request(), call_next))
+    assert response.status_code == 403
+    assert b"ip_blocked" in response.body
+
+
+def test_blocked_ip_falls_back_to_snapshot_when_runtime_read_fails(tmp_path):
+    """热更层读取抛异常 → 记日志并回退快照，不让请求 500、也不放行已配名单。"""
+    import asyncio
+
+    from src.webapp.security import security_middleware
+
+    application = _blocked_app_via_xff(tmp_path, "203.0.113.9")
+
+    class _Broken:
+        def __getattr__(self, name):
+            raise RuntimeError("store unavailable")
+
+    application.state.runtime_settings = _Broken()
+
+    class _Client:
+        host = "testclient"
+
+    class _Headers(dict):
+        def get(self, key, default=""):  # noqa: A003 - 模拟 Starlette 的取值
+            return super().get(key, default)
+
+    class _Request:
+        app = application
+        headers = _Headers({"host": "127.0.0.1",
+                            "x-forwarded-for": "203.0.113.9"})
+        client = _Client()
+
+    async def call_next(_request):
+        raise AssertionError("回退快照后仍应拦下命中地址")
+
+    response = asyncio.run(security_middleware(_Request(), call_next))
+    assert response.status_code == 403
+    assert b"ip_blocked" in response.body

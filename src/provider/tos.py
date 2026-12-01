@@ -22,7 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from ..engine.model_resolver import KNOWN_PROVIDERS, provider_catalog
+from ..engine.model_resolver import KNOWN_PROVIDERS, ProviderCatalog
 
 __all__ = ["CHANNEL_TOS", "TosRisk", "tos_for"]
 
@@ -97,18 +97,23 @@ CHANNEL_TOS: dict[str, TosRisk] = {
 _UNKNOWN = TosRisk("gray", "渠道未登记 ToS 风险（按保守档处理）", basis="未登记")
 
 
-def tos_for(provider_id: str) -> TosRisk:
+def tos_for(provider_id: str,
+            catalog: ProviderCatalog | None = None) -> TosRisk:
     """渠道 → 风险登记；未知渠道回落 gray（绝不默认 green）。
 
     通用上游的**额外实例**（`GENERIC_CHANNELS` 里配的 `generic_xxx`）沿用
     `generic` 的登记：同一类东西（部署者自己持有 API key 的标准 OpenAI 端点），
-    没有理由因为名字不同就降级成灰区。这里按「是不是本进程登记的动态渠道」
-    判定，而不是前缀匹配——前缀匹配会把一个叫 `genericrisk` 的内置渠道也放进来。
+    没有理由因为名字不同就降级成灰区。这里按「是不是**这个 app** 装配的动态
+    渠道」判定，而不是前缀匹配——前缀匹配会把一个叫 `genericrisk` 的内置渠道
+    也放进来；而进程级登记表会让先建的 app 认领后建 app 的渠道。
+
+    不传 `catalog` 时只有内置渠道（纯函数式的保守默认，动态实例须显式注入）。
     """
     risk = CHANNEL_TOS.get(provider_id)
     if risk is not None:
         return risk
-    if provider_id in provider_catalog() and provider_id not in KNOWN_PROVIDERS:
+    dynamic = catalog.dynamic if catalog is not None else ()
+    if provider_id in dynamic:
         return CHANNEL_TOS["generic"]
     return _UNKNOWN
 

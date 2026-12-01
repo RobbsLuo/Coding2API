@@ -284,22 +284,28 @@ CREDIT_EVENT_SORT_COLUMNS: dict[str, str] = {
 CREDIT_EVENT_LEDGERS: frozenset[str] = frozenset({"pool", "credits"})
 
 
-def _token_times_from_blob(
+def _legacy_token_facts(
     data_enc: bytes | None, cipher: CredentialCipher,
-) -> tuple[int, int]:
-    """从凭证密文派生 `(签发, 到期)`；解密/解析失败返回 (0, 0)。
+) -> tuple[int, int, int | None] | None:
+    """老库行的一次性派生：`(签发, 到期, refreshable)`；解不开返回 None。
 
-    老库升级后两列都为 NULL：本列写回前不做一次性回填（解密全池会拖慢启动），
-    改在列表读到时按需派生。写回后（导入 / 预刷新 / 账号切换）直接走列值，
-    不再解密，避免每次列表都付一次密码学开销。
+    老库升级后三列都为 NULL：本列写回前不做一次性回填（解密全池会拖慢启动），
+    改在列表读到 / 到期告警时按需派生。**同一份密文只解一次**——token 时间与
+    refreshable 都从这一个明文对象出，不再为两列各付一次密码学开销。
+
+    None = 密文损坏 / 明文非法：调用方只把展示值退化成 (0, 0, None) 且**不回写**，
+    留着下次还能重试；否则一次坏密文会把这三列永久钉成「未知」。
     """
     if not data_enc:
-        return 0, 0
+        return None
     try:
         data = json.loads(cipher.decrypt(data_enc).decode("utf-8"))
     except (CredentialDecryptError, ValueError, UnicodeDecodeError):
-        return 0, 0
-    return credential_token_times(data) if isinstance(data, dict) else (0, 0)
+        return None
+    if not isinstance(data, dict):
+        return None
+    issued_at, expires_at = credential_token_times(data)
+    return issued_at, expires_at, _refreshable_flag(data)
 
 
 def quota_ledger(provider: str) -> str:
@@ -323,6 +329,43 @@ class CredentialRepository:
         # 读到的旧快照覆盖先写的新值（典型：刷新把刚切好的账号覆盖回去）。
         # 锁只按凭证 id 分键，不同凭证互不阻塞。
         self._edit_locks: dict[str, asyncio.Lock] = {}
+
+    def _resolve_token_facts(
+        self, row, data_enc: bytes | None, pending: list[tuple[str, int, int, int | None]],
+    ) -> tuple[int, int, int | None]:
+        """列表页与到期告警共用：`(签发, 到期, refreshable)` + 排队回写。
+
+        判定「需要按需派生」的口径统一为 **`token_expires_at IS NULL`**（老库未
+        回写）。`refreshable` 列值为 NULL 只表示「可续期 / 未知」，**不做派生触发
+        器**——否则派生结果本身为 NULL 的行会被误当成未判定，每刷新一次列表就
+        白解一遍。`token_expires_at` 为 0 = 已写回但确实未知，同样不再解密。
+        """
+        if row["token_expires_at"] is not None:
+            return row["token_issued_at"] or 0, row["token_expires_at"], row["refreshable"]
+        facts = _legacy_token_facts(data_enc, self._cipher)
+        if facts is None:
+            return 0, 0, None
+        pending.append((row["id"], *facts))
+        return facts
+
+    def _backfill_token_columns(
+        self, pending: list[tuple[str, int, int, int | None]],
+    ) -> None:
+        """把按需派生的三列写回，后续读路径直接走列值、不再解密。
+
+        只改这三列：`updated_at` 是编辑冲突检测的版本号，后台派生推进它会让
+        打开中的编辑页误判「被别人改了」；`enabled/disabled/pinned` 等运维状态
+        同理不碰。`WHERE token_expires_at IS NULL` 兜住并发：预刷新若在本次读取
+        之后刚写回真实值，那一次派生不该覆盖它。
+        """
+        if not pending:
+            return
+        with self._db.transaction() as conn:
+            for credential_id, issued_at, expires_at, refreshable in pending:
+                conn.execute(
+                    "UPDATE credentials SET token_expires_at = ?, token_issued_at = ?, "
+                    "refreshable = ? WHERE id = ? AND token_expires_at IS NULL",
+                    (expires_at, issued_at, refreshable, credential_id))
 
     def edit_lock(self, credential_id: str) -> asyncio.Lock:
         """取该凭证的编辑锁；调用方把「读 → await → 覆写」整段包在 `async with`。
@@ -1198,32 +1241,19 @@ class CredentialRepository:
                 {"model": item["model"], "cooling_until": item["cooling_until"],
                  "hits": item["hits"], "reason": item["reason"]})
         out: list[dict[str, Any]] = []
+        pending: list[tuple[str, int, int, int | None]] = []
         for row in rows:
             rec = dict(row)
             # data_enc 只用于派生 token 时间，绝不进响应
             data_enc = rec.pop("data_enc", None)
             if not include_nickname:
                 rec["nickname"] = ""
-            # NULL = 老库升级后从未写回（按需从密文派生）；0 = 已写回但确实未知，
-            # 不重复解密（否则每刷新一次列表就为同一批无从得知的凭证白解一遍）。
-            if row["token_expires_at"] is None:
-                issued_at, expires_at = _token_times_from_blob(data_enc, self._cipher)
-            else:
-                issued_at, expires_at = row["token_issued_at"] or 0, row["token_expires_at"]
+            # 老库行（token_expires_at IS NULL）在这里派生一次并排队回写。
+            issued_at, expires_at, refreshable = self._resolve_token_facts(
+                row, data_enc, pending)
             rec["token_expires_at"] = expires_at
             rec["token_issued_at"] = issued_at
-            # 不可续期标记：NULL = 老库未判定（不展示），1 = 结构性不可续期。
-            # 老库行没写过这一列时按需从密文派生一次，与 token 时间同一口径——
-            # 否则升级后要等下次刷新才看得到标记。
-            if row["refreshable"] is None and data_enc is not None:
-                try:
-                    blob = json.loads(self._cipher.decrypt(data_enc).decode("utf-8"))
-                except (CredentialDecryptError, ValueError):
-                    blob = None
-                if isinstance(blob, dict):
-                    rec["refreshable"] = _refreshable_flag(blob)
-            else:
-                rec["refreshable"] = row["refreshable"]
+            rec["refreshable"] = refreshable
             ladder = _ladder_value(row["quota_expiry_ladder"])
             rec["quota_expiry_ladder"] = ladder
             rec["quota_packages"] = _packages_value(row["quota_packages"])
@@ -1237,6 +1267,7 @@ class CredentialRepository:
                 None if ladder is None else expiring_credits(ladder, secondary, now))
             rec["model_cooldowns"] = cooling.get(row["id"], [])
             out.append(rec)
+        self._backfill_token_columns(pending)
         # 排序在组装后做：额度占比 / 到期额度是派生字段，SQL 排不了。
         # 默认 created_at 升序，与历史行为一致。
         return sort_rows(out, sort, order, CREDENTIAL_SORT_KEYS,
@@ -1263,14 +1294,13 @@ class CredentialRepository:
         moment = _now(now)
         deadline = moment + within_seconds
         rows = self._db.connect().execute(
-            "SELECT id, provider, nickname, data_enc, token_expires_at, token_issued_at "
-            "FROM credentials WHERE disabled = 0").fetchall()
+            "SELECT id, provider, nickname, data_enc, token_expires_at, token_issued_at, "
+            "refreshable FROM credentials WHERE disabled = 0").fetchall()
         out: list[dict[str, Any]] = []
+        pending: list[tuple[str, int, int, int | None]] = []
         for row in rows:
-            if row["token_expires_at"] is None:
-                issued_at, expires_at = _token_times_from_blob(row["data_enc"], self._cipher)
-            else:
-                issued_at, expires_at = row["token_issued_at"] or 0, row["token_expires_at"]
+            issued_at, expires_at, _refreshable = self._resolve_token_facts(
+                row, row["data_enc"], pending)
             lifetime = expires_at - issued_at if issued_at > 0 else 0
             if lifetime and lifetime <= within_seconds:
                 continue
@@ -1278,6 +1308,7 @@ class CredentialRepository:
                 out.append({"id": row["id"], "provider": row["provider"],
                             "nickname": row["nickname"],
                             "token_expires_at": expires_at})
+        self._backfill_token_columns(pending)
         return out
 
 

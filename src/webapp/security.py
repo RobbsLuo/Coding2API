@@ -6,12 +6,16 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from ..auth.access import client_ip, ip_blocked
 from ..compat.openai.errors import error_payload
 from ..config import Settings
+
+logger = logging.getLogger(__name__)
 
 
 def _hostname(host_header: str) -> str:
@@ -116,6 +120,24 @@ def content_security_policy(settings: Settings) -> str:
         "form-action 'self'")
 
 
+def blocked_ips_for(request: Request) -> str:
+    """当前生效的全站 IP 黑名单：每请求现读热更层，读不到回落启动期快照。
+
+    `app.state.settings` 是 build_app 时的 env 快照，管理台改完不重启不会变；
+    `blocked_ips` 登记在 HOT_SETTINGS 里，所以判定必须在请求时现读覆盖层
+    （`app.state.runtime_settings`，写入后由它自己 reload）。运行时设置没挂上
+    或读取异常时退回快照，保持修复前的拦截行为不变——热更层的故障不该顺手
+    把已配置的黑名单一起丢掉。
+    """
+    runtime = getattr(request.app.state, "runtime_settings", None)
+    if runtime is not None:
+        try:
+            return str(getattr(runtime, "blocked_ips", "") or "")
+        except Exception as error:  # noqa: BLE001 - 热更层故障不得让请求 500
+            logger.warning("运行时设置读取失败，回退启动期 blocked_ips：%s", error)
+    return str(getattr(request.app.state.settings, "blocked_ips", "") or "")
+
+
 async def security_middleware(request: Request, call_next):
     """Host 校验 + 全站 IP 黑名单 + 安全响应头。请求体上限由 BodySizeLimitMiddleware 处理。
 
@@ -131,7 +153,7 @@ async def security_middleware(request: Request, call_next):
     # 连一次鉴权 / PBKDF2 都不该白耗。来源 IP 走与限流 / 审计同一解析口径
     # （受信反代取 XFF 最后条目），否则反代部署下黑名单会退化成「挡代理 IP」。
     settings = request.app.state.settings
-    blocked = str(getattr(settings, "blocked_ips", "") or "")
+    blocked = blocked_ips_for(request)
     if blocked:
         source = client_ip(request.client.host if request.client else None,
                            request.headers.get("x-forwarded-for"),

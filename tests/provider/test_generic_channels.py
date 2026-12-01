@@ -5,11 +5,10 @@
 独立 `@名字`）。重点验证四件事：
 
 1. 配置解析严格（名字会进 `@后缀` 与统计，写错不留到运行期）；
-2. 装配后进 registry、进 `provider_catalog()`，`@名字` 能解析；
+2. 装配后进 registry、进所属 app 的渠道目录（`ProviderCatalog`），`@名字` 能解析；
 3. ToS 风险沿用 `generic` 的 green，不退化成「未登记」灰区；
-4. **隔离**：没有登记动态渠道的进程里，`provider_catalog()` 不能记住别的
-   测试登记过的名字（注册表是模块级状态，脏了会把后面所有用例的 `@校验`
-   带偏）。
+4. **隔离**：渠道目录是 app 作用域的不可变值，同一进程里先后 build_app 的
+   两个 app 互不可见——先建的不会把后建的实例当成自家合法渠道（反之亦然）。
 """
 
 from __future__ import annotations
@@ -20,21 +19,12 @@ from src.config import Settings
 from src.engine.model_resolver import (
     KNOWN_PROVIDERS,
     ModelTarget,
+    ProviderCatalog,
     UnknownModelError,
-    provider_catalog,
-    register_dynamic_providers,
     resolve,
 )
 from src.provider.tos import CHANNEL_TOS, tos_for
 from tests.helpers.constants import SECRET
-
-
-@pytest.fixture(autouse=True)
-def _clean_dynamic():
-    """每条用例前后都清空动态登记：模块级状态不能跨用例泄漏。"""
-    register_dynamic_providers([])
-    yield
-    register_dynamic_providers([])
 
 
 def _settings(**overrides) -> Settings:
@@ -197,24 +187,24 @@ def test_channels_inner_generic_kept_alongside(tmp_path):
 # ---------------------------------------------------------------- 目录与解析
 
 def test_dynamic_provider_in_catalog_after_build(tmp_path):
-    """装配后 `provider_catalog()` 含新渠道，内置渠道顺序不变。"""
+    """装配后所属 app 的渠道目录含新渠道，内置渠道顺序不变。"""
     from src.main import build_app
 
-    build_app(_settings(DATA_DIR=str(tmp_path),
-                        GENERIC_CHANNELS="groq=https://api.groq.com/v1"))
-    catalog = provider_catalog()
+    app = build_app(_settings(DATA_DIR=str(tmp_path),
+                              GENERIC_CHANNELS="groq=https://api.groq.com/v1"))
+    catalog = app.state.services.provider_catalog
     assert "groq" in catalog
     # 内置部分原样在前（展示排序依赖这个顺序）
-    assert catalog[:len(KNOWN_PROVIDERS)] == KNOWN_PROVIDERS
+    assert catalog.names[:len(KNOWN_PROVIDERS)] == KNOWN_PROVIDERS
 
 
 def test_resolve_accepts_dynamic_provider_suffix(tmp_path):
     """`gpt-6.2@groq` 能解析（用内置常量校验会判未知渠道）。"""
     from src.main import build_app
 
-    build_app(_settings(DATA_DIR=str(tmp_path),
-                        GENERIC_CHANNELS="groq=https://api.groq.com/v1"))
-    target = resolve("gpt-6.2@groq", "default")
+    app = build_app(_settings(DATA_DIR=str(tmp_path),
+                              GENERIC_CHANNELS="groq=https://api.groq.com/v1"))
+    target = resolve("gpt-6.2@groq", "default", app.state.services.provider_catalog)
     assert target == ModelTarget(model="gpt-6.2", providers=("groq",), forced=True)
 
 
@@ -222,38 +212,90 @@ def test_resolve_flat_model_includes_dynamic_provider(tmp_path):
     """扁平名请求要把新渠道纳入候选（否则它永远选不到号）。"""
     from src.main import build_app
 
-    build_app(_settings(DATA_DIR=str(tmp_path),
-                        GENERIC_CHANNELS="groq=https://api.groq.com/v1"))
-    target = resolve("gpt-6.2", "default")
+    app = build_app(_settings(DATA_DIR=str(tmp_path),
+                              GENERIC_CHANNELS="groq=https://api.groq.com/v1"))
+    target = resolve("gpt-6.2", "default", app.state.services.provider_catalog)
     assert "groq" in target.providers
     assert not target.forced
 
 
 def test_resolve_rejects_unknown_provider_without_registration():
-    """没登记的名字仍然未知（动态渠道不是「任意字符串都放行」）。"""
+    """没装配的名字仍然未知（动态渠道不是「任意字符串都放行」）。"""
     with pytest.raises(UnknownModelError):
         resolve("gpt-6.2@nope", "default")
 
 
-def test_register_dynamic_providers_replaces_not_appends():
-    """后一次调用整体替换：重复装配不该让目录越滚越长。"""
-    register_dynamic_providers(["a"])
-    register_dynamic_providers(["b"])
-    assert provider_catalog()[-1] == "b"
-    assert "a" not in provider_catalog()
+def test_catalog_is_app_scoped_not_process_global(tmp_path):
+    """**核心回归**：同进程先后 build_app，两个 app 的渠道目录互不可见。
+
+    模块级登记表时代，第二次 build_app 会整体覆盖全局 list，先建的 app 就把
+    后建 app 的渠道当成自家合法渠道（`@名字` 能过、Key 绑定能过、ToS 判 green）。
+    """
+    from src.main import build_app
+
+    first = build_app(_settings(DATA_DIR=str(tmp_path / "a"),
+                                GENERIC_CHANNELS="groq=https://api.groq.com/v1"))
+    second = build_app(_settings(DATA_DIR=str(tmp_path / "b"),
+                                 GENERIC_CHANNELS="nvidia=https://api.nvidia.com/v1"))
+    catalog_a = first.state.services.provider_catalog
+    catalog_b = second.state.services.provider_catalog
+
+    # 各自只看到自己的实例
+    assert "groq" in catalog_a and "nvidia" not in catalog_a
+    assert "nvidia" in catalog_b and "groq" not in catalog_b
+    # 内置渠道两边都在，顺序不变
+    for catalog in (catalog_a, catalog_b):
+        assert catalog.names[:len(KNOWN_PROVIDERS)] == KNOWN_PROVIDERS
+
+    # A 的 `@渠道` 解析看不到 B 的实例（反之亦然）
+    resolve("gpt-6.2@groq", "default", catalog_a)
+    resolve("gpt-6.2@nvidia", "default", catalog_b)
+    with pytest.raises(UnknownModelError):
+        resolve("gpt-6.2@nvidia", "default", catalog_a)
+    with pytest.raises(UnknownModelError):
+        resolve("gpt-6.2@groq", "default", catalog_b)
+
+    # 顺序颠倒同样成立：重跑一遍，后建的是 A 的配置
+    third = build_app(_settings(DATA_DIR=str(tmp_path / "c"),
+                                GENERIC_CHANNELS="nvidia=https://api.nvidia.com/v1"))
+    assert "groq" not in third.state.services.provider_catalog
+    assert "nvidia" in third.state.services.provider_catalog
+    # 先建的两个 app 不受第三次装配影响（无进程级覆盖）
+    assert "groq" in first.state.services.provider_catalog
+    assert "nvidia" not in first.state.services.provider_catalog
 
 
-def test_register_rejects_clash_with_builtin():
+def test_catalog_rebuild_same_settings_is_equivalent(tmp_path):
+    """同一 settings 连续两次 build_app → 等价 catalog（装配不改模块级状态）。"""
+    from src.main import build_app
+
+    settings = _settings(DATA_DIR=str(tmp_path),
+                         GENERIC_CHANNELS="groq=https://api.groq.com/v1")
+    first = build_app(settings)
+    second = build_app(settings)
+    assert (first.state.services.provider_catalog.names
+            == second.state.services.provider_catalog.names)
+
+
+def test_catalog_skips_empty_names():
+    """空名字静默跳过（配置解析已挡，这里防手工构造传脏值）。"""
+    assert ProviderCatalog(("groq", "")).dynamic == ("groq",)
+
+
+def test_catalog_rejects_clash_with_builtin():
     """动态渠道不得与内置渠道重名（否则 `@trae` 指向两处）。"""
     with pytest.raises(ValueError, match="重名"):
-        register_dynamic_providers(["trae"])
-    assert "trae" not in provider_catalog()[len(KNOWN_PROVIDERS):]
+        ProviderCatalog(("trae",))
+    # 构造失败不留下半污染状态：默认目录仍只有内置渠道
+    assert ProviderCatalog().names == KNOWN_PROVIDERS
 
 
-def test_register_skips_empty_names():
-    """空名字静默跳过（配置解析已挡，这里防手工调用传脏值）。"""
-    register_dynamic_providers(["groq", ""])
-    assert provider_catalog()[-1] == "groq"
+def test_catalog_supports_membership_and_len():
+    """目录是只读值：`in` / `len` / 迭代都按「内置在前、动态在后」。"""
+    catalog = ProviderCatalog(("groq",))
+    assert len(catalog) == len(KNOWN_PROVIDERS) + 1
+    assert list(catalog) == [*KNOWN_PROVIDERS, "groq"]
+    assert "groq" in catalog and "nope" not in catalog
 
 
 # ---------------------------------------------------------------- ToS
@@ -262,9 +304,9 @@ def test_dynamic_provider_inherits_generic_tos(tmp_path):
     """额外实例沿用 `generic` 的 green：同一类东西，不因名字而降级。"""
     from src.main import build_app
 
-    build_app(_settings(DATA_DIR=str(tmp_path),
-                        GENERIC_CHANNELS="groq=https://api.groq.com/v1"))
-    risk = tos_for("groq")
+    app = build_app(_settings(DATA_DIR=str(tmp_path),
+                              GENERIC_CHANNELS="groq=https://api.groq.com/v1"))
+    risk = tos_for("groq", app.state.services.provider_catalog)
     assert risk == CHANNEL_TOS["generic"]
     assert risk.level == "green"
 
@@ -280,14 +322,18 @@ def test_builtin_generic_tos_unchanged():
     assert tos_for("generic").level == "green"
 
 
-def test_tos_survives_after_registry_cleared(tmp_path):
-    """动态渠道撤销登记后回落灰区（登记是进程内状态，跟着 catalog 走）。"""
+def test_tos_follows_owning_app_catalog(tmp_path):
+    """ToS 按**所属 app** 的目录判：别的 app 装了同名实例不算数。"""
     from src.main import build_app
 
-    build_app(_settings(DATA_DIR=str(tmp_path),
-                        GENERIC_CHANNELS="groq=https://api.groq.com/v1"))
-    assert tos_for("groq").level == "green"
-    register_dynamic_providers([])
+    own = build_app(_settings(DATA_DIR=str(tmp_path / "own"),
+                              GENERIC_CHANNELS="groq=https://api.groq.com/v1"))
+    other = build_app(_settings(DATA_DIR=str(tmp_path / "other"),
+                                GENERIC_CHANNELS="nvidia=https://api.nvidia.com/v1"))
+    assert tos_for("groq", own.state.services.provider_catalog).level == "green"
+    # 未装配该实例的 app 眼里它是「未登记」灰区
+    assert tos_for("groq", other.state.services.provider_catalog).level == "gray"
+    # 不传目录 = 只有内置渠道，动态实例不继承 green
     assert tos_for("groq").level == "gray"
 
 
@@ -298,9 +344,10 @@ def test_alias_suffix_accepts_dynamic_provider(tmp_path):
     from src.main import build_app
     from src.model_alias import parse_model_aliases
 
-    build_app(_settings(DATA_DIR=str(tmp_path),
-                        GENERIC_CHANNELS="groq=https://api.groq.com/v1"))
-    aliases = parse_model_aliases("team-fast=gpt-6.2@groq")
+    app = build_app(_settings(DATA_DIR=str(tmp_path),
+                              GENERIC_CHANNELS="groq=https://api.groq.com/v1"))
+    aliases = parse_model_aliases("team-fast=gpt-6.2@groq",
+                                 app.state.services.provider_catalog)
     assert aliases["team-fast"].provider == "groq"
 
 
@@ -316,9 +363,9 @@ def test_api_key_binding_accepts_dynamic_provider(tmp_path):
     from src.api.admin_keys import _parse_binding
     from src.main import build_app
 
-    build_app(_settings(DATA_DIR=str(tmp_path),
-                        GENERIC_CHANNELS="groq=https://api.groq.com/v1"))
-    assert _parse_binding("groq") == "groq"
+    app = build_app(_settings(DATA_DIR=str(tmp_path),
+                              GENERIC_CHANNELS="groq=https://api.groq.com/v1"))
+    assert _parse_binding("groq", app.state.services.provider_catalog) == "groq"
 
 
 def test_api_key_binding_rejects_unknown_provider():
@@ -406,11 +453,11 @@ def test_api_generic_providers_empty_without_generic(tmp_path):
 def test_api_keys_response_ships_binding_catalog(tmp_path):
     """`GET /api/api-keys` 下发可绑定渠道：否则动态渠道在下拉里选不到。"""
     from src.api.admin_keys import _parse_binding
-    from src.engine.model_resolver import provider_catalog
     from src.main import build_app
 
-    build_app(_settings(DATA_DIR=str(tmp_path),
-                        GENERIC_CHANNELS="groq=https://api.groq.com/v1"))
+    app = build_app(_settings(DATA_DIR=str(tmp_path),
+                              GENERIC_CHANNELS="groq=https://api.groq.com/v1"))
     # 响应字段与写入校验读同一份目录
-    assert "groq" in provider_catalog()
-    assert _parse_binding("groq") == "groq"
+    catalog = app.state.services.provider_catalog
+    assert "groq" in catalog
+    assert _parse_binding("groq", catalog) == "groq"

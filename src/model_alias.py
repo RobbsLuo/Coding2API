@@ -7,7 +7,7 @@
 
 格式：`对外名=模型@渠道;对外名2=模型`。
 `@渠道` 可省（不钉渠道，目标模型出现在哪些渠道就路由到哪些）；写了就必须是
-`provider_catalog()`（内置渠道 + 本进程登记的通用实例）之一。
+所属 app 的渠道目录（内置渠道 + 本部署的通用实例）之一。
 
 解析**宽容**（与 `engine.reasoning.parse_effort_map` /
 `engine.model_resolver.parse_fallback_groups` 同风格）：坏段忽略并记 warning，
@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from .engine.model_resolver import provider_catalog
+from .engine.model_resolver import ProviderCatalog
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +35,8 @@ class ModelAlias:
     provider: str | None = None    # `@渠道`；None = 不钉渠道
 
 
-def parse_model_aliases(raw: str) -> dict[str, ModelAlias]:
+def parse_model_aliases(raw: str,
+                        catalog: ProviderCatalog | None = None) -> dict[str, ModelAlias]:
     """配置文本 → `{对外名: ModelAlias}`；留空 = 无别名。
 
     分隔：`;` 分段、`=` 分「对外名 / 目标」、`@` 分「模型 / 渠道」。重复对外名
@@ -43,7 +44,10 @@ def parse_model_aliases(raw: str) -> dict[str, ModelAlias]:
 
     坏段（空对外名、空目标、缺 `=`、`@` 后为空或不是已知渠道）逐段记
     warning 后跳过；空段（尾随 `;`、连续 `;`）静默跳过。
+
+    `catalog` 是所属 app 的渠道目录：动态实例按 app 装配，不传时只有内置渠道。
     """
+    catalog = catalog if catalog is not None else ProviderCatalog()
     aliases: dict[str, ModelAlias] = {}
     for chunk in raw.split(";"):
         chunk = chunk.strip()
@@ -63,11 +67,10 @@ def parse_model_aliases(raw: str) -> dict[str, ModelAlias]:
             model_raw, _, provider_raw = target.rpartition("@")
             model = model_raw.strip()
             provider = provider_raw.strip().lower()
-            catalog = provider_catalog()
             if not model or provider not in catalog:
                 logger.warning(
                     "忽略模型别名 %r：目标 %r 的渠道 %r 未知（应为 %s 之一）",
-                    name, target, provider_raw.strip(), " / ".join(catalog))
+                    name, target, provider_raw.strip(), " / ".join(catalog.names))
                 continue
         aliases[name] = ModelAlias(name=name, model=model, provider=provider)
     return aliases

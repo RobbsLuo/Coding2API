@@ -92,6 +92,31 @@ def test_check_app_secret_ok(tmp_path):
     assert str(len(SECRET)) in check.detail
 
 
+# --------------------------------------------------------- GENERIC_CHANNELS
+
+
+def test_check_generic_channels_ok_when_blank(tmp_path):
+    check = doctor.check_generic_channels(_settings(tmp_path))
+    assert check.status == doctor.PASS
+    assert "未配置" in check.detail
+
+
+def test_check_generic_channels_counts_instances(tmp_path):
+    check = doctor.check_generic_channels(
+        _settings(tmp_path, GENERIC_CHANNELS="foo=https://a.example.com"))
+    assert check.status == doctor.PASS
+    assert "1 条" in check.detail
+
+
+def test_check_generic_channels_invalid_is_fail_with_reason(tmp_path):
+    """严格解析抛 ValueError 时必须是一条 FAIL（带原文与修法），不是栈。"""
+    check = doctor.check_generic_channels(
+        _settings(tmp_path, GENERIC_CHANNELS="badentry"))
+    assert check.status == doctor.FAIL
+    assert "段格式非法" in check.detail
+    assert "名字=端点" in check.detail
+
+
 # ---------------------------------------------------------------- DATA_DIR
 
 
