@@ -706,6 +706,7 @@ python3 scripts/restore_db.py data/backups/coding2api-20261014-030000.sqlite3 --
 ## 部署注意
 
 - **平台范围：仅 Linux / macOS**。单实例锁（`src/instance_lock.py`）依赖 `flock`，Windows 直接跑会以可读中文退出；请用 WSL2 / Docker。`data/` 的 `0700` 信任边界在 Windows 下由 `src/security/private_files.py` 改用 `icacls` 收紧 ACL。
+- **同一 `DATA_DIR` 只能一个写者**：宿主进程（`python -m src.main` / launchd）与 Docker 容器若共用 `./data`，**不要同时运行**。macOS virtiofs 挂载下 `flock` 不跨宿主/容器：宿主已持锁时容器照样拿到锁，单实例保护失效，两个进程双写 SQLite 会损坏库（实测 `database disk image is malformed`）。切换部署形态时先停一侧（`launchctl bootout` 或 `docker compose stop`），确认另一侧未运行再启动。容器运行时也不要在宿主删改 `-wal`/`-shm`，否则容器报 `disk I/O error`；维护前先停容器。
 - **挂载属主**：容器内 uid 1001（`appuser`）→ `mkdir -p data secrets && sudo chown -R 1001:1001 data secrets`。
 - **时区**：镜像默认 `TZ=Asia/Shanghai`；签到 / 额度周期按「今天 9 点」判断 → 必须与宿主一致。
 - **TRAE 回调地址**：`PUBLIC_BASE_URL` 默认只在本机可用，远程 / 容器部署改成浏览器能开的地址。忘改也不会静默失败：基址落回环 / `0.0.0.0` → 回调改用当前请求 origin；「添加凭证」显示实际地址。浏览器侧打不开回调时（NAS / 远程常见「网络错误」），把地址栏整条链接粘回 TRAE 粘贴框即可完成登录。
