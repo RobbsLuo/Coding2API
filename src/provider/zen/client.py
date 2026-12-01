@@ -626,6 +626,7 @@ class ZenClient(LazyClients):
         free_suffix: str = FREE_MODEL_SUFFIX,
         models_cache_ttl: float = MODEL_LIST_DEDUPE_SECONDS,
         probe_cache_ttl: float = PROBE_CACHE_TTL_SECONDS,
+        probe_enabled: bool = True,
         stream_client: httpx.AsyncClient | None = None,
         short_client: httpx.AsyncClient | None = None,
         proxy: str | None = None,
@@ -649,6 +650,10 @@ class ZenClient(LazyClients):
         # - 判活：长 TTL（服务层 TTL 长一档），最贵的一步不必跟着列表重跑。
         self.models_cache_ttl = models_cache_ttl
         self.probe_cache_ttl = probe_cache_ttl
+        # 探活对每个免费模型真发一次推理请求，会上游免费额度（按请求计）。
+        # 默认在服务层关掉（`ZEN_PROBE_ENABLED`），否则每次刷新清单就把额度
+        # 打光，真实对话恒 429。构造默认 True 只为保持既有单测行为。
+        self.probe_enabled = probe_enabled
         # v2 的 trace 每进程一条、span 每请求一条（官方抓包行为）
         self._trace_id = secrets.token_hex(16)
         # 上次**判活**的 (monotonic 时间, 探过的 id 集合, 其中判活的 id 集合)：
@@ -814,6 +819,12 @@ class ZenClient(LazyClients):
                                     credit_rate=0.0))
         if not candidates:
             raise zen_events.UpstreamProtocolViolation("models api returned no free candidates")
+        if not self.probe_enabled:
+            # 探活关闭：清单的 `type=chat` + 零价/`-free` 已是权威，直接返回。
+            # 探活每模型一次真推理，会吃掉免费额度（按请求计）——这正是
+            # 「官方能用、本仓恒 429」的根因，故服务层默认关。
+            self._models_cache = (time.monotonic(), list(candidates))
+            return candidates
         available = await self._probe_cached([model.id for model in candidates])
         models = [model for model in candidates if model.id in available]
         if not models:

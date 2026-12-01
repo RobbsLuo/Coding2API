@@ -197,6 +197,32 @@ async def test_fetch_models_keeps_only_live_free_candidates():
     # 免费层显式标 0 倍率（列表 UI 显示 x0，排序时也排最省的一档）
     assert all(m.credit_rate == 0.0 for m in models)
 
+async def test_fetch_models_probe_disabled_skips_chat_probes():
+    """探活关闭：只打清单 GET，绝不向对话端点发探活请求。
+
+    上游免费额度按请求计，探活每模型一次真推理会把额度打光、令真实对话恒
+    429（官方客户端不探活）。关闭后清单的 `type=chat` + 零价/`-free` 即权威。
+    """
+    paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        assert request.url.path == EP_MODELS
+        return httpx.Response(200, json={"data": [
+            {"id": "big-pickle", "type": "chat",
+             "cost": {"text": {"input": {"price": 0}}}},   # 零价无后缀 → 保留
+            {"id": "paid-x", "type": "chat",
+             "cost": {"text": {"input": {"price": 1.25}}}},  # 付费 → 剔除
+            {"id": "decide-free", "type": "decision",
+             "cost": {"text": {"input": {"price": 0}}}},   # 非 chat → 剔除
+            {"id": "alpha-free", "type": "chat"},          # 后缀免费 → 保留
+        ]})
+
+    models = await _client(handler, probe_enabled=False).fetch_models()
+    assert [m.id for m in models] == ["big-pickle", "alpha-free"]
+    # 只有一次清单请求；对话端点一次都没打（探活已关）
+    assert paths == [EP_MODELS]
+
 def test_pretty_model_name_derives_readable_name():
     """展示名派生规则：去免费后缀 + 品牌/缩写按官方写法 + 数字段原样。"""
     from src.provider.zen.client import pretty_model_name

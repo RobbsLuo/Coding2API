@@ -175,6 +175,9 @@ services:
       ZEN_CLIENT_PROFILE: ${ZEN_CLIENT_PROFILE:-legacy}
       ZEN_GATE_TOOLS: ${ZEN_GATE_TOOLS:-bash,read}
       ZEN_USER_AGENT: ${ZEN_USER_AGENT:-}
+      # 免费档模型探活（默认关）：探活每模型真发一次推理、吃免费额度，
+      # 开启会让真实对话恒 429
+      ZEN_PROBE_ENABLED: ${ZEN_PROBE_ENABLED:-false}
       # Kilo Gateway 免费层端点与其白名单（无凭证；白名单仅防误配）
       KILO_API_ENDPOINT: ${KILO_API_ENDPOINT:-https://api.kilo.ai/api/gateway}
       KILO_ALLOWED_ENDPOINTS: ${KILO_ALLOWED_ENDPOINTS:-https://api.kilo.ai/api/gateway}

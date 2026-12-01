@@ -257,12 +257,12 @@ class Provider(Protocol):
 | body `tools` | 必须同时含 `bash` 与 `read` | 403 |
 | `Authorization` | `Bearer public` 可带可不带 | 带伪造 key → 401 |
 
-- 会话前缀照 `Identifier.create`：`ms * 0x1000 + 1`，按位取反，低 48 位写 12 位小写 hex。配置：`ZEN_OPENCODE_VERSION`、`ZEN_API_ENDPOINT`（受 `ZEN_ALLOWED_ENDPOINTS` 校验）、`ZEN_CLIENT_PROFILE`（`legacy` 默认 / `v2`）、`ZEN_MODELS_ROOT` / `ZEN_API_ROOT`（空 = 跟随对话根）、`ZEN_USER_AGENT`、`ZEN_GATE_TOOLS`（默认 `bash,read`）；`v2` 额外发 client/project/session 副本与 b3/traceparent，并注入 `<env>` system 块。
+- 会话前缀照 `Identifier.create`：`ms * 0x1000 + 1`，按位取反，低 48 位写 12 位小写 hex。配置：`ZEN_OPENCODE_VERSION`、`ZEN_API_ENDPOINT`（受 `ZEN_ALLOWED_ENDPOINTS` 校验）、`ZEN_CLIENT_PROFILE`（`legacy` 默认 / `v2`）、`ZEN_MODELS_ROOT` / `ZEN_API_ROOT`（空 = 跟随对话根）、`ZEN_USER_AGENT`、`ZEN_GATE_TOOLS`（默认 `bash,read`）、`ZEN_PROBE_ENABLED`（默认 `false`）；`v2` 额外发 client/project/session 副本与 b3/traceparent，并注入 `<env>` system 块。
 - **会话 id 稳定化**：`x-opencode-session` 由 `conversation_session_id(payload)` 生成——线索取 `engine.affinity.resolve_explicit`（`conversation_id` / `conversationId` / `prompt_cache_key` / 会话头），SHA-256 后 14 字节映射到 base62 作后缀，时间前缀按 `SESSION_TIME_BUCKET_SECONDS`（300s）取整。无线索返回 None → 回落每次新建（历史行为）。403 抖动重试显式换新 session（旧连接可能已被记住）。
 - **清单口径（2026-12-01 修订）**：`/zen/v1` 与 `/inference` 是同一网关，`/zen/v1` 只是别名根（`/zen/v1/openai/...` → 404）。清单是多模态目录，只留 `type=chat`；免费判定 = `-free` 后缀 **或** 零价（`big-pickle` 零价无后缀）；展示名优先上游 `name`。付费档摘 `-free` + 零价，不探活。401 按正文分流：`Missing API key` → INVALID（匿名档模型要付费 key）、`Invalid credential` → DEAD（付费 key 失效）。`usage.cost` → `Usage.credit`，`opencode.estimated` → `credit_estimated`。
 - 实测 2026-12-01：匿名额度耗尽时 `429 FreeUsageLimitError` 在**身份校验之前**返回，缺失门禁头也一样——门禁伪装当前不是瓶颈，仍保留以兼容额度恢复后的形态要求。详见 `docs/zen-console-scan-2026-12-01.md`。
 - **403 FreeTierError 客户端内消化**：退避 `GATE_403_RETRY_DELAY`（1s）换新 session id 重发，`GATE_403_RETRIES=1`，仍 403 才上抛。**注入空壳 + 改写 / 过滤**：有同义工具（`bash`→`shell`/`execute`、`read`→`read_file`）→ 注入名改写透传；无同义工具 → 整块丢弃 + WARNING；按 `index` 跟踪分片。
-- **免费清单全动态**：唯一权威信号是匿名可用性；`-free` 收窄 → 并发探活，只剔除 `PROBE_DEAD_STATUSES`（400/401/403/404），429 / 5xx / 超时保留；判活缓存 30 分钟。虚拟凭证 `credential_data={}`、`added_by="system"`，`probe_quota` 恒 `probe_failed=True`；删除后重启复活，永久停用用「暂停」。
+- **免费清单口径 + 探活默认关**：清单本身带 `type`/`cost`，`type=chat` + 零价/`-free` 即权威，默认按目录直接返回（`ZEN_PROBE_ENABLED=false`）。探活会对每个免费模型真发一次推理，而上游免费额度**按请求计**——每次刷新清单就把额度打光，真实对话因此恒 429（2026-12-01 实测：官方 CLI 直连 200，本仓同 key 同请求 429）。需要验真时才开；开启后只剔除 `PROBE_DEAD_STATUSES`（400/401/403/404），429 / 5xx / 超时保留，判活缓存 30 分钟。虚拟凭证 `credential_data={}`、`added_by="system"`，`probe_quota` 恒 `probe_failed=True`；删除后重启复活，永久停用用「暂停」。
 
 ### 5.2 Kilo（`kilo`，虚拟凭证）
 

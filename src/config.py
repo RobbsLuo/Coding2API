@@ -168,6 +168,11 @@ class Settings(BaseSettings):
     zen_client_profile: str = "legacy"
     zen_gate_tools: str = "bash,read"
     zen_user_agent: str = ""
+    # 免费档模型**探活**开关（默认关）。探活会对每个免费模型真发一次推理
+    # 请求（`_probe_one` 开 stream），而上游免费额度按请求计——每次刷新清单
+    # 就把额度打光，真实对话因此恒 429。清单已带 `type`/`cost`，免费候选
+    # 无需探活即可判定；官方客户端也不探活。需要验证上游是否真能用时再开。
+    zen_probe_enabled: bool = False
     # Kilo Gateway 免费层：标准 OpenAI 协议、无门禁、无凭证，端点白名单同样
     # 只为防误配。免费模型由上游 `isFree` 标记识别（见 provider/kilo/client.py）。
     kilo_api_endpoint: str = "https://api.kilo.ai/api/gateway"

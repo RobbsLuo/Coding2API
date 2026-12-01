@@ -612,6 +612,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                                  t.strip() for t in config.zen_gate_tools.split(",")
                                  if t.strip()) or ("bash", "read"),
                              user_agent=config.zen_user_agent,
+                             probe_enabled=config.zen_probe_enabled,
                              proxy=proxies.get("zen")),
             pacer=zen_pacer),
         "kilo": KiloProvider(
