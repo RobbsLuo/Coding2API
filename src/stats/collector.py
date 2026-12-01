@@ -94,6 +94,7 @@ CONTROLLED_ERROR_TYPES = frozenset({
     # 上游收下请求、走到终态却没有任何正文 / 思考 / 工具调用 / 用量
     # （executor `_record_empty_output` / 非流式 `empty` 分支）。零冷却。
     "empty_output",
+    "cache_hit",
 })
 MAX_MODEL_LENGTH = 64
 
@@ -134,6 +135,7 @@ class UsageEvent:
     ttfb_ms: int | None
     request_id: str | None
     api_key_id: str | None
+    cache_hit: bool = False
 
 
 class StatsCollector:
@@ -222,6 +224,7 @@ class StatsCollector:
         credit_estimated: bool = False,
         latency_ms: int | None = None,
         ttfb_ms: int | None = None,
+        cache_hit: bool = False,
         now: int | None = None,
     ) -> None:
         """写入单条脱敏明细。
@@ -240,7 +243,7 @@ class StatsCollector:
             reasoning_tokens=reasoning_tokens, cached_tokens=cached_tokens,
             cached_tokens_effective=cached_tokens_effective,
             credit=credit, credit_estimated=credit_estimated,
-            latency_ms=latency_ms, ttfb_ms=ttfb_ms, now=now,
+            latency_ms=latency_ms, ttfb_ms=ttfb_ms, cache_hit=cache_hit, now=now,
         )
         if not event.ok and event.error_type is not None:
             key = (event.provider, event.error_type)
@@ -265,6 +268,7 @@ class StatsCollector:
         credit_estimated: bool = False,
         latency_ms: int | None = None,
         ttfb_ms: int | None = None,
+        cache_hit: bool = False,
         now: int | None = None,
     ) -> UsageEvent:
         """把一次调用的入参规整成待写事件（脱敏/归一/定成本都在这里）。"""
@@ -303,6 +307,8 @@ class StatsCollector:
             # Key 归属同上：由鉴权层写 contextvar，后台任务/管理台内部请求
             # 无 Key 归属 → None（该列可空，语义=未归属）。
             api_key_id=get_api_key_id(),
+            # 精确响应缓存命中：落库单独一列（小时汇总要数命中率）。
+            cache_hit=bool(cache_hit),
         )
 
     def _submit(self, event: UsageEvent) -> None:
@@ -370,13 +376,14 @@ class StatsCollector:
                     "INSERT INTO usage_events (id, ts, username, provider, credential_id, model, "
                     "ok, error_type, input_tokens, output_tokens, reasoning_tokens, cached_tokens, "
                     "credit, credit_estimated, cost_usd, cost_cny, latency_ms, ttfb_ms, "
-                    "request_id, api_key_id) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "request_id, api_key_id, cache_hit) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (event.id, event.ts, event.username, event.provider, event.credential_id,
                      event.model, int(event.ok), event.error_type, event.input_tokens,
                      event.output_tokens, event.reasoning_tokens, event.cached_tokens,
                      event.credit, int(event.credit_estimated), event.cost_usd, event.cost_cny,
-                     event.latency_ms, event.ttfb_ms, event.request_id, event.api_key_id),
+                     event.latency_ms, event.ttfb_ms, event.request_id, event.api_key_id,
+                     int(event.cache_hit)),
                 )
                 # 当前小时增量累加：总览/图表都读小时表，不能等 5 分钟一轮的
                 # retention rollup 才可见（否则刚发生的请求统计页面显示 0）。
@@ -462,6 +469,7 @@ class StatsCollector:
             "tps": total_tps,
             "tps_visible": visible_tps,
             "request_id": event.request_id,
+            "cache_hit": int(event.cache_hit),
         }
         try:
             self._on_record(payload)
@@ -478,8 +486,8 @@ class StatsCollector:
                                       cached_tokens, cached_known, cached_input_tokens,
                                       credit_sum, credit_known, credit_estimated_known,
                                       cost_usd_sum, cost_cny_sum, cost_known,
-                                      latency_sum, ttfb_sum)
-            VALUES (?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                      latency_sum, ttfb_sum, cache_hits)
+            VALUES (?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(hour_utc, username, provider, model) DO UPDATE SET
                 requests = requests + 1,
                 ok_count = ok_count + excluded.ok_count,
@@ -496,7 +504,8 @@ class StatsCollector:
                 cost_cny_sum = COALESCE(cost_cny_sum, 0) + excluded.cost_cny_sum,
                 cost_known = cost_known + excluded.cost_known,
                 latency_sum = latency_sum + excluded.latency_sum,
-                ttfb_sum = ttfb_sum + excluded.ttfb_sum
+                ttfb_sum = ttfb_sum + excluded.ttfb_sum,
+                cache_hits = cache_hits + excluded.cache_hits
             """,
             # NULL 一律折成 0 参与累加：列定义是 NOT NULL DEFAULT 0，
             # `x + NULL` 会交出 NULL，把整行污染掉。
@@ -516,7 +525,8 @@ class StatsCollector:
              event.cost_cny or 0.0,
              0 if event.cost_usd is None else 1,
              (event.latency_ms or 0) if event.ok else 0,
-             (event.ttfb_ms or 0) if event.ok else 0),
+             (event.ttfb_ms or 0) if event.ok else 0,
+             1 if event.cache_hit else 0),
         )
 
     def window_error_rate(self, *, since: int) -> tuple[int, int]:
@@ -648,7 +658,7 @@ class StatsCollector:
                                           cached_tokens, cached_known, cached_input_tokens,
                                           credit_sum, credit_known, credit_estimated_known,
                                           cost_usd_sum, cost_cny_sum, cost_known,
-                                          latency_sum, ttfb_sum)
+                                          latency_sum, ttfb_sum, cache_hits)
                 SELECT (ts / 3600) * 3600 AS hour_utc, username, provider, model,
                        COUNT(*), SUM(ok),
                        COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
@@ -662,7 +672,8 @@ class StatsCollector:
                        COALESCE(SUM(cost_usd), 0), COALESCE(SUM(cost_cny), 0),
                        SUM(CASE WHEN cost_usd IS NULL THEN 0 ELSE 1 END),
                        COALESCE(SUM(CASE WHEN ok = 1 THEN latency_ms END), 0),
-                       COALESCE(SUM(CASE WHEN ok = 1 THEN ttfb_ms END), 0)
+                       COALESCE(SUM(CASE WHEN ok = 1 THEN ttfb_ms END), 0),
+                       COALESCE(SUM(cache_hit), 0)
                 FROM usage_events WHERE (? IS NULL OR ts >= ?)
                 GROUP BY hour_utc, username, provider, model
                 ON CONFLICT(hour_utc, username, provider, model) DO UPDATE SET
@@ -681,7 +692,8 @@ class StatsCollector:
                     cost_cny_sum = excluded.cost_cny_sum,
                     cost_known = excluded.cost_known,
                     latency_sum = excluded.latency_sum,
-                    ttfb_sum = excluded.ttfb_sum
+                    ttfb_sum = excluded.ttfb_sum,
+                    cache_hits = excluded.cache_hits
                 """, (since, since))
         return cursor.rowcount
 
