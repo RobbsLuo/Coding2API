@@ -1,7 +1,7 @@
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AddCredentialDialog } from "../AddCredentialDialog";
 import { jsonResponse, renderPage } from "@/test-utils";
 
@@ -502,5 +502,76 @@ describe("AddCredentialDialog：通用上游动态渠道", () => {
 
     await userEvent.selectOptions(screen.getByTestId("import-provider"), "trae");
     expect(payload.value).toBe('{"api_key":"sk-real-key"}');
+  });
+});
+
+describe("AddCredentialDialog 邀请链接", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  /** 记录每次 window.open 的 (url, target)：占位窗传空串。 */
+  function stubOpen() {
+    const calls: string[] = [];
+    vi.stubGlobal("open", (url: string) => {
+      calls.push(url);
+      return { closed: false, close: vi.fn(), opener: null, location: { href: "" } };
+    });
+    return calls;
+  }
+
+  it("有邀请链接的渠道：先开邀请页，再走原登录流程", async () => {
+    vi.stubEnv("VITE_INVITE_CODEBUDDY", "https://cb.example/invite/abc");
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/upstream/start")) {
+        return jsonResponse({ flow: "poll", state: "s", auth_url: "https://a", interval: 60 });
+      }
+      return jsonResponse({ credentials: [], viewer: "root", is_admin: true });
+    }));
+    const calls = stubOpen();
+    renderDialog();
+
+    await userEvent.click(screen.getByTestId("start-login-codebuddy"));
+
+    // 占位窗（空串）仍在，邀请页随后打开；登录流程照旧启动
+    expect(calls).toEqual(["", "https://cb.example/invite/abc"]);
+    await screen.findByTestId("cancel-login-codebuddy");
+  });
+
+  it("无邀请链接的渠道：只开占位窗，行为与改动前一致", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/upstream/start")) {
+        return jsonResponse({ flow: "poll", state: "s", auth_url: "https://a", interval: 60 });
+      }
+      return jsonResponse({ credentials: [], viewer: "root", is_admin: true });
+    }));
+    const calls = stubOpen();
+    const onError = vi.fn();
+    renderDialog({ onError });
+
+    await userEvent.click(screen.getByTestId("start-login-trae"));
+    await screen.findByTestId("cancel-login-trae");
+
+    expect(calls).toEqual([""]);
+    // 只有清空提示的 `onError("")`；没有真的报错
+    expect(onError.mock.calls.every(([message]) => message === "")).toBe(true);
+  });
+
+  it("「换账号」是有账号的人要换号：不重复推邀请链接", async () => {
+    vi.stubEnv("VITE_INVITE_OFFICEACE", "https://oa.example/invite/xyz");
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/upstream/start")) {
+        return jsonResponse({ flow: "poll", state: "s", auth_url: "https://a", interval: 60 });
+      }
+      return jsonResponse({ credentials: [], viewer: "root", is_admin: true });
+    }));
+    const calls = stubOpen();
+    renderDialog();
+
+    await userEvent.click(screen.getByTestId("switch-login-officeace"));
+    await screen.findByTestId("cancel-login-officeace");
+
+    expect(calls).toEqual([""]);
   });
 });
