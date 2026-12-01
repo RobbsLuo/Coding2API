@@ -281,6 +281,27 @@ class ResponsesStreamTranslator:
         yield self._emit("response.created", {
             "response": self._response_snapshot(status="in_progress")})
 
+    def hosted_search(self, query: str, results: list[dict[str, Any]]) -> Iterator[bytes]:
+        """网关自己执行的 `web_search` → `web_search_call` 条目（结果 + 来源）。
+
+        托管工具本该由推理服务端执行；本仓改成网关侧调 `/v1/tools/search`
+        同一套能力后，用官方同名字段（`action.query`）加上 `results` 明细把
+        命中条目回填给客户端，避免客户端只看到一段无出处的正文。
+        调用方（`api/responses.py`）保证在首个 chunk 之前调用一次，
+        使该条目落在 `output_index == 0`。
+        """
+        if not self._created:
+            yield from self._created_event()
+        item = {"id": _id("ws"), "type": "web_search_call",
+                "status": "completed",
+                "action": {"type": "search", "query": query},
+                "results": list(results)}
+        index = self._add_item(item)
+        yield self._emit("response.output_item.added", {
+            "output_index": index, "item": item})
+        yield self._emit("response.output_item.done", {
+            "output_index": index, "item": item})
+
     def _close_text(self) -> Iterator[bytes]:
         if self._text_index is None:
             return

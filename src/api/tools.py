@@ -107,37 +107,53 @@ def _admit_quota(services: Services, principal: ApiKeyPrincipal) -> Lease:
     return _CombinedLease(lease, user_lease)
 
 
+def _search_providers(services: Services) -> list[tuple[str, Any]]:
+    """按渠道顺序取「实现了检索工具」的 provider（缺失即跳过）。"""
+    found = []
+    for provider_id in _TOOL_PROVIDERS:
+        provider = services.registry.get(provider_id)
+        if provider is not None and hasattr(provider, "search_web"):
+            found.append((provider_id, provider))
+    return found
+
+
+async def call_tool(services: Services, call: Any) -> dict[str, Any]:
+    """按健康度顺序尝试凭证：401/403 视为「这个号不可用」→ 换下一个。"""
+    providers = _search_providers(services)
+    if not providers:
+        raise InvalidRequest("no provider supports built-in search/fetch")
+    last_error: ToolRejected | None = None
+    for provider_id, provider in providers:
+        for _credential_id, credential_data in services.executor.pick_aux((provider_id,)):
+            try:
+                return await call(provider, credential_data)
+            except ToolRejected as error:
+                if error.status == 403:
+                    last_error = error
+                    continue          # 换下一个号
+                raise
+    if last_error is not None:
+        raise last_error
+    raise NoHealthyCredential("no healthy credential for built-in tools")
+
+
+async def search_web(services: Services, query: str, *, max_results: int = 5,
+                     allowed_domains: list[str] | None = None,
+                     blocked_domains: list[str] | None = None,
+                     freshness: str | None = None) -> dict[str, Any]:
+    """网页搜索：`/v1/tools/search` 与 Responses 的 `web_search` 共用入口。
+
+    托管工具（Responses）没有 HTTP 请求可走，必须复用同一条选号 / 换号路径；
+    否则两处各写一份凭证轮换口径，必然分叉。
+    """
+    return await call_tool(services, lambda provider, data: provider.search_web(
+        data, query=query, max_results=max_results,
+        allowed_domains=allowed_domains, blocked_domains=blocked_domains,
+        freshness=freshness))
+
+
 def create_router(services: Services) -> APIRouter:
     router = APIRouter()
-    executor = services.executor
-
-    def _providers() -> list[Any]:
-        """按渠道顺序取「实现了检索工具」的 provider（缺失即跳过）。"""
-        found = []
-        for provider_id in _TOOL_PROVIDERS:
-            provider = services.registry.get(provider_id)
-            if provider is not None and hasattr(provider, "search_web"):
-                found.append((provider_id, provider))
-        return found
-
-    async def _call(call: Any) -> dict[str, Any]:
-        """按健康度顺序尝试凭证：401/403 视为「这个号不可用」→ 换下一个。"""
-        providers = _providers()
-        if not providers:
-            raise InvalidRequest("no provider supports built-in search/fetch")
-        last_error: ToolRejected | None = None
-        for provider_id, provider in providers:
-            for _credential_id, credential_data in executor.pick_aux((provider_id,)):
-                try:
-                    return await call(provider, credential_data)
-                except ToolRejected as error:
-                    if error.status == 403:
-                        last_error = error
-                        continue          # 换下一个号
-                    raise
-        if last_error is not None:
-            raise last_error
-        raise NoHealthyCredential("no healthy credential for built-in tools")
 
     @router.post("/v1/tools/search")
     async def search_tools(request: Request,
@@ -159,11 +175,11 @@ def create_router(services: Services) -> APIRouter:
         except QuotaExceeded as error:
             return quota_exceeded_response(error)
         try:
-            return await _call(lambda provider, data: provider.search_web(
-                data, query=query, max_results=max_results,
+            return await search_web(
+                services, query, max_results=max_results,
                 allowed_domains=_optional_domains(body, "allowed_domains"),
                 blocked_domains=_optional_domains(body, "blocked_domains"),
-                freshness=freshness))
+                freshness=freshness)
         except ToolRejected as error:
             return _rejection(error)
         finally:
@@ -196,7 +212,7 @@ def create_router(services: Services) -> APIRouter:
         except QuotaExceeded as error:
             return quota_exceeded_response(error)
         try:
-            return await _call(lambda provider, data: provider.fetch_url(
+            return await call_tool(services, lambda provider, data: provider.fetch_url(
                 data, url=url, prompt=prompt, max_length=max_length))
         except ToolRejected as error:
             return _rejection(error)

@@ -110,7 +110,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 | 窄屏表格卡片化改样式不改 DOM | 按视口渲染两套 JSX | 页面测试按 testid 断言，DOM 一变换语义就没了 |
 | 凭证页一个渠道一个组，后端不拆行 | 每条 token 一行 | `refresh_token` 一次性且绑定 `client_id` + DPoP 私钥，拆行会二次刷新并烧票 |
 | 登录后只对 officeAce 额外校验聊天凭据；`toggle enabled=true` 一并清硬禁用 | 所有渠道都在登录后探聊天 / 让启用与恢复严格分离 | officeAce 的额度/签到走控制面（临时 AK/SK）、聊天走不可续期的网关 Basic key，额度探测通过会掩盖网关 401；其他渠道登录下发的就是聊天凭据。硬禁用与软开关分两列易留 `enabled=1` 且 `disabled=1` 僵尸态，启用需让两列自洽（冷却仍归「恢复」） |
-| 内置检索工具独立出口 | 只在 Responses 里映射 `web_search` | 先有可直连的出口，再谈把托管工具映射过来（未做） |
+| 内置检索工具独立出口 | 只在 Responses 里映射 `web_search` | 先有可直连的出口（`/v1/tools/search` + `/v1/fetch`），再把 Responses 的 `web_search` 托管工具接到同一条能力上（已完成：网关代执行 + `web_search_call` 回填） |
 
 ## 5. 安全边界（审查结论）
 
@@ -146,7 +146,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 - **Zen 客户端档位**：`ZEN_CLIENT_PROFILE=v2`（复刻官方 2.x 指纹）已实现但默认不切——2026-11-19 上游免费额度耗尽，两档均无法端到端复验，待额度恢复后 A/B。
 - **Responses / Anthropic 出口验证**：仅按官方 SDK 做契约验证，**未经真实 Codex CLI 端到端**。
 - **`cache_control` 透传实测覆盖**：6 家已验证；zen 因 `FreeTierError` 不能验证、OfficeAce 未跑探针，小浣熊与灵犀未验证。
-- **内置检索工具**：国际站是否同样挂载 `/agenttool/*`、搜索 / 抓取是否消耗积分，均未核实；Responses 的 `web_search` 托管工具仍未映射过来。
+- **内置检索工具**：国际站是否同样挂载 `/agenttool/*`、搜索 / 抓取是否消耗积分，均未核实；Responses 的 `web_search` 已接到本仓内置检索（网关代执行，结果以 `web_search_call` 回填），但**未经真实 Codex CLI 端到端**。
 - **告警「多 IP 同 Key」**：不存 IP，故该规则未实现。
 - **CodeArts 签到之外的活动操作**：未接入。
 - **上游状态聚合**：只做解释不做决策，不进选号 / 熔断（不是缺陷，是边界）。

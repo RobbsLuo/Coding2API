@@ -74,14 +74,14 @@ def test_handler_has_timestamp_format():
     assert LOG_FORMAT and DATE_FORMAT
 
 
-def test_audit_logger_reaches_handler_after_build_app():
+def test_audit_logger_reaches_handler_after_build_app(tmp_path):
     """回归审计黑洞：build_app 之后应用 logger 的 INFO 必须真的写到 handler。
 
     不断言 caplog：caplog 靠往 root 加 handler 捕获，不能证明**我们的**
     handler 收到了记录（不配 root 时 caplog 也可能“通过”）。这里直接看
     真实 handler 的 emit。
     """
-    settings = Settings(_env_file=None, APP_SECRET=SECRET, DATA_DIR="/tmp/unused",
+    settings = Settings(_env_file=None, APP_SECRET=SECRET, DATA_DIR=str(tmp_path),
                         ADMIN_USERNAMES="root")
     logging.getLogger().handlers = []
     build_app(settings)
