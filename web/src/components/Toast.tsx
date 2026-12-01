@@ -27,6 +27,19 @@ export interface ToastItem {
 /** 默认停留 8s：够看清一行数字，又不会在连续操作时堆一屏。 */
 const DEFAULT_DURATION = 8000;
 
+/**
+ * 提示内容是否为空。调用方用 `push({ content: "" })` 表示「清掉这类旧提示」，
+ * 但空串是合法 ReactNode，会被原样渲染成一张只有图标和关闭按钮的空白卡片
+ * （渠道登录点「完成登录」时那条红色空 alert 就是这么来的）。空内容一律不入栈。
+ */
+function isEmptyContent(content: ReactNode): boolean {
+  return content === null
+    || content === undefined
+    || content === false
+    || content === ""
+    || (Array.isArray(content) && content.every(isEmptyContent));
+}
+
 export function useToasts() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const nextId = useRef(0);
@@ -36,6 +49,14 @@ export function useToasts() {
   }, []);
 
   const push = useCallback((toast: Omit<ToastItem, "id">) => {
+    // 空内容 = 清空该槽位：前面若干流程靠 `onError("")` 收起旧错误，
+    // 不在这里拦住就会渲染出无文字的提示。
+    if (isEmptyContent(toast.content)) {
+      setToasts((current) => (toast.testId
+        ? current.filter((item) => item.testId !== toast.testId)
+        : current));
+      return -1;
+    }
     const id = nextId.current++;
     setToasts((current) => {
       // 同类提示（同 testId）只保留最新一条：连续探测不该把旧结果堆在屏幕上。

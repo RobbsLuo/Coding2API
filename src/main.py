@@ -38,6 +38,7 @@ from .api import (
     authorize,
     balance,
     chat,
+    completions,
     gemini,
     logs,
     messages,
@@ -111,6 +112,7 @@ from .engine.model_resolver import (
     ProviderCatalog,
     parse_fallback_groups,
 )
+from .engine.response_cache import ResponseCache
 from .engine.scheduler import Scheduler
 from .instance_lock import AlreadyRunning, hold_instance_lock
 from .key_quota import KeyQuotaGuard
@@ -781,6 +783,13 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                                      force_disable_thinking=lambda: runtime.force_disable_thinking,
                                      reasoning_effort_map=lambda: runtime.reasoning_effort_map,
                                      privacy_rules=lambda: runtime.privacy_rules,
+                                     # 精确响应缓存（默认关）：三个参数都是零参
+                                     # callable，管理台改完下一个请求即生效
+                                     response_cache=ResponseCache(
+                                         enabled=lambda: runtime.response_cache_enabled,
+                                         ttl_seconds=lambda: runtime.response_cache_ttl_seconds,
+                                         max_entries=lambda: (
+                                             runtime.response_cache_max_entries)),
                                      provider_catalog=provider_catalog,
                                      model_aliases=model_aliases,
                                      # 同一份 dict 的引用：模型目录恢复 / 拉取后
@@ -1186,6 +1195,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     app.include_router(logs.create_router(services))
     app.include_router(activate.create_router(services))
     app.include_router(chat.create_router(services))
+    app.include_router(completions.create_router(services))
     app.include_router(responses.create_router(services))
     app.include_router(messages.create_router(services))
     app.include_router(gemini.create_router(services))

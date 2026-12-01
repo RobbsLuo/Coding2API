@@ -44,7 +44,7 @@
 
 一个 FastAPI 进程内三平面，共享同一份 SQLite（WAL + `busy_timeout=5000`）与 Provider 客户端：
 
-- **请求面**（API Key 鉴权）：`/v1/chat/completions` · `/v1/responses` · `/v1/messages` · `/v1/models` · `/v1/user/balance` → 协议层 → 执行引擎 → 中立事件流 → 十渠道 Provider。
+- **请求面**（API Key 鉴权）：`/v1/chat/completions` · `/v1/completions` · `/v1/responses` · `/v1/messages` · `/v1/models` · `/v1/user/balance` → 协议层 → 执行引擎 → 中立事件流 → 十渠道 Provider。
 - **管理面**（会话 Cookie + RBAC）：React 管理台 → `/api/*`。
 - **后台面**（无 HTTP 入口，`TaskRunner` 起 12 类循环）：额度探测、token 预刷新、签到、成长、活跃上报、明细清理、备份、模型列表兜底刷新、模型探活、OpenRouter 目录刷新、运维告警、上游状态聚合。
 
@@ -110,6 +110,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 | 窄屏表格卡片化改样式不改 DOM | 按视口渲染两套 JSX | 页面测试按 testid 断言，DOM 一变换语义就没了 |
 | 凭证页一个渠道一个组，后端不拆行 | 每条 token 一行 | `refresh_token` 一次性且绑定 `client_id` + DPoP 私钥，拆行会二次刷新并烧票 |
 | 登录后只对 officeAce 额外校验聊天凭据；`toggle enabled=true` 一并清硬禁用 | 所有渠道都在登录后探聊天 / 让启用与恢复严格分离 | officeAce 的额度/签到走控制面（临时 AK/SK）、聊天走不可续期的网关 Basic key，额度探测通过会掩盖网关 401；其他渠道登录下发的就是聊天凭据。硬禁用与软开关分两列易留 `enabled=1` 且 `disabled=1` 僵尸态，启用需让两列自洽（冷却仍归「恢复」） |
+| 响应缓存只做精确匹配、默认关闭、命中即免单 | LiteLLM 式 exact + semantic cache 全开 | 免费额度池里重复 prompt 确实白烧配额，但语义缓存判错就是把 A 的回答给 B（含 system prompt 里的私有上下文，且 B 的统计记成命中而没真实调用）；故只做同 Key + 同模型 + 同请求体的精确缓存，键含 API Key id，不跨凭证/跨用户共享，带工具调用与已出首帧的流式响应不缓存。命中行记 `error_type=cache_hit`、token/credit/成本留 NULL——上游没被调用就不该进账单与 Key 配额（`usage_events.cache_hit` / `usage_hourly.cache_hits` 只用于数命中率）。默认关，由管理台开关 + TTL + 容量控制 |
 | 内置检索工具独立出口 | 只在 Responses 里映射 `web_search` | 先有可直连的出口（`/v1/tools/search` + `/v1/fetch`），再把 Responses 的 `web_search` 托管工具接到同一条能力上（已完成：网关代执行 + `web_search_call` 回填） |
 
 ## 5. 安全边界（审查结论）

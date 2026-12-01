@@ -12,7 +12,7 @@
 
 ## 特性
 
-- **多协议出口**：`/v1/chat/completions`（流式 / 非流式）、`/v1/responses`（Codex CLI）、`/v1/messages`（Claude Code）、`/v1beta/models/{m}:generateContent`（Gemini SDK）、`/v1/models`、`/v1/user/balance`、内置检索 `/v1/tools/search` + `/v1/fetch`。
+- **多协议出口**：`/v1/chat/completions`（流式 / 非流式）、`/v1/completions`（legacy 文本补全，内部转 chat）、`/v1/responses`（Codex CLI）、`/v1/messages`（Claude Code）、`/v1beta/models/{m}:generateContent`（Gemini SDK）、`/v1/models`、`/v1/user/balance`、内置检索 `/v1/tools/search` + `/v1/fetch`。
 - **统一调度**：扁平名按健康度选号，`模型@渠道` 强制。优先级：免费渠道 → 在途最少 → 到期额度 → 健康度 + 分级冷却 → 余额多者。凭证**权重**（`-1000..1000`）只在同一健康档内重排；目录里的 x0 会被最近 24h 实测扣费校准。模型级限流只避让该模型；多轮对话粘同一凭证，出错才轮换。
 - **到期额度优先**：主窗口（默认 36h）先烧将过期额度，打平再比 7 天窗口；单位统一积分。
 - **模型列表按凭证加载**：只列有可用凭证的渠道 → 无幽灵模型。目录落盘，重启即用。
@@ -660,6 +660,9 @@ python3 scripts/restore_db.py data/backups/coding2api-20261014-030000.sqlite3 --
 | `PROVIDER_PROXIES` | `""` | 按渠道出站代理；启动期项 |
 | `CREDENTIAL_PROXY_POOL` | `""` | 出口 IP 粘性：全局代理池（分号分隔），按凭证 id 稳定哈希分配；启动期项 |
 | `PRIVACY_RULES` | `""` | 出站隐私脱敏规则（连接串 userinfo / 邮箱 / 手机号 / 内网 IP），只改出站副本；`request.raw`、`tool_calls` 参数与 JSON Schema 不动，占位符不还原。`""` = 关闭 |
+| `RESPONSE_CACHE_ENABLED` | `false` | 精确响应缓存：同一 API Key + 同模型 + 同请求体（忽略 `stream` / `stream_options`）在首帧前直接返回上次的事件序列，不触达上游。只做**精确匹配**（无语义缓存、不跨 Key / 跨用户共享）；带工具调用、流内错误、已出首帧的响应都**不缓存也不命中**。命中记 `error_type=cache_hit`、`usage_events.cache_hit=1`，token / credit / 成本列为 **NULL**——上游没被调用，零额度消耗、零扣费（月度账单与 Key 配额因此不会把一个没发生的调用算成已发生）。缓存键含 API Key id，无 Key 的调用（Playground 会话直连）不入缓存。进程内 LRU，重启清空；企业合规要求「同 prompt 必出新答案」时保持关闭。可热更 |
+| `RESPONSE_CACHE_TTL_SECONDS` | `3600` | 缓存条目存活时长；`0` = 等价关闭。可热更 |
+| `RESPONSE_CACHE_MAX_ENTRIES` | `600` | 进程内缓存条数上限（LRU 淘汰最久未用）；`0` = 不缓存。可热更 |
 | `MODEL_CHAT_MIN_INTERVALS` | `""` | 按 (渠道, 模型) 的事前最小间隔：`渠道:模型=秒`（渠道可省 = 所有渠道，模型支持 glob，`;` 或 `,` 分隔，如 `codebuddy:glm-*=6`）。与下面的渠道/凭证桶正交：上游按模型限速时只拖慢命中的模型。`""` = 关闭；可热更 |
 | `CODEBUDDY_CHAT_MIN_INTERVAL` | `5` | CB 聊天节流（按凭证分桶）；可热更 |
 | `CODEBUDDY_INTL_CHAT_MIN_INTERVAL` | `5` | CB 国际节流，独立；可热更 |

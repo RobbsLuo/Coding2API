@@ -267,6 +267,9 @@ describe("渠道登录入口", () => {
     await userEvent.click(screen.getByTestId("paste-callback-submit"));
 
     expect(await screen.findByTestId("credentials-notice")).toHaveTextContent("登录成功");
+    // 点「完成登录」前会 onError("") 清旧提示，空串不得渲染成红色空 alert。
+    expect(screen.queryByTestId("credentials-error")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(completed).toBe(true);
     expect(screen.queryByTestId("paste-callback")).not.toBeInTheDocument();
   });
@@ -315,6 +318,7 @@ describe("渠道登录入口", () => {
     await userEvent.click(screen.getByTestId("paste-callback-submit"));
 
     expect(await screen.findByTestId("credentials-notice")).toHaveTextContent("登录成功");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(completed).toBe(true);
     expect(screen.queryByTestId("paste-callback")).not.toBeInTheDocument();
   });
