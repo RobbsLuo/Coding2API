@@ -326,7 +326,8 @@ WPS 账号 cookie + 一次对话三条请求。凭据接受整段 Cookie / 裸 `
 
 - `POST /api/aioffice/v1/cowork/sessions` → `POST /api/public/v1/credits/runs` → `POST /api/public/v1/agent-runtime/chat/completions`；按 run 计费，且**一个 run 只能跑一次对话**（同一 `run_id` 的第二次 chat 一律 409 `ResourceConflict`，实测 2026-11-21；并发两条只有先到的成立）→ 每个请求现领一个 run，不做跨请求缓存；重复建会话上游照收（实测连发两次均 200）。409 在出帧前换新 run 重试一次。伪装桌面端：`X-Client-Type: lingxi_claw` + `x-kso-app-name/app-version/device-id`；端点默认 `https://lingxi.wps.cn`，账号面回落 `lingxi.kdocs.cn`（白名单两者都要含）。
 - SSE：正文在 `choices[].text`（非 `delta.content`）、不发 `[DONE]`；`usage.total_tokens` 是当前上下文大小 → 自算 `prompt+completion`；每帧单行 `data:{…}`，不能空行分帧。工具 schema 压平（`anyOf` / `oneOf` / `$ref` / 数组型 `type` 会让整轮失败）；`max_tokens` 注入 `base_llm_arguments`。
-- 分类：401 → DEAD；402 / 额度文案 → CREDIT；403 → SOFT；404/422 → INVALID；429 → MODEL；`AuditFailed` → INVALID。额度＝智点；`bonus_credits[].expire_time` 进到期阶梯（15 天窗口）；签到 `daily_check_in` 按领前 / 领后余额差算，绝不看 HTTP 200。
+- 分类：401 → DEAD；402 / 额度文案 → CREDIT；403 → SOFT，**除非 body 点名 `PermissionDenied` / `403000001` / 「无权限」→ RESTRICTED**；404/422 → INVALID；429 → MODEL；`AuditFailed` → INVALID。额度＝智点；`bonus_credits[].expire_time` 进到期阶梯（15 天窗口）；签到 `daily_check_in` 按领前 / 领后余额差算，绝不看 HTTP 200。
+- **`PermissionDenied` = 账号对话通路被收回，不是瞬时故障**：cookie 有效（`profile` / `balance` / `tasks` / `plans` 全 200、额度在），只有对话面被拒；换号与重贴都无效。处置 `RESTRICTED`：账号级冷却按渠道分档 6h 起、翻倍、封顶 3 天（`scheduler.restricted_backoff("lingxi")`），当前请求不换号。2026-12-01 穷举确认无替代通路：agent-runtime HTTP / `cowork_web` WS（`session_type=cowork_web`）/ `cowork_client` WS / `ai-gateway.wps.cn`（`Bearer` 鉴权，与 cookie 非同一套）/ 15 条候选路径 / 10 个 `X-Client-Type` 枚举值，全部 403 或 404。故 magpie 的「403 回落 cowork_web」在此不成立。
 
 ### 5.9 CodeBuddy 国内（`codebuddy`）
 

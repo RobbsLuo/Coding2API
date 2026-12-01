@@ -112,6 +112,43 @@ describe("CredentialsPage", () => {
     expect(within(row).getByText(/小时/)).toBeInTheDocument();
   });
 
+  it("上游收回对话权限的冷却单独说明（重贴/换号无效）", async () => {
+    // 灵犀实测：cookie 与额度都还在，账号面全 200，只有对话面被拒。
+    // 若只显示「冷却中 6.0 小时」，运维会去重贴 Cookie —— 那条路走不通。
+    const future = Math.floor(Date.now() / 1000) + 6 * 3600;
+    mockFetch({
+      "/api/credentials": listBody([makeCredential({
+        provider: "lingxi", cooling_until: future, cooling_kind: "restricted",
+        health: 96, quota_remaining: 6166,
+      })]),
+    });
+    renderPage(<CredentialsPage />, ADMIN);
+    await settle();
+    await expandCredentialGroups();
+
+    const row = screen.getByTestId(/^row-/);
+    expect(within(row).getByText("冷却中")).toBeInTheDocument();
+    expect(
+      within(row).getByText(/上游拒绝该账号的对话通路/),
+    ).toBeInTheDocument();
+    expect(within(row).getByText(/换号\/重贴无效/)).toBeInTheDocument();
+  });
+
+  it("普通冷却不显示通路权限提示（避免误报）", async () => {
+    const future = Math.floor(Date.now() / 1000) + 300;
+    mockFetch({
+      "/api/credentials": listBody([makeCredential({
+        cooling_until: future, cooling_kind: "soft",
+      })]),
+    });
+    renderPage(<CredentialsPage />, ADMIN);
+    await settle();
+    await expandCredentialGroups();
+
+    const row = screen.getByTestId(/^row-/);
+    expect(within(row).queryByText(/上游拒绝该账号的对话通路/)).toBeNull();
+  });
+
   it("窗口内即将到期的积分单独成行；无到期信息的渠道不显示", async () => {
     mockFetch({
       "/api/credentials": listBody([
