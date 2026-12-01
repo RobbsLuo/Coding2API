@@ -350,6 +350,40 @@ def test_note_error_restricted_raccoon_uses_measured_backoff():
         RESTRICTED_COOLDOWN_SECONDS, RESTRICTED_COOLDOWN_MAX_SECONDS)
 
 
+def test_restricted_backoff_lingxi_permission_denied_is_its_own_tier():
+    """灵犀「对话通路权限被收回」自成一档：6h 起步、3 天封顶。
+
+    与 CodeBuddy 11140 / 小浣熊 200108 的区别是**不会自己好**（cookie 与额度
+    都还在），所以起步比 2h 保守；但也不能像「定性封号」那样锁 7 天——万一上游
+    只是灰度回滚，静默一周的代价太大。
+    """
+    from src.engine.scheduler import (
+        LINGXI_PERMISSION_DENIED_COOLDOWN_SECONDS,
+        LINGXI_PERMISSION_DENIED_MAX_SECONDS,
+        restricted_backoff,
+    )
+
+    assert restricted_backoff("lingxi") == (
+        LINGXI_PERMISSION_DENIED_COOLDOWN_SECONDS,
+        LINGXI_PERMISSION_DENIED_MAX_SECONDS)
+
+    first = Scheduler().note_error(cand(provider="lingxi"), ErrKind.RESTRICTED, NOW)
+    assert first.cooling_until == NOW + LINGXI_PERMISSION_DENIED_COOLDOWN_SECONDS
+    assert first.cooling_kind == "restricted"
+    assert first.err_count == 1
+
+    # 命中次数翻倍（错误重复撞同一账号正是上游判「自动化」的证据）
+    second = Scheduler().note_error(
+        cand(provider="lingxi", err_count=1), ErrKind.RESTRICTED, NOW)
+    assert second.cooling_until == \
+        NOW + 2 * LINGXI_PERMISSION_DENIED_COOLDOWN_SECONDS
+
+    # 封顶 3 天，不是 7 天
+    long_hit = Scheduler().note_error(
+        cand(provider="lingxi", err_count=30), ErrKind.RESTRICTED, NOW)
+    assert long_hit.cooling_until == NOW + LINGXI_PERMISSION_DENIED_MAX_SECONDS
+
+
 
 def test_note_error_restricted_honours_upstream_retry_at_within_cap():
     """上游给了更晚的恢复时刻就用它，但仍夹在 24h 上界内。"""

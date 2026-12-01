@@ -1518,8 +1518,8 @@ def test_restricted_summary_never_echoes_upstream_body():
 def test_restricted_burst_needs_two_distinct_credentials(repo):
     """同一个凭证重复中招不升级整渠道暂停：判据是「窗口内不同凭证数」。
 
-    单号 2h 冷却已经挡住重复撞，按命中次数升级等于让单一租户/单一凭证的两个
-    连续请求把整渠道停掉 24h（跨用户停服）。窗口过期后重新开窗，不累计上一轮。
+    单号长冷却已经挡住重复撞，按命中次数升级等于让单一租户/单一凭证的两个
+    连续请求把整渠道停掉（跨用户停服）。窗口过期后重新开窗，不累计上一轮。
     """
     from src.engine.executor import (
         RESTRICTED_BURST_WINDOW_SECONDS,
@@ -1552,13 +1552,75 @@ def test_restricted_burst_needs_two_distinct_credentials(repo):
     executor._pause_provider_on_burst("codebuddy", "c1")   # noqa: SLF001
     assert not cooled()
 
-    # 第二个**不同**凭证在窗口内中招 → 整渠道暂停，但不禁用
+    # 第二个**不同**凭证在窗口内中招、且池里就这两个号 → 整渠道暂停，但不禁用
     executor._pause_provider_on_burst("codebuddy", "c2")   # noqa: SLF001
     rows = db.connect().execute(
         "SELECT disabled, cooling_until FROM credentials").fetchall()
     assert all(row["disabled"] == 0 for row in rows)       # 只冷却，不禁用
     assert all(now + 3600 <= row["cooling_until"] <= now + 24 * 3600 + 60
                for row in rows)
+
+
+def test_restricted_burst_requires_whole_pool(repo):
+    """3 个号只中 2 个不升级整渠道：还有健康号可用，停了等于一起闲置。
+
+    2026-12-01 20:30/20:36 实测正是这种形态（3 个号中 2 个先后 200108，
+    第三个号 3 秒后照常 200），旧规则（中 2 个即升级）把整渠道停了 24h。
+    """
+    from src.engine.executor import Executor, ExecutorDeps
+    from src.engine.scheduler import Scheduler
+
+    credentials, db = repo
+    for token in ("t", "u", "v"):
+        credentials.add(provider="raccoon", credential_data={"access_token": token})
+
+    executor = Executor(ExecutorDeps(
+        providers={}, credentials=credentials, scheduler=Scheduler(),
+        default_model="glm-5.2", stats=RecordingCollector()))
+
+    def cooled():
+        rows = db.connect().execute(
+            "SELECT cooling_until FROM credentials").fetchall()
+        return any(row["cooling_until"] is not None for row in rows)
+
+    executor._pause_provider_on_burst("raccoon", "c1")     # noqa: SLF001
+    executor._pause_provider_on_burst("raccoon", "c2")     # noqa: SLF001
+    assert not cooled()                                    # 2/3 不升级
+
+    # 第三个号也中招（池内全中）→ 升级，且 raccoon 只停 1h
+    executor._pause_provider_on_burst("raccoon", "c3")     # noqa: SLF001
+    now = int(time.time())
+    rows = db.connect().execute(
+        "SELECT cooling_until FROM credentials").fetchall()
+    assert all(now + 3500 <= row["cooling_until"] <= now + 3660 for row in rows)
+
+
+def test_restricted_burst_skips_when_pool_unreadable(repo):
+    """读不到池子时不升级：误停整渠道比少停一次的代价大得多。"""
+    from src.engine.executor import Executor, ExecutorDeps
+    from src.engine.scheduler import Scheduler
+
+    credentials, db = repo
+    credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"})
+
+    class BrokenCredentials:
+        """本用例只用到 `candidates`；其余方法由 ExecutorDeps 类型约束占位。"""
+
+        def candidates(self, *args, **kwargs):
+            raise RuntimeError("db gone")
+
+        def __getattr__(self, name):
+            raise AssertionError(f"unexpected attribute {name}")
+
+    executor = Executor(ExecutorDeps(
+        providers={}, credentials=BrokenCredentials(), scheduler=Scheduler(),
+        default_model="glm-5.2", stats=RecordingCollector()))
+
+    executor._pause_provider_on_burst("codebuddy", "c1")   # noqa: SLF001
+    executor._pause_provider_on_burst("codebuddy", "c2")   # noqa: SLF001
+    rows = db.connect().execute(
+        "SELECT cooling_until FROM credentials").fetchall()
+    assert all(row["cooling_until"] is None for row in rows)
 
 
 # ---------------------------------------------------- 零输出假成功（empty_output）

@@ -228,7 +228,7 @@ curl http://127.0.0.1:8000/v1/chat/completions \
 - **按需登录（可选，默认关）**：凭证行「更多操作 → 账号密码」填手机号与密码（也可在导入 JSON 带 `phone`/`password` / `phone_number`），打开 `RACCOON_AUTO_LOGIN` 后，签到发现「今天没发」就调 `POST /api/web/auth/v1/login_with_password` 换新会话并重核。实测口径：`phone`/`password` 走 **AES-CFB（key `senseraccoon2023`、16 字节随机 IV 前置、Base64）**，密码 ≥8 位，**不需要验证码**。限制：每天每凭证最多一次；上游拒绝（`200004 phone_or_password_verify_error`）→ 标「需重新登录」并停手；`password_status=unset` 的账号填了也登不进。接口 `PUT /api/credentials/{id}/login-secret`（都留空 = 清除），密码加密落库、**不回显**、导出不含。登录成功后调 `devices_current_bind` 绑新会话（不绑则 `trusted=false`、心跳恒 400）；绑定失败不判登录失败。`derive_device_id` ≤64 字符（上游对超长回 `500 value too long for character varying(64)`）。
 - **活跃上报**：`POST /api/web/auth/v1/devices_current_heartbeat`，补 `x-client-*` 头族即 200、幂等。默认关，与 CodeBuddy 共用 `ACTIVITY_REPORT_ENABLED` / `ACTIVITY_REPORT_HOUR`。
 - **并发上限约 5**（第 6 个回 `429 user_model_rate_limited`）→ `RACCOON_MAX_CONCURRENCY` 默认 2，独立节流器。该 429 实为账号×模型频率窗口（恢复中位数 25min），冷却首枪 60s、同链翻倍、封顶 30min。
-- **账号级风控 `200108` / `200109`**（HTTP 429 + `"type":"rate_limit_error"`，但**不是**限流）→ `RESTRICTED`：整号长冷却、跳过整个渠道，同渠道 10 分钟内第二个凭证中招则整渠道暂停 24h。`200108` 的封禁实测全在 24h 内（n=36，中位 388min），故 12h 起步、翻倍封顶 24h；`200109`（「非官方客户端」）按文案「几小时」取 4h 起步。**聊天必须带设备头**（`x-client-device-id` 等），否则上游会把「已绑定设备 + 陌生会话」判成异常调用 —— 这是这两码的主因，不是并发或频率。
+- **账号级风控 `200108` / `200109`**（HTTP 429 + `"type":"rate_limit_error"`，但**不是**限流）→ `RESTRICTED`：整号长冷却、跳过整个渠道。`200108` 的封禁实测全在 24h 内（n=36，中位 388min），故 12h 起步、翻倍封顶 24h；`200109`（「非官方客户端」）按文案「几小时」取 4h 起步。整渠道暂停只在 10 分钟内**全部**凭证都中招时触发，且 raccoon 只停 1h——它的风控是账号级（实测 3 个号中 2 个中招后第三个号照常 200），停 24h 只会把健康号一起闲置。**聊天必须带设备头**（`x-client-device-id` 等），否则上游会把「已绑定设备 + 陌生会话」判成异常调用 —— 这是这两码的主因，不是并发或频率。
 
 ### 灵犀（`lingxi`）
 
@@ -241,6 +241,7 @@ curl http://127.0.0.1:8000/v1/chat/completions \
 - **额度＝智点**：`total_balance` 直接进余额，赠送批次 `bonus_credits[].expire_time` 进到期阶梯（15 天窗口）；账本记「积分」；`multiplier` 直接当倍率。
 - **签到**：任务中心 `daily_check_in`，`status=claimed` 即已签。上游对重复领取回 200 假成功（余额不动）→ 奖励按**领前 / 领后余额差**算，差为 0 时读任务状态，绝不看 HTTP 200。
 - **错误分类**：401 → 凭证失效；402 / 额度文案 → 耗尽；403 → 瞬时；404 → 请求无效；429 → 点名模型；`AuditFailed` 换号无用；run 过期 → 重建一次。
+- **`PermissionDenied`（`403` / `403000001` / 文案「无权限」）→ `RESTRICTED`，不是瞬时**：这是**账号对话通路权限被收回**，与限流/凭证失效都不同——cookie 完全有效（账号面 `profile` / `balance` / `tasks` / `plans` 全 200、额度也在），只有对话面被拒。处置是账号级长冷却（6h 起、按命中翻倍、封顶 3 天），当前请求不再换号，管理台标「上游拒绝该账号的对话通路（换号/重贴无效）」。2026-12-01 实测三个账号 × 四条通路（agent-runtime HTTP / `cowork_web` WS / `cowork_client` WS / `ai-gateway`）× 10 个 `X-Client-Type` 枚举值**全部命中**，故 `magpie-wps-lingxi` 那条「403 回落 `cowork_web`」在本渠道**不成立**。判据见 `provider/lingxi/events.py` 的 `_PERMISSION_DENIED`。
 - **ToS 灰区**：复用登录态并伪装桌面客户端（`X-Client-Type: lingxi_claw` + `x-kso-app-name/app-version/device-id`），见 `provider/tos.py`。
 
 ### 通用上游（`generic`，可选）
@@ -488,7 +489,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 
 - **口径差异**：渠道 / 模型 / 用户读小时汇总（永久，近 5 分钟未计入）；凭证读明细表（仅 90 天）。
 - **延迟**：只统计成功请求。平均 = `latency_sum ÷ 成功数`；分位从明细算（仅 90 天）。`ttfb_ms` 为 `NULL` 的两列各自独立排名。
-- **失败归因**（`GET /api/stats/errors`，operator+）：按 `(渠道, 模型, 错误类型)` 聚合 `ok=0`，返回失败次数 / **未救回数** / 最近失败时刻（`limit` ≤5000）。**落行口径**：硬失败（`credential_unavailable` / `account_restricted` / `invalid_request` / `model_capability`）每次尝试各一行；其余分类每次请求只落收尾一行。同用户同 `request_id` 另有成功行 = 已救回。特殊判据：凭证 401 落 `credential_unavailable`，**额度耗尽证据成立时**（officeace `401 APIG.1009`）改判 `CREDIT`（冷却到次日 04:00、不硬禁用）；`11140` → `account_restricted`（2h 账号级冷却，同渠道第二个凭证也中招才整渠道退避 24h）；`11102` / `11158` → `model_not_found`（负缓存，不冷却账号）；`11115` → `context_overflow`、`001001020` → `model_capability`（不惩罚凭证）；`001001044` → `invalid_request`。一次凭证都没选中时明细落**候选渠道**。完整分类与冷却时长见 TECHNICAL.md §3.2。
+- **失败归因**（`GET /api/stats/errors`，operator+）：按 `(渠道, 模型, 错误类型)` 聚合 `ok=0`，返回失败次数 / **未救回数** / 最近失败时刻（`limit` ≤5000）。**落行口径**：硬失败（`credential_unavailable` / `account_restricted` / `invalid_request` / `model_capability`）每次尝试各一行；其余分类每次请求只落收尾一行。同用户同 `request_id` 另有成功行 = 已救回。特殊判据：凭证 401 落 `credential_unavailable`，**额度耗尽证据成立时**（officeace `401 APIG.1009`）改判 `CREDIT`（冷却到次日 04:00、不硬禁用）；`11140` → `account_restricted`（2h 账号级冷却；同渠道 10 分钟内**全部**凭证都中招才整渠道退避）；`11102` / `11158` → `model_not_found`（负缓存，不冷却账号）；`11115` → `context_overflow`、`001001020` → `model_capability`（不惩罚凭证）；`001001044` → `invalid_request`。一次凭证都没选中时明细落**候选渠道**。完整分类与冷却时长见 TECHNICAL.md §3.2。
 - **钻取**：点分组表任一行 → 明细按该行过滤，条件可叠加；`GET /api/stats/events` 接受 `provider` / `model` / `credential_id`（AND）+ `ok=0`。
 - **列合并**：Token、延迟、速度、渠道 / 凭证各并一列，悬停展开；合并列头可下拉选子列排序（`sort=cache_rate` / `tps_visible` / `tps` / `provider` / `credential`）。
 - **导出 CSV**：`GET /api/stats/events?format=csv`，UTF-8 BOM、`\r\n`、ISO 8601 UTC；`= + - @` 开头加前导单引号防公式注入。单次 ≤10000 行，超出截断 + `X-Export-Truncated: 1`。

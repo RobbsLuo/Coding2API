@@ -82,10 +82,25 @@ RESTRICTED_BURST_WINDOW_SECONDS = 10 * 60
 # （单号 2h 冷却已经挡住重复撞），必须是第二个号也中，才说明是整批被拉黑。
 # 用「不同凭证数」而不是「命中次数」，是为了不让单一凭证/单一租户的连续两个
 # 请求直接升级成整渠道 24h 暂停。
+#
+# 但「第二个号」本身不等于整批：只有渠道**只剩这两个号**时，2 个就是全部，
+# 才够格说「整批同源」。3 个号里中 2 个只是「可能有号还好」——2026-12-01
+# 20:30/20:36 实测正是这种形态（3 个号中 2 个先后 200108，第三个号 3 秒后
+# 照常 200），规则却把整渠道停了 24h，把两个健康号一起闲置。
+# 故升级条件是「窗口内中招的不同凭证数 == 该渠道当前可用凭证总数」。
 RESTRICTED_BURST_CREDENTIALS = 2
-# 渠道级暂停时长：只冷却、不禁用，到期自动恢复。比单号 2h 长一个量级，
-# 给运维留出换出口 / 申诉的时间。
+# 渠道级暂停时长：只冷却、不禁用，到期自动恢复。给运维留出换出口 / 申诉的时间。
+#
+# 24h 只对「上游按整批定性」的渠道（CodeBuddy 11140，实测新号 3 分钟即封）成立。
+# 小浣熊的 200108/200109 是**账号级**风控，实测同一出口下第三个号照常 200，
+# 整批暂停 24h 会让健康号一起闲置一整天（2026-11-30 12:25、2026-12-01 20:36
+# 各误停一次）。它的整批退避取 1h：够让窗口内剩余的号冷一冷，又不至于把
+# 一个误判放大成一天不可用。
 RESTRICTED_PROVIDER_PAUSE_SECONDS = 24 * 3600
+#: 按渠道分档的整批暂停时长；未列出的渠道用上面的默认值。
+RESTRICTED_PROVIDER_PAUSE_BY_PROVIDER: dict[str, int] = {
+    "raccoon": 3600,
+}
 # DEAD 现场复探额度的节流窗口（秒）：重负载下同一凭证会**同时**收到多个 401
 # （正是积分被烧光的场景），不去重就会对同一账号并发打 N 次订阅接口。
 # 只影响「复探失败 / 复探仍是正数」两种情形（结论都是 DEAD，去重安全）：
@@ -3239,11 +3254,19 @@ class Executor:
         单号 2h 冷却只挡住这一个号：下一个请求会挑同渠道另一个号继续撞，
         每次都在上游留一条风控记录（实测 08:21 一次请求连打 3 个号、08:38
         再来一轮，08:41 新号 3 分钟就被封）。**另一个号**也在窗口内中招，
-        才说明是整批同源账号，此时该渠道整体退避 24h 才是止损。
+        才说明是整批同源账号，此时该渠道整体退避才是止损。
 
-        判据是「窗口内不同凭证的个数」而不是「命中次数」：同一个号重复中招
-        不算整批同源（它已被 2h 单号冷却挡住），只按命中次数升级会让单一
-        凭证/单一租户的两个连续请求把整渠道暂停 24h——那是跨用户的停服面。
+        两道判据，缺一不可：
+
+        1. 「窗口内不同凭证的个数」而不是「命中次数」：同一个号重复中招不算
+           整批同源（它已被单号冷却挡住），只按命中次数升级会让单一凭证 /
+           单一租户的两个连续请求把整渠道暂停——那是跨用户的停服面；
+        2. 中招的不同凭证数必须**等于该渠道当前可用凭证总数**：3 个号里中 2 个
+           仍有号可用（2026-12-01 20:36 实测第三个号 3 秒后照常 200），把渠道
+           整体停掉只会把健康号一起闲置。只有「全部号都中招」才够格说整批同源。
+
+        暂停时长按渠道分档（`RESTRICTED_PROVIDER_PAUSE_BY_PROVIDER`）：上游按
+        整批定性的渠道才值 24h，账号级风控的渠道 1h 即可（见常量注释）。
         """
         now = int(time.time())
         window_start, hit = self._restricted_hits.get(provider_id, (now, set()))
@@ -3254,7 +3277,20 @@ class Executor:
         self._restricted_hits[provider_id] = (window_start, hit)
         if len(hit) < RESTRICTED_BURST_CREDENTIALS:
             return
-        until = now + RESTRICTED_PROVIDER_PAUSE_SECONDS
+        # 渠道当前可用凭证总数（启用且未硬禁用）：只有全部中招才是「整批同源」。
+        # 读库失败时保守地**不**升级——误停整渠道比少停一次的代价大得多。
+        try:
+            pool = self._deps.credentials.candidates(
+                providers=[provider_id], selectable_only=True)
+        except Exception:  # noqa: BLE001 - 读不到池子就不升级，见上
+            logger.warning("渠道 %s 整批暂停判定读池失败，跳过本次升级", provider_id,
+                           exc_info=True)
+            return
+        if len(hit) < len(pool):
+            return
+        pause = RESTRICTED_PROVIDER_PAUSE_BY_PROVIDER.get(
+            provider_id, RESTRICTED_PROVIDER_PAUSE_SECONDS)
+        until = now + pause
         paused = self._deps.credentials.cool_provider(provider_id, until=until)
         # 本地镜像：同请求的后续重试不该再从这条渠道里挑号（快照行还没被推后）
         if (scope := self._mutable_scope()) is not None:
@@ -3272,8 +3308,9 @@ class Executor:
 
         四个调用点（流式 HTTP / 流式信封 / 非流式 HTTP / 非流式聚合）共用：
         处置必须一致，散着写很容易只改一处（历史教训：信封路径跳渠道而 HTTP
-        路径继续换号，同一个号被反复拿去撞上游）。首号 2h 冷却、同渠道第二个
-        不同凭证也中招时升级整渠道 24h 暂停，都在 `_note_upstream_error` 内。
+        路径继续换号，同一个号被反复拿去撞上游）。首号长冷却、同渠道**全部**
+        凭证也中招时升级整渠道暂停（时长按渠道分档），都在
+        `_note_upstream_error` 内。
 
         日志只打**受控标识**（业务码 / 状态码 / 异常类名，见
         `_restricted_summary`）：上游 body 可能回显用户内容或请求回显，与
@@ -3672,7 +3709,23 @@ def _unavailable_message(last_error: Exception | None) -> str:
     summary = _error_summary(last_error)
     if summary:
         message += f": {summary}"
+    if _is_account_permission_denied(last_error):
+        # 灵犀实测：cookie 与额度都还在，是账号的对话通路权限被收回。这条提示
+        # 必须写死，否则用户会照着「all credentials unavailable」去重贴 Cookie /
+        # 换号——两件事在这里都无效（见 lingxi.events._PERMISSION_DENIED）。
+        message += (" (upstream denied this account's chat permission: "
+                    "re-login and switching accounts do not help)")
     return message
+
+
+def _is_account_permission_denied(error: Exception | None) -> bool:
+    """是不是「账号对话通路权限被收回」（而非限流 / 凭证失效）。"""
+    if error is None:
+        return False
+    try:
+        return error.kind() is ErrKind.RESTRICTED
+    except Exception:  # noqa: BLE001 - kind() 是可选协议，不实现就当不是
+        return False
 
 
 def _model_cooled_message(model: str, last_error: Exception | None,

@@ -246,7 +246,16 @@ export function Row({
             <Badge tone={health.tone}>{health.label}</Badge>
           </div>
           {state === "cooling" && (
-            <div className="text-xs text-muted-foreground">{formatDuration(cooldown)}</div>
+            <div className="text-xs text-muted-foreground">
+              {formatDuration(cooldown)}
+              {credential.cooling_kind === "restricted" && (
+                // 账号被上游收回对话权限：cookie 和额度都还在，重贴/换号都无效。
+                // 必须与普通「冷却中」分开说，否则运维会去重贴 Cookie。
+                <span className="ml-1 text-amber-600 dark:text-amber-500">
+                  · 上游拒绝该账号的对话通路（换号/重贴无效）
+                </span>
+              )}
+            </div>
           )}
           {credential.disabled_reason && state === "disabled" && (
             <div className="text-xs text-muted-foreground">
