@@ -194,7 +194,8 @@ jobs:
             if curl -fsS http://127.0.0.1:8000/health >/dev/null; then break; fi
             sleep 2
           done
-          # 失败排查线索：容器日志（含启动 Traceback）
-          docker logs coding2api --tail 80
+          # 失败排查线索：容器日志（含启动 Traceback）。按服务名取（未写死
+          # container_name，容器名带项目前缀），`docker compose logs` 稳定可用。
+          docker compose logs --tail 80 coding2api
           curl -fsS http://127.0.0.1:8000/health
           APP_SECRET=ci-placeholder-secret docker compose down

@@ -72,6 +72,8 @@ docker compose up -d --build
 docker compose exec coding2api python scripts/create_user.py admin --role admin
 ```
 
+> **macOS / Docker 用户注意**：`docker-compose.yml` 默认把数据放进 **named volume `coding2api-data`**（VM 本地 ext4）。**别改回 `./data:/app/data` bind mount**——macOS 的 virtiofs 共享挂载上放 SQLite 会损坏库（反复 `database disk image is malformed`，最严重时主库头被清零）。详见「[部署注意](#部署注意)」。
+
 拉镜像：`docker compose pull`（或 `docker pull ghcr.io/robbsluo/coding2api:v0.15.1`）。tag `v*` 推 main → `.github/workflows/publish.yml` → 发 `<tag>` + `:latest`。有公网 IP 的 VPS 要 https → 见「[公网部署](#公网部署docker--caddy-自动-https)」。
 
 ## 用户与角色
@@ -555,7 +557,7 @@ python3 scripts/restore_db.py data/backups/coding2api-20261014-030000.sqlite3 --
 | `ADMIN_USERNAMES` | 空 | 仅引导期（库里还没有活跃 admin）：首次启动提权 `admin`。**代码默认空，但 `.env.example` 与 `docker-compose.yml` 给 `admin`**——bootstrap 要求至少一个活跃 admin，模板留空会让首次启动直接失败 |
 | `USERS_FILE` | `secrets/users.txt` | 仅引导期：老式用户文件，启动导入一次 |
 | `PUBLIC_BASE_URL` | `http://127.0.0.1:8000` | 浏览器可达地址；TRAE 登录回调用；https 下发 HSTS。不决定会话 Cookie 的 `Secure`。配回环 / `0.0.0.0` → 回调基址取当前请求 origin |
-| `DATA_DIR` | `./data` | SQLite 与运行数据目录 |
+| `DATA_DIR` | `./data` | SQLite 与运行数据目录。**裸机跑**才是 `./data`；**Docker 部署用 named volume `coding2api-data`**（容器内仍挂 `/app/data`），禁止 bind mount 宿主目录——见「[部署注意](#部署注意)」，virtiofs 上放 SQLite 会损坏库 |
 | `DEFAULT_MODEL` | `deepseek-v4.1-flash` | 模型为空 / `auto` 时默认 |
 | `QUOTA_PROBE_MINUTES` | `60` | 额度探测周期（下限 1） |
 | `REFRESH_INTERVAL_MINUTES` | `30` | token 预刷新轮询周期（下限 5） |
@@ -713,6 +715,8 @@ python3 scripts/restore_db.py data/backups/coding2api-20261014-030000.sqlite3 --
 
 - **平台范围：仅 Linux / macOS**。单实例锁（`src/instance_lock.py`）依赖 `flock`，Windows 直接跑会以可读中文退出；请用 WSL2 / Docker。`data/` 的 `0700` 信任边界在 Windows 下由 `src/security/private_files.py` 改用 `icacls` 收紧 ACL。
 - **同一 `DATA_DIR` 只能一个写者**：宿主进程（`python -m src.main` / launchd）与 Docker 容器若共用 `./data`，**不要同时运行**。macOS virtiofs 挂载下 `flock` 不跨宿主/容器：宿主已持锁时容器照样拿到锁，单实例保护失效，两个进程双写 SQLite 会损坏库（实测 `database disk image is malformed`）。切换部署形态时先停一侧（`launchctl bootout` 或 `docker compose stop`），确认另一侧未运行再启动。容器运行时也不要在宿主删改 `-wal`/`-shm`，否则容器报 `disk I/O error`；维护前先停容器。
+- **Docker 部署：`DATA_DIR` 必须用 named volume，禁止 bind mount 宿主目录**（`./data:/app/data`）。`docker-compose.yml` 默认已是 named volume `coding2api-data`，**别改回 `./data`**。原因：macOS 上 Docker（Docker Desktop / colima，`vmType: vz` + `mountType: virtiofs`）把宿主目录 bind mount 进容器后，容器看到的是 **virtiofs/FUSE 共享文件系统**——SQLite 依赖的 `flock`/POSIX 锁、`mmap`、`fsync`、原子 rename 跨 VM 边界不成立，WAL 写入会被写坏。实测症状：反复 `database disk image is malformed`、`integrity_check` 报索引行缺失，最严重时**主库文件头被整段清零**（`0000...`，库直接打不开），只能从备份抢救。named volume 落在 VM 本地 ext4，锁语义可靠。校验：`docker exec coding2api stat -f -c '%T' /app/data` 应输出 `ext2/ext3` 一类本地 fs，**出现 `fuse` / `virtiofs` 就是错的**。历史数据迁移见 `scripts/migrate-data-to-volume.sh`。
+- **多 checkout / worktree 别抢同名容器**：`container_name: coding2api` 是全局唯一名。若你有多个 git worktree / 旧 checkout 各自带 compose，在**非主仓**目录 `docker compose up` 会用那份（可能还是旧 bind mount 配置）**顶掉正在运行的生产容器**。只在主仓目录做部署；旧 worktree 升级到含 named volume 的 compose 前，不要在那里 `up` 同名服务。
 - **挂载属主**：容器内 uid 1001（`appuser`）→ `mkdir -p data secrets && sudo chown -R 1001:1001 data secrets`。
 - **时区**：镜像默认 `TZ=Asia/Shanghai`；签到 / 额度周期按「今天 9 点」判断 → 必须与宿主一致。
 - **TRAE 回调地址**：`PUBLIC_BASE_URL` 默认只在本机可用，远程 / 容器部署改成浏览器能开的地址。忘改也不会静默失败：基址落回环 / `0.0.0.0` → 回调改用当前请求 origin；「添加凭证」显示实际地址。浏览器侧打不开回调时（NAS / 远程常见「网络错误」），把地址栏整条链接粘回 TRAE 粘贴框即可完成登录。

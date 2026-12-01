@@ -2,7 +2,12 @@ services:
   coding2api:
     build: .
     image: ghcr.io/robbsluo/coding2api:latest
-    container_name: coding2api
+    # 不写死 container_name：让 Compose 用「项目名_服务名」生成（如
+    # coding2api-coding2api-1）。写死 `coding2api` 会让任何 git worktree /
+    # 旧 checkout 里的同名服务与本实例抢这个全局唯一名——谁后 `up` 谁把对方
+    # 顶掉（实测生产容器被 PR worktree 替换，挂错数据目录）。去名后各 checkout
+    # 用各自项目前缀，可并存。Caddy 反代走 service name（`coding2api:PORT`），
+    # 不受影响；运维命令改用 `docker compose logs/exec coding2api`（按服务名）。
     restart: unless-stopped
     # 让容器能通过 host.docker.internal 访问宿主（Docker Desktop 自带，
     # Linux / Colima 需显式加这条）。用于 PROVIDER_PROXIES 指向宿主代理，
@@ -340,7 +345,13 @@ services:
     stop_grace_period: 95s
     volumes:
       # 凭证与统计（SQLite）与用户文件分开挂载
-      - ./data:/app/data
+      # SQLite 数据走 **named volume**，不能 bind mount 宿主目录：compose 默认把
+      # ./data 挂进来时，容器看到的是 virtiofs/FUSE 共享文件系统（colima vz），
+      # SQLite 依赖的 flock/POSIX 锁、mmap、fsync 语义跨 VM 边界不成立——WAL 写入
+      # 会被写坏（2026-12-01 实测反复 `database disk image is malformed`，主库头被
+      # 清零）。named volume 落在 VM 本地 ext4，锁语义可靠。迁移历史数据见
+      # scripts/migrate-data-to-volume.sh。
+      - coding2api-data:/app/data
       - ./secrets:/app/secrets:ro
     healthcheck:
       # 端口必须与上面的 PORT 同步：健康检查打的是容器内监听端口，写死 8000
@@ -358,3 +369,8 @@ services:
       options:
         max-size: "10m"
         max-file: "5"
+
+# 顶层卷声明：SQLite 数据落在 Docker 管理的 named volume（VM 本地 ext4），
+# 而非 bind mount 的宿主 virtiofs 共享目录。原因见 services.coding2api.volumes 注释。
+volumes:
+  coding2api-data:

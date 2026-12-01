@@ -162,6 +162,85 @@ def test_check_data_permissions_ok(tmp_path):
     assert doctor.check_data_permissions(_settings(tmp_path)).status == doctor.PASS
 
 
+# ---------------------------------------------------- DATA_DIR 文件系统类型
+
+
+def test_check_data_dir_filesystem_missing_dir_is_warn(tmp_path):
+    check = doctor.check_data_dir_filesystem(_settings(tmp_path / "nope"))
+    assert check.status == doctor.WARN
+
+
+def test_check_data_dir_filesystem_no_proc_mounts_skips(tmp_path, monkeypatch):
+    """非 Linux（macOS 宿主，无 /proc/mounts）跳过，不算失败。"""
+    monkeypatch.setattr(doctor, "_proc_mounts", lambda: [])
+    assert doctor.check_data_dir_filesystem(_settings(tmp_path)).status == doctor.PASS
+
+
+def test_check_data_dir_filesystem_virtiofs_is_fail(tmp_path, monkeypatch):
+    """macOS Docker bind mount → virtiofs，必坏库，FAIL 拦门禁。"""
+    monkeypatch.setattr(doctor, "_proc_mounts",
+                        lambda: [(str(tmp_path), "virtiofs"), ("/", "overlay")])
+    check = doctor.check_data_dir_filesystem(_settings(tmp_path))
+    assert check.status == doctor.FAIL
+    assert "virtiofs" in check.detail
+
+
+def test_check_data_dir_filesystem_fuse_is_fail(tmp_path, monkeypatch):
+    monkeypatch.setattr(doctor, "_proc_mounts", lambda: [("/", "fuse.sshfs")])
+    check = doctor.check_data_dir_filesystem(_settings(tmp_path))
+    assert check.status == doctor.FAIL
+
+
+def test_check_data_dir_filesystem_nfs_is_warn(tmp_path, monkeypatch):
+    """NFS 配好锁可稳跑：只 WARN，不拦门禁。"""
+    monkeypatch.setattr(doctor, "_proc_mounts", lambda: [("/", "nfs4")])
+    check = doctor.check_data_dir_filesystem(_settings(tmp_path))
+    assert check.status == doctor.WARN
+
+
+def test_check_data_dir_filesystem_local_fs_is_pass(tmp_path, monkeypatch):
+    """named volume / 本地 ext4 → PASS。"""
+    monkeypatch.setattr(doctor, "_proc_mounts", lambda: [("/", "ext4")])
+    check = doctor.check_data_dir_filesystem(_settings(tmp_path))
+    assert check.status == doctor.PASS
+    assert check.detail == "ext4"
+
+
+def test_check_data_dir_filesystem_unmatched_mount_is_pass(tmp_path, monkeypatch):
+    """没有任何挂载点前缀命中（异常环境）→ 跳过，不误报。"""
+    monkeypatch.setattr(doctor, "_proc_mounts", lambda: [("/somewhere/else", "ext4")])
+    assert doctor.check_data_dir_filesystem(_settings(tmp_path)).status == doctor.PASS
+
+
+def test_proc_mounts_reads_and_sorts_by_longest(tmp_path, monkeypatch):
+    """/proc/mounts 解析：取挂载点最长前缀，短挂载点不会盖掉长的。"""
+    payload = "\n".join([
+        "/dev/sda1 / ext4 rw 0 0",
+        "work /app/data virtiofs rw 0 0",
+        "badline",                     # 段数不足，忽略
+    ])
+    monkeypatch.setattr(Path, "read_text",
+                        lambda *_a, **_k: payload)
+    entries = doctor._proc_mounts()
+    # 最长的挂载点排最前
+    assert entries[0] == ("/app/data", "virtiofs")
+    assert doctor._mount_fs_of(Path("/app/data/coding2api.sqlite3"), entries) == "virtiofs"
+    assert doctor._mount_fs_of(Path("/etc/hosts"), entries) == "ext4"
+    # 根挂载点 `/` 兜底：任何绝对路径都命中它
+    assert doctor._mount_fs_of(Path("/nomatch"), entries) == "ext4"
+    # 不含 `/` 兜底时，未命中任何前缀 → None
+    assert doctor._mount_fs_of(Path("/nomatch"), [("/app/data", "virtiofs")]) is None
+
+
+def test_proc_mounts_missing_file_returns_empty(tmp_path, monkeypatch):
+    """读不到 /proc/mounts（macOS）→ 空列表，调用方跳过。"""
+    def _boom(*_a, **_k):
+        raise OSError(errno.ENOENT, "no /proc/mounts")
+
+    monkeypatch.setattr(Path, "read_text", _boom)
+    assert doctor._proc_mounts() == []
+
+
 # ------------------------------------------------ PUBLIC_BASE_URL / ALLOWED_HOSTS
 
 

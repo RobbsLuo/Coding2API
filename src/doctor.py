@@ -171,6 +171,79 @@ def check_data_permissions(settings: Settings) -> Check:
     return Check("DATA_DIR 权限", FAIL, f"{problem}（服务会拒绝启动，先修权限）")
 
 
+#: 已实测会写坏 SQLite 的共享文件系统（macOS Docker bind mount 的 virtiofs/FUSE）。
+#: SQLite 依赖的 flock/POSIX 锁、mmap、fsync、原子 rename 在这些 fs 上跨 VM 边界
+#: 不成立，WAL 会被写坏（2026-12-01 实测反复 `database disk image is malformed`，
+#: 最严重时主库文件头被整段清零）。named volume 落在 VM 本地 ext4，无此问题。
+_FS_CORRUPT_SQLITE = frozenset({"fuse", "fuseblk", "virtiofs", "9p"})
+#: 有风险、需自证锁可靠：只 WARN，不拦门禁（配好锁的 NFS/CIFS 可以稳跑）。
+_FS_RISKY = frozenset({"nfs", "nfs4", "cifs", "smbfs", "smb2", "smb3", "sshfs"})
+
+
+def _proc_mounts() -> list[tuple[str, str]]:
+    """解析 `/proc/mounts` → `[(挂载点, 文件系统类型)]`，挂载点长者在前。
+
+    只在 Linux 上有 `/proc/mounts`；读不到（macOS 宿主）返回空，调用方据此跳过
+    ——损坏只发生在「容器 bind mount 宿主 virtiofs 目录」这一形态，而容器是
+    Linux、必能读到 `/proc/mounts`，故宿主侧跳过不会漏判真正会出事的部署。
+    """
+    try:
+        raw = Path("/proc/mounts").read_text(encoding="utf-8")
+    except OSError:
+        return []
+    entries: list[tuple[str, str]] = []
+    for line in raw.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        entries.append((parts[1], parts[2]))
+    entries.sort(key=lambda item: len(item[0]), reverse=True)
+    return entries
+
+
+def _mount_fs_of(path: Path, entries: list[tuple[str, str]]) -> str | None:
+    """`path` 所在挂载点的文件系统类型；没匹配到挂载点返回 `None`。
+
+    用「最长前缀」匹配：`/app/data` 应命中 `/app/data` 那条而不是 `/`。
+    """
+    resolved = str(path)
+    for mount_point, fstype in entries:
+        prefix = mount_point.rstrip("/")
+        if resolved == mount_point or resolved.startswith(prefix + "/"):
+            return fstype
+    return None
+
+
+def check_data_dir_filesystem(settings: Settings) -> Check:
+    """`DATA_DIR` 是否落在会损坏 SQLite 的共享文件系统上。
+
+    macOS 上 Docker（Docker Desktop / Colima，`vmType: vz` + `mountType:
+    virtiofs`）把宿主目录 bind mount 进容器后，容器看到的是 virtiofs/FUSE——
+    SQLite 的锁与 fsync 语义跨 VM 边界不成立，库会被写坏。`fuse*` / `virtiofs`
+    / `9p` 直接 FAIL 拦门禁（实测必坏）；NFS/CIFS 只 WARN（配好锁可用）。
+    """
+    target = Path(settings.data_dir)
+    if not target.exists() or not target.is_dir():
+        return Check("DATA_DIR 文件系统", WARN, "目录不存在，跳过文件系统检查")
+    entries = _proc_mounts()
+    if not entries:
+        return Check("DATA_DIR 文件系统", PASS, "非 Linux（无 /proc/mounts），跳过")
+    fstype = _mount_fs_of(target, entries)
+    if fstype is None:
+        return Check("DATA_DIR 文件系统", PASS, "未匹配到挂载点，跳过")
+    key = fstype.split(".")[0].lower()
+    lowered = fstype.lower()
+    if key in _FS_CORRUPT_SQLITE or lowered in _FS_CORRUPT_SQLITE:
+        return Check(
+            "DATA_DIR 文件系统", FAIL,
+            f"{target} 落在 {fstype}（共享文件系统）——SQLite 在此会写坏库，"
+            f"改用 named volume（见 README 部署注意）")
+    if lowered in _FS_RISKY or key in _FS_RISKY:
+        return Check("DATA_DIR 文件系统", WARN,
+                     f"{target} 落在 {fstype}（网络文件系统）——需确保锁语义可靠")
+    return Check("DATA_DIR 文件系统", PASS, fstype)
+
+
 def _is_loopback_host(host: str) -> bool:
     """主机是不是本机回环（`localhost` / `127.0.0.0/8` / `::1`）。"""
     return is_loopback_host(host)
