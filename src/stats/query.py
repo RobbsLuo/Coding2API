@@ -1109,7 +1109,7 @@ class StatsQuery:
             "e.ok, e.error_type, e.input_tokens, e.output_tokens, "
             "e.reasoning_tokens, e.cached_tokens, e.credit, e.credit_estimated, "
             "e.cost_usd, e.cost_cny, e.latency_ms, "
-            f"e.ttfb_ms, e.request_id, {_ROW_SPEED_VISIBLE} AS tps_visible, "
+            f"e.ttfb_ms, e.request_id, e.cache_hit, {_ROW_SPEED_VISIBLE} AS tps_visible, "
             f"{_ROW_SPEED_TOTAL} AS tps, {name_expr} AS credential_name"
         )
         filters = {"provider": provider, "model": model, "credential_id": credential_id,
@@ -1183,6 +1183,7 @@ class StatsQuery:
                    e.ok, e.error_type, e.input_tokens, e.output_tokens,
                    e.reasoning_tokens, e.cached_tokens, e.credit, e.credit_estimated,
                    e.cost_usd, e.cost_cny, e.ttfb_ms, e.latency_ms, e.request_id,
+                   e.cache_hit,
                    {_ROW_SPEED_VISIBLE} AS tps_visible, {_ROW_SPEED_TOTAL} AS tps,
                    {name_expr} AS credential_name
             FROM usage_events e
