@@ -333,6 +333,21 @@ def test_launchd_install_script_renders_placeholder():
     assert "--uninstall" in body
 
 
+def test_launchd_install_script_refuses_while_docker_writer_runs():
+    """安装脚本必须在 bootstrap 前挡住双写：容器在跑就拒绝安装。
+
+    2026-12-01 有人重跑安装脚本，宿主进程与容器同时写同一 DATA_DIR，
+    flock 不跨 virtiofs 挡不住，库两次 malformed。防护必须常在。
+    """
+    body = (ROOT / "scripts" / "install-launchd.sh").read_text(encoding="utf-8")
+    assert "docker ps" in body
+    assert "CONTAINER=" in body
+    assert "双写" in body
+    # 卸载分支必须先于防护（卸载永远允许），防护必须先于 bootstrap。
+    assert body.index("--uninstall") < body.index("docker ps")
+    assert body.index("docker ps") < body.index("launchctl bootstrap")
+
+
 def test_launchd_template_starts_via_wrapper_not_bare_uvicorn():
     """入口必须是 wrapper：它负责先构建前端产物。
 

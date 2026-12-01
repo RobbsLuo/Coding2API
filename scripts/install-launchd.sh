@@ -15,6 +15,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LABEL="com.coding2api"
+CONTAINER="coding2api"
 TEMPLATE="$ROOT/deploy/launchd/$LABEL.plist"
 DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DOMAIN="gui/$(id -u)"
@@ -24,6 +25,16 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     rm -f "$DEST"
     echo "已卸载 $LABEL 并移除 $DEST"
     exit 0
+fi
+
+# 双写防护：同一 DATA_DIR 只能有一个写者。容器还在跑就拒绝安装——宿主
+# launchd 与容器会同时写同一份 SQLite，且 flock 不跨 virtiofs，单实例锁
+# 挡不住（2026-12-01 实测两次 database disk image is malformed）。
+# 卸载分支在上面，永远允许；切回 launchd 必须先停容器。
+if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER"; then
+    echo "拒绝安装：$CONTAINER 容器仍在运行，同一 DATA_DIR 不能双写。" >&2
+    echo "先停容器：docker compose -f docker-compose.yml -f docker-compose.public.yml stop $CONTAINER" >&2
+    exit 1
 fi
 
 if [[ ! -f "$TEMPLATE" ]]; then
