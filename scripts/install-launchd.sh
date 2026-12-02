@@ -15,7 +15,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LABEL="com.coding2api"
-CONTAINER="coding2api"
+# 容器名默认由 Compose 项目名推导（缺省 coding2api），INSTALL_LAUNCHD_CONTAINER
+# 可显式覆盖「期望名」。匹配一律用精确等值（grep -xF / -xE），不做子串/前缀匹配。
+PROJECT="${COMPOSE_PROJECT_NAME:-coding2api}"
+SERVICE="${COMPOSE_SERVICE:-coding2api}"
+CONTAINER="${INSTALL_LAUNCHD_CONTAINER:-$PROJECT}"
 TEMPLATE="$ROOT/deploy/launchd/$LABEL.plist"
 DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DOMAIN="gui/$(id -u)"
@@ -31,11 +35,105 @@ fi
 # launchd 与容器会同时写同一份 SQLite，且 flock 不跨 virtiofs，单实例锁
 # 挡不住（2026-12-01 实测两次 database disk image is malformed）。
 # 卸载分支在上面，永远允许；切回 launchd 必须先停容器。
-if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER"; then
-    echo "拒绝安装：$CONTAINER 容器仍在运行，同一 DATA_DIR 不能双写。" >&2
-    echo "先停容器：docker compose -f docker-compose.yml -f docker-compose.public.yml stop $CONTAINER" >&2
+#
+# 判定是 fail-closed 三态：明确查到写者 → 拒装；确认无写者 → 继续；
+# **查不了**（docker 未安装 / daemon 未起）→ 也拒装。放行只在「查询成功且
+# 未命中」之后发生，否则 daemon 停着或改用 podman/宿主直跑时防护会静默失效，
+# 正是要防的双写场景。逃生阀 ALLOW_DUAL_WRITE=1 默认关闭，仅供确认风险后手工放行。
+DATA_DIR_CHECKED="${DATA_DIR:-$ROOT/data}"
+
+_dw_escape() {
+    [[ "${ALLOW_DUAL_WRITE:-0}" == "1" ]] || return 1
+    echo "警告：ALLOW_DUAL_WRITE=1 已跳过双写检查——同一 DATA_DIR 可能出现两个写者，请自行审计。" >&2
+    return 0
+}
+
+# 命中写者或查不了时调用：逃生阀放行，否则拒装并给出可复制的修复/绕过命令。
+_dw_blocked() {
+    if _dw_escape; then
+        return 0
+    fi
+    echo "拒绝安装：$1" >&2
+    echo "被检查的容器名=$CONTAINER；DATA_DIR=$DATA_DIR_CHECKED" >&2
+    echo "同一 DATA_DIR 不能双写（宿主与容器同时写 SQLite 会损坏库，flock 不跨 virtiofs）。" >&2
+    echo "修复：停掉写者——docker compose stop $CONTAINER，或停掉宿主进程（pgrep -fl '$DATA_DIR_CHECKED' / lsof +D '$DATA_DIR_CHECKED'）。" >&2
+    echo "确认可承担风险后再绕过：ALLOW_DUAL_WRITE=1 $0" >&2
     exit 1
+}
+
+# 精确等值命中判定：$1 是 `docker/podman ps` 的名字列表。
+# 除显式/裸容器名外，还要认 Compose 不写 container_name 时生成的
+# 「项目名-服务名-序号」/「项目名_服务名_序号」（docker-compose.yml 刻意去名，
+# 实际容器名是 coding2api-coding2api-1）。只认裸名会漏掉真实容器，
+# 双写防护照样静默放行——这正是要修的 fail-open。
+# 命中时把实际命中的名字写进 _DW_MATCHED，好让报错带上真实容器名
+# （真实名是 compose 生成名，只说期望名会让人找不到要停的容器）。
+_DW_MATCHED=""
+_dw_names_hit() {
+    local pat
+    _DW_MATCHED="$(printf '%s\n' "$1" | grep -xF -m1 -- "$CONTAINER" || true)"
+    [[ -n "$_DW_MATCHED" ]] && return 0
+    # compose 生成名**始终**要查：显式覆盖名只替换「期望名」，不能顺手关掉真实
+    # 容器的识别——覆盖名与默认名相同时真容器在跑也必须拒装，否则又 fail-open。
+    for pat in "${PROJECT//./\\.}-${SERVICE//./\\.}-[0-9]+" \
+               "${PROJECT//./\\.}_${SERVICE//./\\.}_[0-9]+"; do
+        _DW_MATCHED="$(printf '%s\n' "$1" | grep -xE -m1 -- "$pat" || true)"
+        [[ -n "$_DW_MATCHED" ]] && return 0
+    done
+    return 1
+}
+
+if ! command -v docker >/dev/null; then
+    _dw_blocked "无法确认写者：本机找不到 docker 命令（未安装或不在 PATH）"
+elif ! _dw_names="$(docker ps --format '{{.Names}}')"; then
+    _dw_blocked "无法确认写者：docker daemon 不可达（docker ps 执行失败）"
+elif _dw_names_hit "$_dw_names"; then
+    _dw_blocked "已发现写者：docker 容器 $_DW_MATCHED 正在运行（期望名 $CONTAINER，含 compose 生成名）"
 fi
+
+# podman：装了就必须查得到。查询失败不能当成「没有写者」，否则改用 podman
+# 写同一 DATA_DIR 时防护静默失效（fail-open）。
+if command -v podman >/dev/null; then
+    if ! _dw_names="$(podman ps --format '{{.Names}}')"; then
+        _dw_blocked "无法确认写者：podman 不可用（podman ps 执行失败）"
+    elif _dw_names_hit "$_dw_names"; then
+        _dw_blocked "已发现写者：podman 容器 $_DW_MATCHED 正在运行（期望名 $CONTAINER）"
+    fi
+fi
+
+# 宿主直跑进程或换了运行时：按 DATA_DIR 兜底探测同一份数据的写者。
+# 两路都要查，缺一路就会漏：
+#   pgrep -f DATA_DIR → 命令行里带 DATA_DIR 的进程；
+#   lsof +d/+D DATA_DIR → 持有该目录或目录下文件 fd 的进程（含 cwd）。
+# 只查 argv 会漏掉 `DATA_DIR=... python -m src.main`（环境变量不进 argv，
+# 正是要防的双写形态），所以 fd/cwd 这一路不能省。
+# pgrep 退出 1 = 无命中（正常）；其余非 0 = 查不了，同样拒装。
+# lsof 退出码不可靠（有输出时也可能返回 1），只以输出内容为准。
+_DW_HOST_HINT=""
+_dw_host_writer() {
+    local rc=0 out=""
+    if ! command -v pgrep >/dev/null && ! command -v lsof >/dev/null; then
+        _dw_blocked "无法确认写者：本机找不到 pgrep/lsof，无法探测 $DATA_DIR_CHECKED 的宿主写者"
+    fi
+    if command -v pgrep >/dev/null; then
+        pgrep -f -- "$DATA_DIR_CHECKED" >/dev/null || rc=$?
+        if [[ "$rc" -eq 0 ]]; then
+            _DW_HOST_HINT="pgrep -f 命中命令行含 $DATA_DIR_CHECKED 的宿主进程"
+        elif [[ "$rc" -ne 1 ]]; then
+            _dw_blocked "无法确认写者：pgrep 执行失败（退出码 $rc）"
+        fi
+    fi
+    if [[ -z "$_DW_HOST_HINT" ]] && command -v lsof >/dev/null && [[ -d "$DATA_DIR_CHECKED" ]]; then
+        out="$(lsof -nP +d "$DATA_DIR_CHECKED" +D "$DATA_DIR_CHECKED" 2>/dev/null || true)"
+        if [[ -n "$out" ]]; then
+            _DW_HOST_HINT="lsof 命中打开 $DATA_DIR_CHECKED 下文件/目录的宿主进程"
+        fi
+    fi
+    [[ -n "$_DW_HOST_HINT" ]] || return 1
+    _dw_blocked "已发现写者：$_DW_HOST_HINT"
+}
+
+_dw_host_writer || true
 
 if [[ ! -f "$TEMPLATE" ]]; then
     echo "找不到模板: $TEMPLATE" >&2

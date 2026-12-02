@@ -333,19 +333,291 @@ def test_launchd_install_script_renders_placeholder():
     assert "--uninstall" in body
 
 
-def test_launchd_install_script_refuses_while_docker_writer_runs():
-    """安装脚本必须在 bootstrap 前挡住双写：容器在跑就拒绝安装。
+INSTALL_LAUNCHD = ROOT / "scripts" / "install-launchd.sh"
+# 安装脚本用到的外部命令：假 docker 用例要精确控制 PATH（CI 的 /usr/bin 有真
+# docker），所以只把必要工具链软链进沙箱 bin，其余一概不可见。
+_INSTALL_TOOLS = ("grep", "sed", "mkdir", "dirname", "id", "sleep")
 
-    2026-12-01 有人重跑安装脚本，宿主进程与容器同时写同一 DATA_DIR，
-    flock 不跨 virtiofs 挡不住，库两次 malformed。防护必须常在。
+
+def _run_install_launchd(tmp_path, *, docker=None, env_extra=None, extra_stubs=None):
+    """在沙箱里真跑安装脚本，返回 (CompletedProcess, 目标 plist 路径)。
+
+    `docker=None` 表示 PATH 里没有 docker（模拟未安装）；`docker` 是替身脚本文本。
+    launchctl / plutil 也必须用替身：CI 的 ubuntu 没有 launchctl，真跑会 127，
+    那样测到的就不是防护分支了。
     """
-    body = (ROOT / "scripts" / "install-launchd.sh").read_text(encoding="utf-8")
+    import shutil
+    import subprocess
+
+    proj = tmp_path / "proj"
+    (proj / "scripts").mkdir(parents=True)
+    (proj / "deploy").mkdir()
+    shutil.copytree(ROOT / "deploy" / "launchd", proj / "deploy" / "launchd")
+    shutil.copy2(INSTALL_LAUNCHD, proj / "scripts" / "install-launchd.sh")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in _INSTALL_TOOLS:
+        (bin_dir / tool).symlink_to(shutil.which(tool))
+    stubs = {
+        "launchctl": "exit 0",
+        "plutil": "exit 0",
+        # 宿主写者探测的两路默认「无命中」：pgrep 退出 1 = 没找到，lsof 无输出 = 没找到。
+        "pgrep": "exit 1",
+        "lsof": "exit 1",
+        **(extra_stubs or {}),
+    }
+    if docker is not None:
+        stubs["docker"] = docker
+    for name, body in stubs.items():
+        if body is None:
+            # None = 该命令在 PATH 里不存在（模拟未安装）。
+            continue
+        stub = bin_dir / name
+        stub.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
+        stub.chmod(0o755)
+
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        "HOME": str(home),
+        "PATH": str(bin_dir),
+        "DATA_DIR": str(tmp_path / "data"),
+        **(env_extra or {}),
+    }
+    result = subprocess.run(
+        ["/bin/bash", str(proj / "scripts" / "install-launchd.sh")],
+        capture_output=True, text=True, env=env,
+    )
+    return result, home / "Library" / "LaunchAgents" / "com.coding2api.plist"
+
+
+def test_launchd_guard_has_no_swallowed_docker_query():
+    """docker 查询失败不得被 2>/dev/null 吞掉（正是 fail-open 的来源）。"""
+    body = INSTALL_LAUNCHD.read_text(encoding="utf-8")
     assert "docker ps" in body
-    assert "CONTAINER=" in body
-    assert "双写" in body
+    # 逐行检查查询行：任何一行带了 2>/dev/null 都会把「查不了」伪装成「没写者」。
+    for line in body.splitlines():
+        if "docker ps" in line or "podman ps" in line:
+            assert "2>/dev/null" not in line, f"docker/podman 查询吞掉了错误: {line}"
+    assert "grep -qxF" in body or "grep -xF" in body, "容器名必须精确等值匹配，不能子串命中"
     # 卸载分支必须先于防护（卸载永远允许），防护必须先于 bootstrap。
     assert body.index("--uninstall") < body.index("docker ps")
     assert body.index("docker ps") < body.index("launchctl bootstrap")
+    assert INSTALL_LAUNCHD.stat().st_mode & 0o111, "安装脚本没有执行位"
+
+
+def test_launchd_install_fails_closed_when_docker_missing(tmp_path):
+    """查不了（未装 docker）必须拒装，文案与「未发现同名容器」可区分。"""
+    result, plist = _run_install_launchd(tmp_path)
+    assert result.returncode != 0
+    assert "无法确认写者" in result.stderr
+    assert "docker 命令" in result.stderr
+    assert "已发现写者" not in result.stderr
+    assert "未发现写者" not in result.stderr
+    assert not plist.exists(), "拒装时不得落盘 plist"
+
+
+def test_launchd_install_fails_closed_when_daemon_down(tmp_path):
+    """docker ps 非 0（daemon 未起）同样 fail-closed，且原因文案不同。"""
+    stub = 'echo "Cannot connect to the Docker daemon" >&2\nexit 1'
+    result, plist = _run_install_launchd(tmp_path, docker=stub)
+    assert result.returncode != 0
+    assert "daemon 不可达" in result.stderr
+    assert "docker 命令" not in result.stderr, "必须与「命令不存在」分支区分开"
+    assert "已发现写者" not in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_refuses_while_container_writer_runs(tmp_path):
+    """docker 查到同名容器：拒装，且提示里带容器名与 DATA_DIR。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "coding2api"\necho "other"\nexit 0')
+    assert result.returncode != 0
+    assert "已发现写者" in result.stderr
+    assert "coding2api" in result.stderr
+    assert str(tmp_path / "data") in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_proceeds_when_no_writer(tmp_path):
+    """查询成功且未命中 → 继续安装，plist really 落盘。"""
+    result, plist = _run_install_launchd(tmp_path, docker='echo "other"\nexit 0')
+    assert result.returncode == 0, result.stderr
+    assert plist.is_file()
+    assert str(tmp_path / "proj") in plist.read_text(encoding="utf-8"), \
+        "占位符应被渲染成沙箱项目根"
+
+
+@pytest.mark.parametrize(
+    ("env_extra", "names", "refused"),
+    [
+        # 默认名 coding2api：精确命中才拒装，coding2api-foo 不得误判。
+        ({}, "coding2api", True),
+        ({}, "coding2api-foo", False),
+        # 默认名由 COMPOSE_PROJECT_NAME 推导。
+        ({"COMPOSE_PROJECT_NAME": "proj"}, "proj", True),
+        ({"COMPOSE_PROJECT_NAME": "proj"}, "coding2api", False),
+        # 显式覆盖优先于 COMPOSE_PROJECT_NAME。
+        ({"COMPOSE_PROJECT_NAME": "proj", "INSTALL_LAUNCHD_CONTAINER": "my-svc"},
+         "my-svc", True),
+        ({"COMPOSE_PROJECT_NAME": "proj", "INSTALL_LAUNCHD_CONTAINER": "my-svc"},
+         "proj", False),
+    ],
+)
+def test_launchd_install_container_name_matching(tmp_path, env_extra, names, refused):
+    """容器名来源与精确等值匹配：名字对不上就装，对得上就拒。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker=f'echo "{names}"\nexit 0', env_extra=env_extra)
+    if refused:
+        assert result.returncode != 0
+        assert "已发现写者" in result.stderr
+        assert not plist.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert plist.is_file()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        # docker-compose.yml 刻意不写 container_name，Compose 用「项目名-服务名-序号」。
+        "coding2api-coding2api-1",
+        "coding2api_coding2api_1",
+        "coding2api-other-1",
+        "coding2api-coding2api-x",
+    ],
+)
+def test_launchd_install_detects_compose_generated_name(tmp_path, name):
+    """真实容器名是 compose 生成名，只认裸名会漏掉写者（fail-open）。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker=f'echo "{name}"\nexit 0')
+    if name in ("coding2api-coding2api-1", "coding2api_coding2api_1"):
+        assert result.returncode != 0, result.stderr
+        assert "已发现写者" in result.stderr
+        assert name in result.stderr, "报错要带上实际命中的容器名，否则不知道停哪个"
+        assert not plist.exists()
+    else:
+        # 服务名或序号对不上就不算命中（避免误拒别的服务）。
+        assert result.returncode == 0, result.stderr
+        assert plist.is_file()
+
+
+def test_launchd_install_detects_compose_name_from_project_env(tmp_path):
+    """COMPOSE_PROJECT_NAME 变了，compose 生成名也跟着变。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "proj-coding2api-1"\nexit 0',
+        env_extra={"COMPOSE_PROJECT_NAME": "proj"})
+    assert result.returncode != 0, result.stderr
+    assert "已发现写者" in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_explicit_container_still_detects_compose_name(tmp_path):
+    """显式覆盖名只替换「期望名」，不得关掉 compose 生成名识别。
+
+    回归：曾经 `[[ -n "${INSTALL_LAUNCHD_CONTAINER:-}" ]] && return 1` 在覆盖名
+    等于默认名时整体关掉生成名匹配，真容器在跑也放行（fail-open）。
+    """
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "coding2api-coding2api-1"\nexit 0',
+        env_extra={"INSTALL_LAUNCHD_CONTAINER": "coding2api"})
+    assert result.returncode != 0, result.stderr
+    assert "已发现写者" in result.stderr
+    assert "coding2api-coding2api-1" in result.stderr
+    assert not plist.exists()
+
+    # 换成别的名字也一样：真实容器在跑就拒装，与期望名叫什么无关。
+    result, plist = _run_install_launchd(
+        tmp_path / "other", docker='echo "coding2api-coding2api-1"\nexit 0',
+        env_extra={"INSTALL_LAUNCHD_CONTAINER": "my-svc"})
+    assert result.returncode != 0, result.stderr
+    assert "已发现写者" in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_fails_closed_when_podman_query_fails(tmp_path):
+    """装了 podman 却查不了 → 拒装，不得当作「没有写者」。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "other"\nexit 0',
+        extra_stubs={"podman": 'echo "Cannot connect to Podman" >&2\nexit 125'})
+    assert result.returncode != 0, result.stderr
+    assert "podman" in result.stderr
+    assert "无法确认写者" in result.stderr
+    assert "已发现写者" not in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_refuses_when_podman_runs_writer(tmp_path):
+    """podman 查到写者（含 compose 生成名）：拒装。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "other"\nexit 0',
+        extra_stubs={"podman": 'echo "coding2api-coding2api-1"\nexit 0'})
+    assert result.returncode != 0, result.stderr
+    assert "podman 容器" in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_refuses_when_host_process_writes_data_dir(tmp_path):
+    """docker 无同名容器但宿主进程命令行带 DATA_DIR：同样拒装。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "other"\nexit 0',
+        extra_stubs={"pgrep": "exit 0"})
+    assert result.returncode != 0
+    assert "宿主进程" in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_refuses_when_host_process_holds_data_dir_fd(tmp_path):
+    """`DATA_DIR=... python -m src.main` 的 DATA_DIR 不在 argv 里。
+
+    pgrep -f 只匹配命令行，这种形态永远命中不了；必须靠 lsof 看谁打开着
+    DATA_DIR 下的文件（含 cwd），否则双写防护仍然 fail-open。
+    """
+    (tmp_path / "data").mkdir()
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "other"\nexit 0',
+        extra_stubs={
+            "pgrep": "exit 1",
+            "lsof": 'echo "COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF "\n'
+                    'echo "Python  1234 user    3w   REG  1,14  4096 0 db"',
+        })
+    assert result.returncode != 0, result.stderr
+    assert "宿主进程" in result.stderr
+    assert "lsof" in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_fails_closed_when_no_host_probe_tool(tmp_path):
+    """pgrep 与 lsof 都没有 = 查不了宿主写者 → 拒装（不能当作无写者）。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "other"\nexit 0',
+        extra_stubs={"pgrep": None, "lsof": None})
+    assert result.returncode != 0, result.stderr
+    assert "无法确认写者" in result.stderr
+    assert "pgrep/lsof" in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_fails_closed_when_pgrep_errors(tmp_path):
+    """pgrep 非 0/1（执行失败）同样拒装，与「无命中」区分。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "other"\nexit 0',
+        extra_stubs={"pgrep": "exit 3"})
+    assert result.returncode != 0, result.stderr
+    assert "pgrep 执行失败" in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_allow_dual_write_escape_hatch(tmp_path):
+    """ALLOW_DUAL_WRITE=1 是唯一放行口，必须留醒目警告。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "coding2api"\nexit 0',
+        env_extra={"ALLOW_DUAL_WRITE": "1"})
+    assert result.returncode == 0, result.stderr
+    assert "ALLOW_DUAL_WRITE" in result.stderr
+    assert "跳过双写检查" in result.stderr
+    assert plist.is_file()
 
 
 def test_launchd_template_starts_via_wrapper_not_bare_uvicorn():
