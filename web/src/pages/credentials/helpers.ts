@@ -90,11 +90,15 @@ export const BATCH_BUTTONS: readonly BatchButton[] = [
  * 顺序不能颠倒：probe 失败时 detail.reason 与 error 不会同时存在，但若未来
  * 两者都在，`error` 更接近「这条根本没跑」的事实。
  */
-export function batchRowReason(action: BatchAction, row: BatchResult["results"][number]): string {
+export function batchRowReason(
+  action: BatchAction,
+  row: BatchResult["results"][number],
+  t: (key: MessageKey) => string,
+): string {
   if (row.error) {
-    if (row.error === "credential not found") return "凭证不存在（可能已删除）";
-    if (row.error === "action_failed") return "执行失败，详见服务端日志";
-    if (row.error.startsWith("credential does not support")) return "该渠道不支持此操作";
+    if (row.error === "credential not found") return t("toast.batchNotFound");
+    if (row.error === "action_failed") return t("toast.batchActionFailed");
+    if (row.error.startsWith("credential does not support")) return t("toast.batchUnsupported");
     return row.error;
   }
   if (action === "probe" && row.detail && "reason" in row.detail) {
@@ -103,15 +107,15 @@ export function batchRowReason(action: BatchAction, row: BatchResult["results"][
   if (action === "checkin" && row.detail && "message" in row.detail && row.detail.message) {
     return row.detail.message;
   }
-  return "失败";
+  return t("toast.batchFailedGeneric");
 }
 
 /** 成长中心步骤状态的人话标签；idle 不是失败（无事可做），必须与 failed 分开显示。 */
-export const GROWTH_STEP_LABEL: Record<GrowthRunResult["steps"][number]["status"], string> = {
-  done: "已领取",
-  idle: "未执行",
-  skipped: "已关闭",
-  failed: "失败",
+export const GROWTH_STEP_KEY: Record<GrowthRunResult["steps"][number]["status"], MessageKey> = {
+  done: "growthStep.done",
+  idle: "growthStep.idle",
+  skipped: "growthStep.skipped",
+  failed: "growthStep.failed",
 };
 
 export const GROWTH_STEP_TONE: Record<GrowthRunResult["steps"][number]["status"], string> = {
@@ -122,7 +126,7 @@ export const GROWTH_STEP_TONE: Record<GrowthRunResult["steps"][number]["status"]
 };
 
 /** 一句话汇报：登录失效要单独提示「重新登录」，不能与普通失败混同。 */
-export function growthNotice(result: GrowthRunResult): string {
-  if (result.session_dead) return "登录态已失效，需重新登录该渠道";
-  return result.report || (result.ok ? "成长中心执行完成" : "成长中心未完全成功");
+export function growthNotice(result: GrowthRunResult, t: (key: MessageKey) => string): string {
+  if (result.session_dead) return t("growth.sessionDead");
+  return result.report || t(result.ok ? "growth.done" : "growth.partial");
 }

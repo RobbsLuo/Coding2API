@@ -85,18 +85,18 @@ export function ColumnHeaderRow({
       {canWrite && <TableHead className="w-8" aria-hidden />}
       <SortableHead label={t("col.nickname")} columnKey="nickname" active={sort === "nickname"}
                     direction={order} onToggle={toggle} testId={`sort-${groupKey}-nickname`}
-                    hint={<ColumnHint text="昵称；「已指定」＝调度器优先用该凭证（全局唯一）。渠道名与数量在分组标题行。" />} />
+                    hint={<ColumnHint text={t("row.nicknameHint")} />} />
       <SortableHead label={t("col.health")} columnKey="health" active={sort === "health"}
                     direction={order} onToggle={toggle} testId={`sort-${groupKey}-health`}
-                    hint={<ColumnHint text="状态：可用/冷却中/已禁用/已暂停/额度耗尽。已暂停只摘对话流量，签到/刷新/探测照常；冷却中到期恢复。健康度四态：已知百分比/未探测/无探测/已耗尽——未探测＝探测失败或渠道未给额度（可重试）≠已耗尽；无探测＝免费层无额度接口。调度器优先百分比高者，打平比积分。" />} />
+                    hint={<ColumnHint text={t("row.healthHint")} />} />
       <SortableHead label={t("col.quota")} columnKey="quota_remaining"
                     active={sort === "quota_remaining"} direction={order}
                     onToggle={toggle} testId={`sort-${groupKey}-quota_remaining`}
-                    hint={<ColumnHint text="剩余 / 总量。周期口径按渠道（CodeBuddy 本周期剩余、TRAE 账户剩余递减、CodeArts 积分余额、zen/kilo 免费层无额度接口）；悬浮额度看口径。下箭头展开本组的变动流水。" />} />
+                    hint={<ColumnHint text={t("row.quotaHint")} />} />
       <SortableHead label={t("col.token")} columnKey="token_expires_at"
                     active={sort === "token_expires_at"} direction={order}
                     onToggle={toggle} testId={`sort-${groupKey}-token_expires_at`}
-                    hint={<ColumnHint text="access token 距到期还有多久，取自凭证本身（0 表示渠道未给到期信息，显示 —）。预刷新任务每小时检查，进入 24 小时窗口自动续期；「已过期」＝上游会拒绝，需重登。" />} />
+                    hint={<ColumnHint text={t("row.tokenHint")} />} />
       {/* 成长中心列只在支持的渠道出现：其余渠道后端没有 growth 能力，常驻一列只会整列「—」。
           **但列数必须恒定**：表格是 auto 布局，少一格会重算整张表的列宽，下面展开的组
           就会整列错位（操作列从 1207 跳到 926）。故不支持的渠道用一个空占位格顶住，
@@ -189,7 +189,7 @@ export function Row({
           <Checkbox
             checked={selected}
             disabled={busy}
-            aria-label={`选择 ${credential.nickname || credential.id.slice(0, 12)}`}
+            aria-label={`${t("row.selectAria")}${credential.nickname || credential.id.slice(0, 12)}`}
             data-testid={`select-${credential.id}`}
             onCheckedChange={(checked) => onSelect(credential.id, checked === true)}
           />
@@ -205,10 +205,10 @@ export function Row({
           >
             {credential.nickname || credential.id.slice(0, 12)}
           </span>
-          {credential.pinned === 1 && <Badge tone="accent">已指定</Badge>}
+          {credential.pinned === 1 && <Badge tone="accent">{t("row.pinned")}</Badge>}
           {credential.limits && (
             <span data-testid={`limits-badge-${credential.id}`}>
-              <Badge tone="muted">限额</Badge>
+              <Badge tone="muted">{t("row.limitsBadge")}</Badge>
             </span>
           )}
           {/* 账号级模型白名单（v39）：有值时给个徽章，否则「这个号为什么没被
@@ -216,9 +216,9 @@ export function Row({
           {editMeta(credential).allowed_models !== "" && (
             <span
               data-testid={`models-badge-${credential.id}`}
-              title={`模型白名单：${editMeta(credential).allowed_models}`}
+              title={`${t("row.modelsBadgeTitle")}${editMeta(credential).allowed_models}`}
             >
-              <Badge tone="muted">限模型</Badge>
+              <Badge tone="muted">{t("row.modelsBadge")}</Badge>
             </span>
           )}
           {/* 标签紧贴昵称（它是这一行的记号）：最多显示两个，多余的收成 +N 并
@@ -255,7 +255,7 @@ export function Row({
                 // 账号被上游收回对话权限：cookie 和额度都还在，重贴/换号都无效。
                 // 必须与普通「冷却中」分开说，否则运维会去重贴 Cookie。
                 <span className="ml-1 text-amber-600 dark:text-amber-500">
-                  · 上游拒绝该账号的对话通路（换号/重贴无效）
+                  {t("row.restricted")}
                 </span>
               )}
             </div>
@@ -291,11 +291,9 @@ export function Row({
                 // 项目封装的 Button：variant="default" 即 shadcn 的 outline
                 variant="default"
                 size="icon"
-                aria-label="变动流水"
+                aria-label={t("row.creditsAria")}
                 aria-expanded={creditsOpen}
-                title={creditsLedger
-                  ? "积分流水：积分账两次探测的净变化"
-                  : "额度流水：额度两次探测的净变化"}
+                title={t(creditsLedger ? "row.creditsTitleCredits" : "row.creditsTitlePool")}
                 data-testid={`credits-${credential.id}`}
                 onClick={() => actions.credits(credential, ledger)}
                 // 与数字同处一个 inline-flex items-center：图标按钮没有文字基线，
@@ -351,7 +349,7 @@ export function Row({
           列数恒定，操作列才落在同一列上（表格是 auto 布局）。 */}
       {!showGrowth && <TableCell aria-hidden />}
       {canWrite && (
-        <TableCell label="操作">
+        <TableCell label={t("col.actions")}>
           <div className="flex items-center justify-end gap-1">
             {confirming ? (
               <>
@@ -402,7 +400,7 @@ export function Row({
                     <Button
                       size="icon"
                       variant="ghost"
-                      aria-label="更多操作"
+                      aria-label={t("row.actionsAria")}
                       disabled={busy}
                       data-testid={`actions-${credential.id}`}
                     >
@@ -413,99 +411,101 @@ export function Row({
                     {supportsGrowth(credential.provider) && (
                       <DropdownMenuItem
                         onSelect={() => actions.growth(credential)}
-                        title="手动跑一轮成长中心领取（与定时任务同一路径）"
+                        title={t("menu.growthTitle")}
                       >
-                        <Sparkles className="size-4" /> 成长中心
+                        <Sparkles className="size-4" /> {t("menu.growth")}
                       </DropdownMenuItem>
                     )}
                     {supportsActivity(credential.provider) && (
                       <DropdownMenuItem onSelect={() => actions.activity(credential)}>
-                        <Radio className="size-4" /> 活跃上报
+                        <Radio className="size-4" /> {t("menu.activity")}
                       </DropdownMenuItem>
                     )}
                     {supportsCheckin(credential.provider) && (
                       <DropdownMenuItem
                         onSelect={() => actions.checkinLog(credential)}
-                        title="签到审计日志：最近几次签到的时间/结果/领取积分/上游业务码"
+                        title={t("menu.checkinLogTitle")}
                       >
-                        <History className="size-4" /> 签到记录
+                        <History className="size-4" /> {t("menu.checkinLog")}
                       </DropdownMenuItem>
                     )}
                     <DropdownMenuSeparator />
                     {credential.disabled === 1 && (
                       <DropdownMenuItem onSelect={() => actions.revive(credential)}>
-                        <HeartPulse className="size-4" /> 恢复
+                        <HeartPulse className="size-4" /> {t("menu.revive")}
                       </DropdownMenuItem>
                     )}
                     {credential.disabled === 1 && (
                       <DropdownMenuItem
                         onSelect={() => actions.forceRevive(credential)}
-                        title="连上游点名的冷却（限流/余额/权益/风控）一起清除；清除后可能立刻再撞一次上游"
+                        title={t("menu.forceReviveTitle")}
                       >
-                        <HeartPulse className="size-4" /> 强制恢复
+                        <HeartPulse className="size-4" /> {t("menu.forceRevive")}
                       </DropdownMenuItem>
                     )}
                     <DropdownMenuItem onSelect={() => actions.toggle(credential)}>
                       {/* 「取消暂停」而非「恢复」：菜单里 disabled=1 那条已叫「恢复」
                           （revive，解除 session 死亡硬禁用），两者撞名会误操作 */}
-                      <Power className="size-4" /> {credential.enabled === 1 ? "暂停" : "取消暂停"}
+                      <Power className="size-4" /> {t(credential.enabled === 1 ? "menu.pause" : "menu.resume")}
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => actions.pin(credential)}>
-                      <Pin className="size-4" /> {credential.pinned === 1 ? "取消指定" : "指定"}
+                      <Pin className="size-4" /> {t(credential.pinned === 1 ? "menu.unpin" : "menu.pin")}
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => actions.limits(credential)}>
                       <Gauge className="size-4" />
-                      {credential.limits || editMeta(credential).allowed_models
-                        ? "编辑限额/模型"
-                        : "设置限额/模型"}
+                      {t(
+                        credential.limits || editMeta(credential).allowed_models
+                          ? "menu.editLimits"
+                          : "menu.setLimits",
+                      )}
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => actions.tags(credential)}>
                       <Tag className="size-4" />
-                      {credential.tags.length ? "编辑标签" : "设置标签"}
+                      {t(credential.tags.length ? "menu.editTags" : "menu.setTags")}
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       onSelect={() => actions.weight(credential)}
-                      title="只调整同健康档内的选号次序：正数越优先、负数当备用，不会把不可用的号顶上来"
+                      title={t("menu.weightTitle")}
                     >
                       <Gauge className="size-4" />
                       {credential.routing_weight
-                        ? `权重 ${credential.routing_weight}`
-                        : "设置权重"}
+                        ? `${t("menu.weight")}${credential.routing_weight}`
+                        : t("menu.setWeight")}
                     </DropdownMenuItem>
                     {credential.provider === "raccoon" && (
                       <DropdownMenuItem
                         onSelect={() => actions.loginSecret(credential)}
-                        title="保存网页端账号密码，用于「按需登录」换新会话（上游只在登录时补发当天每日积分）"
+                        title={t("menu.loginSecretTitle")}
                       >
-                        <KeyRound className="size-4" /> 账号密码
+                        <KeyRound className="size-4" /> {t("menu.loginSecret")}
                         {credential.login_secret === 1 && (
-                          <span className="text-muted-foreground">（已保存）</span>
+                          <span className="text-muted-foreground">{t("menu.saved")}</span>
                         )}
                       </DropdownMenuItem>
                     )}
                     {["qoder", "codearts"].includes(credential.provider) && (
                       <DropdownMenuItem
                         onSelect={() => actions.webCookie(credential)}
-                        title="写入网页 Cookie 后额度探测改用网页接口，可拿到每个积分包的独立到期日"
+                        title={t("menu.webCookieTitle")}
                       >
-                        <Cookie className="size-4" /> 网页 Cookie
+                        <Cookie className="size-4" /> {t("menu.webCookie")}
                         {credential.web_cookie_state === "expired" && (
-                          <span className="text-destructive">（已失效）</span>
+                          <span className="text-destructive">{t("menu.cookieExpired")}</span>
                         )}
                       </DropdownMenuItem>
                     )}
                     <DropdownMenuItem
                       onSelect={() => actions.export(credential)}
-                      title="导出为 JSON（含明文令牌，可原样再导入；操作会记审计）"
+                      title={t("menu.exportTitle")}
                     >
-                      <Download className="size-4" /> 导出凭证
+                      <Download className="size-4" /> {t("menu.export")}
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
                       onSelect={() => onConfirmDelete(credential.id)}
                       className="text-destructive focus:text-destructive focus:bg-destructive/10"
                     >
-                      <Trash2 className="size-4" /> 删除
+                      <Trash2 className="size-4" /> {t("menu.delete")}
                     </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
