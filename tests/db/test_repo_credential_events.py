@@ -70,21 +70,46 @@ def test_set_enabled_true_clears_hard_disable(repo):
 
     复现 2026-12-01 officeace：硬禁用后管理台点「取消暂停」只翻 enabled，
     界面仍显示 session dead。启用是「我要它可用」的明确意图，两列必须自洽。
+
+    契约边界（与 `set_enabled` docstring 呼应）：启用连同 `err_count` 一起清零，
+    语义是「这条凭证重新开始计失败」——阈值只换一次冷却、不禁用（硬禁用只来自
+    `ErrKind.DEAD`，落库处自己已清零，见 `save_error`），所以这里不解禁用，
+    也不是 revive。除此之外的冷却状态一律不碰：账号级冷却、模型级冷却/负缓存
+    都逐字节不变，一次性锁死「启用不清冷却」这条边界。
     """
     credentials, db = repo
     cid = _add(credentials)
     credentials.mark_relogin_required(cid, "session dead")
+    # 把「已累计到阈值」的计数与账号级冷却、模型级负缓存都铺好，验证启用只
+    # 动 disabled / err_count 四列，不动冷却链路。
+    future = int(time.time()) + 3600
+    credentials.save_error(cid, ErrorOutcome(
+        cooling_until=future, cooling_kind=ErrKind.RESTRICTED.value, err_count=3))
+    credentials.save_error(cid, ErrorOutcome(model_cooldowns={
+        "glm-5.2": ModelCooldown(cooling_until=future, hits=2, reason="blocked")}))
     row = db.connect().execute(
         "SELECT disabled, disabled_reason, err_count FROM credentials WHERE id = ?",
         (cid,)).fetchone()
-    assert (row["disabled"], row["disabled_reason"]) == (1, "session dead")
+    assert (row["disabled"], row["disabled_reason"], row["err_count"]) == (
+        1, "session dead", 3)
+    cooldowns_before = db.connect().execute(
+        "SELECT credential_id, model, cooling_until, hits, reason "
+        "FROM credential_model_cooldowns").fetchall()
+    assert [tuple(r) for r in cooldowns_before] == [
+        (cid, "glm-5.2", future, 2, "blocked")]
 
     assert credentials.set_enabled(cid, True) is True
     row = db.connect().execute(
-        "SELECT enabled, disabled, disabled_reason, err_count "
-        "FROM credentials WHERE id = ?", (cid,)).fetchone()
+        "SELECT enabled, disabled, disabled_reason, err_count, "
+        "cooling_until, cooling_kind FROM credentials WHERE id = ?", (cid,)).fetchone()
     assert (row["enabled"], row["disabled"], row["disabled_reason"], row["err_count"]) == (
         1, 0, None, 0)
+    # 启用不清冷却：账号级冷却与模型级负缓存原封不动（条目数 + 内容都锁死）
+    assert (row["cooling_until"], row["cooling_kind"]) == (future, ErrKind.RESTRICTED.value)
+    cooldowns_after = db.connect().execute(
+        "SELECT credential_id, model, cooling_until, hits, reason "
+        "FROM credential_model_cooldowns").fetchall()
+    assert [tuple(r) for r in cooldowns_after] == [tuple(r) for r in cooldowns_before]
     # 启用清硬禁用：detail 点明「同时解除硬禁用」，运维能从时间线看出发生了什么
     assert _events(db)[-1]["detail"] == "管理台启用（同时解除硬禁用）"
 
