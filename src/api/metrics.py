@@ -70,13 +70,14 @@ def render_metrics(
     compress: dict[str, int] | None = None,
     stats_write_failures: int | None = None,
     model_list_degraded: list[str] | None = None,
+    zen_bridge_up: int | None = None,
 ) -> str:
     """把各数据源的聚合结果渲染成 Prometheus text 格式（纯函数）。
 
     每个指标家族输出 `# HELP` + `# TYPE` + 样本行；样本次序由调用方保证稳定
     （数据源查询已排序），这里不再重排，保持输出可复现。
 
-    `latency` / `inflight` / `compress` / `model_list_degraded` 为后加的可选
+    `latency` / `inflight` / `compress` / `model_list_degraded` / `zen_bridge_up` 为后加的可选
     输入：缺省时不输出对应家族（旧调用方与测试逐字节不变）。
     """
     lines: list[str] = []
@@ -148,6 +149,14 @@ def render_metrics(
         for provider in sorted(degraded):
             lines.append(_sample(f"{PREFIX}model_list_degraded",
                                  [("provider", provider)], 1))
+
+    if zen_bridge_up is not None:
+        # 侧车被 OOM kill 后免费档 zen 静默失效，而其余渠道照常，进程内没有任何
+        # 信号能出进程——这条 gauge 是运维唯一能告警的数值（1=存活，0=不可达）。
+        lines.append(f"# HELP {PREFIX}zen_bridge_up zen 免费档 Bun 侧车存活"
+                     "（1=健康，0=不可达；杀掉侧车后一个探测周期内变 0）。")
+        lines.append(f"# TYPE {PREFIX}zen_bridge_up gauge")
+        lines.append(_sample(f"{PREFIX}zen_bridge_up", [], int(zen_bridge_up)))
 
     if stats_write_failures is not None:
         # 统计写入失败是**看得见**的静默故障：`record()` 把异常吞掉以免拖垮
@@ -257,6 +266,8 @@ def create_router(services: Services) -> APIRouter:
             [(item["key"], runner.status.failures(item["key"]))
              for item in runner.task_status()]
             if runner is not None else [])
+        # zen 免费档侧车存活：与 `/health` 同一个探测实例（TTL 缓存）
+        bridge = await request.app.state.zen_bridge.state()
         text = render_metrics(
             requests=services.stats_query.metrics_provider_model(),
             tokens=services.stats_query.metrics_provider_tokens(),
@@ -276,6 +287,9 @@ def create_router(services: Services) -> APIRouter:
             # 不出这个 gauge 时外部完全看不到（issue #56 第三条）。
             model_list_degraded=sorted(
                 pid for pid, flag in services.model_list_degraded.items() if flag),
+            # zen 免费档侧车（Bun）：未配置桥时不出这一家族（免费档本就关着）。
+            zen_bridge_up=(None if bridge.status == "disabled"
+                           else int(bridge.up)),
         )
         return Response(content=text, headers={"Content-Type": CONTENT_TYPE})
 

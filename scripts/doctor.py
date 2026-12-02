@@ -94,6 +94,9 @@ def collect(settings: Settings, *, port: int | None = None,
         doctor.check_database(settings),
         doctor.check_port(settings.host, settings.port if port is None else port),
         doctor.check_frontend(frontend_dist()),
+        # 本地侧车（非上游域名）：不受 --skip-upstream 影响——它不联网，
+        # 且侧车挂掉时免费档 zen 静默失效，必须留下一条告警。
+        doctor.check_zen_bridge(settings),
     ]
     if not skip_upstream:
         checks.extend(doctor.check_upstreams(upstream_endpoints(settings)))

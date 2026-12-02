@@ -463,3 +463,38 @@ def test_metrics_reports_degraded_channels_from_services(tmp_path):
     samples = _samples(text)
     assert samples.get('coding2api_model_list_degraded{provider="trae"}') == "1"
     assert 'coding2api_model_list_degraded{provider="kilo"}' not in samples
+
+
+# --------------------------------------------- zen 免费档 Bun 侧车（COD-30）
+
+def test_render_metrics_zen_bridge_up_is_opt_in():
+    """缺省不输出侧车家族（旧调用方逐字节不变），给了才输出 0/1。"""
+    base = render_metrics(requests=[], tokens=[], credentials={}, errors=[],
+                          task_failures=[])
+    assert "coding2api_zen_bridge_up" not in base
+
+    text = render_metrics(requests=[], tokens=[], credentials={}, errors=[],
+                          task_failures=[], zen_bridge_up=0)
+    assert _samples(text)["coding2api_zen_bridge_up"] == "0"
+    assert "# TYPE coding2api_zen_bridge_up gauge" in text
+
+
+def test_metrics_reports_zen_sidecar_liveness(client):
+    """侧车存活必须出进程：侧车一死免费档静默失效，别处看不到（COD-30）。"""
+    from src.observability.zen_bridge import BridgeState
+
+    class _Fake:
+        def __init__(self, state: BridgeState) -> None:
+            self._state = state
+
+        async def state(self) -> BridgeState:
+            return self._state
+
+    client.app.state.zen_bridge = _Fake(BridgeState("down", "127.0.0.1:18799"))
+    assert _samples(client.get("/metrics").text)["coding2api_zen_bridge_up"] == "0"
+    # 看守循环重启后回升到 1
+    client.app.state.zen_bridge = _Fake(BridgeState("ok", "127.0.0.1:18799"))
+    assert _samples(client.get("/metrics").text)["coding2api_zen_bridge_up"] == "1"
+    # 未配置桥（免费档本来就关着）→ 不制造假故障
+    client.app.state.zen_bridge = _Fake(BridgeState("disabled", ""))
+    assert "coding2api_zen_bridge_up" not in client.get("/metrics").text
