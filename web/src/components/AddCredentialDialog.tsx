@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { api } from "../api/client";
-import { useI18n } from "../i18n";
+import { useI18n, type MessageKey } from "../i18n";
 import { providerLabel } from "../api/providers";
 import type { BuiltinProvider, Provider, TosRisk } from "../api/types";
 import { useDialogFocus } from "../hooks/useDialogFocus";
@@ -81,13 +81,19 @@ function safeAuthUrl(raw: string | undefined): string | null {
 }
 
 /** 登录成功提示：合并更新与新增必须区分，否则用户不知道池子里是否多了一条。 */
-function loginSuccessNotice(merged: boolean | undefined, warning?: string): string {
-  const base = merged
-    ? "登录成功，已更新该账号的凭证。"
-    : "登录成功，凭证已保存。";
+function loginSuccessNotice(
+  t: (key: MessageKey) => string,
+  merged: boolean | undefined,
+  warning?: string,
+): string {
+  const base = t(
+    merged ? "credentialDialog.loginMerged" : "credentialDialog.loginSaved",
+  );
   // 上游网关拒绝该凭据（如 officeAce APIG.1009）时，登录动作本身成功但凭据
   // 用不了、重登也拿不回新的：必须显式告知，否则用户会以为「已修好」。
-  return warning ? `${base} 但${warning}` : base;
+  return warning
+    ? `${base}${t("credentialDialog.loginWarningPrefix")}${warning}`
+    : base;
 }
 
 /**
@@ -240,7 +246,7 @@ export function AddCredentialDialog({
         if (!authUrl) {
           popup?.close();
           delete loginStatesRef.current[provider];
-          onError("授权地址无效，已中止登录。");
+          onError(t("credentialDialog.invalidAuthUrl"));
           return;
         }
         if (popup && !popup.closed) popup.location.href = authUrl;
@@ -257,11 +263,11 @@ export function AddCredentialDialog({
         setPasteProvider(provider);
         setPasteUrl("");
         onNotice(started.callback_url
-          ? `已在新标签页打开授权页，完成后本页自动刷新出凭证。`
-            + `若浏览器打不开回调地址 ${started.callback_url}（显示网络错误），`
-            + `把地址栏里的整条链接粘贴到下方即可。`
-          : "已在新标签页打开授权页，完成后本页自动刷新出凭证。"
-            + "若浏览器打不开回调地址，把地址栏里的整条链接粘贴到下方即可。");
+          ? `${t("credentialDialog.pasteNoticePrefix")}`
+            + `${t("credentialDialog.pasteNoticeUrlBefore")}${started.callback_url}`
+            + `${t("credentialDialog.pasteNoticeUrlAfter")}`
+          : t("credentialDialog.pasteNoticePrefix")
+            + t("credentialDialog.pasteNoticeNoUrl"));
         const deadline = Date.now() + 5 * 60 * 1000;
         const baseline = credentialCountRef.current;
         const timer = window.setInterval(async () => {
@@ -271,15 +277,13 @@ export function AddCredentialDialog({
               stopPolling(provider);
               if (after > baseline) setPasteProvider(null);
               onNotice(after > baseline
-                ? "登录成功，凭证已保存。"
-                : "授权超时：浏览器没有回到本服务。请检查授权后地址栏是否跳转到回调地址，"
-                  + "以及服务端 PUBLIC_BASE_URL 是否为浏览器可访问的地址；"
-                  + "也可以把地址栏里的整条链接粘贴到下方完成登录。");
+                ? t("credentialDialog.loginSaved")
+                : t("credentialDialog.authTimeout"));
             }
           } catch (caught) {
             // 会话过期 / 网络抖动时不能每 3 秒重复抛错，直接停下等用户重试
             stopPolling(provider);
-            onError(errorText(caught, "授权状态检测失败，请重试。"));
+            onError(errorText(caught, t("credentialDialog.authCheckFailed")));
           }
         }, 3000);
         loginTimersRef.current[provider] = timer;
@@ -292,21 +296,18 @@ export function AddCredentialDialog({
         stopPolling(provider);
         setPasteProvider(provider);
         setPasteUrl("");
-        onNotice(
-          "已在新标签页打开华为云授权页。授权后会跳到打不开的本地地址（127.0.0.1），"
-          + "把整条链接粘贴到下方即可。",
-        );
+        onNotice(t("credentialDialog.codeartsPasteNotice"));
         return;
       }
 
-      onNotice("已在新标签页打开授权页，完成后自动检测。");
+      onNotice(t("credentialDialog.loginOpened"));
       const interval = (started.interval ?? 5) * 1000;
       const timer = window.setInterval(async () => {
         try {
           const result = await api.upstreamPoll(provider, started.state);
           if (result.status === "success") {
             stopPolling(provider);
-            const message = loginSuccessNotice(result.merged, result.warning);
+            const message = loginSuccessNotice(t, result.merged, result.warning);
             onNotice(message);
             onImported(message);
           }
@@ -314,14 +315,14 @@ export function AddCredentialDialog({
           stopPolling(provider);
           // 轮询失败多半是上游给的可行动原因（如「这个账号还没开通 OfficeAce」），
           // 兜底文案会把它抹掉，用户只会看到「失败」而不知道该去做什么。
-          onError(errorText(caught, "登录轮询失败，请重试。"));
+          onError(errorText(caught, t("credentialDialog.pollFailed")));
         }
       }, interval);
       loginTimersRef.current[provider] = timer;
     } catch (caught) {
       // 启动失败：关掉占位窗口，并把授权地址给出来让用户手动打开
       popup?.close();
-      onError(errorText(caught, "无法启动登录流程"));
+      onError(errorText(caught, t("credentialDialog.startFailed")));
     }
   };
 
@@ -343,7 +344,7 @@ export function AddCredentialDialog({
       if (state) await api.upstreamCancel(provider, state).catch(() => undefined);
     } finally {
       setLoginProviders((previous) => previous.filter((item) => item !== provider));
-      onNotice("已取消登录。");
+      onNotice(t("credentialDialog.loginCancelled"));
     }
   };
 
@@ -351,7 +352,7 @@ export function AddCredentialDialog({
     if (!pasteProvider) return;
     const state = loginStatesRef.current[pasteProvider];
     if (!state) {
-      onError("登录会话已失效，请重新登录。");
+      onError(t("credentialDialog.sessionExpired"));
       return;
     }
     setBusy(true);
@@ -362,11 +363,11 @@ export function AddCredentialDialog({
       stopPolling(pasteProvider);
       setPasteProvider(null);
       setPasteUrl("");
-      const message = loginSuccessNotice(result.merged, result.warning);
+      const message = loginSuccessNotice(t, result.merged, result.warning);
       onNotice(message);
       onImported(message);
     } catch (caught) {
-      onError(errorText(caught, "登录失败，请检查粘贴的链接。"));
+      onError(errorText(caught, t("credentialDialog.loginFailedPaste")));
     } finally {
       setBusy(false);
     }
