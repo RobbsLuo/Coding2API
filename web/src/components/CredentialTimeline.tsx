@@ -7,6 +7,7 @@ import {
 } from "../api/credentialTimeline";
 import { formatTime } from "../api/display";
 import { Badge, Button, Empty, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui";
+import { tr } from "../i18n";
 
 /** 一页条数：时间线是排障视图，20 条覆盖「一个小时内发生的全部迁移」。 */
 const PAGE_SIZE = 20;
@@ -51,58 +52,51 @@ export function CredentialTimeline({ credentialId }: { credentialId: string }) {
     <div className="mt-3 border-t border-border/60 pt-3"
          data-testid={`credential-timeline-${credentialId}`}>
       <div className="mb-2 flex items-center justify-between">
-        <div className="text-sm font-medium">
-          可用性时间线
-          <span className="ml-2 text-xs text-muted-foreground">
-            冷却开始/结束、硬禁用与人工恢复的逐次审计（本地落库，保留 30 天）
-          </span>
+        <div className="text-sm font-medium">{tr("可用性时间线")}<span className="ml-2 text-xs text-muted-foreground">{tr("冷却开始/结束、硬禁用与人工恢复的逐次审计（本地落库，保留 30 天）")}</span>
         </div>
         {events === null && (
           <Button size="sm" variant="ghost" disabled={loading}
                   onClick={() => void load(0)} data-testid="timeline-load">
-            {loading ? "加载中…" : "查看时间线"}
+            {loading ? tr("加载中…") : tr("查看时间线")}
           </Button>
         )}
       </div>
       {error !== null && (
-        <div className="text-xs text-warn" data-testid="timeline-error">
-          时间线加载失败：{error}
+        <div className="text-xs text-warn" data-testid="timeline-error">{tr("时间线加载失败：")}{error}
         </div>
       )}
       {events !== null && (events.length === 0 ? (
-        <Empty data-testid="timeline-empty">
-          还没有记录。冷却、恢复或启停发生后，这里会留下时间与原因。
-        </Empty>
+        <Empty data-testid="timeline-empty">{tr("还没有记录。冷却、恢复或启停发生后，这里会留下时间与原因。")}</Empty>
       ) : (
         <>
           <Table data-testid="timeline-table" cards>
             <TableHeader>
               <TableRow>
-                <TableHead>时间</TableHead>
-                <TableHead>事件</TableHead>
-                <TableHead>模型</TableHead>
-                <TableHead>原因</TableHead>
-                <TableHead>说明</TableHead>
+                <TableHead>{tr("时间")}</TableHead>
+                <TableHead>{tr("事件")}</TableHead>
+                <TableHead>{tr("模型")}</TableHead>
+                <TableHead>{tr("原因")}</TableHead>
+                <TableHead>{tr("说明")}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {events.map((event) => (
                 <TableRow key={event.id} data-testid={`timeline-event-${event.id}`}>
-                  <TableCell label="时间" className="text-xs whitespace-nowrap">
+                  <TableCell label={tr("时间")} className="text-xs whitespace-nowrap">
                     {formatTime(event.ts)}
                   </TableCell>
-                  <TableCell label="事件" className="text-xs">
+                  <TableCell label={tr("事件")} className="text-xs">
                     <Badge tone={TIMELINE_EVENT_TONE[event.event] ?? "muted"}>
                       {timelineEventLabel(event.event)}
                     </Badge>
                   </TableCell>
-                  <TableCell label="模型" className="text-xs text-muted-foreground">
+                  <TableCell label={tr("模型")} className="text-xs text-muted-foreground">
                     {event.model ?? "—"}
                   </TableCell>
-                  <TableCell label="原因" className="text-xs text-muted-foreground">
+                  <TableCell label={tr("原因")} className="text-xs text-muted-foreground">
                     {event.reason || "—"}
                   </TableCell>
-                  <TableCell label="说明" className="text-xs text-muted-foreground">
+                  <TableCell label={tr("说明")} className="text-xs text-muted-foreground">
                     {event.detail || "—"}
                   </TableCell>
                 </TableRow>
@@ -114,7 +108,7 @@ export function CredentialTimeline({ credentialId }: { credentialId: string }) {
               <Button size="sm" variant="ghost" disabled={loading}
                       onClick={() => void load(events.length)}
                       data-testid="timeline-more">
-                {loading ? "加载中…" : "加载更早的记录"}
+                {loading ? tr("加载中…") : tr("加载更早的记录")}
               </Button>
             </div>
           )}

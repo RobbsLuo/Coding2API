@@ -20,7 +20,7 @@ export function CopyButton({
       onClick={onCopy}
       className="gap-1"
     >
-      {label === tr("已复制") ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+      {label === tr(tr("已复制")) ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
       {label}
     </Button>
   );

@@ -1,4 +1,5 @@
 import type { BuiltinProvider } from "./types";
+import { tr } from "../i18n";
 
 /**
  * 渠道展示元数据的唯一来源。
@@ -14,15 +15,15 @@ import type { BuiltinProvider } from "./types";
  */
 export const PROVIDER_LABEL: Record<BuiltinProvider, string> = {
   codebuddy: "CodeBuddy",
-  codebuddy_intl: "CodeBuddy 国际",
+  codebuddy_intl: tr("CodeBuddy 国际"),
   trae: "TRAE",
   zen: "OpenCode Zen",
   kilo: "Kilo",
   qoder: "Qoder",
   codearts: "CodeArts",
   officeace: "OfficeAce",
-  raccoon: "小浣熊",
-  lingxi: "灵犀",
+  raccoon: tr("小浣熊"),
+  lingxi: tr("灵犀"),
 };
 
 /** 模型下拉里的渠道缩写（如 `CB x0.29`）。 */

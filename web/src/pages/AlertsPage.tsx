@@ -22,6 +22,7 @@ import {
   TableHeader,
   TableRow,
 } from "../ui";
+import { tr } from "../i18n";
 
 /** 严重度 → 徽标色调：critical 红、warning 黄，未知回落到中性。 */
 function severityTone(severity: string): "danger" | "warn" | "muted" {
@@ -58,23 +59,22 @@ export function AlertsPage() {
   return (
     <div className="space-y-6" data-testid="alerts-page">
       <PageHeader
-        eyebrow="运维"
-        title="运维告警"
-        description="后台周期评估九类规则：凭证池耗尽、后台任务连续失败、token 临近到期、上游错误率骤升、单 Key 用量暴涨、非工作时段请求、当月成本预算分层、渠道零成功、连续签到失败。命中即落库并可推送 webhook；同一告警静默窗内只记一次，恢复后标「已恢复」并推送。规则不再命中时后台自动标记恢复；规则已下线或误报时可手动标记。"
+        eyebrow={tr("运维")}
+        title={tr("运维告警")}
+        description={tr("后台周期评估九类规则：凭证池耗尽、后台任务连续失败、token 临近到期、上游错误率骤升、单 Key 用量暴涨、非工作时段请求、当月成本预算分层、渠道零成功、连续签到失败。命中即落库并可推送 webhook；同一告警静默窗内只记一次，恢复后标「已恢复」并推送。规则不再命中时后台自动标记恢复；规则已下线或误报时可手动标记。")}
         icon={<BellRing className="size-5" />}
       />
 
       {resolve.isError && (
         <div data-testid="resolve-error" role="alert">
-          <Notice tone="danger" className="text-sm">
-            标记恢复失败：{resolve.error instanceof Error ? resolve.error.message : "未知错误"}
+          <Notice tone="danger" className="text-sm">{tr("标记恢复失败：")}{resolve.error instanceof Error ? resolve.error.message : tr("未知错误")}
           </Notice>
         </div>
       )}
 
       <Panel
-        title={`最近告警${data ? `（共 ${total} 条）` : ""}`}
-        aria-label="告警记录"
+        title={data ? tr("最近告警（共 {0} 条）", [total]) : tr("最近告警")}
+        aria-label={tr("告警记录")}
       >
         {isLoading ? (
           <PageSkeleton variant="table" rows={5} />
@@ -83,15 +83,15 @@ export function AlertsPage() {
           // 用户会把故障读成「系统健康」，故障被完全吞掉。
           <EmptyState
             icon={<BellRing className="size-5" />}
-            title="告警记录加载失败"
-            description="服务暂时不可用或会话已过期，请稍后重试。"
+            title={tr("告警记录加载失败")}
+            description={tr("服务暂时不可用或会话已过期，请稍后重试。")}
             data-testid="alerts-error-state"
           />
         ) : alerts.length === 0 ? (
           <EmptyState
             icon={<BellRing className="size-5" />}
-            title="暂无告警记录"
-            description="后台评估命中风险后在此落库；一切正常时保持空白。"
+            title={tr("暂无告警记录")}
+            description={tr("后台评估命中风险后在此落库；一切正常时保持空白。")}
             data-testid="no-alerts"
           />
         ) : (
@@ -99,56 +99,52 @@ export function AlertsPage() {
             <Table data-testid="alerts-table" cards>
               <TableHeader>
                 <TableRow>
-                  <SortableHead label="时间" columnKey="ts" active={sort === "ts"}
+                  <SortableHead label={tr("时间")} columnKey="ts" active={sort === "ts"}
                                 direction={order} onToggle={toggleSort} testId="sort-ts" />
-                  <SortableHead label="级别" columnKey="severity" active={sort === "severity"}
+                  <SortableHead label={tr("级别")} columnKey="severity" active={sort === "severity"}
                                 direction={order} onToggle={toggleSort} testId="sort-severity" />
-                  <SortableHead label="规则" columnKey="rule" active={sort === "rule"}
+                  <SortableHead label={tr("规则")} columnKey="rule" active={sort === "rule"}
                                 direction={order} onToggle={toggleSort} testId="sort-rule" />
-                  <SortableHead label="对象" columnKey="scope" active={sort === "scope"}
+                  <SortableHead label={tr("对象")} columnKey="scope" active={sort === "scope"}
                                 direction={order} onToggle={toggleSort} testId="sort-scope" />
-                  <TableHead>说明</TableHead>
-                  <SortableHead label="推送" columnKey="delivered" active={sort === "delivered"}
+                  <TableHead>{tr("说明")}</TableHead>
+                  <SortableHead label={tr("推送")} columnKey="delivered" active={sort === "delivered"}
                                 direction={order} onToggle={toggleSort} testId="sort-delivered" />
-                  <TableHead>操作</TableHead>
+                  <TableHead>{tr("操作")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {alerts.map((alert) => (
                   <TableRow key={alert.id} data-testid={`alert-row-${alert.id}`}>
-                    <TableCell label="时间" className="whitespace-nowrap text-xs tabular-nums">
+                    <TableCell label={tr("时间")} className="whitespace-nowrap text-xs tabular-nums">
                       {formatTime(alert.ts)}
                     </TableCell>
-                    <TableCell label="级别">
+                    <TableCell label={tr("级别")}>
                       {alert.resolved_at !== null ? (
-                        <Badge tone="ok" dot>
-                          已恢复
-                        </Badge>
+                        <Badge tone="ok" dot>{tr("已恢复")}</Badge>
                       ) : (
                         <Badge tone={severityTone(alert.severity)} dot>
-                          {alert.severity === "critical" ? "严重" : "警告"}
+                          {alert.severity === "critical" ? tr("严重") : tr("警告")}
                         </Badge>
                       )}
                     </TableCell>
-                    <TableCell label="规则" className="text-xs">
+                    <TableCell label={tr("规则")} className="text-xs">
                       {alertRuleLabel(alert.rule)}
                     </TableCell>
-                    <TableCell label="对象" className="text-xs">
+                    <TableCell label={tr("对象")} className="text-xs">
                       <span title={alert.scope}>{alertScopeLabel(alert)}</span>
                     </TableCell>
-                    <TableCell label="说明" className="text-xs">{alertMessage(alert)}</TableCell>
-                    <TableCell label="推送">
+                    <TableCell label={tr("说明")} className="text-xs">{alertMessage(alert)}</TableCell>
+                    <TableCell label={tr("推送")}>
                       {alert.delivered === 1 ? (
-                        <Badge tone="ok" dot>
-                          已推送
-                        </Badge>
+                        <Badge tone="ok" dot>{tr("已推送")}</Badge>
                       ) : (
                         <Badge tone="muted">
-                          {alert.delivery_error ? "推送失败" : "站内"}
+                          {alert.delivery_error ? tr("推送失败") : tr("站内")}
                         </Badge>
                       )}
                     </TableCell>
-                    <TableCell label="操作">
+                    <TableCell label={tr("操作")}>
                       {alert.resolved_at === null ? (
                         <Button
                           size="sm"
@@ -157,9 +153,7 @@ export function AlertsPage() {
                           disabled={resolvingId === alert.id}
                           onClick={() => resolve.mutate(alert.id)}
                         >
-                          <CheckCheck className="mr-1 size-3" />
-                          标记恢复
-                        </Button>
+                          <CheckCheck className="mr-1 size-3" />{tr("标记恢复")}</Button>
                       ) : (
                         <span className="text-xs text-muted-foreground">—</span>
                       )}
@@ -181,11 +175,7 @@ export function AlertsPage() {
         )}
       </Panel>
 
-      <Notice tone="muted">
-        告警记录与请求明细同一保留期（默认 45 天），由后台清理任务裁剪。
-        webhook 地址与各规则阈值见「任务与配置」页的「运维告警」卡片。
-        「标记恢复」用于规则已下线或误报等后台无法自动判定的情况，操作会记入审计。
-      </Notice>
+      <Notice tone="muted">{tr("告警记录与请求明细同一保留期（默认 45 天），由后台清理任务裁剪。 webhook 地址与各规则阈值见「任务与配置」页的「运维告警」卡片。 「标记恢复」用于规则已下线或误报等后台无法自动判定的情况，操作会记入审计。")}</Notice>
     </div>
   );
 }

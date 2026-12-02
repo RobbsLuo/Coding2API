@@ -11,6 +11,7 @@ import {
 import type { PercentilePoint } from "../api/types";
 import { formatAxisValue, formatLatency } from "../api/display";
 import { formatTimeTick } from "./UsageChart";
+import { tr } from "../i18n";
 
 /** Y 轴宽度：容下「120 s」这类刻度。 */
 const Y_AXIS_WIDTH = 56;
@@ -62,7 +63,7 @@ export function LatencyChart({
   windowDays?: number;
 }) {
   const data = buildLatencyRows(points);
-  const unit = metric === "ttfb" ? "首字" : "耗时";
+  const unit = metric === "ttfb" ? tr("首字") : tr("耗时");
 
   return (
     <div data-testid="latency-chart">
@@ -109,7 +110,7 @@ export function LatencyChart({
             {/* P95 上界带：P50 到 P95 之间的区域，把长尾量级视觉化 */}
             <Area
               dataKey="band"
-              name="P50–P95 区间"
+              name={tr("P50–P95 区间")}
               stroke="none"
               fill="var(--chart-1)"
               fillOpacity={0.12}
@@ -119,7 +120,7 @@ export function LatencyChart({
             <Line
               type="linear"
               dataKey="p50"
-              name="P50 中位数"
+              name={tr("P50 中位数")}
               stroke="var(--chart-1)"
               strokeWidth={2}
               dot={false}
@@ -129,7 +130,7 @@ export function LatencyChart({
             <Line
               type="linear"
               dataKey="p95"
-              name="P95 上界"
+              name={tr("P95 上界")}
               stroke="var(--chart-3)"
               strokeWidth={1.5}
               strokeDasharray="4 3"
@@ -145,9 +146,7 @@ export function LatencyChart({
         data-testid="latency-chart-legend"
       >
         <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden className="h-0.5 w-3 rounded-full" style={{ background: "var(--chart-1)" }} />
-          P50 中位数
-        </span>
+          <span aria-hidden className="h-0.5 w-3 rounded-full" style={{ background: "var(--chart-1)" }} />{tr("P50 中位数")}</span>
         <span className="inline-flex items-center gap-1.5">
           <span
             aria-hidden
@@ -156,12 +155,8 @@ export function LatencyChart({
               backgroundImage:
                 "repeating-linear-gradient(to right, var(--chart-3) 0 4px, transparent 4px 7px)",
             }}
-          />
-          P95 上界
-        </span>
-        <span className="text-muted-foreground/80">
-          只统计成功请求 · 取自逐请求明细（仅 {windowDays} 天）· {unit}口径
-        </span>
+          />{tr("P95 上界")}</span>
+        <span className="text-muted-foreground/80">{tr("只统计成功请求 · 取自逐请求明细（仅")}{" "}{windowDays}{" "}{tr("天）·")}{" "}{unit}{tr("口径")}</span>
       </div>
     </div>
   );

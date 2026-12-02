@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import type { Credential } from "../api/types";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { Button, Field, Input, Notice } from "../ui";
+import { tr } from "../i18n";
 
 /**
  * 小浣熊「账号密码」设置对话框。
@@ -36,7 +37,7 @@ export function CredentialLoginSecretDialog({
   const submit = async () => {
     const trimmedPhone = phone.trim();
     if ((trimmedPhone === "") !== (password === "")) {
-      setLocalError("手机号与密码需同时填写，或同时留空以清除");
+      setLocalError(tr("手机号与密码需同时填写，或同时留空以清除"));
       return;
     }
     setLocalError(null);
@@ -44,10 +45,10 @@ export function CredentialLoginSecretDialog({
     try {
       await api.setCredentialLoginSecret(credential.id, trimmedPhone, password);
       onSaved(trimmedPhone
-        ? "账号密码已保存：按需登录打开时会用它换新会话。"
-        : "账号密码已清除：按需登录随之停用。");
+        ? tr("账号密码已保存：按需登录打开时会用它换新会话。")
+        : tr("账号密码已清除：按需登录随之停用。"));
     } catch (caught) {
-      onError(caught instanceof Error ? caught.message : "账号密码保存失败");
+      onError(caught instanceof Error ? caught.message : tr("账号密码保存失败"));
     } finally {
       setBusy(false);
     }
@@ -62,7 +63,7 @@ export function CredentialLoginSecretDialog({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="设置账号密码"
+        aria-label={tr("设置账号密码")}
         data-testid="credential-login-secret-dialog"
         onClick={(event) => event.stopPropagation()}
         className="max-h-[90vh] w-full max-w-xl animate-in overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-xl fade-in-0 zoom-in-95"
@@ -70,17 +71,16 @@ export function CredentialLoginSecretDialog({
         <div className="mb-3 flex items-start justify-between gap-3">
           <div>
             <h2 className="flex items-center gap-1.5 text-sm font-semibold">
-              <KeyRound className="size-4" /> 设置账号密码
-            </h2>
+              <KeyRound className="size-4" />{" "}{tr("设置账号密码")}</h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
               {credential.nickname || credential.id.slice(0, 12)}
-              {saved && <span className="ml-2 text-primary">（已保存）</span>}
+              {saved && <span className="ml-2 text-primary">{tr("（已保存）")}</span>}
             </p>
           </div>
           <Button
             size="icon"
             variant="ghost"
-            aria-label="关闭"
+            aria-label={tr("关闭")}
             data-testid="credential-login-secret-close"
             disabled={busy}
             onClick={onClose}
@@ -90,9 +90,9 @@ export function CredentialLoginSecretDialog({
         </div>
 
         <Field
-          label="手机号"
+          label={tr("手机号")}
           htmlFor="credential-login-phone-input"
-          hint="网页端登录用的手机号（含国家码也可，提交前会归一）。"
+          hint={tr("网页端登录用的手机号（含国家码也可，提交前会归一）。")}
         >
           <Input
             id="credential-login-phone-input"
@@ -108,9 +108,9 @@ export function CredentialLoginSecretDialog({
         </Field>
 
         <Field
-          label="密码"
+          label={tr("密码")}
           htmlFor="credential-login-password-input"
-          hint="至少 8 位（上游下限）。留空提交（与手机号一起留空）= 清除。"
+          hint={tr("至少 8 位（上游下限）。留空提交（与手机号一起留空）= 清除。")}
         >
           <Input
             id="credential-login-password-input"
@@ -132,23 +132,17 @@ export function CredentialLoginSecretDialog({
           </p>
         )}
 
-        <Notice tone="muted">
-          只用于「按需登录」：当天没拿到每日积分时登录一次换新会话（上游只在登录时
-          补发当天 300）。密码加密落库、不回显，导出凭证也不包含它；每天每号最多
-          登录一次，密码被上游拒绝即停手并提示重新登录。
-        </Notice>
+        <Notice tone="muted">{tr("只用于「按需登录」：当天没拿到每日积分时登录一次换新会话（上游只在登录时 补发当天 300）。密码加密落库、不回显，导出凭证也不包含它；每天每号最多 登录一次，密码被上游拒绝即停手并提示重新登录。")}</Notice>
 
         <div className="mt-4 flex justify-end gap-2">
-          <Button variant="ghost" disabled={busy} onClick={onClose}>
-            取消
-          </Button>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>{tr("取消")}</Button>
           <Button
             variant="primary"
             disabled={busy}
             data-testid="credential-login-secret-save"
             onClick={() => void submit()}
           >
-            {busy ? "保存中…" : "保存"}
+            {busy ? tr("保存中…") : tr("保存")}
           </Button>
         </div>
       </div>

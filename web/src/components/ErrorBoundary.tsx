@@ -1,7 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { RotateCcw, TriangleAlert } from "lucide-react";
 import { Button } from "./ui/button";
-import { useI18n } from "../i18n";
+import { useI18n, tr } from "../i18n";
 
 type Props = { children: ReactNode };
 type State = { error: Error | null };
@@ -63,7 +63,7 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error("页面渲染失败", error, info.componentStack);
+    console.error(tr("页面渲染失败"), error, info.componentStack);
   }
 
   render(): ReactNode {

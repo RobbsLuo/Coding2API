@@ -5,38 +5,51 @@ import { describe, expect, it } from "vitest";
 /**
  * 英文语言下的「无中文残留」回归护栏。
  *
- * 列表 / 统计 / 账单等页面的界面文案必须经 `tr()`（静态串）或 `trText()`（含插值的
+ * 侧栏 / 顶栏 / 按钮 / 表单校验 / 弹窗 / 错误提示等界面文案必须经 `tr()`（静态串）或 `trText()`（含插值的
  * 动态串）取词，否则切到英文仍是中文。这里直接扫源码：剥掉注释与 `tr("…")` /
  * `trText(…` 里的 msgid 后，不允许再出现中日韩字符。
  *
  * 允许保留的中文：注释、`tr/trText` 的中文 msgid（英文译文在 i18n/text.ts）。
  */
 const FILES = [
-  "pages/UsersPage.tsx",
-  "pages/ApiKeysPage.tsx",
-  "pages/LogsPage.tsx",
-  "pages/StatsPage.tsx",
-  "pages/BillingPage.tsx",
-  "pages/stats/AuxCharts.tsx",
-  "pages/stats/EventsPanel.tsx",
-  "pages/stats/FailurePanel.tsx",
-  "pages/stats/GroupStatsPanel.tsx",
-  "pages/stats/PrivacyNotice.tsx",
-  "pages/stats/StatsFilters.tsx",
-  "pages/stats/StatsOverviewCards.tsx",
-  "pages/stats/TrendChartPanel.tsx",
-  "pages/stats/cells.tsx",
-  "pages/stats/compression.ts",
-  "pages/stats/constants.tsx",
-  "pages/credentials/cells.tsx",
-  "pages/credentials/groupHeader.tsx",
-  "pages/credentials/actions.tsx",
-  "pages/apikeys/KeyRow.tsx",
-  "pages/apikeys/clientEntry.tsx",
-  "pages/apikeys/ccSwitch.tsx",
-  "pages/apikeys/meta.ts",
-  "pages/apikeys/quota.tsx",
-  "components/Pagination.tsx",
+  "api/apiKeys.ts",
+  "api/client.ts",
+  "api/credentialTimeline.ts",
+  "api/display.ts",
+  "api/keyQuota.ts",
+  "api/modelExtras.ts",
+  "api/providers.ts",
+  "api/statsErrors.ts",
+  "api/types.ts",
+  "components/AddCredentialDialog.tsx",
+  "components/BatchImportDialog.tsx",
+  "components/ChangePasswordDialog.tsx",
+  "components/CredentialLimitsDialog.tsx",
+  "components/CredentialLoginSecretDialog.tsx",
+  "components/CredentialTagsDialog.tsx",
+  "components/CredentialTimeline.tsx",
+  "components/CredentialWebCookieDialog.tsx",
+  "components/CredentialWeightDialog.tsx",
+  "components/ErrorBoundary.tsx",
+  "components/FirstRunWizard.tsx",
+  "components/LanguageToggle.tsx",
+  "components/LatencyChart.tsx",
+  "components/ModelPicker.tsx",
+  "components/PoolOverview.tsx",
+  "components/UsageChart.tsx",
+  "lib/credentialImport.ts",
+  "lib/navBadges.ts",
+  "lib/playgroundParams.ts",
+  "pages/ActivatePage.tsx",
+  "pages/AlertsPage.tsx",
+  "pages/AuditPage.tsx",
+  "pages/BackupsPage.tsx",
+  "pages/ModelCatalogPage.tsx",
+  "pages/PlaygroundPage.tsx",
+  "pages/SettingsPage.tsx",
+  "pages/UpstreamStatusPage.tsx",
+  "pages/apikeys/shared.tsx",
+  "pages/credentials/drawers.tsx",
 ];
 
 const CJK = /[\u4e00-\u9fff]/;
@@ -82,10 +95,12 @@ function stripTranslated(source: string): string {
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .split("\n")
     .filter((line) => !line.trim().startsWith("//"))
+    // 行尾注释同样是「不渲染」的：只认空白之后的 `//`，别把 `https://` 当注释切掉。
+    .map((line) => line.replace(/(^|\s)\/\/.*$/, ""))
     .join("\n");
 }
 
-describe("列表与统计页英文无中文残留", () => {
+describe("界面文案英文无中文残留", () => {
   for (const file of FILES) {
     it(`${file} 的界面文案均经 tr / trText 取词`, () => {
       const source = readFileSync(join(process.cwd(), "src", file), "utf8");

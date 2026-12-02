@@ -1,5 +1,6 @@
 import { providerLabel } from "../api/providers";
 import type { BuiltinProvider, Provider } from "../api/types";
+import { tr } from "../i18n";
 
 /**
  * 「JSON 导入」输入解析：把用户粘贴的东西归一成 `{provider, credential}`。
@@ -186,7 +187,7 @@ function wrapRaw(
     }
     return {
       ok: false,
-      error: `${providerLabel(provider)} 不使用 Cookie 登录：请在 DevTools 里复制 Authorization 头或该渠道的 JSON 凭证`,
+      error: tr("{0} 不使用 Cookie 登录：请在 DevTools 里复制 Authorization 头或该渠道的 JSON 凭证", [providerLabel(provider)]),
     };
   }
   const token = source.token ?? "";
@@ -201,7 +202,7 @@ function wrapRaw(
   }
   return {
     ok: false,
-    error: `${providerLabel(provider)} 需要完整 JSON 凭证（含多个字段），不能只粘一个 token`,
+    error: tr("{0} 需要完整 JSON 凭证（含多个字段），不能只粘一个 token", [providerLabel(provider)]),
   };
 }
 
@@ -218,7 +219,7 @@ export function parseCredentialInput(
 ): ParsedCredential {
   const trimmed = text.trim();
   if (!trimmed) {
-    return { ok: false, error: "请先粘贴凭证 JSON、Cookie 或 DevTools 的 Copy as cURL" };
+    return { ok: false, error: tr("请先粘贴凭证 JSON、Cookie 或 DevTools 的 Copy as cURL") };
   }
 
   // cURL：先抽头，再走和裸内容相同的分支
@@ -228,7 +229,7 @@ export function parseCredentialInput(
     if (!cookie && !bearer) {
       return {
         ok: false,
-        error: "这条 cURL 里没有 Cookie 或 Authorization 头，换一条带登录态的请求再复制",
+        error: tr("这条 cURL 里没有 Cookie 或 Authorization 头，换一条带登录态的请求再复制"),
       };
     }
     const token = bearer?.trim() || null;
@@ -250,19 +251,19 @@ export function parseCredentialInput(
     } catch {
       return {
         ok: false,
-        error: "凭证必须是合法 JSON（也可粘贴整段 Cookie 或 Copy as cURL）",
+        error: tr("凭证必须是合法 JSON（也可粘贴整段 Cookie 或 Copy as cURL）"),
       };
     }
     if (Array.isArray(parsed)) {
       return {
         ok: false,
-        error: "检测到多条凭证：请用凭证页右上角的「批量导入」",
+        error: tr("检测到多条凭证：请用凭证页右上角的「批量导入」"),
       };
     }
     if (typeof parsed !== "object" || parsed === null) {
       return {
         ok: false,
-        error: "凭证必须是合法 JSON 对象（也可粘贴整段 Cookie 或 Copy as cURL）",
+        error: tr("凭证必须是合法 JSON 对象（也可粘贴整段 Cookie 或 Copy as cURL）"),
       };
     }
     const object = parsed as Record<string, unknown>;
@@ -307,7 +308,7 @@ export function parseCredentialInput(
 
   return {
     ok: false,
-    error: "无法识别：凭证必须是合法 JSON，或粘贴整段 Cookie / DevTools「Copy as cURL」",
+    error: tr("无法识别：凭证必须是合法 JSON，或粘贴整段 Cookie / DevTools「Copy as cURL」"),
   };
 }
 

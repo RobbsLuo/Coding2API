@@ -18,6 +18,7 @@ import {
 import { providerChartColor, providerLabel } from "../api/providers";
 import type { TimelinePoint } from "../api/types";
 import { ProviderIcon } from "./ProviderIcon";
+import { tr } from "../i18n";
 
 /** Y 轴宽度：容下紧凑刻度（如「1500万」「850 ms」）。 */
 const Y_AXIS_WIDTH = 56;
@@ -138,7 +139,7 @@ export function UsageChart({
   // 单渠道视图：只画该渠道；总量视图：画后端算好的 `__total`
   const series = scope === "total" ? "__total" : scope;
   const color = scope === "total" ? "var(--chart-1)" : providerChartColor(scope);
-  const label = scope === "total" ? "全部渠道" : providerLabel(scope);
+  const label = scope === "total" ? tr("全部渠道") : providerLabel(scope);
   // 比率指标：轴下界按数据决定（见 rateAxisDomain），截断时必须在轴顶写明
   const rateAxis = isRate
     ? rateAxisDomain(points.map((point) => point[series]))
@@ -242,11 +243,9 @@ export function UsageChart({
         </span>
         {rateAxis?.truncated && (
           /* 轴从 90% 起：不说明就是撒谎（读者会以为底部是 0） */
-          <span data-testid="usage-chart-axis-note">
-            Y 轴自 90% 起（便于看清窄幅波动）
-          </span>
+          <span data-testid="usage-chart-axis-note">{tr("Y 轴自 90% 起（便于看清窄幅波动）")}</span>
         )}
-        {empty && <span data-testid="usage-chart-empty">该范围内没有可绘制的数据</span>}
+        {empty && <span data-testid="usage-chart-empty">{tr("该范围内没有可绘制的数据")}</span>}
       </div>
     </div>
   );
@@ -264,7 +263,7 @@ type HourPoint = { hour: number };
 export function formatTimeTick(timestamp: number, points: HourPoint[],
                                withDate = false): string {
   const date = new Date(timestamp);
-  const clock = `${String(date.getHours()).padStart(2, "0")}时`;
+  const clock = tr("{0}时", [String(date.getHours()).padStart(2, "0")]);
   if (!withDate && spansSingleDay(points)) return clock;
   const day = `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
   return `${day} ${clock}`;
@@ -307,9 +306,9 @@ export function ProviderShare({
       <div
         className="flex h-2.5 w-full overflow-hidden rounded-full bg-muted"
         role="img"
-        aria-label={`渠道构成：${items
+        aria-label={tr("渠道构成：{0}", [items
           .map((row) => `${providerLabel(row.provider)} ${row.percent.toFixed(1)}%`)
-          .join("，")}`}
+          .join(tr("，"))])}
       >
         {items.map((row) => (
           <span

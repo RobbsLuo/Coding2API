@@ -27,6 +27,7 @@ import {
   TableHeader,
   TableRow,
 } from "../ui";
+import { tr } from "../i18n";
 
 export function AuditPage() {
   const session = useSessionContext();
@@ -71,13 +72,13 @@ export function AuditPage() {
   return (
     <div className="space-y-6" data-testid="audit-page">
       <PageHeader
-        eyebrow="运维"
-        title="审计日志"
-        description="登录、账号变动与凭证写操作留痕；失败登录同样记录——「谁在何时试了哪个账号」正是审计价值。不含密码与令牌。"
+        eyebrow={tr("运维")}
+        title={tr("审计日志")}
+        description={tr("登录、账号变动与凭证写操作留痕；失败登录同样记录——「谁在何时试了哪个账号」正是审计价值。不含密码与令牌。")}
         icon={<ScrollText className="size-5" />}
       />
 
-      <Panel title="筛选">
+      <Panel title={tr("筛选")}>
         <form
           className="flex flex-wrap items-end gap-2"
           onSubmit={(event) => {
@@ -86,25 +87,25 @@ export function AuditPage() {
           }}
         >
           <div className="w-full max-w-xs">
-            <Field label="操作者" htmlFor="audit-actor-input">
+            <Field label={tr("操作者")} htmlFor="audit-actor-input">
               <Input
                 id="audit-actor-input"
                 value={actorDraft}
                 data-testid="audit-actor"
-                placeholder="例如 root"
+                placeholder={tr("例如 root")}
                 onChange={(event) => setActorDraft(event.target.value)}
               />
             </Field>
           </div>
           <div className="w-full max-w-xs">
-            <Field label="动作" htmlFor="audit-action-select">
+            <Field label={tr("动作")} htmlFor="audit-action-select">
               <Select
                 id="audit-action-select"
                 value={action}
                 data-testid="audit-action"
                 onChange={(event) => reset(() => setAction(event.target.value))}
               >
-                <option value="">全部动作</option>
+                <option value="">{tr("全部动作")}</option>
                 {actions.map((item) => (
                   <option key={item} value={item}>
                     {labels[item] ?? item}
@@ -113,9 +114,7 @@ export function AuditPage() {
               </Select>
             </Field>
           </div>
-          <Button type="submit" variant="default" size="sm" className="h-8">
-            应用筛选
-          </Button>
+          <Button type="submit" variant="default" size="sm" className="h-8">{tr("应用筛选")}</Button>
           <Button
             type="button"
             variant="ghost"
@@ -129,27 +128,25 @@ export function AuditPage() {
                 setAction("");
               });
             }}
-          >
-            清空
-          </Button>
+          >{tr("清空")}</Button>
         </form>
       </Panel>
 
-      <Panel title={`记录${data ? `（本页 ${events.length} 条）` : ""}`} aria-label="审计记录">
+      <Panel title={data ? tr("记录（本页 {0} 条）", [events.length]) : tr("记录")} aria-label={tr("审计记录")}>
         {isLoading ? (
           <PageSkeleton variant="table" rows={6} />
         ) : isError ? (
           <QueryErrorState
-            title="审计记录加载失败"
-            description={errorText(error, "拿不到审计记录；缺失的证据不等于没有操作，请重试。")}
+            title={tr("审计记录加载失败")}
+            description={errorText(error, tr("拿不到审计记录；缺失的证据不等于没有操作，请重试。"))}
             onRetry={() => void refetch()}
             data-testid="audit-error-state"
           />
         ) : events.length === 0 ? (
           <EmptyState
             icon={<ScrollText className="size-5" />}
-            title="没有符合条件的记录"
-            description="调整或清空筛选查看全部。"
+            title={tr("没有符合条件的记录")}
+            description={tr("调整或清空筛选查看全部。")}
             data-testid="no-audit"
           />
         ) : (
@@ -157,38 +154,38 @@ export function AuditPage() {
             <Table data-testid="audit-table" cards>
               <TableHeader>
                 <TableRow>
-                  <SortableHead label="时间" columnKey="ts" active={sort === "ts"}
+                  <SortableHead label={tr("时间")} columnKey="ts" active={sort === "ts"}
                                 direction={order} onToggle={toggleSort} testId="sort-ts" />
-                  <SortableHead label="操作者" columnKey="actor" active={sort === "actor"}
+                  <SortableHead label={tr("操作者")} columnKey="actor" active={sort === "actor"}
                                 direction={order} onToggle={toggleSort} testId="sort-actor" />
-                  <SortableHead label="动作" columnKey="action" active={sort === "action"}
+                  <SortableHead label={tr("动作")} columnKey="action" active={sort === "action"}
                                 direction={order} onToggle={toggleSort} testId="sort-action" />
-                  <SortableHead label="对象" columnKey="target" active={sort === "target"}
+                  <SortableHead label={tr("对象")} columnKey="target" active={sort === "target"}
                                 direction={order} onToggle={toggleSort} testId="sort-target" />
-                  <TableHead>详情</TableHead>
-                  <SortableHead label="来源 IP" columnKey="ip" active={sort === "ip"}
+                  <TableHead>{tr("详情")}</TableHead>
+                  <SortableHead label={tr("来源 IP")} columnKey="ip" active={sort === "ip"}
                                 direction={order} onToggle={toggleSort} testId="sort-ip" />
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {events.map((event) => (
                   <TableRow key={event.id} data-testid={`audit-row-${event.id}`}>
-                    <TableCell label="时间" className="whitespace-nowrap text-xs tabular-nums">
+                    <TableCell label={tr("时间")} className="whitespace-nowrap text-xs tabular-nums">
                       {formatTime(event.ts)}
                     </TableCell>
-                    <TableCell label="操作者" className="text-xs">{event.actor}</TableCell>
-                    <TableCell label="动作">
+                    <TableCell label={tr("操作者")} className="text-xs">{event.actor}</TableCell>
+                    <TableCell label={tr("动作")}>
                       {/* 失败动作对读屏不可见（颜色语义）：加「失败」文案 */}
                       <Badge tone={event.ok ? "ok" : "danger"} dot>
                         {labels[event.action] ?? event.action}
-                        {!event.ok && "（失败）"}
+                        {!event.ok && tr("（失败）")}
                       </Badge>
                     </TableCell>
-                    <TableCell label="对象" className="text-xs">{event.target ?? "—"}</TableCell>
-                    <TableCell label="详情" className="text-xs text-muted-foreground">
+                    <TableCell label={tr("对象")} className="text-xs">{event.target ?? "—"}</TableCell>
+                    <TableCell label={tr("详情")} className="text-xs text-muted-foreground">
                       {event.detail || "—"}
                     </TableCell>
-                    <TableCell label="来源 IP" className="font-mono text-xs">
+                    <TableCell label={tr("来源 IP")} className="font-mono text-xs">
                       {event.ip ?? "—"}
                     </TableCell>
                   </TableRow>
@@ -208,9 +205,7 @@ export function AuditPage() {
         )}
       </Panel>
 
-      <Notice tone="muted">
-        日志保留期与请求明细一致（默认 45 天），由后台清理任务裁剪。
-      </Notice>
+      <Notice tone="muted">{tr("日志保留期与请求明细一致（默认 45 天），由后台清理任务裁剪。")}</Notice>
     </div>
   );
 }

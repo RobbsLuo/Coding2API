@@ -10,22 +10,22 @@
 import { ApiError } from "./client";
 import type { ApiKey } from "./types";
 import { isSessionExpiry, notifyUnauthorized } from "./unauthorized";
-import { acceptLanguageHeader } from "../i18n";
+import { acceptLanguageHeader, tr } from "../i18n";
 
 /** 列表用量窗口：今日 / 近 7 天 / 近 30 天（含今天在内的自然日）。 */
 export type ApiKeyWindow = "today" | "7d" | "30d";
 
 /** 三档切换控件与表头的文案（单一来源，避免「近 7 天」两处写法不一致）。 */
 export const USAGE_WINDOWS: { value: ApiKeyWindow; label: string }[] = [
-  { value: "today", label: "今日" },
-  { value: "7d", label: "近 7 天" },
-  { value: "30d", label: "近 30 天" },
+  { value: "today", label: tr("今日") },
+  { value: "7d", label: tr("近 7 天") },
+  { value: "30d", label: tr("近 30 天") },
 ];
 
 export const USAGE_WINDOW_LABELS: Record<ApiKeyWindow, string> = {
-  today: "今日",
-  "7d": "近 7 天",
-  "30d": "近 30 天",
+  today: tr("今日"),
+  "7d": tr("近 7 天"),
+  "30d": tr("近 30 天"),
 };
 
 export interface ApiKeyListResponse {

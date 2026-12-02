@@ -33,12 +33,12 @@ export function hasQuotaProbe(provider: string): boolean {
 export function healthView(health: Health, provider?: string): HealthView {
   if (health === null || health === undefined) {
     if (provider !== undefined && !hasQuotaProbe(provider)) {
-      return { kind: "noprobe", percent: null, label: tr("无探测"), tone: "muted" };
+      return { kind: "noprobe", percent: null, label: tr(tr("无探测")), tone: "muted" };
     }
-    return { kind: "unknown", percent: null, label: tr("未探测"), tone: "muted" };
+    return { kind: "unknown", percent: null, label: tr(tr("未探测")), tone: "muted" };
   }
   if (health < 0) {
-    return { kind: "exhausted", percent: 0, label: tr("已耗尽"), tone: "danger" };
+    return { kind: "exhausted", percent: 0, label: tr(tr("已耗尽")), tone: "danger" };
   }
   const tone = health >= 50 ? "ok" : health > 0 ? "warn" : "danger";
   return { kind: "known", percent: health, label: `${health}%`, tone };
@@ -55,42 +55,42 @@ export function healthView(health: Health, provider?: string): HealthView {
  */
 export function quotaSemantics(credential: Credential): string {
   if (credential.provider === "zen" || credential.provider === "kilo") {
-    return tr("免费层（无额度接口）");
+    return tr(tr("免费层（无额度接口）"));
   }
   // TRAE 是单调递减的账户余额（上游无周期重置）
   if (credential.provider === "trae") {
-    return tr("账户剩余（单调递减）");
+    return tr(tr("账户剩余（单调递减）"));
   }
   // CodeArts 的额度就是积分（内置模型计费，上游数值本身即积分，不经折算）；
   // 积分包各自有到期日，用完不掉，到期即作废，故不说「本周期」。
   if (credential.provider === "codearts") {
     if (!credential.quota_cycle_end) {
-      return tr("积分余额（内置模型计费，按积分包到期日作废）");
+      return tr(tr("积分余额（内置模型计费，按积分包到期日作废）"));
     }
     const date = quotaDate(credential.quota_cycle_end);
-    return tr("积分余额（内置模型计费），最早 {0} 到期", [date]);
+    return tr(tr("积分余额（内置模型计费），最早 {0} 到期"), [date]);
   }
   // officeAce 的积分就是主账（新用户一次性 + 每日签到各发一笔），每笔有
   // 独立到期时间、不一并重置，故按「余额 + 逐笔到期」描述，不能说成本周期。
   if (credential.provider === "officeace") {
-    return tr("积分余额（逐笔到期，新用户与每日签到各自计时）");
+    return tr(tr("积分余额（逐笔到期，新用户与每日签到各自计时）"));
   }
   // Qoder：套餐内额度按周期重置，但签到/活动赠送的积分逐笔到期；网页 Cookie
   // 探测时 `quota_cycle_end` 是**最早一个包的到期日**，不是重置日，所以文案
   // 必须说「到期」而不是「重置」。
   if (credential.provider === "qoder") {
     if (!credential.quota_cycle_end) {
-      return tr("积分余额（签到/赠送逐笔到期）");
+      return tr(tr("积分余额（签到/赠送逐笔到期）"));
     }
     const date = quotaDate(credential.quota_cycle_end);
-    return tr("积分余额（签到/赠送逐笔到期），最早 {0} 到期", [date]);
+    return tr(tr("积分余额（签到/赠送逐笔到期），最早 {0} 到期"), [date]);
   }
   // CodeBuddy 随周期重置；未探测到重置时间时退化为本周期口径。
   if (!credential.quota_cycle_end) {
-    return tr("本周期剩余（未探测到重置时间）");
+    return tr(tr("本周期剩余（未探测到重置时间）"));
   }
   const date = quotaDate(credential.quota_cycle_end);
-  return tr("本周期剩余，{0} 重置", [date]);
+  return tr(tr("本周期剩余，{0} 重置"), [date]);
 }
 
 /** 额度语义里嵌的日期：随界面语言换地区格式（英文界面不出现中文月份）。 */
@@ -104,7 +104,7 @@ function quotaDate(epoch: number): string {
  *
  * 渲染点必须再过一遍 `tr(QUOTA_UNIT)`：常量本身是中文源串（词典的 msgid）。
  */
-export const QUOTA_UNIT = "积分";
+export const QUOTA_UNIT = tr("积分");
 
 /**
  * 到期指标：调度窗口内即将到期的额度（后端与选号排序同源计算）。
@@ -126,15 +126,15 @@ export function expiringQuotaLabel(
   credits: number | null | undefined,
   windowSeconds: number | undefined,
   wording: "primary" | "secondary" = "primary",
-  unit = "积分",
+  unit = tr("积分"),
 ): string | null {
   if (credits === null || credits === undefined) return null;
   if (credits <= 0 || !windowSeconds || windowSeconds <= 0) return null;
   const amount = formatNumber(credits);
   const window = formatDuration(windowSeconds);
   return wording === "secondary"
-    ? `${window}窗口内共 ${amount} ${unit}将到期`
-    : `${amount} ${unit}将在 ${window}窗口内到期`;
+    ? tr("{0}窗口内共 {1} {2}将到期", [window, amount, unit])
+    : tr("{0} {1}将在 {2}窗口内到期", [amount, unit, window]);
 }
 
 export function cooldownRemaining(coolingUntil: number | null, now = Date.now() / 1000): number {
@@ -219,14 +219,14 @@ export function credentialState(
 }
 
 export const STATE_LABEL: Record<CredentialState, string> = {
-  ready: "可用",
-  cooling: "冷却中",
-  disabled: "已禁用",
+  ready: tr("可用"),
+  cooling: tr("冷却中"),
+  disabled: tr("已禁用"),
   // 「已暂停」= enabled=0（管理员软开关）：只摘出对话流量，签到 / token
   // 刷新 / 成长中心 / 额度探测照常跑（实测：tasks 只检查 disabled，不检查
   // enabled）。用「暂停」而非「停用/关闭」，避免被读成整条凭证停摆。
-  off: "已暂停",
-  exhausted: "额度耗尽",
+  off: tr("已暂停"),
+  exhausted: tr("额度耗尽"),
 };
 
 export const STATE_TONE: Record<CredentialState, HealthView["tone"]> = {
@@ -250,16 +250,16 @@ export function activeModelCooldowns(
 /** 模型级冷却的说明：显式写出「其它模型不受影响」，否则用户会以为账号被限。 */
 export function modelCooldownLabel(item: ModelCooldown): string {
   return item.reason === "blocked"
-    ? "该账号无此模型，已避让"
-    : "该模型限流（其它模型不受影响）";
+    ? tr("该账号无此模型，已避让")
+    : tr("该模型限流（其它模型不受影响）");
 }
 
 export function formatDuration(seconds: number): string {
   if (seconds <= 0) return "—";
-  if (seconds < 60) return `${seconds} 秒`;
-  if (seconds < 3600) return `${Math.ceil(seconds / 60)} 分钟`;
-  if (seconds < 86400) return `${(seconds / 3600).toFixed(1)} 小时`;
-  return `${(seconds / 86400).toFixed(1)} 天`;
+  if (seconds < 60) return tr("{0} 秒", [seconds]);
+  if (seconds < 3600) return tr("{0} 分钟", [Math.ceil(seconds / 60)]);
+  if (seconds < 86400) return tr("{0} 小时", [(seconds / 3600).toFixed(1)]);
+  return tr("{0} 天", [(seconds / 86400).toFixed(1)]);
 }
 
 export function formatTime(epoch: number | null | undefined): string {
@@ -292,28 +292,28 @@ export function formatTimeParts(epoch: number | null | undefined): [string, stri
 export function formatAgo(epoch: number | null | undefined, now = Date.now() / 1000): string {
   if (!epoch) return "—";
   const seconds = Math.floor(epoch - now);
-  if (Math.abs(seconds) < 10) return "刚刚";
+  if (Math.abs(seconds) < 10) return tr("刚刚");
   const label = formatDuration(Math.abs(seconds));
-  return seconds > 0 ? `${label}后` : `${label}前`;
+  return seconds > 0 ? tr("{0}后", [label]) : tr("{0}前", [label]);
 }
 
 /** 任务报告字段的展示名；未知字段回落到原始 key（后端加字段前端不炸）。 */
 export const TASK_REPORT_LABEL: Record<string, string> = {
-  attempted: "尝试",
-  succeeded: "成功",
-  failed: "失败",
-  skipped: "跳过",
-  rolled_up: "汇总小时",
-  purged: "清理明细",
-  expired_coolings: "回收冷却",
-  expired_account_coolings: "回收账号冷却",
-  purged_credit_events: "回收流水",
-  purged_alerts: "回收告警",
-  evaluated: "评估",
-  fired: "命中",
-  suppressed: "静默",
-  delivered: "已推送",
-  result: "返回",
+  attempted: tr("尝试"),
+  succeeded: tr("成功"),
+  failed: tr("失败"),
+  skipped: tr("跳过"),
+  rolled_up: tr("汇总小时"),
+  purged: tr("清理明细"),
+  expired_coolings: tr("回收冷却"),
+  expired_account_coolings: tr("回收账号冷却"),
+  purged_credit_events: tr("回收流水"),
+  purged_alerts: tr("回收告警"),
+  evaluated: tr("评估"),
+  fired: tr("命中"),
+  suppressed: tr("静默"),
+  delivered: tr("已推送"),
+  result: tr("返回"),
 };
 
 /** 把 report 字典渲染成一行「成功 3 · 失败 1」；空/未知都不隐藏。 */
@@ -322,23 +322,23 @@ export function taskReportLabel(report: Record<string, unknown> | null): string 
   const parts = Object.entries(report).map(
     ([key, value]) => `${TASK_REPORT_LABEL[key] ?? key} ${String(value)}`,
   );
-  return parts.length ? parts.join(" · ") : tr("无明细");
+  return parts.length ? parts.join(" · ") : tr(tr("无明细"));
 }
 
 /** 运维告警规则的展示名；未知规则回落到原始 key（后端加规则前端不炸）。
  *  取值是中文源串，渲染点用 `alertRuleLabel` 过一遍 `tr`。 */
 export const ALERT_RULE_LABEL: Record<string, string> = {
-  pool_empty: "凭证池耗尽",
-  task_failed: "后台任务连续失败",
-  token_expiring: "token 临近到期",
-  error_rate: "上游错误率骤升",
+  pool_empty: tr("凭证池耗尽"),
+  task_failed: tr("后台任务连续失败"),
+  token_expiring: tr("token 临近到期"),
+  error_rate: tr("上游错误率骤升"),
   // 后三类此前没进表：告警页「规则」列直接显示 channel_dead / checkin_failing
   // 这种内部 kebab key，与同列的「token 临近到期」混排，读起来像两套系统。
-  channel_dead: "渠道零成功",
-  checkin_failing: "连续签到失败",
-  key_burst: "单 Key 用量暴涨",
-  off_hours: "非工作时段请求",
-  budget: "当月成本预算",
+  channel_dead: tr("渠道零成功"),
+  checkin_failing: tr("连续签到失败"),
+  key_burst: tr("单 Key 用量暴涨"),
+  off_hours: tr("非工作时段请求"),
+  budget: tr("当月成本预算"),
 };
 
 /** 告警规则展示名（英文界面下取词典；未知规则保留原始 key，便于对照后端）。 */
@@ -368,7 +368,7 @@ function detailText(detail: Record<string, unknown>, key: string): string {
 const CREDENTIAL_ID = /^cred_[0-9a-f]{6,}$/i;
 
 /** 凭证已删除的标注后缀：对象列需要它，文案里不留（句中插括号会读断）。 */
-const DELETED_CREDENTIAL_SUFFIX = "（凭证已删除）";
+const DELETED_CREDENTIAL_SUFFIX = tr("（凭证已删除）");
 
 /**
  * 凭证已删除时的对象名：保留前 10 位 id 供对照日志与审计，并明确标注已删除。
@@ -406,10 +406,10 @@ export function alertScopeLabel(
   }
   switch (alert.rule) {
     case "pool_empty":
-      return "凭证池";
+      return tr("凭证池");
     case "error_rate":
     case "off_hours":
-      return "全站请求";
+      return tr("全站请求");
     case "task_failed":
       return detailText(detail, "name") || alert.scope;
     case "token_expiring":
@@ -422,13 +422,13 @@ export function alertScopeLabel(
     }
     case "key_burst": {
       const username = detailText(detail, "username");
-      return username ? `${username} 的 Key` : alert.scope;
+      return username ? tr("{0} 的 Key", [username]) : alert.scope;
     }
     case "channel_dead":
       return providerLabel(detailText(detail, "provider") || alert.scope);
     case "budget": {
       const level = detail.level;
-      return typeof level === "number" ? `当月预算 ${level}% 档` : alert.scope;
+      return typeof level === "number" ? tr("当月预算 {0}% 档", [level]) : alert.scope;
     }
     default:
       return alert.scope ? credentialFallbackLabel(alert.scope) : "—";
@@ -532,8 +532,8 @@ export function formatMoney(
 
 /** 积分变动流水的说明列：只表达归因已知度，不谎称来源。 */
 export const CREDIT_SOURCE_LABEL: Record<string, string> = {
-  observed: "两次探测间净变化",
-  sync: "首次建立基线",
+  observed: tr("两次探测间净变化"),
+  sync: tr("首次建立基线"),
 };
 
 /**
@@ -549,10 +549,10 @@ export function creditEventLabel(event: {
   after: number | null;
   source: string;
 }): string {
-  if (event.source === "sync") return `基线 ${formatNumber(event.after)}`;
+  if (event.source === "sync") return tr("基线 {0}", [formatNumber(event.after)]);
   if (event.delta === null) {
     // 任一端未知：变化无法量化。绝不当成 0，否则「余额变未知」会被读成「没变」
-    return `由 ${formatNumber(event.before)} 变为未知`;
+    return tr("由 {0} 变为未知", [formatNumber(event.before)]);
   }
   const sign = event.delta > 0 ? "+" : "";
   return `${sign}${formatNumber(event.delta)}（${formatNumber(event.before)} → ${formatNumber(event.after)}）`;
@@ -605,7 +605,7 @@ export function formatChartValue(value: number, metric: string): string {
     case "tokens":
       return `${formatCompact(value)} (tokens)`;
     case "cost":
-      return `${formatMoney(value, "CNY", false)} (元)`;
+      return tr("{0} (元)", [formatMoney(value, "CNY", false)]);
     case "ttfb":
     case "latency":
       return formatLatency(value);
@@ -613,9 +613,9 @@ export function formatChartValue(value: number, metric: string): string {
     case "cache_rate":
       return formatRate(value);
     case "cost_per_request":
-      return `${formatMoney(value, "CNY", false)} / 次`;
+      return tr("{0} / 次", [formatMoney(value, "CNY", false)]);
     default:
-      return `${formatCompact(value)} (次)`;
+      return tr("{0} (次)", [formatCompact(value)]);
   }
 }
 
@@ -674,10 +674,10 @@ export function formatAxisValue(value: number, metric: string): string {
  * 比率同理（刻度自带 `%`）。
  */
 export const METRIC_AXIS_UNIT: Record<string, string> = {
-  requests: "次",
+  requests: tr("次"),
   tokens: "tokens",
-  cost: "元",
-  cost_per_request: "元/次",
+  cost: tr("元"),
+  cost_per_request: tr("元/次"),
 };
 
 /** 比率类指标（0..1）：Y 轴与 hover 都要乘 100，且空值要断线而非归零。 */
@@ -718,48 +718,48 @@ export type UsageErrorType =
 
 /** 明细失败类型的中文说明（TECHNICAL §11.2：界面只展示稳定枚举的翻译）。 */
 export const USAGE_ERROR_LABEL: Record<UsageErrorType, string> = {
-  account_restricted: "账号被上游限制",
-  client_disconnect: "客户端中断",
-  context_overflow: "上下文超限",
-  credential_unavailable: "凭证失效",
-  empty_output: "上游零输出",
-  invalid_request: "请求无效",
-  model_capability: "模型不支持该形态",
-  model_not_found: "上游无此模型",
-  model_unavailable: "该模型暂时不可用",
-  network_error: "本机网络故障",
-  no_healthy_credential: "无可用凭证",
-  rate_limit: "额度耗尽",
-  truncated_stream: "上游截断",
-  upstream_error: "渠道错误",
-  upstream_protocol: "渠道响应异常",
-  upstream_timeout: "上游超时",
-  upstream_first_event_timeout: "上游首字超时",
-  upstream_idle_timeout: "上游流中断",
+  account_restricted: tr("账号被上游限制"),
+  client_disconnect: tr("客户端中断"),
+  context_overflow: tr("上下文超限"),
+  credential_unavailable: tr("凭证失效"),
+  empty_output: tr("上游零输出"),
+  invalid_request: tr("请求无效"),
+  model_capability: tr("模型不支持该形态"),
+  model_not_found: tr("上游无此模型"),
+  model_unavailable: tr("该模型暂时不可用"),
+  network_error: tr("本机网络故障"),
+  no_healthy_credential: tr("无可用凭证"),
+  rate_limit: tr("额度耗尽"),
+  truncated_stream: tr("上游截断"),
+  upstream_error: tr("渠道错误"),
+  upstream_protocol: tr("渠道响应异常"),
+  upstream_timeout: tr("上游超时"),
+  upstream_first_event_timeout: tr("上游首字超时"),
+  upstream_idle_timeout: tr("上游流中断"),
   // 命中行是成功行（ok=1），这里的文案只在按 error_type 裸读的地方兜底用
-  cache_hit: "响应缓存命中",
+  cache_hit: tr("响应缓存命中"),
 };
 
 /** 未知取值不得原样透传（TECHNICAL §11.2），兜底为「失败」。 */
 export function usageErrorLabel(errorType: string | null | undefined): string {
-  if (!errorType) return "失败";
-  return USAGE_ERROR_LABEL[errorType as UsageErrorType] ?? `失败（${errorType}）`;
+  if (!errorType) return tr("失败");
+  return USAGE_ERROR_LABEL[errorType as UsageErrorType] ?? tr("失败（{0}）", [errorType]);
 }
 
 
 export const PROBE_FAILURE_LABEL: Record<ProbeFailureReason, string> = {
-  credential_rejected: "凭证被渠道拒绝，需重新登录",
-  rate_limited: "渠道限流，稍后重试",
-  upstream_unavailable: "渠道服务异常，与凭证无关",
-  upstream_rejected: "渠道拒绝了这次请求",
-  upstream_response_invalid: "渠道响应格式与预期不符（疑似接口变更）",
-  upstream_timeout: "渠道响应超时",
-  network_unreachable: "连不上渠道服务器，检查网络或代理",
-  unknown_error: "未知错误",
+  credential_rejected: tr("凭证被渠道拒绝，需重新登录"),
+  rate_limited: tr("渠道限流，稍后重试"),
+  upstream_unavailable: tr("渠道服务异常，与凭证无关"),
+  upstream_rejected: tr("渠道拒绝了这次请求"),
+  upstream_response_invalid: tr("渠道响应格式与预期不符（疑似接口变更）"),
+  upstream_timeout: tr("渠道响应超时"),
+  network_unreachable: tr("连不上渠道服务器，检查网络或代理"),
+  unknown_error: tr("未知错误"),
 };
 
 export function probeFailureLabel(reason: ProbeFailureReason | undefined): string {
-  const zh = reason ? (PROBE_FAILURE_LABEL[reason] ?? "未知错误") : "未知错误";
+  const zh = reason ? (PROBE_FAILURE_LABEL[reason] ?? tr("未知错误")) : tr("未知错误");
   // 探测失败原因会拼进提示（「探测失败：{0}」），英文界面下必须一并翻译（COD-43）
   return tr(zh);
 }
@@ -773,12 +773,12 @@ export function probeFailureLabel(reason: ProbeFailureReason | undefined): strin
  * 一切正常——用户看到 429 时最需要知道的是「现在到底是不是上游在动」。
  */
 export const UPSTREAM_LEVEL_LABEL: Record<UpstreamLevel, string> = {
-  operational: "正常",
-  degraded: "性能下降",
-  partial: "部分中断",
-  major: "重大故障",
-  maintenance: "维护中",
-  unknown: "未知",
+  operational: tr("正常"),
+  degraded: tr("性能下降"),
+  partial: tr("部分中断"),
+  major: tr("重大故障"),
+  maintenance: tr("维护中"),
+  unknown: tr("未知"),
 };
 
 /**
@@ -806,5 +806,5 @@ export function upstreamLevelTone(level: UpstreamLevel): "ok" | "warn" | "danger
 
 /** 上游档位展示名；未知取值不原样透传（与 usageErrorLabel 同一口径）。 */
 export function upstreamLevelLabel(level: string): string {
-  return UPSTREAM_LEVEL_LABEL[level as UpstreamLevel] ?? "未知";
+  return UPSTREAM_LEVEL_LABEL[level as UpstreamLevel] ?? tr("未知");
 }

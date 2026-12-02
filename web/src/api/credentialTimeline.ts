@@ -36,12 +36,12 @@ export interface CredentialTimelinePage {
 
 /** 事件枚举 → 中文标签。未知取值原样显示（后端加新事件时不至于空白）。 */
 export const TIMELINE_EVENT_LABEL: Record<string, string> = {
-  cooldown_start: "进入冷却",
-  cooldown_end: "冷却结束",
-  hard_failure: "硬禁用",
-  revived: "人工恢复",
-  enabled: "启用",
-  disabled: "停用",
+  cooldown_start: tr("进入冷却"),
+  cooldown_end: tr("冷却结束"),
+  hard_failure: tr("硬禁用"),
+  revived: tr("人工恢复"),
+  enabled: tr("启用"),
+  disabled: tr("停用"),
 };
 
 /** 事件展示名：未知取值原样显示（后端加新事件时不至于空白），已知的过词典。 */
@@ -96,7 +96,7 @@ export async function fetchCredentialTimeline(
     throw new ApiError(
       response.status,
       "invalid_response",
-      tr("服务端返回了非 JSON 响应（可能是反向代理错误页），请检查服务是否正常。"),
+      tr(tr("服务端返回了非 JSON 响应（可能是反向代理错误页），请检查服务是否正常。")),
     );
   }
   if (!response.ok) {

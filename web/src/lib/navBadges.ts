@@ -12,6 +12,7 @@
 import { upstreamLevelTone } from "../api/display";
 import type { NavBadgeKey, NavBadges } from "../api/types";
 import type { Tone } from "../ui";
+import { tr } from "../i18n";
 
 export interface NavBadgeView {
   /** 计数（数字）或文字形态（如「陈旧」） */
@@ -48,16 +49,16 @@ export function navBadgeView(
       const n = count(badges.credentials);
       // 需重登 / 额度耗尽都是硬待办，用 warn 而非 danger：不阻塞服务，但要处理
       return n === null ? null
-        : { value: n, tone: "warn", label: `${n} 个凭证需重新登录或额度耗尽` };
+        : { value: n, tone: "warn", label: tr("{0} 个凭证需重新登录或额度耗尽", [n]) };
     }
     case "alerts": {
       const n = count(badges.alerts);
-      return n === null ? null : { value: n, tone: "danger", label: `${n} 条告警尚未恢复` };
+      return n === null ? null : { value: n, tone: "danger", label: tr("{0} 条告警尚未恢复", [n]) };
     }
     case "tasks": {
       const n = count(badges.tasks);
       return n === null ? null
-        : { value: n, tone: "danger", label: `${n} 个后台任务上次执行失败` };
+        : { value: n, tone: "danger", label: tr("{0} 个后台任务上次执行失败", [n]) };
     }
     case "upstream": {
       const n = count(badges.upstream);
@@ -65,21 +66,21 @@ export function navBadgeView(
       // 色调随整体档位：维护中（maintenance）是黄、部分/整体故障是红。
       // 缺 level（理论不可达）退化成 muted，而不是误报成故障色。
       const tone = badges.upstream_level ? upstreamLevelTone(badges.upstream_level) : "muted";
-      return { value: n, tone, label: `${n} 个上游状态源异常` };
+      return { value: n, tone, label: tr("{0} 个上游状态源异常", [n]) };
     }
     case "users": {
       const n = count(badges.users);
-      return n === null ? null : { value: n, tone: "muted", label: `${n} 个账号待激活` };
+      return n === null ? null : { value: n, tone: "muted", label: tr("{0} 个账号待激活", [n]) };
     }
     case "api_keys": {
       const n = count(badges.api_keys);
       return n === null ? null
-        : { value: n, tone: "warn", label: `${n} 个 API Key 已过期或 7 天内到期` };
+        : { value: n, tone: "warn", label: tr("{0} 个 API Key 已过期或 7 天内到期", [n]) };
     }
     case "model_catalog_stale":
       // 布尔标记，不是计数：陈旧时显示文字，让「有数据但旧」区别于「有几条」
       return badges.model_catalog_stale === true
-        ? { value: "陈旧", tone: "warn", label: "模型目录快照陈旧，需等待后台刷新" }
+        ? { value: tr("陈旧"), tone: "warn", label: tr("模型目录快照陈旧，需等待后台刷新") }
         : null;
   }
 }

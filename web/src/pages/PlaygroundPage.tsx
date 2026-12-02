@@ -11,7 +11,7 @@ import { useSessionContext } from "../Layout";
 import { usePlaygroundModels } from "../api/hooks";
 import { notifyUnauthorized } from "../api/unauthorized";
 import { errorText } from "../lib/errors";
-import { acceptLanguageHeader } from "../i18n";
+import { acceptLanguageHeader, tr } from "../i18n";
 import { PageHeader } from "../components/PageHeader";
 import { ModelPicker, displayName, modelValue, pickDefaultModel } from "../components/ModelPicker";
 import { buildSamplingParams, effortOptions } from "../lib/playgroundParams";
@@ -74,12 +74,12 @@ export function PlaygroundPage() {
     const picked = files.filter((file) => file.type.startsWith("image/"));
     if (picked.length === 0) return;
     if (images.length + picked.length > MAX_IMAGES) {
-      setError(`最多 ${MAX_IMAGES} 张图片`);
+      setError(tr("最多 {0} 张图片", [MAX_IMAGES]));
       return;
     }
     for (const file of picked) {
       if (file.size > MAX_IMAGE_BYTES) {
-        setError(`「${file.name}」超过 4MB，请压缩后再试`);
+        setError(tr("「{0}」超过 4MB，请压缩后再试", [file.name]));
         return;
       }
       const reader = new FileReader();
@@ -90,7 +90,7 @@ export function PlaygroundPage() {
             prev.length >= MAX_IMAGES ? prev : [...prev, { id: crypto.randomUUID(), url }]);
         }
       };
-      reader.onerror = () => setError(`「${file.name}」读取失败`);
+      reader.onerror = () => setError(tr("「{0}」读取失败", [file.name]));
       reader.readAsDataURL(file);
     }
   };
@@ -160,12 +160,12 @@ export function PlaygroundPage() {
       if (response.status === 401) {
         // 会话过期：走统一出口（清缓存 + 回登录页），不要裸跳转绕开它
         notifyUnauthorized();
-        setError("会话已过期，请重新登录。");
+        setError(tr("会话已过期，请重新登录。"));
         return;
       }
       if (!response.ok) {
         const body = (await response.json()) as { error?: { message?: string } };
-        setError(body.error?.message ?? `请求失败（${response.status}）`);
+        setError(body.error?.message ?? tr("请求失败（{0}）", [response.status]));
         return;
       }
       if (stream) {
@@ -185,8 +185,8 @@ export function PlaygroundPage() {
       // 网络层异常（fetch 抛 TypeError 等），其 message 是英文实现细节，
       // 不该直接渲染给用户。
       setError(timedOut
-        ? `请求超时（${PLAYGROUND_TIMEOUT_MS / 1000} 秒未收到响应），请稍后重试。`
-        : errorText(caught, "请求失败，请稍后重试。"));
+        ? tr("请求超时（{0} 秒未收到响应），请稍后重试。", [PLAYGROUND_TIMEOUT_MS / 1000])
+        : errorText(caught, tr("请求失败，请稍后重试。")));
     } finally {
       stopTimer();
       setBusy(false);
@@ -205,16 +205,16 @@ export function PlaygroundPage() {
   return (
     <div className="space-y-6" data-testid="playground-page">
       <PageHeader
-        eyebrow="控制台"
+        eyebrow={tr("控制台")}
         title="Playground"
-        description="用登录会话直接测试模型调度，无需 API Key；请求会走与外部 API 相同的调度与统计，用量计入当前用户。"
+        description={tr("用登录会话直接测试模型调度，无需 API Key；请求会走与外部 API 相同的调度与统计，用量计入当前用户。")}
         icon={<TerminalSquare className="size-5" />}
       />
 
       {(error || modelsQuery.error) && (
         <div data-testid="playground-error">
           <Notice tone="danger">
-            {error ?? "模型列表加载失败，请刷新重试"}
+            {error ?? tr("模型列表加载失败，请刷新重试")}
           </Notice>
         </div>
       )}
@@ -223,7 +223,7 @@ export function PlaygroundPage() {
           目录是辅助。模型列表已限高，两区加起来通常一屏可见。 */}
       <div className="grid gap-6 lg:grid-cols-2 lg:items-stretch">
         <Panel
-          title="请求"
+          title={tr("请求")}
           action={selectedInfo
             ? (
               // 模型目录在下方（长列表），请求面板标题右侧常驻「当前模型」：
@@ -247,13 +247,13 @@ export function PlaygroundPage() {
             : undefined}
         >
           <form onSubmit={send} className="space-y-3">
-            <Field label="提示词" htmlFor="playground-prompt-input">
+            <Field label={tr("提示词")} htmlFor="playground-prompt-input">
               <Textarea
                 id="playground-prompt-input"
                 rows={6}
                 value={prompt}
                 data-testid="playground-prompt"
-                placeholder="输入提示词，Ctrl/⌘ + Enter 发送"
+                placeholder={tr("输入提示词，Ctrl/⌘ + Enter 发送")}
                 className="font-mono text-xs"
                 onKeyDown={(event) => {
                   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
@@ -281,11 +281,11 @@ export function PlaygroundPage() {
                     data-testid="playground-image-preview"
                     className="group relative size-16 overflow-hidden rounded-md border border-border"
                   >
-                    <img src={image.url} alt="附件预览" className="size-full object-cover" />
+                    <img src={image.url} alt={tr("附件预览")} className="size-full object-cover" />
                     <button
                       type="button"
                       data-testid="playground-remove-image"
-                      aria-label="移除图片"
+                      aria-label={tr("移除图片")}
                       className="absolute right-0.5 top-0.5 rounded bg-background/80 p-0.5 text-muted-foreground hover:text-destructive"
                       onClick={() =>
                         setImages((prev) => prev.filter((item) => item.id !== image.id))}
@@ -303,9 +303,7 @@ export function PlaygroundPage() {
                     data-testid="playground-add-image"
                     onClick={() => fileInput.current?.click()}
                   >
-                    <ImagePlus className="size-4" />
-                    图片
-                  </Button>
+                    <ImagePlus className="size-4" />{tr("图片")}</Button>
                 )}
                 <input
                   ref={fileInput}
@@ -320,20 +318,18 @@ export function PlaygroundPage() {
                   }}
                 />
               </div>
-              <p className="text-xs text-muted-foreground">
-                支持粘贴或选择图片（单张 ≤ 4MB，最多 {MAX_IMAGES} 张）；模型不支持图片时上游会拒绝。
-              </p>
+              <p className="text-xs text-muted-foreground">{tr("支持粘贴或选择图片（单张 ≤ 4MB，最多")}{" "}{MAX_IMAGES}{" "}{tr("张）；模型不支持图片时上游会拒绝。")}</p>
             </div>
             {/* 高级参数：留空即不发送该键，由渠道走各自的默认值 */}
             <div className="grid gap-3 sm:grid-cols-3" data-testid="playground-advanced">
-              <Field label="temperature" htmlFor="param-temperature-input" hint="留空不发送；0–2 是 OpenAI 惯例，本服务只做有限值透传">
+              <Field label="temperature" htmlFor="param-temperature-input" hint={tr("留空不发送；0–2 是 OpenAI 惯例，本服务只做有限值透传")}>
                 <Input
                   id="param-temperature-input"
                   type="number"
                   step="0.1"
                   min="0"
                   value={temperature}
-                  placeholder="渠道默认"
+                  placeholder={tr("渠道默认")}
                   data-testid="param-temperature"
                   onChange={(event) => setTemperature(event.target.value)}
                 />
@@ -343,8 +339,8 @@ export function PlaygroundPage() {
                 htmlFor="param-max-tokens-input"
                 hint={
                   selectedInfo?.max_output_tokens !== undefined
-                    ? `留空不发送；该模型上限 ${selectedInfo.max_output_tokens.toLocaleString()}`
-                    : "留空不发送"
+                    ? tr("留空不发送；该模型上限 {0}", [selectedInfo.max_output_tokens.toLocaleString()])
+                    : tr("留空不发送")
                 }
               >
                 <Input
@@ -353,7 +349,7 @@ export function PlaygroundPage() {
                   step="1"
                   min="1"
                   value={maxTokens}
-                  placeholder="渠道默认"
+                  placeholder={tr("渠道默认")}
                   data-testid="param-max-tokens"
                   onChange={(event) => setMaxTokens(event.target.value)}
                 />
@@ -364,8 +360,8 @@ export function PlaygroundPage() {
                   htmlFor="param-effort-select"
                   hint={
                     selectedInfo?.default_effort
-                      ? `该模型默认档位 ${selectedInfo.default_effort}；留空不发送，渠道可能自补默认`
-                      : "留空不发送；档位由上游裁决，不支持的值会返回上游错误"
+                      ? tr("该模型默认档位 {0}；留空不发送，渠道可能自补默认", [selectedInfo.default_effort])
+                      : tr("留空不发送；档位由上游裁决，不支持的值会返回上游错误")
                   }
                 >
                   <Select
@@ -374,7 +370,7 @@ export function PlaygroundPage() {
                     data-testid="param-effort"
                     onChange={(event) => setEffort(event.target.value)}
                   >
-                    <option value="">不发送</option>
+                    <option value="">{tr("不发送")}</option>
                     {efforts.map((level) => (
                       <option key={level} value={level}>{level}</option>
                     ))}
@@ -391,9 +387,7 @@ export function PlaygroundPage() {
                   checked={stream}
                   data-testid="stream-toggle"
                   onCheckedChange={(value) => setStream(value === true)}
-                />
-                流式输出
-              </Label>
+                />{tr("流式输出")}</Label>
               <Button
                 type="submit"
                 variant="primary"
@@ -402,7 +396,7 @@ export function PlaygroundPage() {
                 className="min-w-24 gap-1.5"
               >
                 {busy ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
-                {busy ? "请求中…" : "发送"}
+                {busy ? tr("请求中…") : tr("发送")}
               </Button>
             </div>
           </form>
@@ -411,7 +405,7 @@ export function PlaygroundPage() {
         {/* 请求/流式响应无焦点变化：aria-live 让读屏可感知回答到达 */}
         <div aria-live="polite" className="min-w-0">
           <Panel
-            title="响应"
+            title={tr("响应")}
             className="h-full min-h-64"
             action={busy
               ? (
@@ -422,7 +416,7 @@ export function PlaygroundPage() {
                   className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
                 >
                   <Loader2 className="size-3.5 animate-spin" />
-                  {stream ? "流式接收中" : "等待响应"}
+                  {stream ? tr("流式接收中") : tr("等待响应")}
                 </span>
               )
               : undefined}
@@ -434,26 +428,22 @@ export function PlaygroundPage() {
                 className="flex flex-col items-center gap-2 py-8 text-center"
               >
                 <Loader2 className="size-5 animate-spin text-muted-foreground" />
-                <p className="text-sm text-muted-foreground">已发送，等待首个响应…</p>
-                <p className="text-xs text-muted-foreground">
-                  长推理模型可能需要数十秒；开启流式后文字会逐步出现。
-                </p>
+                <p className="text-sm text-muted-foreground">{tr("已发送，等待首个响应…")}</p>
+                <p className="text-xs text-muted-foreground">{tr("长推理模型可能需要数十秒；开启流式后文字会逐步出现。")}</p>
               </div>
             ) : answer || reasoning ? (
               <>
                 {reasoning && (
                   <div className="mb-3" data-testid="playground-reasoning">
                     <div className="mb-1 inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                      <span className="rounded px-1 py-0.5 font-mono bg-muted">reasoning</span>
-                      思考链
-                    </div>
+                      <span className="rounded px-1 py-0.5 font-mono bg-muted">reasoning</span>{tr("思考链")}</div>
                     <pre className="rounded-lg border border-border bg-foreground/[0.03] p-3 text-xs whitespace-pre-wrap">
                       {reasoning}
                     </pre>
                   </div>
                 )}
                 <div data-testid="playground-answer">
-                  <div className="mb-1 text-xs text-muted-foreground">回答</div>
+                  <div className="mb-1 text-xs text-muted-foreground">{tr("回答")}</div>
                   <pre className="rounded-lg border border-border bg-foreground/[0.03] p-3 text-xs whitespace-pre-wrap">
                     {answer}
                   </pre>
@@ -465,20 +455,15 @@ export function PlaygroundPage() {
                     data-testid="playground-usage"
                   >
                     <pre className="whitespace-pre-wrap">{JSON.stringify(usage, null, 2)}</pre>
-                    <div className="mt-1 font-sans">
-                      credit 为渠道可选字段，经常不返回；健康度只依赖额度探测接口。
-                    </div>
+                    <div className="mt-1 font-sans">{tr("credit 为渠道可选字段，经常不返回；健康度只依赖额度探测接口。")}</div>
                   </Card>
                 )}
               </>
             ) : (
               <Empty>
                 <div className="space-y-1">
-                  <p>填写提示词并发送，回答会显示在这里。</p>
-                  <p className="text-xs">
-                    用量计入 {session.username}，与外部 API 同一条调度与统计链路。
-                    API Key 仅供外部客户端接入使用。
-                  </p>
+                  <p>{tr("填写提示词并发送，回答会显示在这里。")}</p>
+                  <p className="text-xs">{tr("用量计入")}{" "}{session.username}{tr("，与外部 API 同一条调度与统计链路。 API Key 仅供外部客户端接入使用。")}</p>
                 </div>
               </Empty>
             )}
@@ -487,12 +472,11 @@ export function PlaygroundPage() {
       </div>
 
       <Panel
-        title="模型"
+        title={tr("模型")}
         action={models.length > 0
           ? (
             <span className="text-xs tabular-nums text-muted-foreground">
-              {models.length} 个可调度
-            </span>
+              {models.length}{" "}{tr("个可调度")}</span>
           )
           : undefined}
       >
@@ -504,9 +488,7 @@ export function PlaygroundPage() {
             onPin={pickModel}
             loading={modelsQuery.isFetching && fetched.length === 0}
           />
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            默认由调度器在可用渠道间自动选健康号；在「当前选择」条点渠道可强制走单一渠道（如 glm-5.2@trae）。
-          </p>
+          <p className="text-xs leading-relaxed text-muted-foreground">{tr("默认由调度器在可用渠道间自动选健康号；在「当前选择」条点渠道可强制走单一渠道（如 glm-5.2@trae）。")}</p>
 
           {/* 能力元数据与第三方能力分合成一条紧凑信息带：两者都是「当前模型是什么」，
               分开两张卡会占掉首屏一截，而它们只是辅助决策的次要信息。仍然分成两个
@@ -520,31 +502,25 @@ export function PlaygroundPage() {
                 >
                   {/* 渠道与倍率由模型选择器的「当前选择」条展示，这里只补齐能力/上限 */}
                   {selectedInfo.max_input_tokens !== undefined && (
-                    <span>
-                      最大输入 <span className="font-medium tabular-nums text-foreground">
+                    <span>{tr("最大输入")}{" "}<span className="font-medium tabular-nums text-foreground">
                         {selectedInfo.max_input_tokens.toLocaleString()}
                       </span>
                     </span>
                   )}
                   {selectedInfo.max_output_tokens !== undefined && (
-                    <span>
-                      最大输出 <span className="font-medium tabular-nums text-foreground">
+                    <span>{tr("最大输出")}{" "}<span className="font-medium tabular-nums text-foreground">
                         {selectedInfo.max_output_tokens.toLocaleString()}
                       </span>
                     </span>
                   )}
                   {selectedInfo.supports_images !== undefined && (
-                    <span className="inline-flex items-center gap-1">
-                      图片
-                      {selectedInfo.supports_images
+                    <span className="inline-flex items-center gap-1">{tr("图片")}{selectedInfo.supports_images
                         ? <Check className="size-3.5 text-ok" />
                         : <X className="size-3.5 text-destructive" />}
                     </span>
                   )}
                   {selectedInfo.supports_tool_call !== undefined && (
-                    <span className="inline-flex items-center gap-1">
-                      工具调用
-                      {selectedInfo.supports_tool_call
+                    <span className="inline-flex items-center gap-1">{tr("工具调用")}{selectedInfo.supports_tool_call
                         ? <Check className="size-3.5 text-ok" />
                         : <X className="size-3.5 text-destructive" />}
                     </span>
@@ -556,31 +532,26 @@ export function PlaygroundPage() {
                   data-testid="playground-benchmarks"
                   className="flex flex-wrap items-center gap-x-3 gap-y-1"
                 >
-                  <span className="font-medium text-foreground">能力分</span>
+                  <span className="font-medium text-foreground">{tr("能力分")}</span>
                   {selectedInfo.benchmarks.intelligence_index !== undefined && (
-                    <span>
-                      智能 <span className="font-medium tabular-nums text-foreground">
+                    <span>{tr("智能")}{" "}<span className="font-medium tabular-nums text-foreground">
                         {selectedInfo.benchmarks.intelligence_index}
                       </span>
                     </span>
                   )}
                   {selectedInfo.benchmarks.coding_index !== undefined && (
-                    <span>
-                      编程 <span className="font-medium tabular-nums text-foreground">
+                    <span>{tr("编程")}{" "}<span className="font-medium tabular-nums text-foreground">
                         {selectedInfo.benchmarks.coding_index}
                       </span>
                     </span>
                   )}
                   {selectedInfo.benchmarks.agentic_index !== undefined && (
-                    <span>
-                      智能体 <span className="font-medium tabular-nums text-foreground">
+                    <span>{tr("智能体")}{" "}<span className="font-medium tabular-nums text-foreground">
                         {selectedInfo.benchmarks.agentic_index}
                       </span>
                     </span>
                   )}
-                  <span className="text-xs">
-                    Artificial Analysis 指数，经 OpenRouter 公开接口；非本服务实测
-                  </span>
+                  <span className="text-xs">{tr("Artificial Analysis 指数，经 OpenRouter 公开接口；非本服务实测")}</span>
                 </div>
               )}
             </div>

@@ -1,6 +1,6 @@
 import type { ModelCatalogEntry, ModelCatalogResponse, ModelInfo } from "./types";
 import { ApiError } from "./client";
-import { acceptLanguageHeader } from "../i18n";
+import { acceptLanguageHeader, tr } from "../i18n";
 
 /**
  * 模型面的**新增字段与端点**（批次 C）。
@@ -49,8 +49,8 @@ export function reasoningEfforts(item: ModelInfo): string[] {
 export function aliasTitle(item: ModelInfo): string {
   const target = (item as ModelInfoExtras).alias_target;
   return target
-    ? `用户自定义别名，指向 ${target}（MODEL_ALIASES）`
-    : "用户自定义别名（MODEL_ALIASES）";
+    ? tr("用户自定义别名，指向 {0}（MODEL_ALIASES）", [target])
+    : tr("用户自定义别名（MODEL_ALIASES）");
 }
 
 // ------------------------------------------------- 模型可用性（疑似下线）
@@ -143,7 +143,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new ApiError(
       response.status,
       "invalid_response",
-      "服务端返回了非 JSON 响应（可能是反向代理错误页），请检查服务是否正常。",
+      tr("服务端返回了非 JSON 响应（可能是反向代理错误页），请检查服务是否正常。"),
     );
   }
   return body as T;
@@ -287,9 +287,9 @@ export function setModelProbeManual(
 /** 探活状态的中文标签（页面与 toast 共用一套措辞）。 */
 export function probeStateLabel(state: ProbeState | ""): string {
   switch (state) {
-    case "ok": return "已恢复";
-    case "failed": return "确认不可用";
-    case "inconclusive": return "无法判定";
-    default: return "未探活";
+    case "ok": return tr("已恢复");
+    case "failed": return tr("确认不可用");
+    case "inconclusive": return tr("无法判定");
+    default: return tr("未探活");
   }
 }

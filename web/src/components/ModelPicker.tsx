@@ -6,6 +6,7 @@ import { aliasTitle, isCustomAlias } from "../api/modelExtras";
 import { providerChartColor, providerLabel, providerRank } from "../api/providers";
 import { ProviderIcon } from "./ProviderIcon";
 import { Badge, Input } from "../ui";
+import { tr } from "../i18n";
 
 /** 列表条目：原始 ModelInfo + 受控选中值。 */
 export type PickableModel = ModelInfo & { value: string };
@@ -70,14 +71,14 @@ export interface ModelSection {
 export function buildSections(models: PickableModel[]): ModelSection[] {
   const sections: ModelSection[] = [];
   const multi = models.filter((item) => item.providers.length > 1);
-  if (multi.length) sections.push({ key: "auto", label: "多渠道（自动调度）", items: multi });
+  if (multi.length) sections.push({ key: "auto", label: tr("多渠道（自动调度）"), items: multi });
   const singles = models.filter((item) => item.providers.length === 1);
   const providers = [...new Set(singles.map((item) => item.providers[0]))]
     .sort((left, right) => providerRank(left) - providerRank(right));
   for (const provider of providers) {
     sections.push({
       key: provider,
-      label: `仅 ${providerLabel(provider)}`,
+      label: tr("仅 {0}", [providerLabel(provider)]),
       items: singles.filter((item) => item.providers[0] === provider),
     });
   }
@@ -86,9 +87,9 @@ export function buildSections(models: PickableModel[]): ModelSection[] {
 
 /** 渠道筛选 chips：全部 / 多渠道 / 列表中出现过的渠道（按展示顺序）。 */
 export function filterOptions(models: PickableModel[]): { value: string; label: string }[] {
-  const options = [{ value: "all", label: "全部" }];
+  const options = [{ value: "all", label: tr("全部") }];
   if (models.some((item) => item.providers.length > 1)) {
-    options.push({ value: "auto", label: "多渠道" });
+    options.push({ value: "auto", label: tr("多渠道") });
   }
   const providers = [...new Set(models.flatMap((item) => item.providers))]
     .sort((left, right) => providerRank(left) - providerRank(right));
@@ -139,7 +140,7 @@ export function displayName(item: { id: string; name?: string }): string {
 
 /** 倍率文案：`0` 是免费额度（上游给 0 表示不计费），不能显示成 `x0`。 */
 export function rateLabel(rate: number): string {
-  if (rate === 0) return "免";
+  if (rate === 0) return tr("免");
   // 上游倍率是浮点，可能带长尾（0.1+0.2 → 0.30000000000000004）。取 6 位有效
   // 数字够覆盖真实倍率，又不像 toFixed(2) 那样把 0.004 压成 0（会显示成「免」）。
   return `x${Number(rate.toPrecision(6))}`;
@@ -199,8 +200,8 @@ export function rateSummary(models: ProviderModel[]): string | null {
     .filter((rate): rate is number => rate !== undefined);
   if (rates.length === 0) return null;
   const paid = rates.filter((rate) => rate > 0);
-  if (paid.length === 0) return "全免";
-  return `最低 ${rateLabel(Math.min(...paid))}`;
+  if (paid.length === 0) return tr("全免");
+  return tr("最低 {0}", [rateLabel(Math.min(...paid))]);
 }
 
 /** 渠道徽章的展示顺序（CB → TR → 其余），与全站展示顺序一致。 */
@@ -298,11 +299,11 @@ function benchmarkTitle(item: { benchmarks?: ModelBenchmarks }): string {
   const b = item.benchmarks;
   if (!b) return "";
   const parts: string[] = [];
-  if (b.intelligence_index !== undefined) parts.push(`智能 ${b.intelligence_index}`);
-  if (b.coding_index !== undefined) parts.push(`编程 ${b.coding_index}`);
-  if (b.agentic_index !== undefined) parts.push(`智能体 ${b.agentic_index}`);
+  if (b.intelligence_index !== undefined) parts.push(tr("智能 {0}", [b.intelligence_index]));
+  if (b.coding_index !== undefined) parts.push(tr("编程 {0}", [b.coding_index]));
+  if (b.agentic_index !== undefined) parts.push(tr("智能体 {0}", [b.agentic_index]));
   const source = b.source_model ? `（${b.source_model}）` : "";
-  return `${parts.join(" · ")}\nArtificial Analysis 指数，经 OpenRouter 公开接口${source}；非本服务实测`;
+  return `${parts.join(" · ")}\n${tr("Artificial Analysis 指数，经 OpenRouter 公开接口{0}；非本服务实测", [source])}`;
 }
 
 /**
@@ -327,8 +328,7 @@ function BenchmarkBadge({ item }: { item: { benchmarks?: ModelBenchmarks } }) {
         "inline-flex h-5 items-center gap-0.5 rounded-md border px-1.5 py-0 text-[11px] font-semibold tabular-nums",
         tone,
       )}
-    >
-      智 {score}
+    >{tr("智")}{" "}{score}
     </span>
   );
 }
@@ -384,7 +384,7 @@ function ModelRow({
       <span className="flex min-w-0 flex-wrap items-center justify-end gap-1">
         {isCustomAlias(item) && (
           <span data-testid="model-alias-badge" title={aliasTitle(item)}>
-            <Badge tone="accent">自定义别名</Badge>
+            <Badge tone="accent">{tr("自定义别名")}</Badge>
           </span>
         )}
         <BenchmarkBadge item={item} />
@@ -455,7 +455,7 @@ export function ModelPicker({
           <Input
             value={query}
             data-testid="model-search"
-            placeholder="搜索模型…"
+            placeholder={tr("搜索模型…")}
             className="pl-7"
             onChange={(event) => setQuery(event.target.value)}
           />
@@ -496,7 +496,7 @@ export function ModelPicker({
         >
           {/* 第一栏：当前选择 = 模型名 + 原始 id + 别名/能力分徽章 */}
           <div className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1">
-            <span className="text-[10px] leading-4 font-medium text-muted-foreground">当前选择</span>
+            <span className="text-[10px] leading-4 font-medium text-muted-foreground">{tr("当前选择")}</span>
             <span className="flex flex-col">
               <span className="text-sm leading-tight font-semibold">{displayName(selectedItem)}</span>
               {displayName(selectedItem) !== selectedItem.id && (
@@ -507,7 +507,7 @@ export function ModelPicker({
             </span>
             {isCustomAlias(selectedItem) && (
               <span data-testid="model-current-alias" title={aliasTitle(selectedItem)}>
-                <Badge tone="accent">自定义别名</Badge>
+                <Badge tone="accent">{tr("自定义别名")}</Badge>
               </span>
             )}
             <BenchmarkBadge item={selectedItem} />
@@ -518,9 +518,7 @@ export function ModelPicker({
               `provider-pin` testid 只挂在可点的那组上——单渠道没有可选渠道，
               测试据此断言「不显示强制指定渠道控件」。 */}
           <div className="flex flex-wrap items-start gap-x-2 gap-y-1">
-            <span className="mt-0.5 shrink-0 text-[10px] font-medium text-muted-foreground">
-              渠道
-            </span>
+            <span className="mt-0.5 shrink-0 text-[10px] font-medium text-muted-foreground">{tr("渠道")}</span>
             <div
               className="flex min-w-0 flex-1 flex-wrap items-center gap-1"
               data-testid={pinnable && onPin ? "provider-pin" : "model-current-channels"}
@@ -539,16 +537,14 @@ export function ModelPicker({
                       : "border-transparent bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground",
                   )}
                 >
-                  <Shuffle className="size-3" />
-                  自动路由
-                </button>
+                  <Shuffle className="size-3" />{tr("自动路由")}</button>
                 {sortProviders(selectedItem.providers).map((provider) => (
                   <button
                     key={provider}
                     type="button"
                     data-testid={`provider-pin-${provider}`}
                     aria-pressed={pinnedProvider === provider}
-                    title={`只走 ${providerLabel(provider)}`}
+                    title={tr("只走 {0}", [providerLabel(provider)])}
                     onClick={() => onPin(`${baseValue}@${provider}`)}
                     className="rounded-full transition-transform hover:-translate-y-px focus-visible:ring-2 focus-visible:ring-primary/60 focus-visible:outline-none"
                   >
@@ -577,7 +573,7 @@ export function ModelPicker({
               状态，同形状会让人以为能点。中性描边 + 品牌图标即可一眼对上号。 */}
           {showPin && (
             <div className="flex items-center gap-1.5" data-testid="model-current-pinned">
-              <span className="text-[10px] font-medium text-muted-foreground">强制</span>
+              <span className="text-[10px] font-medium text-muted-foreground">{tr("强制")}</span>
               <span className="inline-flex h-5 items-center gap-1 rounded-full border border-border bg-muted/50 pr-2 pl-1 py-0 text-[10px] leading-4 font-semibold text-foreground">
                 <ProviderIcon provider={pinnedProvider} size={11} />
                 {providerLabel(pinnedProvider)}
@@ -586,10 +582,8 @@ export function ModelPicker({
           )}
           {!pinnedProvider && !pinnable && selectedItem.providers.length > 1 && (
             <div className="flex items-center gap-1.5">
-              <span className="text-[10px] font-medium text-muted-foreground">强制</span>
-              <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                自动路由
-              </span>
+              <span className="text-[10px] font-medium text-muted-foreground">{tr("强制")}</span>
+              <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">{tr("自动路由")}</span>
             </div>
           )}
         </div>
@@ -613,7 +607,7 @@ export function ModelPicker({
               ))}
             </div>
           ) : (
-            <p className="py-6 text-center text-sm text-muted-foreground">没有匹配的模型</p>
+            <p className="py-6 text-center text-sm text-muted-foreground">{tr("没有匹配的模型")}</p>
           )
         ) : (
           sections.map((section) => (
@@ -627,8 +621,7 @@ export function ModelPicker({
                   {section.label}
                 </span>
                 <span className="text-[11px] text-muted-foreground">
-                  {section.items.length} 个
-                </span>
+                  {section.items.length}{" "}{tr("个")}</span>
               </div>
               <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                 {section.items.map((item) => (
@@ -647,9 +640,7 @@ export function ModelPicker({
 
       {loading && sections.length > 0 && (
         <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <RefreshCw className="size-3 animate-spin" />
-          载入模型中…
-        </span>
+          <RefreshCw className="size-3 animate-spin" />{tr("载入模型中…")}</span>
       )}
     </div>
   );
