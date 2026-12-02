@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { Moon, Sun } from "lucide-react";
 import { Button } from "../ui";
+import { useI18n } from "../i18n";
 
 /** 明暗主题切换：切换 <html>.dark 并持久化到 localStorage（首次跟随系统）。 */
 export function ThemeToggle() {
+  const { t } = useI18n();
   const [dark, setDark] = useState(() =>
     document.documentElement.classList.contains("dark"),
   );
@@ -20,7 +22,7 @@ export function ThemeToggle() {
   };
 
   return (
-    <Button size="icon" variant="ghost" onClick={toggle} aria-label="切换主题">
+    <Button size="icon" variant="ghost" onClick={toggle} aria-label={t("common.themeToggle")}>
       {dark ? <Sun /> : <Moon />}
     </Button>
   );

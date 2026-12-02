@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { CircleAlert, CircleCheck, Info, TriangleAlert, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useI18n } from "../i18n";
 
 /**
  * 浮层轻提示（toast）：操作结果不再以插入式横幅撑开页面，改为顶部居中浮动、
@@ -126,6 +127,7 @@ function ToastCard({
   toast: ToastItem;
   onDismiss: (id: number) => void;
 }) {
+  const { t } = useI18n();
   const duration = toast.duration ?? DEFAULT_DURATION;
   const Icon = ICON[toast.tone];
 
@@ -150,7 +152,7 @@ function ToastCard({
       <div className="min-w-0 flex-1 break-words">{toast.content}</div>
       <button
         type="button"
-        aria-label="关闭提示"
+        aria-label={t("common.dismissToast")}
         onClick={() => onDismiss(toast.id)}
         className="-mt-0.5 -mr-0.5 shrink-0 rounded-md p-1 text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
       >
