@@ -398,12 +398,38 @@ def test_batch_checkin_message_follows_accept_language(batch_app):
     assert english["results"][0]["detail"]["message"] == "check-in failed: unknown_error"
     assert chinese["results"][0]["detail"]["message"] == "签到失败：unknown_error"
     assert english["succeeded"] == chinese["succeeded"] == 0
-    # 没有 detail / detail 非 dict 的行（toggle）不受本地化影响
+    # 没有 detail 的行（toggle）不受本地化影响
     toggled = client.post("/api/credentials/batch",
                           json={"action": "toggle", "ids": [credential_id],
                                 "enabled": False},
                           headers={"Accept-Language": "en-US"}).json()
     assert toggled["results"][0] == {"id": credential_id, "ok": True}
+
+
+def test_batch_checkin_success_message_follows_accept_language(batch_app):
+    """成功分支的渠道原文同样本地化；额度/状态字段两种语言完全一致。"""
+    app, client = batch_app
+    credential_id = _add(app)
+
+    class _Ok:
+        id = "codebuddy"
+        endpoint = "https://e"
+
+        async def checkin(self, _data):
+            return CheckinResult(ok=True, message="今天已签到", credit=3,
+                                 already_checked_in=True)
+
+    app.state.executor._deps.providers["codebuddy"] = _Ok()
+    english = client.post("/api/credentials/batch",
+                          json={"action": "checkin", "ids": [credential_id]},
+                          headers={"Accept-Language": "en-US"}).json()
+    chinese = client.post("/api/credentials/batch",
+                          json={"action": "checkin", "ids": [credential_id]},
+                          headers={"Accept-Language": "zh-CN"}).json()
+    assert english["results"][0]["detail"]["message"] == "already checked in today"
+    assert chinese["results"][0]["detail"]["message"] == "今天已签到"
+    assert english["results"][0]["detail"]["already_checked_in"] is True
+    assert english["succeeded"] == chinese["succeeded"] == 1
 
 
 def test_batch_unexpected_exception_is_contained_per_item(batch_app):

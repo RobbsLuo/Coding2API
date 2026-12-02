@@ -585,6 +585,39 @@ export const TEXT_EN: Record<string, string> = {
   "今日签到（北京时间）：已签 {0} / {1}，失败 {2}，未签 {3}。失败原因见行内「签到记录」。": "Today's check-in (Beijing time): {0} / {1} done, {2} failed, {3} pending. See the inline “Check-in records” for failure reasons.",
   "今日签到（北京时间）：已签 {0} / {1}，未签 {2}（任务未轮到也算未签）。": "Today's check-in (Beijing time): {0} / {1} done, {2} pending (not yet run also counts as unchecked).",
   "命中 {0} · 输入 {1}": "Hit {0} · Input {1}",
+  // 健康度 / 额度语义 / 时间线 / 告警规则：表的取值是中文源串，渲染点再过一次 tr()
+  "未探测": "Not probed",
+  "无探测": "No probe",
+  "已耗尽": "Exhausted",
+  "积分": "credits",
+  "免费层（无额度接口）": "Free tier (no quota API)",
+  "账户剩余（单调递减）": "Account balance (monotonically decreasing)",
+  "积分余额（内置模型计费，按积分包到期日作废）":
+    "Credit balance (built-in models billed in credits; packs expire on their expiry date)",
+  "积分余额（内置模型计费），最早 {0} 到期":
+    "Credit balance (built-in models), earliest expiry {0}",
+  "积分余额（逐笔到期，新用户与每日签到各自计时）":
+    "Credit balance (grants expire individually; new-user and daily check-in credits run on their own clocks)",
+  "积分余额（签到/赠送逐笔到期）": "Credit balance (check-in/gift credits expire per grant)",
+  "积分余额（签到/赠送逐笔到期），最早 {0} 到期":
+    "Credit balance (check-in/gift credits expire per grant), earliest expiry {0}",
+  "本周期剩余（未探测到重置时间）": "Remaining this cycle (reset time not probed)",
+  "本周期剩余，{0} 重置": "Remaining this cycle, resets {0}",
+  "无明细": "No details",
+  "进入冷却": "Cooldown started",
+  "冷却结束": "Cooldown ended",
+  "硬禁用": "Hard disabled",
+  "人工恢复": "Manually revived",
+  "停用": "Disabled",
+  "凭证池耗尽": "Credential pool empty",
+  "后台任务连续失败": "Background task failing repeatedly",
+  "token 临近到期": "Token expiring soon",
+  "上游错误率骤升": "Upstream error rate spiked",
+  "渠道零成功": "Channel has zero successes",
+  "连续签到失败": "Check-in failing repeatedly",
+  "单 Key 用量暴涨": "Single API key usage surge",
+  "非工作时段请求": "Off-hours requests",
+  "当月成本预算": "Monthly cost budget",
 };
 
 /** 动态串（含插值）的短语级翻译：对最终渲染出的中文字符串做最长匹配替换。
@@ -684,6 +717,7 @@ const PHRASES: Array<[string, string]> = [
   ["（命中 ", " (hit "],
   [" · 未命中 ", " · miss "],
   ["签到未成功", "Check-in failed"],
+  ["签到未成功（code=", "Check-in failed (code="],
   // 后端签到结果原文（英文模式已由后端按 Accept-Language 下发英文，
   // 这里兜住渠道硬编码的中文，以及旧响应/词典缺项时的展示）
   ["签到成功", "Checked in"],

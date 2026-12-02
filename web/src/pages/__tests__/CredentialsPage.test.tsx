@@ -954,6 +954,33 @@ describe("CredentialsPage", () => {
     expect(notice.textContent ?? "").not.toMatch(/[\u4e00-\u9fff]/);
   });
 
+  it("英文模式下「签到未成功 + code」的本地拼接也不留中文（COD-43）", async () => {
+    setTrLang("en");
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.includes("/checkin")) {
+            return jsonResponse({ ok: false, credit: null, code: 429,
+                                  message: "rate limited", already_checked_in: false });
+          }
+          return jsonResponse(listBody([makeCredential({ id: "cred_1" })]));
+        }),
+      );
+
+      renderPage(<CredentialsPage />, ADMIN);
+      await settle();
+      await expandCredentialGroups();
+      await userEvent.click(screen.getByTestId("checkin-cred_1"));
+      const notice = await screen.findByTestId("credentials-notice");
+      expect(notice).toHaveTextContent("Check-in failed (code=429)");
+      expect(notice.textContent ?? "").not.toMatch(/[\u4e00-\u9fff]/);
+    } finally {
+      setTrLang("zh");
+    }
+  });
+
   it("签到未成功展示 code，且 code 为 null 时也能渲染", async () => {
     vi.stubGlobal(
       "fetch",

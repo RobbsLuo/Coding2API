@@ -282,7 +282,7 @@ export function CredentialGroupHeader({
                                         {primaryWindowLabel}
                                       </span>
                                       <span className="block text-xs leading-tight font-medium tabular-nums text-warn-ink">
-                                        {formatNumber(group.expiring ?? 0)} {QUOTA_UNIT}
+                                        {formatNumber(group.expiring ?? 0)} {tr(QUOTA_UNIT)}
                                       </span>
                                     </span>
                                   </span>
@@ -301,7 +301,7 @@ export function CredentialGroupHeader({
                                         {secondaryWindowLabel}
                                       </span>
                                       <span className="block text-xs leading-tight font-medium tabular-nums text-warn-ink">
-                                        {formatNumber(group.expiringSecondary ?? 0)} {QUOTA_UNIT}
+                                        {formatNumber(group.expiringSecondary ?? 0)} {tr(QUOTA_UNIT)}
                                       </span>
                                     </span>
                                   </span>

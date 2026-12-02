@@ -1,8 +1,8 @@
 import { useState } from "react";
 import {
   fetchCredentialTimeline,
-  TIMELINE_EVENT_LABEL,
   TIMELINE_EVENT_TONE,
+  timelineEventLabel,
   type CredentialTimelineEvent,
 } from "../api/credentialTimeline";
 import { formatTime } from "../api/display";
@@ -93,7 +93,7 @@ export function CredentialTimeline({ credentialId }: { credentialId: string }) {
                   </TableCell>
                   <TableCell label="事件" className="text-xs">
                     <Badge tone={TIMELINE_EVENT_TONE[event.event] ?? "muted"}>
-                      {TIMELINE_EVENT_LABEL[event.event] ?? event.event}
+                      {timelineEventLabel(event.event)}
                     </Badge>
                   </TableCell>
                   <TableCell label="模型" className="text-xs text-muted-foreground">

@@ -134,6 +134,34 @@ def test_credential_checkin_message_follows_accept_language(admin_client):
     assert english.json()["ok"] is chinese.json()["ok"] is False
     assert english.json()["message"] == "check-in failed: credential_rejected"
     assert chinese.json()["message"] == "签到失败：credential_rejected"
+    # 缺省 Accept-Language = 中文（口径：不带该头不改行为）
+    default = client.post(f"/api/credentials/{credential_id}/checkin").json()
+    assert default["message"] == "签到失败：credential_rejected"
+
+
+def test_checkin_message_localized_at_once_for_success_paths(admin_client):
+    """成功/已签分支的渠道原文同样随语言切换（本地化在 once() 内做，不靠端点事后改写）。"""
+    app, client = admin_client
+
+    class OkCheckin:
+        id = "codebuddy"
+        endpoint = "https://e"
+
+        async def checkin(self, _data):
+            return CheckinResult(ok=True, message="签到成功", credit=5,
+                                 already_checked_in=False)
+
+    app.state.services.registry["codebuddy"] = OkCheckin()
+    credential_id = app.state.credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "t"})
+    english = client.post(f"/api/credentials/{credential_id}/checkin",
+                          headers={"Accept-Language": "en-US"}).json()
+    chinese = client.post(f"/api/credentials/{credential_id}/checkin",
+                          headers={"Accept-Language": "zh-CN"}).json()
+    assert english["message"] == "checked in"
+    assert chinese["message"] == "签到成功"
+    assert english["ok"] is chinese["ok"] is True
+    assert english["credit"] == chinese["credit"] == 5
 
 
 def test_credential_account_endpoints_unsupported_for_trae(admin_client):

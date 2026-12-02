@@ -56,6 +56,20 @@ describe("api client", () => {
     // 导出失败（账单 / 凭证 / 明细三处同一兜底）
     const exported = await api.billingExport("2026-01", "csv").catch((caught: unknown) => caught);
     expect(CJK.test((exported as ApiError).message)).toBe(false);
+
+    // 单条凭证导出、备份恢复：同样的非 JSON 兜底（此前漏测）
+    const credentialExport = await api.exportCredential("c1").catch((caught: unknown) => caught);
+    expect(CJK.test((credentialExport as ApiError).message)).toBe(false);
+    const restored = await api.restoreBackup(new Blob(["x"]), "b.bak")
+      .catch((caught: unknown) => caught);
+    expect(CJK.test((restored as ApiError).message)).toBe(false);
+
+    // 时间线（独立 request 实现）2xx 非 JSON
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>x</html>", { status: 200 })));
+    const { fetchCredentialTimeline } = await import("../credentialTimeline");
+    const timeline = await fetchCredentialTimeline("c1").catch((caught: unknown) => caught);
+    expect((timeline as ApiError).code).toBe("invalid_response");
+    expect(CJK.test((timeline as ApiError).message)).toBe(false);
   });
 
   it("空响应体返回 null 而不抛解析错误", async () => {

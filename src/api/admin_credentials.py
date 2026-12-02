@@ -251,7 +251,8 @@ async def probe_credential_once(credentials, provider, data, credential_id: str)
 
 
 async def checkin_credential_once(credentials, provider, data, credential_id: str,
-                                  schedule_probe, checkin_events) -> dict:
+                                  schedule_probe, checkin_events,
+                                  language: str = "zh") -> dict:
     """签到一条凭证，返回对外响应体（单条与批量共用）。
 
     **上游失败是正常结果，不是异常**：账号被禁用 / 登录过期 / 限流都是上游
@@ -264,6 +265,10 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
     `checkin_events` 是签到审计日志仓储：成功/失败/已签都落一行（trigger=manual），
     逐次结果落库后，管理台「签到记录」才能回答「这个号上次签到是什么时候、
     领了多少、上游回了什么」。
+
+    `language` 决定**对外 message** 的语言（COD-43）：响应体是正常结果、不走全局
+    错误处理器，故本地化必须在这里做，单条与批量端点才口径一致。审计落库的
+    message 仍存中文原文——审计日志不随界面语言变。
     """
     try:
         with credential_scope(credential_id):
@@ -278,8 +283,8 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
             result=CheckinResult(ok=False, message=f"签到失败：{reason}"),
             trigger="manual")
         return {"ok": False, "credit": None, "code": None,
-                "message": f"签到失败：{reason}", "already_checked_in": False,
-                "status": None}
+                "message": localize(f"签到失败：{reason}", "checkin_failed", language),
+                "already_checked_in": False, "status": None}
     if result.ok:
         # 签到成功就会改变额度（领到积分 / 确认今日已发）：立刻重探测一次，
         # 套餐明细与额度合计不必等下一轮周期探测。`already_checked_in` 也照样
@@ -288,7 +293,7 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
     checkin_events.record(credential_id=credential_id, result=result, trigger="manual")
     # already_checked_in 必须透传：前端靠它区分「刚签到」与「今天已签过」
     return {"ok": result.ok, "credit": result.credit, "code": result.code,
-            "message": result.message,
+            "message": localize(result.message, "checkin_failed", language),
             "already_checked_in": result.already_checked_in,
             # 渠道可选的活动状态（连续天数/今日积分）；无此能力的渠道为 None
             "status": result.status}
@@ -847,15 +852,12 @@ def create_router(services: Services) -> APIRouter:
                                  principal=Depends(principal_from_request)):
         require_operator(principal)
         provider, data = provider_for(credential_id, "checkin")
-        detail = await checkin_credential_once(credentials, provider, data,
-                                               credential_id, schedule_probe,
-                                               services.checkin_events)
         # 签到结果是**正常响应体**（不是异常），故不会走全局错误处理器：
-        # 这里的受控 message 要按 Accept-Language 自行本地化（COD-43）。
-        language = resolve_language(request.headers.get("accept-language"))
-        if language == "en":
-            detail["message"] = localize(detail["message"], "checkin_failed", language)
-        return detail
+        # 语言交给 checkin_credential_once 就地判定（单条与批量同一口径，COD-43）。
+        return await checkin_credential_once(
+            credentials, provider, data, credential_id, schedule_probe,
+            services.checkin_events,
+            language=resolve_language(request.headers.get("accept-language")))
 
     @router.post("/api/credentials/batch")
     async def batch_credentials(payload: dict, request: Request,
@@ -916,7 +918,7 @@ def create_router(services: Services) -> APIRouter:
                     provider, data = provider_for(credential_id, "checkin")
                     detail = await checkin_credential_once(
                         credentials, provider, data, credential_id, schedule_probe,
-                        services.checkin_events)
+                        services.checkin_events, language=language)
                     return {"id": credential_id, "ok": bool(detail["ok"]), "detail": detail}
             except InvalidRequest as error:
                 # 凭证不存在 / 渠道不支持该能力：可预期的逐条失败，原因直接可读
@@ -926,6 +928,8 @@ def create_router(services: Services) -> APIRouter:
                 logger.info("批量 %s 失败 %s: %s", action, credential_id, str(error)[:200])
                 return {"id": credential_id, "ok": False, "error": "action_failed"}
 
+        # 签到明细的 message 是受控提示：语言在这里定一次，逐条就地本地化（COD-43）
+        language = resolve_language(request.headers.get("accept-language"))
         results = await asyncio.gather(*(run_one(credential_id) for credential_id in ids))
         succeeded = sum(1 for result in results if result["ok"])
         # 审计只记一条汇总，不逐条落库：批量暂停 50 个号是一次操作、一个意图，
@@ -945,13 +949,6 @@ def create_router(services: Services) -> APIRouter:
                 logger.warning("批量 %s 审计写入失败: %s", action, error)
         logger.info("管理员 %s 批量 %s %d 个凭证（成功 %d）", principal.username, action,
                     len(results), succeeded)
-        # 批量结果里的 message 同样是受控提示，英文模式下就地本地化（COD-43）
-        language = resolve_language(request.headers.get("accept-language"))
-        if language == "en":
-            for row in results:
-                detail = row.get("detail")
-                if isinstance(detail, dict) and isinstance(detail.get("message"), str):
-                    detail["message"] = localize(detail["message"], "checkin_failed", language)
         return {"action": action, "total": len(results), "succeeded": succeeded,
                 "failed": len(results) - succeeded, "results": results}
 
