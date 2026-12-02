@@ -1,4 +1,5 @@
 import { ApiError } from "./client";
+import { acceptLanguageHeader } from "../i18n";
 
 /** 一行服务端日志（已脱敏；`request_id` 仅在有请求上下文时下发）。 */
 export interface LogLine {
@@ -32,6 +33,8 @@ export async function fetchLogs(limit?: number, signal?: AbortSignal): Promise<L
   const response = await fetch(`/api/logs${text ? `?${text}` : ""}`, {
     credentials: "same-origin",
     signal,
+    // 提示文案随界面语言（COD-43）
+    headers: { "Accept-Language": acceptLanguageHeader() },
   });
   const body = (await response.json()) as unknown;
   if (!response.ok) {

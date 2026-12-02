@@ -248,7 +248,8 @@ export const api = {
   /** 账单导出：返回原始响应，页面自己落盘（CSV 有 BOM，JSONL 逐行）。 */
   billingExport: async (month: string, format: "csv" | "jsonl") => {
     const response = await fetch(
-      `/api/billing${query({ month, format })}`, { credentials: "same-origin" });
+      `/api/billing${query({ month, format })}`,
+      { credentials: "same-origin", headers: { "Accept-Language": acceptLanguageHeader() } });
     if (!response.ok) {
       let message = `导出失败（HTTP ${response.status}）`;
       try {
@@ -270,7 +271,7 @@ export const api = {
   exportCredential: async (id: string) => {
     const response = await fetch(
       `/api/credentials/${encodeURIComponent(id)}/export`,
-      { credentials: "same-origin" });
+      { credentials: "same-origin", headers: { "Accept-Language": acceptLanguageHeader() } });
     if (!response.ok) {
       let message = `导出失败（HTTP ${response.status}）`;
       try {
@@ -299,6 +300,8 @@ export const api = {
         credentials: "same-origin",
         headers: {
           "X-Requested-With": "XMLHttpRequest",
+          // 提示文案随界面语言（COD-43）
+          "Accept-Language": acceptLanguageHeader(),
           "Content-Type": "application/octet-stream",
         },
       },
@@ -320,6 +323,7 @@ export const api = {
   downloadBackup: async (name: string) => {
     const response = await fetch(`/api/backups/${encodeURIComponent(name)}`, {
       credentials: "same-origin",
+      headers: { "Accept-Language": acceptLanguageHeader() },
     });
     if (!response.ok) throw new ApiError(response.status, "download_failed", "下载备份失败");
     return response.blob();
@@ -518,7 +522,10 @@ export const api = {
   statsEventsCsv: async (username?: string, since?: number, until?: number,
                          filters?: StatsEventFilters): Promise<CsvExport> => {
     const path = `/api/stats/events${query({ username, since, until, ...filters, format: "csv" })}`;
-    const response = await fetch(path, { credentials: "same-origin" });
+    const response = await fetch(path, {
+      credentials: "same-origin",
+      headers: { "Accept-Language": acceptLanguageHeader() },
+    });
     if (!response.ok) {
       // 与 request() 同口径地还原错误体，页面才能弹一致的中文提示
       let code = "error";

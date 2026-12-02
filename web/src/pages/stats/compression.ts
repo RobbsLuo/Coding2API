@@ -19,6 +19,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { formatAssumedCacheRate, formatCacheRate } from "../../api/display";
 import type { StatsOverview } from "../../api/types";
+import { acceptLanguageHeader } from "../../i18n";
 
 /** `/api/stats/compression` 的响应形状（端点只回计数，不回任何用户维度）。 */
 export interface CompressionStats {
@@ -47,7 +48,11 @@ async function fetchCompression(
   const suffix = query.toString() ? `?${query.toString()}` : "";
   const response = await fetch(`/api/stats/compression${suffix}`, {
     credentials: "same-origin",
-    headers: { "X-Requested-With": "XMLHttpRequest" },
+    // 提示文案随界面语言（COD-43）
+    headers: {
+      "X-Requested-With": "XMLHttpRequest",
+      "Accept-Language": acceptLanguageHeader(),
+    },
   });
   if (!response.ok) {
     throw new Error(`compression stats unavailable (HTTP ${response.status})`);

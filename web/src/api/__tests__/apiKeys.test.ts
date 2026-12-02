@@ -12,6 +12,12 @@ function stubResponse(status: number, body: unknown) {
   return spy;
 }
 
+/** 读一次 fetch 调用带的请求头（COD-43：提示文案随界面语言）。 */
+function seenHeaders(spy: ReturnType<typeof stubResponse>): Record<string, string> {
+  return (spy.mock.calls[0] as unknown as [string, RequestInit])[1]
+    .headers as Record<string, string>;
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
   setUnauthorizedHandler(null);
@@ -30,6 +36,14 @@ describe("API Key 请求（requestApiKeyJson）", () => {
       message: "登录已过期",
     });
     expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("请求带 Accept-Language：英文界面下发 en-US（COD-43）", async () => {
+    const spy = stubResponse(200, { api_keys: [] });
+    localStorage.setItem("coding2api.lang", "en");
+    await listApiKeys();
+    expect(seenHeaders(spy)["Accept-Language"]).toBe("en-US");
+    localStorage.removeItem("coding2api.lang");
   });
 
   it("非 401 错误不触发会话过期", async () => {

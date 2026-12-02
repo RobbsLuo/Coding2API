@@ -1,5 +1,6 @@
 import { ApiError } from "./client";
 import { isSessionExpiry, notifyUnauthorized } from "./unauthorized";
+import { acceptLanguageHeader } from "../i18n";
 
 /**
  * 凭证可用性时间线的一行（`GET /api/credentials/{id}/timeline`）。
@@ -71,7 +72,12 @@ export async function fetchCredentialTimeline(
   if (options.offset !== undefined) search.set("offset", String(options.offset));
   const text = search.toString();
   const path = `/api/credentials/${encodeURIComponent(credentialId)}/timeline${text ? `?${text}` : ""}`;
-  const response = await fetch(path, { credentials: "same-origin", signal });
+  const response = await fetch(path, {
+    credentials: "same-origin",
+    signal,
+    // 提示文案随界面语言（COD-43）
+    headers: { "Accept-Language": acceptLanguageHeader() },
+  });
   if (!response.ok && isSessionExpiry(path, response.status)) notifyUnauthorized();
   let body: unknown = null;
   try {

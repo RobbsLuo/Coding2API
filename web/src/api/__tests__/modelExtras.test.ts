@@ -19,6 +19,19 @@ const base = (extra: Record<string, unknown> = {}): ModelInfo => ({
   ...extra,
 });
 
+describe("模型目录请求头（COD-43）", () => {
+  it("请求带 Accept-Language：英文界面下发 en-US", async () => {
+    const spy = vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 }));
+    vi.stubGlobal("fetch", spy);
+    localStorage.setItem("coding2api.lang", "en");
+    await fetchModelCatalog();
+    const init = spy.mock.calls[0] as unknown as [string, RequestInit];
+    expect((init[1].headers as Record<string, string>)["Accept-Language"]).toBe("en-US");
+    localStorage.removeItem("coding2api.lang");
+    vi.unstubAllGlobals();
+  });
+});
+
 describe("别名 / 价格 / 档位读取", () => {
   it("老后端条目（无新字段）一律按「没有」处理", () => {
     const item = base();

@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PlaygroundPage } from "../PlaygroundPage";
 import { setUnauthorizedHandler } from "@/api/unauthorized";
+import { acceptLanguageHeader } from "@/i18n";
 import { jsonResponse, mockFetch, renderPage, userEvent } from "@/test-utils";
 
 const MODELS = {
@@ -454,6 +455,9 @@ describe("PlaygroundPage（会话鉴权，无需 API Key）", () => {
     const chat = calls.find((item) => item.url.includes("/api/playground/chat/completions"));
     expect(chat).toBeDefined();
     expect(chat!.init?.method).toBe("POST");
+    // 试跑请求同样带语言头：后端按它选错误提示文案（COD-43）
+    expect((chat!.init!.headers as Record<string, string>)["Accept-Language"])
+      .toBe(acceptLanguageHeader());
     expect(JSON.parse(chat!.init!.body as string)).toEqual({
       model: "glm-5.2",
       messages: [{ role: "user", content: "你好" }],

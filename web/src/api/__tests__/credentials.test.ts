@@ -22,12 +22,26 @@ function stubResponse(status: number, body: unknown) {
   return spy;
 }
 
+/** 读一次 fetch 调用带的请求头（COD-43：提示文案随界面语言）。 */
+function seenHeaders(spy: ReturnType<typeof stubResponse>): Record<string, string> {
+  return (spy.mock.calls[0] as unknown as [string, RequestInit])[1]
+    .headers as Record<string, string>;
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
   setUnauthorizedHandler(null);
 });
 
 describe("saveCredentialLimits", () => {
+  it("请求带 Accept-Language：英文界面下发 en-US（COD-43）", async () => {
+    const spy = stubResponse(200, { limits: null, allowed_models: "", blocked_models: "", updated_at: 1 });
+    localStorage.setItem("coding2api.lang", "en");
+    await saveCredentialLimits("cred_1", input);
+    expect(seenHeaders(spy)["Accept-Language"]).toBe("en-US");
+    localStorage.removeItem("coding2api.lang");
+  });
+
   it("200 按后端真实响应建模，kind 由前端显式补上", async () => {
     stubResponse(200, {
       limits: { keep_credits: 10, daily_tokens: 1000, daily_credits: null,
