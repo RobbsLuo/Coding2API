@@ -157,7 +157,11 @@ def test_embeddings_rejects_bad_shape(client, payload, fragment):
 
 
 def test_embeddings_rejects_uncovered_model(client):
-    """渠道没声明向量能力 → 400（不是 500，也不是白打一轮上游）。"""
+    """渠道没声明向量能力 → 404 `model_not_found`（不是 500，也不是白打一轮上游）。
+
+    与 `GET /v1/models/{id}` 同口径：同一个模型在两个出口不能一个 404 一个 400，
+    否则 RAG 客户端的 SDK 会去改请求体而不是换模型。
+    """
     headers = _key(client.app)
 
     class ChatOnly:
@@ -169,8 +173,10 @@ def test_embeddings_rejects_uncovered_model(client):
     client.app.state.services.executor._deps.providers["kilo"] = ChatOnly()
     response = client.post("/v1/embeddings", headers=headers,
                            json=_body(model="emb@kilo"))
-    assert response.status_code == 400, response.text
-    assert "not available for embeddings" in response.json()["error"]["message"]
+    assert response.status_code == 404, response.text
+    error = response.json()["error"]
+    assert error["code"] == "model_not_found" and error["status"] == 404
+    assert "not available for embeddings" in error["message"]
     assert client.provider.calls == []
 
 

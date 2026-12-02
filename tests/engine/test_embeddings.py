@@ -82,18 +82,18 @@ def _executor(credentials, providers, **kwargs):
 
 
 async def test_create_embeddings_requires_vector_channel(credentials):
-    """一个声明了向量的渠道都没有 → 400，不落在「无可用凭证」的 503 上。"""
+    """一个声明了向量的渠道都没有 → 404 `model_not_found`，不是 503 也不是 400。"""
     credentials.add(provider="trae", credential_data={"accessToken": "a"})
     executor = _executor(credentials, {"trae": ChatOnlyProvider()})
-    with pytest.raises(InvalidRequest, match="not available for embeddings"):
+    with pytest.raises(ModelNotFound, match="not available for embeddings"):
         await executor.create_embeddings(_request(model="glm-5.2"))
 
 
-async def test_create_embeddings_binding_to_chat_only_channel_is_400(credentials):
-    """Key 绑定到没有向量能力的渠道 → 400（`@渠道` 同理，见 API 层用例）。"""
+async def test_create_embeddings_binding_to_chat_only_channel_is_404(credentials):
+    """Key 绑定到没有向量能力的渠道 → 404（`@渠道` 同理，见 API 层用例）。"""
     credentials.add(provider="trae", credential_data={"accessToken": "a"})
     executor = _executor(credentials, {"trae": ChatOnlyProvider()})
-    with pytest.raises(InvalidRequest, match="not available for embeddings"):
+    with pytest.raises(ModelNotFound, match="not available for embeddings"):
         await executor.create_embeddings(_request(model="glm-5.2"),
                                          provider_binding="trae")
 

@@ -2140,7 +2140,8 @@ class Executor:
         - 响应体原样返回（OpenAI 形状），用量取上游 `usage.prompt_tokens`，
           据此算成本；不落库输入文本与向量。
 
-        错误口径与 chat 一致：所有上游都拒绝该模型 → 400，候选全在冷却 → 503。
+        错误口径与 chat 一致：所有上游都拒绝该模型 → 404 `model_not_found`，
+        候选全在冷却 → 503。
         """
         try:
             target = self.resolve_target(request, provider_binding)
@@ -2152,10 +2153,12 @@ class Executor:
         self._require_known_model(model)
         providers = self._embedding_providers(target)
         if not providers:
-            # 目录里认识这个模型，但没有任何候选渠道声明向量能力：是能力缺口，
-            # 不是「模型不存在」——两者对调用方是不同动作（换模型 / 换渠道）。
-            raise InvalidRequest(
-                f"model {model!r} is not available for embeddings")
+            # 目录里认识这个模型，但没有任何候选渠道声明向量能力：对调用方就是
+            # 「这个模型不能拿来做向量」——与 `GET /v1/models/{id}` 同口径回 404
+            # `model_not_found`，否则同一个模型在两个出口给出两种答案，RAG 客户端
+            # 的 SDK 只会把它当成请求体不合法（400）去改 body，永远修不好。
+            raise ModelNotFound(
+                f"model not found: {model} (not available for embeddings)")
         # 收窄到向量能力集后再走既有选号：`_select` 的 `_registered` 会与已注册
         # 渠道取交，故等价于「在支持向量的渠道里选号」，冷却 / 限额 / 在途判定
         # 全部复用，不另写一份。
