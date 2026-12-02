@@ -13,6 +13,8 @@ import { describe, expect, it } from "vitest";
  */
 const FILES = [
   "pages/UsersPage.tsx",
+  "pages/AuditPage.tsx",
+  "pages/ModelCatalogPage.tsx",
   "pages/ApiKeysPage.tsx",
   "pages/LogsPage.tsx",
   "pages/StatsPage.tsx",
@@ -37,6 +39,9 @@ const FILES = [
   "pages/apikeys/meta.ts",
   "pages/apikeys/quota.tsx",
   "components/Pagination.tsx",
+  // 统计页的图表标签与表格表头共用同一套 msgid，英文态同样不能露中文
+  "components/UsageChart.tsx",
+  "components/LatencyChart.tsx",
 ];
 
 const CJK = /[\u4e00-\u9fff]/;

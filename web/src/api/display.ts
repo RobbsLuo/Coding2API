@@ -95,7 +95,7 @@ export function quotaSemantics(credential: Credential): string {
 
 /** 额度语义里嵌的日期：随界面语言换地区格式（英文界面不出现中文月份）。 */
 function quotaDate(epoch: number): string {
-  return new Date(epoch * 1000).toLocaleDateString(getTrLang() === "en" ? "en-US" : "zh-CN");
+  return new Date(epoch * 1000).toLocaleDateString(numberLocale());
 }
 
 /**
@@ -256,15 +256,15 @@ export function modelCooldownLabel(item: ModelCooldown): string {
 
 export function formatDuration(seconds: number): string {
   if (seconds <= 0) return "—";
-  if (seconds < 60) return `${seconds} 秒`;
-  if (seconds < 3600) return `${Math.ceil(seconds / 60)} 分钟`;
-  if (seconds < 86400) return `${(seconds / 3600).toFixed(1)} 小时`;
-  return `${(seconds / 86400).toFixed(1)} 天`;
+  if (seconds < 60) return tr("{0} 秒", [seconds]);
+  if (seconds < 3600) return tr("{0} 分钟", [Math.ceil(seconds / 60)]);
+  if (seconds < 86400) return tr("{0} 小时", [(seconds / 3600).toFixed(1)]);
+  return tr("{0} 天", [(seconds / 86400).toFixed(1)]);
 }
 
 export function formatTime(epoch: number | null | undefined): string {
   if (!epoch) return "—";
-  return new Date(epoch * 1000).toLocaleString("zh-CN", { hour12: false });
+  return new Date(epoch * 1000).toLocaleString(numberLocale(), { hour12: false });
 }
 
 /**
@@ -292,9 +292,51 @@ export function formatTimeParts(epoch: number | null | undefined): [string, stri
 export function formatAgo(epoch: number | null | undefined, now = Date.now() / 1000): string {
   if (!epoch) return "—";
   const seconds = Math.floor(epoch - now);
-  if (Math.abs(seconds) < 10) return "刚刚";
+  if (Math.abs(seconds) < 10) return tr("刚刚");
   const label = formatDuration(Math.abs(seconds));
-  return seconds > 0 ? `${label}后` : `${label}前`;
+  return seconds > 0 ? tr("{0}后", [label]) : tr("{0}前", [label]);
+}
+
+const ACTION_LABEL_ZH: Record<string, string> = {
+  "login.success": "登录成功",
+  "login.failure": "登录失败",
+  "user.create": "新建用户",
+  "user.activate": "激活账号",
+  "user.role_change": "变更角色",
+  "user.disable": "禁用用户",
+  "user.enable": "启用用户",
+  "user.policy": "设置用户策略",
+  "user.password_change": "修改密码",
+  "user.password_reset": "重置密码",
+  "user.delete": "硬删用户",
+  "credential.import": "导入凭证",
+  "credential.delete": "删除凭证",
+  "credential.toggle": "启停凭证",
+  "credential.pin": "指定凭证",
+  "credential.revive": "复活凭证",
+  "credential.switch_account": "切换账号",
+  "credential.limits": "设置限额",
+  "credential.tags": "设置标签",
+  "credential.export": "导出凭证",
+  "credential.web_cookie": "设置网页 Cookie",
+  "credential.login_secret": "设置账号密码",
+  "credential.weight": "设置调度权重",
+  "credential.token_backfill": "回填 token 时间",
+  "api_key.quota": "设置 Key 配额",
+  "api_key.create": "创建 API Key",
+  "api_key.update": "编辑 API Key",
+  "api_key.delete": "删除 API Key",
+  "data.export": "导出数据",
+  "alert.resolve": "标记告警恢复",
+  "model.probe": "探活模型",
+  "model.probe_manual": "接管模型探活",
+  "settings.update": "修改运行时配置",
+  "access_freeze.unfreeze": "解冻访问",
+};
+
+export function auditActionLabel(code: string, fallback?: string): string {
+  const zh = ACTION_LABEL_ZH[code];
+  return zh ? tr(zh) : (fallback ?? code);
 }
 
 /** 任务报告字段的展示名；未知字段回落到原始 key（后端加字段前端不炸）。 */
@@ -454,15 +496,20 @@ export function alertMessage(
   return alert.message.split(alert.scope).join(inSentence);
 }
 
+/** 数字 / 日期格式的地区：英文界面用 en-US，否则紧凑数会露出「万 / 亿」。 */
+export function numberLocale(): string {
+  return getTrLang() === "en" ? "en-US" : "zh-CN";
+}
+
 export function formatNumber(value: number | null | undefined): string {
   if (value === null || value === undefined) return "—";
-  return value.toLocaleString("zh-CN");
+  return value.toLocaleString(numberLocale());
 }
 
 /** 大数紧凑格式（万/亿），用于 token 量级；万以下保持原样。 */
 export function formatCompact(value: number | null | undefined): string {
   if (value === null || value === undefined) return "—";
-  return value.toLocaleString("zh-CN", { notation: "compact", maximumFractionDigits: 1 });
+  return value.toLocaleString(numberLocale(), { notation: "compact", maximumFractionDigits: 1 });
 }
 
 /**
@@ -653,13 +700,13 @@ export function formatAxisValue(value: number, metric: string): string {
     // 单请求成本量级常在 0.01–0.3 元：两位小数会让 0.028 与 0.031 都显示
     // 「0.03」，刻度看起来重复且无法分辨。按量级给 3–4 位小数。
     const digits = Math.abs(value) >= 0.1 ? 3 : 4;
-    return value.toLocaleString("zh-CN", {
+    return value.toLocaleString(numberLocale(), {
       minimumFractionDigits: 0,
       maximumFractionDigits: digits,
     });
   }
   if (metric === "cost") {
-    return value.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+    return value.toLocaleString(numberLocale(), { maximumFractionDigits: 2 });
   }
   if (metric === "success_rate" || metric === "cache_rate") {
     return `${Math.round(value * 100)}%`;
@@ -742,8 +789,9 @@ export const USAGE_ERROR_LABEL: Record<UsageErrorType, string> = {
 
 /** 未知取值不得原样透传（TECHNICAL §11.2），兜底为「失败」。 */
 export function usageErrorLabel(errorType: string | null | undefined): string {
-  if (!errorType) return "失败";
-  return USAGE_ERROR_LABEL[errorType as UsageErrorType] ?? `失败（${errorType}）`;
+  if (!errorType) return tr("失败");
+  const label = USAGE_ERROR_LABEL[errorType as UsageErrorType];
+  return label ? tr(label) : tr("失败（{0}）", [errorType]);
 }
 
 
