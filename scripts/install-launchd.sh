@@ -16,8 +16,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LABEL="com.coding2api"
 # 容器名默认由 Compose 项目名推导（缺省 coding2api），INSTALL_LAUNCHD_CONTAINER
-# 可显式覆盖。匹配一律用精确等值（grep -xF），不做子串/前缀匹配。
-CONTAINER="${INSTALL_LAUNCHD_CONTAINER:-${COMPOSE_PROJECT_NAME:-coding2api}}"
+# 可显式覆盖。匹配一律用精确等值（grep -xF / -xE），不做子串/前缀匹配。
+PROJECT="${COMPOSE_PROJECT_NAME:-coding2api}"
+SERVICE="${COMPOSE_SERVICE:-coding2api}"
+CONTAINER="${INSTALL_LAUNCHD_CONTAINER:-$PROJECT}"
 TEMPLATE="$ROOT/deploy/launchd/$LABEL.plist"
 DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DOMAIN="gui/$(id -u)"
@@ -59,17 +61,55 @@ _dw_blocked() {
     exit 1
 }
 
+# 精确等值命中判定：$1 是 `docker/podman ps` 的名字列表。
+# 除显式/裸容器名外，还要认 Compose 不写 container_name 时生成的
+# 「项目名-服务名-序号」/「项目名_服务名_序号」（docker-compose.yml 刻意去名，
+# 实际容器名是 coding2api-coding2api-1）。只认裸名会漏掉真实容器，
+# 双写防护照样静默放行——这正是要修的 fail-open。
+# 命中时把实际命中的名字写进 _DW_MATCHED，好让报错带上真实容器名
+# （真实名是 compose 生成名，只说期望名会让人找不到要停的容器）。
+_DW_MATCHED=""
+_dw_names_hit() {
+    local pat
+    _DW_MATCHED="$(printf '%s\n' "$1" | grep -xF -m1 -- "$CONTAINER" || true)"
+    [[ -n "$_DW_MATCHED" ]] && return 0
+    [[ -n "${INSTALL_LAUNCHD_CONTAINER:-}" ]] && return 1
+    for pat in "${PROJECT//./\\.}-${SERVICE//./\\.}-[0-9]+" \
+               "${PROJECT//./\\.}_${SERVICE//./\\.}_[0-9]+"; do
+        _DW_MATCHED="$(printf '%s\n' "$1" | grep -xE -m1 -- "$pat" || true)"
+        [[ -n "$_DW_MATCHED" ]] && return 0
+    done
+    return 1
+}
+
 if ! command -v docker >/dev/null; then
     _dw_blocked "无法确认写者：本机找不到 docker 命令（未安装或不在 PATH）"
 elif ! _dw_names="$(docker ps --format '{{.Names}}')"; then
     _dw_blocked "无法确认写者：docker daemon 不可达（docker ps 执行失败）"
-elif printf '%s\n' "$_dw_names" | grep -qxF "$CONTAINER"; then
-    _dw_blocked "已发现写者：docker 容器 $CONTAINER 正在运行"
-elif command -v podman >/dev/null && podman ps --format '{{.Names}}' | grep -qxF "$CONTAINER"; then
-    _dw_blocked "已发现写者：podman 容器 $CONTAINER 正在运行"
-elif command -v pgrep >/dev/null && pgrep -fl "$DATA_DIR_CHECKED" >/dev/null; then
-    # 宿主直跑进程或换了运行时：按 DATA_DIR 兜底探测同一份数据的写者。
-    _dw_blocked "已发现写者：有宿主进程在使用 $DATA_DIR_CHECKED（pgrep 命中）"
+elif _dw_names_hit "$_dw_names"; then
+    _dw_blocked "已发现写者：docker 容器 $_DW_MATCHED 正在运行（期望名 $CONTAINER，含 compose 生成名）"
+fi
+
+# podman：装了就必须查得到。查询失败不能当成「没有写者」，否则改用 podman
+# 写同一 DATA_DIR 时防护静默失效（fail-open）。
+if command -v podman >/dev/null; then
+    if ! _dw_names="$(podman ps --format '{{.Names}}')"; then
+        _dw_blocked "无法确认写者：podman 不可用（podman ps 执行失败）"
+    elif _dw_names_hit "$_dw_names"; then
+        _dw_blocked "已发现写者：podman 容器 $_DW_MATCHED 正在运行（期望名 $CONTAINER）"
+    fi
+fi
+
+# 宿主直跑进程或换了运行时：按 DATA_DIR 兜底探测同一份数据的写者。
+# pgrep 退出 1 = 无命中（正常）；其余非 0 = 查不了，同样拒装。
+if command -v pgrep >/dev/null; then
+    _dw_pg=0
+    pgrep -fl "$DATA_DIR_CHECKED" >/dev/null || _dw_pg=$?
+    if [[ "$_dw_pg" -eq 0 ]]; then
+        _dw_blocked "已发现写者：有宿主进程在使用 $DATA_DIR_CHECKED（pgrep 命中）"
+    elif [[ "$_dw_pg" -ne 1 ]]; then
+        _dw_blocked "无法确认写者：pgrep 执行失败（退出码 $_dw_pg）"
+    fi
 fi
 
 if [[ ! -f "$TEMPLATE" ]]; then

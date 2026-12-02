@@ -386,8 +386,11 @@ def test_launchd_guard_has_no_swallowed_docker_query():
     """docker 查询失败不得被 2>/dev/null 吞掉（正是 fail-open 的来源）。"""
     body = INSTALL_LAUNCHD.read_text(encoding="utf-8")
     assert "docker ps" in body
-    assert "docker ps --format '{{.Names}}' 2>/dev/null" not in body
-    assert "grep -qxF" in body, "容器名必须精确等值匹配，不能子串命中"
+    # 逐行检查查询行：任何一行带了 2>/dev/null 都会把「查不了」伪装成「没写者」。
+    for line in body.splitlines():
+        if "docker ps" in line or "podman ps" in line:
+            assert "2>/dev/null" not in line, f"docker/podman 查询吞掉了错误: {line}"
+    assert "grep -qxF" in body or "grep -xF" in body, "容器名必须精确等值匹配，不能子串命中"
     # 卸载分支必须先于防护（卸载永远允许），防护必须先于 bootstrap。
     assert body.index("--uninstall") < body.index("docker ps")
     assert body.index("docker ps") < body.index("launchctl bootstrap")
@@ -463,6 +466,72 @@ def test_launchd_install_container_name_matching(tmp_path, env_extra, names, ref
     else:
         assert result.returncode == 0, result.stderr
         assert plist.is_file()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        # docker-compose.yml 刻意不写 container_name，Compose 用「项目名-服务名-序号」。
+        "coding2api-coding2api-1",
+        "coding2api_coding2api_1",
+        "coding2api-other-1",
+        "coding2api-coding2api-x",
+    ],
+)
+def test_launchd_install_detects_compose_generated_name(tmp_path, name):
+    """真实容器名是 compose 生成名，只认裸名会漏掉写者（fail-open）。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker=f'echo "{name}"\nexit 0')
+    if name in ("coding2api-coding2api-1", "coding2api_coding2api_1"):
+        assert result.returncode != 0, result.stderr
+        assert "已发现写者" in result.stderr
+        assert name in result.stderr, "报错要带上实际命中的容器名，否则不知道停哪个"
+        assert not plist.exists()
+    else:
+        # 服务名或序号对不上就不算命中（避免误拒别的服务）。
+        assert result.returncode == 0, result.stderr
+        assert plist.is_file()
+
+
+def test_launchd_install_detects_compose_name_from_project_env(tmp_path):
+    """COMPOSE_PROJECT_NAME 变了，compose 生成名也跟着变。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "proj-coding2api-1"\nexit 0',
+        env_extra={"COMPOSE_PROJECT_NAME": "proj"})
+    assert result.returncode != 0, result.stderr
+    assert "已发现写者" in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_explicit_container_skips_compose_pattern(tmp_path):
+    """显式覆盖名按字面等值判定，不再套 compose 生成名模式。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "coding2api-coding2api-1"\nexit 0',
+        env_extra={"INSTALL_LAUNCHD_CONTAINER": "my-svc"})
+    assert result.returncode == 0, result.stderr
+    assert plist.is_file()
+
+
+def test_launchd_install_fails_closed_when_podman_query_fails(tmp_path):
+    """装了 podman 却查不了 → 拒装，不得当作「没有写者」。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "other"\nexit 0',
+        extra_stubs={"podman": 'echo "Cannot connect to Podman" >&2\nexit 125'})
+    assert result.returncode != 0, result.stderr
+    assert "podman" in result.stderr
+    assert "无法确认写者" in result.stderr
+    assert "已发现写者" not in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_refuses_when_podman_runs_writer(tmp_path):
+    """podman 查到写者（含 compose 生成名）：拒装。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "other"\nexit 0',
+        extra_stubs={"podman": 'echo "coding2api-coding2api-1"\nexit 0'})
+    assert result.returncode != 0, result.stderr
+    assert "podman 容器" in result.stderr
+    assert not plist.exists()
 
 
 def test_launchd_install_refuses_when_host_process_writes_data_dir(tmp_path):
