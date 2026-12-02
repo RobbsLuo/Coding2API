@@ -8,6 +8,7 @@
  */
 
 import type { AlertEvent, Credential, Health, ModelCooldown, ProbeFailureReason, UpstreamLevel } from "../api/types";
+import { tr } from "../i18n";
 import { providerLabel } from "./providers";
 
 export type HealthKind = "known" | "unknown" | "noprobe" | "exhausted";
@@ -744,7 +745,9 @@ export const PROBE_FAILURE_LABEL: Record<ProbeFailureReason, string> = {
 };
 
 export function probeFailureLabel(reason: ProbeFailureReason | undefined): string {
-  return reason ? (PROBE_FAILURE_LABEL[reason] ?? "未知错误") : "未知错误";
+  const zh = reason ? (PROBE_FAILURE_LABEL[reason] ?? "未知错误") : "未知错误";
+  // 探测失败原因会拼进提示（「探测失败：{0}」），英文界面下必须一并翻译（COD-43）
+  return tr(zh);
 }
 
 // ---------------------------------------------------------- 上游状态页

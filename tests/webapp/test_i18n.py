@@ -43,6 +43,22 @@ def test_localize_en_translates_known_code():
     assert localize("原因", "service_paused", "en") == "service paused"
 
 
+def test_localize_en_translates_controlled_phrases():
+    """渠道签到结果是受控整句（无错误码），按原文精确替换为英文。"""
+    assert localize("签到成功", "checkin_failed", "en") == "checked in"
+    assert localize("今天已签到", "checkin_failed", "en") == "already checked in today"
+    assert localize("签到失败（HTTP 429）", "checkin_failed", "en") == "check-in failed (HTTP 429)"
+    assert localize("签到失败：rate_limited", "checkin_failed", "en") == (
+        "check-in failed: rate_limited")
+    assert localize("流水查询失败（HTTP 502）", "checkin_failed", "en") == (
+        "credit query failed (HTTP 502)")
+    assert localize("领取被拒（daily_limit）", "checkin_failed", "en") == (
+        "claim rejected (daily_limit)")
+    # 中文模式与纯英文文案原样返回
+    assert localize("签到成功", "checkin_failed", "zh") == "签到成功"
+    assert localize("ok", "checkin_failed", "en") == "ok"
+
+
 def test_localize_en_unknown_code_falls_back():
     assert localize("含中文的未知错误", "totally_unknown", "en") == "request failed"
 

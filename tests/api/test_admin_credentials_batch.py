@@ -376,6 +376,36 @@ def test_batch_non_upstream_exception_is_contained(batch_app):
     assert row["detail"]["message"] == "签到失败：unknown_error"
     assert "abc123" not in response.text
 
+def test_batch_checkin_message_follows_accept_language(batch_app):
+    """批量结果里的受控 message 也随 Accept-Language 切换（COD-43）。"""
+    app, client = batch_app
+    credential_id = _add(app)
+
+    class _Boom:
+        id = "codebuddy"
+        endpoint = "https://e"
+
+        async def checkin(self, _data):
+            raise RuntimeError("upstream leaked token abc123")
+
+    app.state.executor._deps.providers["codebuddy"] = _Boom()
+    english = client.post("/api/credentials/batch",
+                          json={"action": "checkin", "ids": [credential_id]},
+                          headers={"Accept-Language": "en-US"}).json()
+    chinese = client.post("/api/credentials/batch",
+                          json={"action": "checkin", "ids": [credential_id]},
+                          headers={"Accept-Language": "zh-CN"}).json()
+    assert english["results"][0]["detail"]["message"] == "check-in failed: unknown_error"
+    assert chinese["results"][0]["detail"]["message"] == "签到失败：unknown_error"
+    assert english["succeeded"] == chinese["succeeded"] == 0
+    # 没有 detail / detail 非 dict 的行（toggle）不受本地化影响
+    toggled = client.post("/api/credentials/batch",
+                          json={"action": "toggle", "ids": [credential_id],
+                                "enabled": False},
+                          headers={"Accept-Language": "en-US"}).json()
+    assert toggled["results"][0] == {"id": credential_id, "ok": True}
+
+
 def test_batch_unexpected_exception_is_contained_per_item(batch_app):
     """非签到/非探测路径的意外异常逐条兜住：整批仍 200，不回显异常原文。"""
     app, client = batch_app

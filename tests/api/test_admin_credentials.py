@@ -110,6 +110,32 @@ def test_credential_checkin_upstream_error_is_failed_result_not_500(admin_client
     assert body["message"] == "签到失败：credential_rejected"
     assert "账号已被禁用" not in body["message"]
 
+def test_credential_checkin_message_follows_accept_language(admin_client):
+    """签到提示随 Accept-Language 切换，且状态码/错误码不变（COD-43）。"""
+    app, client = admin_client
+
+    class FailingCheckin:
+        id = "codebuddy"
+        endpoint = "https://e"
+
+        async def checkin(self, _data):
+            raise UpstreamHTTPError(
+                403, '{"code":40302,"message":"账号已被禁用"}'.encode())
+
+    app.state.services.registry["codebuddy"] = FailingCheckin()
+    credential_id = app.state.credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "t"})
+    english = client.post(f"/api/credentials/{credential_id}/checkin",
+                          headers={"Accept-Language": "en-US"})
+    chinese = client.post(f"/api/credentials/{credential_id}/checkin",
+                          headers={"Accept-Language": "zh-CN"})
+    assert english.status_code == chinese.status_code == 200
+    assert english.json()["code"] == chinese.json()["code"]
+    assert english.json()["ok"] is chinese.json()["ok"] is False
+    assert english.json()["message"] == "check-in failed: credential_rejected"
+    assert chinese.json()["message"] == "签到失败：credential_rejected"
+
+
 def test_credential_account_endpoints_unsupported_for_trae(admin_client):
     app, client = admin_client
     credential_id = app.state.credentials.add(provider="trae",

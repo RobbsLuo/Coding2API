@@ -24,10 +24,42 @@ _EN_BY_CODE: dict[str, str] = {
     "no_healthy_credential": "all credentials unavailable",
     "invalid_credential": "credential unavailable",
     "model_not_found": "model not found",
+    # 签到（管理台「签到」按钮的提示，COD-43）：失败原因本身是稳定枚举，
+    # 拼进文案后仍是受控中文，故按码给出整句英文。
+    "checkin_failed": "check-in failed",
+    "checkin_not_supported": "check-in not supported for this credential",
+    "checkin_unsupported": "check-in not supported for this credential",
 }
 
 #: 未知错误码在英文模式下的最后兜底：务必是纯英文，绝不把中文透出去。
 _FALLBACK_EN = "request failed"
+
+#: 受控整句文案（渠道签到结果等）→ 英文。这些串由后端/渠道自己拼出，
+#: 不含错误码，只能按原文精确匹配。
+_EN_PHRASES: dict[str, str] = {
+    "签到成功": "checked in",
+    "今天已签到": "already checked in today",
+    "已补确认签到": "check-in confirmed",
+    "凭证缺少 token": "credential is missing a token",
+    "凭证缺少 wps_sid": "credential is missing wps_sid",
+    "官方签到活动已结束": "the check-in campaign has ended",
+    "官方签到活动未开放": "the check-in campaign is not open yet",
+    "当前不可领取": "nothing to claim right now",
+    "当前账号不可签到": "this account cannot check in",
+    "上游任务中心里没有每日签到": "the upstream task center has no daily check-in",
+    "登录态已失效，请重新粘贴 Cookie": "session expired, paste the cookie again",
+    "流水响应格式异常": "unexpected credit-history response",
+    "签到响应格式异常": "unexpected check-in response",
+    "签到确认失败，稍后重试": "check-in confirmation failed, try again later",
+}
+
+#: 带变量的受控文案：整句匹配后用捕获组回填（捕获组内保持原文）。
+_EN_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"^签到失败（HTTP (\d+)）$"), r"check-in failed (HTTP \1)"),
+    (re.compile(r"^流水查询失败（HTTP (\d+)）$"), r"credit query failed (HTTP \1)"),
+    (re.compile(r"^签到失败：(.*)$"), r"check-in failed: \1"),
+    (re.compile(r"^领取被拒（(.*)）$"), r"claim rejected (\1)"),
+]
 
 
 def resolve_language(accept_language: str | None) -> str:
@@ -57,4 +89,11 @@ def localize(message: str, code: str, language: str) -> str:
     """
     if language != "en" or not _CJK.search(message):
         return message
+    phrase = _EN_PHRASES.get(message)
+    if phrase is not None:
+        return phrase
+    for pattern, replacement in _EN_PATTERNS:
+        matched = pattern.match(message)
+        if matched:
+            return matched.expand(replacement)
     return _EN_BY_CODE.get(code, _FALLBACK_EN)

@@ -16,7 +16,7 @@ import math
 import time
 
 import httpx
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from ..audit.actions import (
@@ -49,6 +49,7 @@ from ..provider.tos import tos_for
 from ..request_context import credential_scope
 from ..sorting import sort_rows
 from ..tags import parse_tags
+from ..webapp.i18n import localize, resolve_language
 from .deps import Services, csrf_protected, principal_from_request
 
 logger = logging.getLogger(__name__)
@@ -841,17 +842,23 @@ def create_router(services: Services) -> APIRouter:
         return await probe_credential_once(credentials, provider, data, credential_id)
 
     @router.post("/api/credentials/{credential_id}/checkin")
-    async def checkin_credential(credential_id: str,
+    async def checkin_credential(credential_id: str, request: Request,
                                  _csrf: None = Depends(csrf_protected),
                                  principal=Depends(principal_from_request)):
         require_operator(principal)
         provider, data = provider_for(credential_id, "checkin")
-        return await checkin_credential_once(credentials, provider, data,
-                                             credential_id, schedule_probe,
-                                             services.checkin_events)
+        detail = await checkin_credential_once(credentials, provider, data,
+                                               credential_id, schedule_probe,
+                                               services.checkin_events)
+        # 签到结果是**正常响应体**（不是异常），故不会走全局错误处理器：
+        # 这里的受控 message 要按 Accept-Language 自行本地化（COD-43）。
+        language = resolve_language(request.headers.get("accept-language"))
+        if language == "en":
+            detail["message"] = localize(detail["message"], "checkin_failed", language)
+        return detail
 
     @router.post("/api/credentials/batch")
-    async def batch_credentials(payload: dict,
+    async def batch_credentials(payload: dict, request: Request,
                                 _csrf: None = Depends(csrf_protected),
                                 principal=Depends(principal_from_request)):
         """批量运维：对多条凭证执行同一动作，返回逐条结果。
@@ -938,6 +945,13 @@ def create_router(services: Services) -> APIRouter:
                 logger.warning("批量 %s 审计写入失败: %s", action, error)
         logger.info("管理员 %s 批量 %s %d 个凭证（成功 %d）", principal.username, action,
                     len(results), succeeded)
+        # 批量结果里的 message 同样是受控提示，英文模式下就地本地化（COD-43）
+        language = resolve_language(request.headers.get("accept-language"))
+        if language == "en":
+            for row in results:
+                detail = row.get("detail")
+                if isinstance(detail, dict) and isinstance(detail.get("message"), str):
+                    detail["message"] = localize(detail["message"], "checkin_failed", language)
         return {"action": action, "total": len(results), "succeeded": succeeded,
                 "failed": len(results) - succeeded, "results": results}
 

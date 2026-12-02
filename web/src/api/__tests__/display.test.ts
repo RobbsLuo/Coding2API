@@ -463,6 +463,18 @@ describe("display helpers", () => {
     expect(probeFailureLabel("something_new" as never)).toBe("未知错误");
   });
 
+  it("英文模式下探测失败原因不留中文（COD-43）", async () => {
+    const { setTrLang } = await import("@/i18n");
+    setTrLang("en");
+    try {
+      expect(probeFailureLabel("credential_rejected")).toBe(
+        "Credential rejected by the channel; log in again");
+      expect(probeFailureLabel(undefined)).toBe("Unknown error");
+    } finally {
+      setTrLang("zh");
+    }
+  });
+
   it("明细失败类型翻成中文，未知值不进主提示但保留原文", () => {
     expect(usageErrorLabel("rate_limit")).toBe("额度耗尽");
     expect(usageErrorLabel("client_disconnect")).toBe("客户端中断");
