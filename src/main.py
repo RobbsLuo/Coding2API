@@ -55,6 +55,7 @@ from .api.context import (
     build_prefix_observer,
 )
 from .api.deps import Services
+from .audit.actions import ACTION_CREDENTIAL_TOKEN_BACKFILL
 from .auth.throttle import LoginThrottle
 from .benchmarks import (
     BenchmarkTable,
@@ -449,6 +450,35 @@ async def _warm_upstream_status(task: UpstreamStatusTask) -> None:
         await task.run_once()
     except Exception as error:  # noqa: BLE001 - 预热失败不阻断服务
         logger.warning("启动预热上游状态页失败: %s", error)
+
+
+async def _backfill_credential_tokens(credentials, audit) -> None:
+    """启动后一次性回填老库行的 token 三列（幂等，完成后写一条汇总审计）。
+
+    以前这些 UPDATE 发生在读路径上（`GET /api/credentials` → `list_all`）：SQLite
+    写锁竞争 / BUSY 或只读副本部署会直接 500，而且后台改列没有审计。放到后台跑：
+    - 不阻塞启动（写锁被占也能起，下次启动重试）；
+    - 失败只记 WARNING，不抛——读路径仍按需派生，服务正常；
+    - `to_thread`：解密全池是 CPU 密集，别占事件循环；
+    - 写审计失败同样只记日志：审计是账，不该让已幂等完成的回填报错。
+    """
+    started = time.monotonic()
+    try:
+        filled = await asyncio.to_thread(credentials.backfill_token_columns)
+    except Exception as error:  # noqa: BLE001 - 回填失败不阻断启动
+        logger.warning("启动回填凭证 token 列失败，读路径按需派生: %s", error)
+        return
+    if not filled:
+        return
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    detail = f"filled={filled} elapsed_ms={elapsed_ms}"
+    try:
+        await asyncio.to_thread(
+            lambda: audit.record(actor="system", target="credentials",
+                                 action=ACTION_CREDENTIAL_TOKEN_BACKFILL,
+                                 detail=detail))
+    except Exception as error:  # noqa: BLE001 - 审计失败不回滚已完成的回填
+        logger.warning("回填凭证 token 列审计写入失败: %s", error)
 
 
 def _restore_model_list(services) -> None:
@@ -989,6 +1019,9 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
         # 才第一次有数据。放在后台跑（8 个外部端点，不抢启动时间）。
         app_.state.upstream_warmup_task = asyncio.create_task(
             _warm_upstream_status(upstream_status_task))
+        # 老库 token 列回填：一次性、幂等，放后台（读路径已不再写库）。
+        app_.state.token_backfill_task = asyncio.create_task(
+            _backfill_credential_tokens(credentials, audit))
         # 让预热任务先跑一步：失败时日志立即落盘（成功与否都不阻塞下面 yield）。
         await asyncio.sleep(0)
         try:
@@ -1020,6 +1053,13 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                 upstream_warmup.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await upstream_warmup
+            # token 列回填：同属预热类后台任务，关闭时收尾，别把写带出事件循环
+            # （关库后写会报错）。
+            backfill_task = getattr(app_.state, "token_backfill_task", None)
+            if backfill_task is not None and not backfill_task.done():
+                backfill_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await backfill_task
             # stale-while-revalidate 的后台刷新任务：不取消会把 in-flight 的
             # 上游请求（zen 探活可占十几秒）带出事件循环，关闭变慢且报错。
             for task in list(services_.model_refresh_tasks):
