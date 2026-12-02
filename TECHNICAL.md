@@ -241,7 +241,7 @@ class Provider(Protocol):
 ```
 
 - 与 `src/provider/base.py` 严格一致；凭证以 dict 传递（解密后的 `data_enc`），provider 不接触 sqlite。
-- **可选能力不实现即不定义**：调用方 `getattr` 探测，缺失 → 400「该凭证不支持此操作」。当前可选集：`start_auth`/`poll_auth`、`complete_callback`（仅 TRAE）、`list_accounts`/`switch_account`（仅 CB）、`credential_from`/`checkin_scope`、`checkin`/`checkin_status`、`growth`（仅 CB）、`host`、`model_list_source`（自带静态兜底表的渠道申报「本次是否降级 + 原因」）。
+- **可选能力不实现即不定义**：调用方 `getattr` 探测，缺失 → 400「该凭证不支持此操作」。当前可选集：`start_auth`/`poll_auth`、`complete_callback`（仅 TRAE）、`list_accounts`/`switch_account`（仅 CB）、`credential_from`/`checkin_scope`、`checkin`/`checkin_status`、`growth`（仅 CB）、`host`、`model_list_source`（自带静态兜底表的渠道申报「本次是否降级 + 原因」）、`create_embeddings`（仅 Zen：`POST /v1/embeddings` 的候选渠道判据，未实现的渠道不参与向量路由）。
 - CodeBuddy / TRAE / Zen / Kilo / Qoder / OfficeAce 共用 `engine/sse.py`；CodeArts 自实现 `iter_data_lines`，只复用 `MAX_SSE_LINE_BYTES` / `SSEFrameTooLarge`。
 
 ## 5. 各渠道协议实现
@@ -260,7 +260,7 @@ class Provider(Protocol):
 
 - 会话前缀照 `Identifier.create`：`ms * 0x1000 + 1`，按位取反，低 48 位写 12 位小写 hex。配置：`ZEN_OPENCODE_VERSION`、`ZEN_API_ENDPOINT`（受 `ZEN_ALLOWED_ENDPOINTS` 校验）、`ZEN_CLIENT_PROFILE`（`legacy` 默认 / `v2`）、`ZEN_MODELS_ROOT` / `ZEN_API_ROOT`（空 = 跟随对话根）、`ZEN_USER_AGENT`、`ZEN_GATE_TOOLS`（默认 `bash,read`）、`ZEN_PROBE_ENABLED`（默认 `false`）；`v2` 额外发 client/project/session 副本与 b3/traceparent，并注入 `<env>` system 块。
 - **会话 id 稳定化**：`x-opencode-session` 由 `conversation_session_id(payload)` 生成——线索取 `engine.affinity.resolve_explicit`（`conversation_id` / `conversationId` / `prompt_cache_key` / 会话头），SHA-256 后 14 字节映射到 base62 作后缀，时间前缀按 `SESSION_TIME_BUCKET_SECONDS`（300s）取整。无线索返回 None → 回落每次新建（历史行为）。403 抖动重试显式换新 session（旧连接可能已被记住）。
-- **清单口径（2026-12-01 修订）**：`/zen/v1` 与 `/inference` 是同一网关，`/zen/v1` 只是别名根（`/zen/v1/openai/...` → 404）。清单是多模态目录，只留 `type=chat`；免费判定 = `-free` 后缀 **或** 零价（`big-pickle` 零价无后缀）；展示名优先上游 `name`。付费档摘 `-free` + 零价，不探活。401 按正文分流：`Missing API key` → INVALID（匿名档模型要付费 key）、`Invalid credential` → DEAD（付费 key 失效）。`usage.cost` → `Usage.credit`，`opencode.estimated` → `credit_estimated`。
+- **清单口径（2026-12-01 修订）**：`/zen/v1` 与 `/inference` 是同一网关，`/zen/v1` 只是别名根（`/zen/v1/openai/...` → 404）。清单是多模态目录，只留 `type=chat` **与** `type=embedding`（后者供 `/v1/embeddings`，条目带 `model_type=embedding` → `/v1/models` 的 `type`），其余类型（decision / image / video / realtime / transcription）本轮无出口，一律剔除；免费判定 = `-free` 后缀 **或** 零价（`big-pickle` 零价无后缀）；展示名优先上游 `name`。付费档摘 `-free` + 零价，不探活。401 按正文分流：`Missing API key` → INVALID（匿名档模型要付费 key）、`Invalid credential` → DEAD（付费 key 失效）。`usage.cost` → `Usage.credit`，`opencode.estimated` → `credit_estimated`。
 - 实测 2026-12-01：匿名额度耗尽时 `429 FreeUsageLimitError` 在**身份校验之前**返回，缺失门禁头也一样——门禁伪装当前不是瓶颈，仍保留以兼容额度恢复后的形态要求。详见 `docs/zen-console-scan-2026-12-01.md`。
 - **403 FreeTierError 客户端内消化**：退避 `GATE_403_RETRY_DELAY`（1s）换新 session id 重发，`GATE_403_RETRIES=1`，仍 403 才上抛。**注入空壳 + 改写 / 过滤**：有同义工具（`bash`→`shell`/`execute`、`read`→`read_file`）→ 注入名改写透传；无同义工具 → 整块丢弃 + WARNING；按 `index` 跟踪分片。
 - **免费清单口径 + 探活默认关**：清单本身带 `type`/`cost`，`type=chat` + 零价/`-free` 即权威，默认按目录直接返回（`ZEN_PROBE_ENABLED=false`）。探活会对每个免费模型真发一次推理，而上游免费额度**按请求计**——每次刷新清单就把额度打光，真实对话因此恒 429（2026-12-01 实测：官方 CLI 直连 200，本仓同 key 同请求 429）。需要验真时才开；开启后只剔除 `PROBE_DEAD_STATUSES`（400/401/403/404），429 / 5xx / 超时保留，判活缓存 30 分钟。
@@ -519,7 +519,7 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 
 ### 11.0 端点总览
 
-**外部（API Key）**：`POST /v1/chat/completions`（`n` 只接受 1）、`POST /v1/responses`、`POST /v1/messages` + `POST /v1/messages/count_tokens`、`POST /v1beta/models/{model}:{generateContent|streamGenerateContent|countTokens}` + `GET /v1beta/models`、`GET /v1/models` + `GET /v1/models/{id}`（对外 id / 展示名 / 任一渠道原 id 三种写法，不存在或不在 Key 白名单 → 404 `model_not_found`）、`GET /v1/usage?days=1|7|30`（只查本 Key 明细）、`GET /v1/user/balance`、`GET /health`、`GET /healthz`、`GET /metrics`。
+**外部（API Key）**：`POST /v1/chat/completions`（`n` 只接受 1）、`POST /v1/embeddings`（非流式，`input` 收字符串或字符串数组，仅 `encoding_format=float`；未知模型 → 404 `model_not_found`，`stream=true` → 400 `invalid_request`）、`POST /v1/responses`、`POST /v1/messages` + `POST /v1/messages/count_tokens`、`POST /v1beta/models/{model}:{generateContent|streamGenerateContent|countTokens}` + `GET /v1beta/models`、`GET /v1/models` + `GET /v1/models/{id}`（对外 id / 展示名 / 任一渠道原 id 三种写法，不存在或不在 Key 白名单 → 404 `model_not_found`）、`GET /v1/usage?days=1|7|30`（只查本 Key 明细）、`GET /v1/user/balance`、`GET /health`、`GET /healthz`、`GET /metrics`。
 
 **管理台（Cookie + RBAC）**：`/api/credentials`（`checkin` / `toggle` / `revive` / `probe` / `activity` / `pin` / `accounts/select` / `export` / `batch` / `batch-import` / `limits` / `tags` / `weight` / `login-secret` / `web-cookie`）、`/api/api-keys`、`/api/users`（`policy` / `disable` / `enable` / `reset-password`，**无 DELETE**）、`/api/model-catalog`、`/api/models/availability`、`/api/settings`、`/api/tasks` + `POST /api/tasks/{key}/run`、`/api/alerts` + `POST /api/alerts/{id}/resolve`、`/api/upstream-status`、`/api/stats/*`、`/api/billing`、`/api/logs` + `/api/logs/stream`、`/api/backups` + `/api/backups/restore`、`/api/nav-badges`、`/api/auth/*`、`/api/audit`、`GET /authorize`。列表端点统一 `sort` + `order`，未知键回落默认。
 

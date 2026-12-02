@@ -84,6 +84,27 @@ async def test_provider_list_models_delegates():
     assert [m.id for m in models] == ["m1-free"]
     await provider.aclose()
 
+async def test_provider_create_embeddings_delegates():
+    """Provider 层只做 Key 提取 + 透传（付费根 + Bearer）。"""
+    seen: list[tuple[str, str, bytes]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, request.headers["Authorization"],
+                     request.content))
+        return httpx.Response(200, json={"object": "list", "data": [],
+                                         "usage": {"prompt_tokens": 1}})
+
+    provider = ZenProvider(client=_client(handler))
+    result = await provider.create_embeddings(
+        {"api_key": "sk-zen"}, {"input": ["a"]}, "text-embedding-3-small")
+    assert result["object"] == "list"
+    path, authorization, content = seen[0]
+    assert path == "/inference/openai/v1/embeddings"
+    assert authorization == "Bearer sk-zen"
+    assert b'"model":"text-embedding-3-small"' in content
+    await provider.aclose()
+
+
 async def test_provider_stream_chat_with_and_without_pacer():
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, text=_sse(chunk({"content": "hi"}, finish="stop")))

@@ -527,19 +527,25 @@ async def test_fetch_models_paid_lists_all_models_and_caches():
         return httpx.Response(200, json={"data": [
             {"id": "gpt-6-luna", "name": "GPT 6 Luna"},
             {"id": "deepseek-v4.1-flash", "name": "  "},
+            {"id": "text-embedding-3-small", "type": "embedding"},
+            {"id": "img-1", "type": "image"},                 # 本轮无出口 → 不注册
             {"id": ""},
             "junk",
         ]})
 
     client = _client(handler)
     models = await client.fetch_models("sk-zen")
-    assert [m.id for m in models] == ["gpt-6-luna", "deepseek-v4.1-flash"]
+    assert [m.id for m in models] == ["gpt-6-luna", "deepseek-v4.1-flash",
+                                      "text-embedding-3-small"]
     assert models[0].name == "GPT 6 Luna"
     assert models[1].name == "DeepSeek V4.1 Flash"      # 无 name → 从 id 派生
+    # 付费档才注册 embedding，且带能力类型（/v1/models 的 `type` 来源）
+    assert [m.model_type for m in models] == ["chat", "chat", "embedding"]
     assert calls == [f"{PAID_MODELS_ROOT}/models"]      # 没有逐个探活
 
     again = await client.fetch_models("sk-zen")
-    assert [m.id for m in again] == ["gpt-6-luna", "deepseek-v4.1-flash"]
+    assert [m.id for m in again] == ["gpt-6-luna", "deepseek-v4.1-flash",
+                                     "text-embedding-3-small"]
     assert len(calls) == 1                              # 命中付费档缓存
     await client.aclose()
 

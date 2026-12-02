@@ -66,6 +66,7 @@ logger = logging.getLogger(__name__)
 ZEN_HOST = "https://opencode.ai"
 EP_CHAT = "/zen/v1/chat/completions"
 EP_MODELS = "/zen/v1/models"
+EP_EMBEDDINGS = "/zen/v1/embeddings"
 # 门禁要求的 UA 版本下限；实测 1.18.0 及以上通过，1.17.9 返回 426
 MIN_OPENCODE_VERSION = "1.18.0"
 # 门禁要求 tools 里必须出现的工具名（大小写敏感）。列表可经
@@ -352,14 +353,41 @@ def is_chat_model(item: dict[str, Any]) -> bool:
     """条目是否是对话模型（`type == "chat"`）。
 
     清单是**多模态目录**：chat 之外还有 decision / embedding / image / video /
-    realtime / transcription。本项目出口只有 chat 四协议，其余模型选进来只会
-    400。`type` 缺失**或为空串**时按 chat 处理（旧清单没有这个字段，不能因此
-    清空渠道；空白值同样是「没声明」，不该当成「声明了非 chat」）。
+    realtime / transcription。本项目出口只有 chat 四协议与 `/v1/embeddings`，
+    其余模型选进来只会 400。`type` 缺失**或为空串**时按 chat 处理（旧清单
+    没有这个字段，不能因此清空渠道；空白值同样是「没声明」，不该当成
+    「声明了非 chat」）。
     """
     kind = item.get("type")
     if not isinstance(kind, str) or not kind.strip():
         return True
     return kind.strip().lower() == "chat"
+
+
+def model_type(item: dict[str, Any]) -> str:
+    """条目能力类型（本仓对外值只有 `chat` / `embedding`）。
+
+    只认上游声明的 `type == "embedding"`，其余（chat / decision / image /
+    缺失 / 空白）一律当 `chat`：入口只按 `embedding` 单独分流，未声明的旧
+    清单仍按历史口径当对话模型。
+    """
+    kind = item.get("type")
+    if isinstance(kind, str) and kind.strip().lower() == "embedding":
+        return "embedding"
+    return "chat"
+
+
+def is_supported_model(item: dict[str, Any], *, embeddings: bool = True) -> bool:
+    """条目是否属于本仓**有出口**的类型（chat 四协议 + `/v1/embeddings`）。
+
+    decision / image / video / realtime / transcription 本轮不做，留在清单里
+    只会让 Playground 出现选了必 400 的条目。
+
+    `embeddings=False` 用于**匿名免费档**：向量端点不认匿名档（实测
+    `/zen/v1/embeddings` 回 401 `Missing API key`），把 embedding 条目列进免费
+    清单就是幽灵模型——选得中、一调用必失败。带 Key 的付费档才放通。
+    """
+    return is_chat_model(item) or (embeddings and model_type(item) == "embedding")
 
 
 def is_free_model(item: dict[str, Any],
@@ -688,6 +716,15 @@ class ZenClient(LazyClients):
         root = PAID_MODELS_ROOT if api_key else self.models_root
         return f"{self.host}{root}/models"
 
+    def _embeddings_url(self, api_key: str = "") -> str:
+        """向量端点：与对话同一根（付费 `/inference/openai/v1`，免费 `/zen/v1`）。
+
+        免费层**不走 bridge**：侧车只实现了对话与清单两条路径，嵌一个不存在的
+        `/v1/embeddings` 只会把「渠道不支持」变成 404 假象。
+        """
+        root = PAID_API_ROOT if api_key else self.api_root
+        return f"{self.host}{root}/embeddings"
+
     def _gate_headers(self, api_key: str = "", *,
                       session_id: str | None = None) -> dict[str, str]:
         """请求头：免费层门禁头 + 认证。
@@ -765,6 +802,37 @@ class ZenClient(LazyClients):
                         yield event
                 return
 
+    async def create_embeddings(self, payload: dict[str, Any], model: str,
+                                api_key: str = "") -> dict[str, Any]:
+        """POST embeddings 并原样返回上游响应体（非流式）。
+
+        `payload` 的 `input` 已归一成字符串数组（`compat.openai.embeddings`），
+        这里只管转发：模型名换成调用方要求的（兼容层已校验），其余键（
+        `encoding_format` / `dimensions` / `user`）透传。
+
+        非 2xx 抛 `UpstreamHTTPError`，由 executor 按 `classify` 的分类冷却 /
+        轮换——与 chat 出口同一套 429 / 5xx 映射。
+        """
+        body = dict(payload)
+        body["model"] = model
+        body.pop("stream", None)
+        response = await self._short.post(
+            self._embeddings_url(api_key), json=body,
+            headers=self._gate_headers(api_key))
+        if response.status_code >= 400:
+            raise UpstreamHTTPError(response.status_code,
+                                    await base.read_body_bounded(response),
+                                    **base.retry_hints(response.headers))
+        try:
+            data = response.json()
+        except ValueError as error:
+            raise zen_events.UpstreamProtocolViolation(
+                "non-JSON embeddings response") from error
+        if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+            raise zen_events.UpstreamProtocolViolation(
+                "embeddings response missing data list")
+        return data
+
     async def fetch_models(self, api_key: str = "") -> list[Model]:
         """GET 模型清单，只返回**免费候选**（探活确认不可用的才剔除）。
 
@@ -813,10 +881,11 @@ class ZenClient(LazyClients):
             model_id = item.get("id")
             if not (isinstance(model_id, str) and model_id):
                 continue
-            if not is_chat_model(item):
+            if not is_supported_model(item, embeddings=False):
                 # 清单同时含 decision / embedding / image / video / realtime /
-                # transcription：本项目只做 chat 出口，混进来只会让 Playground
-                # 出现选了必 400 的条目（2026-12-01 实测 109 条里 27 条非 chat）。
+                # transcription：免费档只有 chat 四协议可用（向量端点对匿名档
+                # 回 401），其余类型混进来只会让 Playground 出现选了必 400 的
+                # 条目（2026-12-01 实测 109 条里 27 条非 chat）。
                 continue
             if not is_free_model(item, self.free_suffix):
                 continue
@@ -826,7 +895,8 @@ class ZenClient(LazyClients):
             # 排序时也天然排在最省的一档。
             candidates.append(Model(id=model_id,
                                     name=model_name(item, self.free_suffix),
-                                    credit_rate=0.0))
+                                    credit_rate=0.0,
+                                    model_type=model_type(item)))
         if not candidates:
             raise zen_events.UpstreamProtocolViolation("models api returned no free candidates")
         if not self.probe_enabled:
@@ -912,13 +982,19 @@ class ZenClient(LazyClients):
                 continue
             if input_price(item) == 0:
                 continue
+            if not is_supported_model(item):
+                # 付费档同样只注册本仓有出口的类型：image / video / rerank 等
+                # 本轮不做（见 PROPOSAL 非目标），列进来只会误导客户端。
+                continue
             # 上游付费清单带 `name`（免费清单也带），有就用；没有则从 id 派生，
-            # 保持与免费档同一套展示规则。
+            # 保持与免费档同一套展示规则。`model_type` 让 `/v1/models` 给
+            # embedding 条目带上 `type`，chat 客户端按原口径筛选不受影响。
             name = item.get("name")
             models.append(Model(
                 id=model_id,
                 name=name.strip() if isinstance(name, str) and name.strip()
-                else pretty_model_name(model_id)))
+                else pretty_model_name(model_id),
+                model_type=model_type(item)))
         if not models:
             logger.info("zen 付费档无可用模型（账号未开通付费模型访问或余额为 0）")
         self._paid_models_cache = (time.monotonic(), list(models))
@@ -1047,6 +1123,13 @@ class ZenProvider:
 
     async def list_models(self, credential_data: dict) -> list[Model]:
         return await self.client.fetch_models(_api_key(credential_data))
+
+    async def create_embeddings(self, credential_data: dict, payload: dict,
+                                model: str) -> dict:
+        """`POST /v1/embeddings` 透传（`/inference/openai/v1/embeddings`）。"""
+        api_key = _api_key(credential_data)
+        async with paced(self.pacer, "zen"):
+            return await self.client.create_embeddings(payload, model, api_key)
 
     async def stream_chat(self, credential_data: dict, payload: dict,
                           model: str) -> AsyncIterator[Event]:

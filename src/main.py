@@ -39,6 +39,7 @@ from .api import (
     balance,
     chat,
     completions,
+    embeddings,
     gemini,
     logs,
     messages,
@@ -1259,6 +1260,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     app.include_router(activate.create_router(services))
     app.include_router(chat.create_router(services))
     app.include_router(completions.create_router(services))
+    app.include_router(embeddings.create_router(services))
     app.include_router(responses.create_router(services))
     app.include_router(messages.create_router(services))
     app.include_router(gemini.create_router(services))

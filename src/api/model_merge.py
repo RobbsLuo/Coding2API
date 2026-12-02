@@ -82,7 +82,7 @@ logger = logging.getLogger(__name__)
 # 上游人类可读名（Qoder 的 `Qwen3.8-Max`），前端优先展示它而非内部代号。
 _META_FIELDS = ("name", "credit_rate", "max_input_tokens", "max_output_tokens",
                 "supports_images", "supports_tool_call",
-                "supports_reasoning", "default_effort")
+                "supports_reasoning", "default_effort", "model_type")
 
 # OpenRouter 风格别名 → 本仓字段（同值双发，内部模型不变）。OpenRouter 生态的
 # 客户端（Claude Code 的 auto-compact 窗口、各家 SDK 的 max_completion_tokens）
@@ -631,6 +631,13 @@ def _entry_response(entry: dict[str, Any],
     # 透传空串会让前端显示空模型名或多余的 `default_effort: ""`。
     meta = {field: value for field, value in entry["meta"].items()
             if value is not None and value != ""}
+    # 能力类型对外用 OpenAI 习惯的 `type`：**只给 embedding 条目带上**，
+    # `chat` 不发。这样 chat 客户端（按 id / 名称筛选、或对未知字段零容忍的
+    # 严格解析器）看到的历史条目与加这个字段前逐字节相同，而 RAG 客户端能
+    # 靠 `type == "embedding"` 一眼挑出向量模型。多渠道条目任一渠道声明
+    # embedding 即算 embedding（不让 chat 渠道把向量模型伪装成对话模型）。
+    types = {detail.get("model_type") for detail in entry["provider_meta"].values()}
+    meta.pop("model_type", None)
     result: dict[str, Any] = {
         "id": entry["id"], "object": "model", "owned_by": "Coding2API",
         "providers": sorted(entry["providers"]),
@@ -639,6 +646,8 @@ def _entry_response(entry: dict[str, Any],
         **{alias: meta[field] for alias, field in _META_ALIASES.items()
            if field in meta},
     }
+    if "embedding" in types:
+        result["type"] = "embedding"
     if entry.get("custom_alias"):
         result["custom_alias"] = True
         result["alias_target"] = entry.get("alias_target", "")

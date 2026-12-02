@@ -12,7 +12,7 @@ Ten upstream channels — **CodeBuddy** (China + international, two separate cha
 
 ## Features
 
-- **Multi-protocol outbound**: `/v1/chat/completions` (stream / non-stream), `/v1/responses` (Codex CLI), `/v1/messages` (Claude Code), `/v1beta/models/{m}:generateContent` (Gemini SDK), `/v1/models`, `/v1/user/balance`, built-in retrieval `/v1/tools/search` + `/v1/fetch`.
+- **Multi-protocol outbound**: `/v1/chat/completions` (stream / non-stream), `/v1/completions` (legacy text completion, routed through chat), `/v1/responses` (Codex CLI), `/v1/messages` (Claude Code), `/v1beta/models/{m}:generateContent` (Gemini SDK), `/v1/embeddings` (OpenAI Embeddings, non-stream, usable directly by RAG / knowledge-base clients), `/v1/models`, `/v1/user/balance`, built-in retrieval `/v1/tools/search` + `/v1/fetch`.
 - **Unified scheduling**: flat names pick a credential by health, `model@channel` forces one. Order: free channels → fewest in-flight → expiring quota → health + tiered cooldown → higher balance. Credential **weight** (`-1000..1000`) only reorders within the same health tier; catalog `x0` entries are calibrated by real charges from the last 24h. Model-level rate limits avoid only that model; multi-turn conversations stick to one credential until an error.
 - **Expiring quota first**: the primary window (default 36h) burns quota about to expire, ties broken by the 7-day window; units are credits throughout.
 - **Model list loaded from credentials**: only channels with a usable credential appear → no ghost models. The catalog is snapshotted to disk and ready on restart.
@@ -134,13 +134,29 @@ curl http://127.0.0.1:8000/v1/chat/completions \
 
 `model@channel` forces an upstream (`glm-5.2@trae`, `mimo-v2.5-free@zen`); omit it to auto-select. Any OpenAI-compatible client works (Base URL `http://127.0.0.1:8000/v1`). *Playground* uses your login session, no API key needed.
 
+### Embeddings (`POST /v1/embeddings`)
+
+```bash
+curl http://127.0.0.1:8000/v1/embeddings \
+  -H "Authorization: Bearer sk-your-key" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"text-embedding-3-small","input":["first","second"]}'
+```
+
+- `input` accepts a single string or an array of strings (a single string is normalized to an array at the edge); the response is `object=list` + `data[{index, embedding}]` + `usage.prompt_tokens`, same shape as OpenAI Embeddings.
+- `encoding_format` (float only), `dimensions` and `user` are forwarded; `stream=true` and `encoding_format=base64` → 400 `invalid_request`.
+- An unknown model (bad channel suffix, absent from the catalog, or rejected by the upstream) → 404 `model_not_found`, same contract as `GET /v1/models/{id}`; upstream 429 / 5xx map exactly like the chat endpoints (429 rate limit, 503 with `Retry-After`), and no path ever leaks a bare 500 stack.
+- Auth, key / user quota layers, rate limiting, the credential pool and health scheduling, `model@channel` forcing and key→channel binding are all shared with the chat endpoints. One call counts as exactly one request per user / channel / model with tokens and list-price cost recorded; **inputs and vectors are never persisted**, and it takes no part in conversation affinity or response caching.
+- Only channels that implement the upstream vector endpoint (currently Zen) are candidates; embedding models of other channels are not listed, so there are no "listed but always 400" entries. Zen's **anonymous free tier** does not list embeddings either (the upstream vector endpoint answers 401 without a key) — put an `api_key` in the credential to use the paid tier.
+- **Explicitly out of scope this round**: images / audio / rerank / video / realtime (see the PROPOSAL non-goals).
+
 ### Three model-name fields
 
 1. **Raw id**: the key the channel actually sends, never rewritten (Qoder `kmodel_latest` = TRAE `kimi-k3-1`; Kilo may carry `kilo-auto/free`).
 2. **Normalized key**: free-tier markers (`-free` / `free` path segment) and namespace prefixes (incl. Raccoon's `sn-`) stripped, then slugified. The list merges models by it.
 3. **Display name**: human-readable (`LongCat 2.5 Preview`); used when upstream provides one, otherwise derived from the raw id with official brand casing.
 
-`GET /v1/models` returns normalized keys as `id`; forwarding maps back to the raw id, visible as `by_provider.{channel}.raw_id`. **All three forms are requestable**; duplicates within one channel fall back to the raw id. Channels whose upstream exposes only snapshot-dated ids (CodeArts `deepseek-v4.1-flash-1017`) collapse the display name to the generic one at discovery time: the list shows a single `deepseek-v4.1-flash`, while forwarding still sends the snapshot id. Entries may carry `cost {input, output, cache_read}` (USD per million tokens) and `reasoning_efforts`.
+`GET /v1/models` returns normalized keys as `id`; forwarding maps back to the raw id, visible as `by_provider.{channel}.raw_id`. **All three forms are requestable**; duplicates within one channel fall back to the raw id. Channels whose upstream exposes only snapshot-dated ids (CodeArts `deepseek-v4.1-flash-1017`) collapse the display name to the generic one at discovery time: the list shows a single `deepseek-v4.1-flash`, while forwarding still sends the snapshot id. Embedding entries additionally carry `type: "embedding"` (chat entries omit the field, so their historical shape is byte-identical), letting RAG clients filter for vector models. Entries may carry `cost {input, output, cache_read}` (USD per million tokens) and `reasoning_efforts`.
 
 - **Custom aliases** (`MODEL_ALIASES`, hot-reloadable): `alias=model@channel;alias2=model`, `@channel` optional. One shared table for listing and routing; entries carry `custom_alias: true`; collisions / missing targets / channels that don't hold the model are skipped with an ERROR. No alias chains.
 - **Single-model lookup** (`GET /v1/models/{id}`): accepts all three forms plus aliases, case-insensitive. Missing or not in the key allowlist → 404 (`model_not_found`) without leaking the pool. Both models routes accept `x-api-key` and `Authorization: Bearer`.

@@ -11,6 +11,15 @@ class InvalidRequest(ValueError):
     pass
 
 
+class ModelNotFound(InvalidRequest):
+    """请求的模型不存在（或对该 Key / 渠道不可见）→ 404 `model_not_found`。
+
+    继承 `InvalidRequest` 只为「凡是没单独注册处理器的子类仍落到 400」这条
+    兜底不变；`register_exception_handlers` 为它单独注册 404 处理器，与
+    `GET /v1/models/{id}` 的单查口径一致（同一个模型，两个出口同一个答案）。
+    """
+
+
 # 采样参数与输出上限的宽松但有限的边界：本服务只做透传，上界只为拦住
 # 明显畸形的输入（NaN/Inf、负数、超大值），真正语义由上游裁决。
 MAX_TEMPERATURE = 1000.0

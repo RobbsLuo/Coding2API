@@ -949,6 +949,9 @@ class Model:
     supports_tool_call: bool | None = None
     # 推理元数据：两边上游的模型配置接口都直接给出，有则透传
     supports_reasoning: bool | None = None
+    # 条目能力类型：缺省 `chat`；`embedding` 让 `/v1/models` 把它与对话模型
+    # 区分开（RAG 客户端按 `type` 挑模型，chat 客户端也不会误选）。
+    model_type: str = "chat"
     # 上游为该模型配置的默认档位（CB: reasoning.effort ∈ {high, medium}；
     # TRAE 的 reasoning_effort_config 只有 support_thinking 布尔，无档位，为 None）
     default_effort: str | None = None
@@ -1015,6 +1018,14 @@ class Provider(Protocol):
     def classify(self, status: int, body: bytes) -> ErrKind: ...
     def list_models(self, credential_data: dict) -> list[Model]: ...
     async def aclose(self) -> None: ...
+
+    # 可选：`POST /v1/embeddings` 的转发（**不是**协议要求）。缺这个方法
+    # 的渠道不参与 embedding 路由——`/v1/embeddings` 据此判断「这个模型能
+    # 不能做向量化」，与 `list_models` 的 `model_type` 一起构成出口白名单。
+    # 入参 `payload` 已由兼容层归一（`input` 恒为字符串数组），返回上游
+    # OpenAI 形状的响应体，由出口原样透传。
+    # async def create_embeddings(self, credential_data: dict, payload: dict,
+    #                             model: str) -> dict: ...
 
     # 可选：`list_models` 的表来源申报（**不是**协议要求，缺省按上游真值处理）。
     # 有静态兜底表的渠道（TRAE / CodeBuddy）实现它，返回
