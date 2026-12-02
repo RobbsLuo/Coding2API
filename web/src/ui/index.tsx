@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { ChevronDown, Inbox, TriangleAlert } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useI18n } from "../i18n";
 import { Button as ShadButton } from "@/components/ui/button";
 import { Badge as ShadBadge } from "@/components/ui/badge";
 import {
@@ -348,7 +349,7 @@ export function Notice({
  * 口径要保留（不写会被误读），但不该常驻占据版面：默认收起，需要时再点开。
  */
 export function Footnote({
-  summary = "口径说明",
+  summary,
   children,
   className,
   testId,
@@ -358,13 +359,15 @@ export function Footnote({
   className?: string;
   testId?: string;
 }) {
+  const { t } = useI18n();
+  const summaryText = summary ?? t("common.footnoteSummary");
   return (
     <Collapsible className={cn("mt-2", className)} data-testid={testId}>
       <CollapsibleTrigger
         className="inline-flex cursor-pointer select-none items-center gap-1 rounded text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
       >
         <ChevronDown className="size-3.5" />
-        {summary}
+        {summaryText}
       </CollapsibleTrigger>
       <CollapsibleContent className="mt-1.5 space-y-1 text-xs leading-relaxed text-muted-foreground">
         {children}
@@ -433,7 +436,7 @@ export function EmptyState({
  * 缺证据和没有记录看起来一样），所以失败必须有自己的图标、文案与重试入口。
  */
 export function QueryErrorState({
-  title = "数据加载失败",
+  title,
   description,
   onRetry,
   className,
@@ -444,20 +447,19 @@ export function QueryErrorState({
   onRetry?: () => void;
   className?: string;
 } & React.HTMLAttributes<HTMLDivElement>) {
+  const { t } = useI18n();
   return (
     <EmptyState
       {...rest}
       role="alert"
       className={cn("text-destructive", className)}
       icon={<TriangleAlert className="size-5" />}
-      title={title}
-      description={
-        description ?? "请稍后重试；若持续失败，到「服务端日志与告警」查看后端原因。"
-      }
+      title={title ?? t("common.queryErrorTitle")}
+      description={description ?? t("common.queryErrorDesc")}
       action={
         onRetry ? (
           <Button size="sm" onClick={onRetry}>
-            重试
+            {t("common.retry")}
           </Button>
         ) : undefined
       }

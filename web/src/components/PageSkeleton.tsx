@@ -1,5 +1,6 @@
 import { Skeleton } from "../ui";
 import { cn } from "@/lib/utils";
+import { useI18n } from "../i18n";
 
 /**
  * 页面加载骨架：替代纯文字「载入中…」，让布局在数据到达前就稳定，
@@ -16,9 +17,10 @@ export function PageSkeleton({
   rows?: number;
   className?: string;
 }) {
+  const { t } = useI18n();
   return (
     <div className={cn("space-y-6", className)} data-testid="page-skeleton">
-      <span className="sr-only">载入中…</span>
+      <span className="sr-only">{t("common.loading")}</span>
 
       {/* 页头占位 */}
       <div className="space-y-2">

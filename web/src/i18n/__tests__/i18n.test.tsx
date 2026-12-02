@@ -11,6 +11,7 @@ import {
   translate,
   useI18n,
 } from "@/i18n";
+import { EN, ZH } from "@/i18n/messages";
 import type { MessageKey } from "@/i18n";
 
 function Probe() {
@@ -24,6 +25,10 @@ afterEach(() => {
 });
 
 describe("t() 与文案表", () => {
+  it("中英键集合完全一致（无缺键 / 多键）", () => {
+    expect(Object.keys(EN).sort()).toEqual(Object.keys(ZH).sort());
+  });
+
   it("同一 key 命中 zh 与 en", () => {
     expect(translate("nav.credentials", "zh")).toBe("凭证管理");
     expect(translate("nav.credentials", "en")).toBe("Credentials");
