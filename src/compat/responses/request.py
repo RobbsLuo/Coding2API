@@ -13,8 +13,11 @@
   → chat `image_url`（`image_url` 直传，上游已实测接受 data URL 与 http URL）；
   `input_file` 需服务端文件存储，本网关无此能力 → 400
 - `tools` 的 `{type:"function", name, description, parameters}` → chat
-  `{type:"function", function:{...}}`；**托管工具与非 function 类型一律跳过**
-  （`web_search` / `tool_search` / `namespace` / `custom`，见 `_map_tools`）
+  `{type:"function", function:{...}}`；`namespace` 只展平默认 `functions` 组；
+  `web_search` **不进 chat 工具表**，改由网关自己执行（`web_search_query`
+  取出检索词，`api/responses.py` 调 `/v1/tools/search` 同一条能力并把结果
+  作为上下文 + `web_search_call` 条目回填）；其余托管 / freeform 类型仍跳过
+  （`tool_search` / `image_generation` / `file_search` / `custom`）
 - `reasoning.effort` → 顶层 `reasoning_effort`（出口侧字段名映射）
 - `text.format` → `response_format`（`text`/`json_object` 直通，`json_schema`
   展开成 chat 的嵌套结构；无法表达的形状显式 400）
@@ -59,6 +62,11 @@ _UNSUPPORTED_ITEM_TYPES = (
 # 丢弃即无损 / 无副作用：加密推理内容与压缩检查点对 chat 上游没有意义
 # （上游不认这个字段），丢掉不影响回答质量，只是不再回传给客户端。
 _DROPPED_ITEM_TYPES = ("reasoning", "compaction")
+
+# Responses 的托管检索工具类型：本网关不把它塞进 chat 工具表，而是**自己
+# 执行**（`web_search_query` + `api/tools.search_web`）。Codex CLI 默认配置
+# 必带 `web_search`，且客户端不会降级重试。
+_WEB_SEARCH_TOOL_TYPES = ("web_search", "web_search_preview")
 
 
 def _content_part(part: dict[str, Any], where: str) -> dict[str, Any]:
@@ -241,8 +249,13 @@ def _map_tools(tools: Any) -> list[dict[str, Any]]:
       `ToolName::new(namespace, name)`）：展平成 `{ns}__{name}` 在客户端看来
       是一个「默认命名空间里不存在的新工具」，模型一旦调用就是
       `unsupported call`，比不提供更糟。
-    * 其余（`web_search` / `tool_search` / `image_generation` / `file_search` /
-      `custom` …）：托管工具由**推理服务端**执行，本网关没有该能力；
+    * `web_search` / `web_search_preview`：**托管检索**，不进 chat 工具表。
+      本网关已能自己执行检索（`/v1/tools/search`），所以由 `api/responses.py`
+      在配额准入后、调上游前取检索词跑一遍（`web_search_query`），命中内容
+      插到首条 system 消息并把结果作为 `web_search_call` 条目回填给客户端。
+      仍从 chat 工具表跳过：上游没有托管工具语义，透传只会让整轮 400。
+    * 其余（`tool_search` / `image_generation` / `file_search` / `custom` …）：
+      托管工具由**推理服务端**执行，本网关没有该能力；
       `custom` 是 freeform 工具（`apply_patch` 的 lark 语法），chat 的
       `function.parameters` 表达不了「整段自由文本」还不破坏 Codex 的
       `custom_tool_call` 配对。跳过是降级，但 400 会让**整轮请求失败**——
@@ -261,6 +274,10 @@ def _map_tools(tools: Any) -> list[dict[str, Any]]:
                 seen.add(name)
                 mapped.append({"type": "function", "function": function})
             continue
+        if kind in _WEB_SEARCH_TOOL_TYPES:
+            logger.debug("responses: %r（tools[%d]）由网关内置检索承接",
+                         kind, index)
+            continue
         if kind != "function":
             logger.debug("responses: 跳过无法翻译的工具类型 %r（tools[%d]）",
                          kind, index)
@@ -271,6 +288,48 @@ def _map_tools(tools: Any) -> list[dict[str, Any]]:
         seen.add(function["name"])
         mapped.append({"type": "function", "function": function})
     return mapped
+
+
+def web_search_query(body: Any) -> str | None:
+    """请求带托管检索工具时返回检索词；不带 → None。
+
+    查 `tools` 里有没有 `web_search` / `web_search_preview`，有则取**最后一条
+    user 消息**的文本当 query（多轮历史里最后一条就是本轮意图）。带工具却拿
+    不到文本（纯图片 / 没有 user 消息）时显式 400：本网关得先有检索词才能
+    执行，静默跳过等于把「检索结果」退化成「模型凭空回答」。
+    """
+    if not isinstance(body, dict):
+        return None
+    tools = body.get("tools")
+    if not isinstance(tools, list):
+        return None
+    if not any(isinstance(tool, dict) and tool.get("type") in _WEB_SEARCH_TOOL_TYPES
+               for tool in tools):
+        return None
+    query = _latest_user_text(body.get("input"))
+    if query is None:
+        raise InvalidRequest(
+            "web_search needs a text user message: this gateway runs the search "
+            "itself, so there is nothing to search for")
+    return query
+
+
+def _latest_user_text(raw_input: Any) -> str | None:
+    """最后一条 `user` 消息的文本；字符串输入整段即文本。"""
+    if isinstance(raw_input, str):
+        return raw_input.strip() or None
+    if not isinstance(raw_input, list):
+        return None
+    for item in reversed(raw_input):
+        if not isinstance(item, dict) or item.get("type", "message") != "message":
+            continue
+        if item.get("role") != "user":
+            continue
+        mapped = _content_value(item.get("content"))
+        text = mapped if isinstance(mapped, str) else "".join(
+            part.get("text", "") for part in mapped)
+        return text.strip() or None
+    return None
 
 
 def _function_tool(tool: dict[str, Any], where: str) -> dict[str, Any]:

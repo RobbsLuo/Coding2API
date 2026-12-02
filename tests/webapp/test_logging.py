@@ -75,7 +75,7 @@ def test_handler_has_timestamp_format():
     assert LOG_FORMAT and DATE_FORMAT
 
 
-def test_audit_logger_reaches_handler_after_build_app():
+def test_audit_logger_reaches_handler_after_build_app(tmp_path):
     """回归审计黑洞：build_app 之后应用 logger 的 INFO 必须真的写到 handler。
 
     不断言 caplog：caplog 靠往 root 加 handler 捕获，不能证明**我们的**

@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import Request
@@ -102,6 +102,7 @@ async def dispatch_compat(
         translator_for: Callable[[str], StreamSink | None] | None = None,
         convert: Callable[[dict[str, Any]], Any] | None = None,
         on_body: Callable[[Any], None] | None = None,
+        before_execute: Callable[[ChatRequest], Awaitable[None]] | None = None,
 ) -> JSONResponse | StreamingResponse:
     """读体 → 解析 → 白名单 → 按 stream 分派到流式或非流式出口。
 
@@ -109,6 +110,9 @@ async def dispatch_compat(
     即用默认 chat 形状）；`convert(completion)` 把非流式 completion 转成该
     协议的响应体（chat 出口为 None，直接回 completion）；`on_body` 是解析前
     的原始体钩子（chat 出口用它做诊断落盘）。
+    `before_execute` 在配额准入之后、任何上游调用之前跑（Responses 出口用它
+    做托管 `web_search` 的代执行）：它消耗凭证池额度，必须排在准入之后，否则
+    0 配额 Key 能绕过配额无限消耗检索额度。
     """
     body = await read_json_body(request)
     if on_body is not None:
@@ -123,6 +127,12 @@ async def dispatch_compat(
         lease = _admit_quota(request, principal, chat_request)
     except QuotaExceeded as error:
         return quota_exceeded_response(error)
+    if before_execute is not None:
+        try:
+            await before_execute(chat_request)
+        except BaseException:
+            lease.release()          # 检索失败同样不该占着并发名额
+            raise
     if chat_request.stream:
         # 前置校验：在 200 响应头发出前拒绝不可能成功的请求（否则只能断流）
         try:

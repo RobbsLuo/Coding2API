@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from src.compat.openai.request import InvalidRequest
-from src.compat.responses.request import parse_responses_request
+from src.compat.responses.request import parse_responses_request, web_search_query
 
 # ------------------------------------------------------------- 入站映射
 
@@ -426,3 +426,75 @@ def test_function_call_output_content_items_with_image():
              {"type": "input_image", "image_url": "https://x/y.png"}]}}]})
     assert request.raw["messages"][0]["content"] == [
         {"type": "image_url", "image_url": {"url": "https://x/y.png"}}]
+
+
+# --------------------------------------------------- web_search 托管检索
+
+def test_web_search_query_reads_last_user_text():
+    """`web_search` 由网关执行：query 取最后一条 user 消息。"""
+    assert web_search_query({
+        "tools": [{"type": "web_search"}],
+        "input": [
+            {"type": "message", "role": "user", "content": "old"},
+            {"type": "message", "role": "user", "content": [
+                {"type": "input_text", "text": "new "},
+                {"type": "input_text", "text": "question"}]},
+        ],
+    }) == "new question"
+
+
+def test_web_search_query_accepts_preview_variant_and_string_input():
+    assert web_search_query({"tools": [{"type": "web_search_preview"}],
+                             "input": "  hi  "}) == "hi"
+
+
+def test_web_search_query_none_without_hosted_tool():
+    """没有 `web_search`（或无 tools / 非对象体）→ None，不动请求。"""
+    assert web_search_query({"input": "hi"}) is None
+    assert web_search_query({"input": "hi", "tools": "x"}) is None
+    assert web_search_query({"input": "hi", "tools": [{"type": "function"},
+                                                      {"type": "custom"}]}) is None
+    assert web_search_query(["not", "an", "object"]) is None
+
+
+def test_web_search_query_rejects_missing_user_text():
+    """带 `web_search` 却拿不到检索词 → 可读 400，而不是静默不检索。"""
+    with pytest.raises(InvalidRequest, match="web_search needs a text user message"):
+        web_search_query({"tools": [{"type": "web_search"}],
+                          "input": [{"role": "assistant", "content": "a"}]})
+    with pytest.raises(InvalidRequest, match="web_search needs a text user message"):
+        web_search_query({"tools": [{"type": "web_search"}], "input": "   "})
+    with pytest.raises(InvalidRequest, match="web_search needs a text user message"):
+        web_search_query({"tools": [{"type": "web_search"}], "input": [
+            {"role": "user", "content": [
+                {"type": "input_image", "image_url": "https://i"}]}]})
+
+
+def test_web_search_query_skips_non_message_items():
+    """历史里的 `reasoning` / `function_call` 不是检索词来源。"""
+    assert web_search_query({"tools": [{"type": "web_search"}], "input": [
+        {"type": "reasoning", "summary": []},
+        {"type": "message", "role": "user", "content": "q"},
+    ]}) == "q"
+
+
+def test_web_search_query_without_input_raises():
+    """`input` 缺失 / 非字符串非数组 → 拿不到检索词 → 400。"""
+    with pytest.raises(InvalidRequest, match="web_search needs a text user message"):
+        web_search_query({"tools": [{"type": "web_search"}]})
+
+
+def test_web_search_query_skips_foreign_input_items():
+    """非对象项与非 message 类型项都跳过，继续往前找 user 文本。"""
+    assert web_search_query({"tools": [{"type": "web_search"}], "input": [
+        {"role": "user", "content": "real"},
+        "junk", {"type": "function_call", "name": "f"},
+    ]}) == "real"
+
+
+def test_web_search_query_skips_assistant_message():
+    """历史里的 assistant 消息不是检索词来源。"""
+    assert web_search_query({"tools": [{"type": "web_search"}], "input": [
+        {"role": "assistant", "content": "answer"},
+        {"role": "user", "content": "next"},
+    ]}) == "next"

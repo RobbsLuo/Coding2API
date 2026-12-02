@@ -6,6 +6,7 @@ import json
 
 from fastapi.testclient import TestClient
 
+from src.compat.openai.request import ChatRequest
 from src.config import Settings
 from src.main import build_app
 from src.provider.base import ErrKind, Event, EventKind, Quota, Usage
@@ -241,3 +242,151 @@ def test_endpoint_model_alias_and_session_indicator(tmp_path):
             "model": "glm-5.2@codebuddy", "input": "hi",
             "prompt_cache_key": "thread-1"})
     assert provider.last_payload["prompt_cache_key"] == "thread-1"
+
+
+# -------------------------------------------------- web_search 托管检索接线
+
+class _SearchProvider(_Provider):
+    """额外的内置检索实现（`/agenttool/v1/search` 的渠道替身）。"""
+
+    def __init__(self, status: int | None = None) -> None:
+        super().__init__()
+        self.status = status
+        self.queries: list[str] = []
+
+    async def search_web(self, credential_data, *, query, max_results=5,
+                         allowed_domains=None, blocked_domains=None,
+                         freshness=None):
+        from src.provider.codebuddy.tools import ToolRejected
+
+        self.queries.append(query)
+        if self.status is not None:
+            raise ToolRejected(self.status, "nope")
+        return {"provider": "p", "total_results": 1, "response_time_ms": 5,
+                "results": [{"title": "Doc", "url": "https://d", "snippet": "s",
+                             "favicon": "ignored"}]}
+
+
+def test_endpoint_web_search_is_executed_and_backfilled(tmp_path):
+    """`web_search` 不再被丢弃：网关自己检索，命中作为 `web_search_call` 回填。"""
+    provider = _SearchProvider()
+    app = _app(tmp_path, provider)
+    with TestClient(app) as client:
+        response = client.post("/v1/responses", headers=_auth(app), json={
+            "model": "glm-5.2@codebuddy", "input": "what is new?",
+            "tools": [{"type": "web_search"}],
+        })
+    assert response.status_code == 200
+    body = response.json()
+    item = body["output"][0]
+    assert item["type"] == "web_search_call"
+    assert item["action"] == {"type": "search", "query": "what is new?"}
+    assert item["results"] == [{"title": "Doc", "url": "https://d", "snippet": "s"}]
+    assert body["output"][1]["type"] == "message"
+    assert provider.queries == ["what is new?"]
+    system = provider.last_payload["messages"][0]
+    assert system["role"] == "system"
+    assert "https://d" in system["content"]
+    assert "tools" not in provider.last_payload
+
+
+def test_endpoint_web_search_stream_prepends_item(tmp_path):
+    provider = _SearchProvider()
+    app = _app(tmp_path, provider)
+    with TestClient(app) as client:
+        response = client.post("/v1/responses", headers=_auth(app), json={
+            "model": "glm-5.2@codebuddy", "input": "q", "stream": True,
+            "tools": [{"type": "web_search"}],
+        })
+    assert response.status_code == 200
+    added = [json.loads(line[6:]) for line in response.text.split("\n")
+             if line.startswith("data: ") and "output_item.added" in line]
+    assert added[0]["item"]["type"] == "web_search_call"
+    assert added[0]["output_index"] == 0
+    completed = [json.loads(line[6:]) for line in response.text.split("\n")
+                 if line.startswith("data: ") and "response.completed" in line][0]
+    assert completed["response"]["output"][0]["type"] == "web_search_call"
+
+
+def test_endpoint_web_search_failure_is_readable_400(tmp_path):
+    app = _app(tmp_path, _SearchProvider(status=429))
+    with TestClient(app) as client:
+        response = client.post("/v1/responses", headers=_auth(app), json={
+            "model": "glm-5.2@codebuddy", "input": "q",
+            "tools": [{"type": "web_search"}],
+        })
+    assert response.status_code == 400
+    assert "web_search failed" in response.json()["error"]["message"]
+
+
+def test_search_sink_prelude_is_idempotent_and_delegates():
+    """`_SearchSink`：只补一次前置条目，其余属性透给真正的翻译器。"""
+    from src.api.responses import _SearchSink
+    from src.compat.responses.response import ResponsesStreamTranslator
+
+    delegate = ResponsesStreamTranslator("m")
+    sink = _SearchSink(delegate, ("q", [{"title": "Doc", "url": "https://d",
+                                         "snippet": ""}]))
+    frames = b"".join(sink.finish())
+    assert frames.count(b"web_search_call") >= 2      # added + done
+    # 第二次不再重复注入（`_prelude` 只发一次）
+    assert b"".join(sink.translate(Event(kind=EventKind.FINISH,
+                                          finish_reason="stop"))).count(
+        b"web_search_call") == 0
+    sink.usage = Usage(input_tokens=1, output_tokens=1)
+    assert delegate.usage is sink.usage
+
+
+def test_inject_instructions_skips_empty_snippet():
+    """命中条目没有摘要时不写空行（`snippet` 可选）。"""
+    from src.api.responses import _inject_instructions
+
+    chat = ChatRequest(model="m", messages=[{"role": "user", "content": "q"}],
+                       stream=False, raw={})
+    _inject_instructions(chat, "q", [{"title": "T", "url": "https://d",
+                                      "snippet": ""}])
+    assert chat.messages[0]["role"] == "system"
+    assert "1. T — https://d" in chat.messages[0]["content"]
+    assert chat.messages[0]["content"].count("\n") == 2
+
+
+def test_inject_instructions_merges_into_existing_system():
+    """客户端自带的 `instructions` 已在首条 system 里：合并，不造两条。"""
+    from src.api.responses import _inject_instructions
+
+    chat = ChatRequest(model="m",
+                       messages=[{"role": "system", "content": "you are codex"}],
+                       stream=False, raw={})
+    _inject_instructions(chat, "q", [{"title": "T", "url": "https://d",
+                                      "snippet": "s"}])
+    assert len(chat.messages) == 1
+    assert chat.messages[0]["content"].endswith("\n\nyou are codex")
+
+
+def test_endpoint_web_search_respects_quota_before_searching(tmp_path):
+    """配额拒绝发生在检索**之前**：不多消耗一次凭证池检索额度。"""
+    provider = _SearchProvider()
+    app = _app(tmp_path, provider)
+    app.state.user_repo.set_policy("root", allowed_models="",
+                                   quota=json.dumps({"rpm": 1}))
+    payload = {"model": "glm-5.2@codebuddy", "input": "q",
+               "tools": [{"type": "web_search"}]}
+    with TestClient(app) as client:
+        assert client.post("/v1/responses", headers=_auth(app),
+                           json=payload).status_code == 200
+        blocked = client.post("/v1/responses", headers=_auth(app), json=payload)
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["type"] == "quota_exceeded"
+    assert provider.queries == ["q"]        # 第二次没发检索
+    assert provider.calls == 1
+
+
+def test_hosted_search_twice_reuses_created_event():
+    """第二次 `hosted_search` 不再重发 `response.created`（同一响应一个）。"""
+    from src.compat.responses.response import ResponsesStreamTranslator
+
+    translator = ResponsesStreamTranslator("m")
+    b"".join(translator.hosted_search("a", []))
+    second = b"".join(translator.hosted_search("b", []))
+    assert b"response.created" not in second
+    assert b"web_search_call" in second
