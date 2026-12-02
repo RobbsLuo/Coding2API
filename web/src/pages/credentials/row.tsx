@@ -99,7 +99,7 @@ export function ColumnHeaderRow({
                     hint={<ColumnHint text={t("row.tokenHint")} />} />
       {/* 成长中心列只在支持的渠道出现：其余渠道后端没有 growth 能力，常驻一列只会整列「—」。
           **但列数必须恒定**：表格是 auto 布局，少一格会重算整张表的列宽，下面展开的组
-          就会整列错位（操作列从 1207 跳到 926）。故不支持的渠道用一个空占位格顶住，
+          {tr("就会整列错位（操作列从 1207 跳到 926）。故不支持的渠道用一个空占位格顶住，")}
           而不是让操作列 colSpan 吃掉——占位格不参与内容定宽，列宽口径才不变。 */}
       {showGrowth ? (
         <SortableHead label={t("col.growth")} columnKey="growth_last_run_at"
@@ -282,9 +282,9 @@ export function Row({
               {formatNumber(remaining)} / {formatNumber(total)}
             </span>
             {/* 流水入口紧贴它要解释的数字：曾经在「更多操作」菜单里，打开前看不到
-                任何余额上下文。下箭头是行内展开语义（非弹层），展开后箭头翻转。
-                仅 admin/operator 可用——接口本身就是该门槛。zen / kilo 免费层没有
-                额度接口、也没有额度探测，流水恒为空，入口只会给出空抽屉，不渲染。
+                {tr("任何余额上下文。下箭头是行内展开语义（非弹层），展开后箭头翻转。")}
+                {tr("仅 admin/operator 可用——接口本身就是该门槛。zen / kilo 免费层没有")}
+                {tr("额度接口、也没有额度探测，流水恒为空，入口只会给出空抽屉，不渲染。")}
                 `ledger` 按本行讲的那本账传（CodeArts＝积分账），否则会读到另一本账。 */}
             {canWrite && hasQuotaProbe(credential.provider) && (
               <Button
@@ -368,8 +368,8 @@ export function Row({
             ) : (
               <>
                 {/* 探测 / 签到是高频日常动作，从「更多」菜单提出来常驻，
-                    少一次点击；其余低频动作仍收在菜单里。
-                    zen / kilo 免费层探测无意义（上游无额度接口，探测恒失败）；
+                    {tr("少一次点击；其余低频动作仍收在菜单里。")}
+                    {tr("zen / kilo 免费层探测无意义（上游无额度接口，探测恒失败）；")}
                     签到现全渠道支持（CodeArts 已接入）。 */}
                 {hasQuotaProbe(credential.provider) && (
                   <>

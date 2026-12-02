@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { trText } from "../i18n";
+import { tr } from "../i18n";
 import { FileTerminal, Pause, Play, Trash2 } from "lucide-react";
 import { ApiError } from "../api/client";
 import {
@@ -170,7 +172,7 @@ export function LogsPage() {
         if (caught instanceof ApiError && caught.status === 404) {
           setAvailable(false);
         } else {
-          setError(errorText(caught, "读取日志失败，请稍后重试。"));
+          setError(errorText(caught, tr("读取日志失败，请稍后重试。")));
         }
       })
       .finally(() => {
@@ -211,27 +213,27 @@ export function LogsPage() {
     });
   };
 
-  const pausedLabel = paused ? "已暂停" : status === "error" ? "实时连接已断开" : "实时";
+  const pausedLabel = paused ? tr("已暂停") : status === "error" ? tr("实时连接已断开") : tr("实时");
 
   return (
     <div className="space-y-6" data-testid="logs-page">
       <PageHeader
-        eyebrow="运维"
-        title="服务端日志"
-        description="本进程最近产生的日志（进程内环形缓冲，重启清空）。只读视图，不读文件、不 tail；每行发出前经脱敏白名单，含凭证形态的行整行丢弃。"
+        eyebrow={tr("运维")}
+        title={tr("服务端日志")}
+        description={tr("本进程最近产生的日志（进程内环形缓冲，重启清空）。只读视图，不读文件、不 tail；每行发出前经脱敏白名单，含凭证形态的行整行丢弃。")}
         icon={<FileTerminal className="size-5" />}
       />
 
       {available === false ? (
         <div data-testid="logs-disabled">
           <Notice tone="warn">
-            日志页已关闭：热更项 <code>log_buffer_lines</code> 为 0。调到 1 以上即可开启
-            （「任务与配置」→ 可观测性），无需重启。
+            {tr("日志页已关闭：热更项")} <code>log_buffer_lines</code> {tr("为 0。调到 1 以上即可开启")}
+            {tr("（「任务与配置」→ 可观测性），无需重启。")}
           </Notice>
         </div>
       ) : (
         <Panel
-          title={`日志${capacity !== null ? `（缓冲上限 ${capacity} 行）` : ""}`}
+          title={capacity !== null ? tr("日志（缓冲上限 {0} 行）", [capacity]) : tr("日志")}
           action={
             <div className="flex flex-wrap items-center gap-2">
               <span data-testid="logs-status">
@@ -246,7 +248,7 @@ export function LogsPage() {
                 onClick={() => setPaused((value) => !value)}
               >
                 {paused ? <Play className="mr-1 size-3.5" /> : <Pause className="mr-1 size-3.5" />}
-                {paused ? "继续" : "暂停"}
+                {paused ? tr("继续") : tr("暂停")}
               </Button>
               <Button
                 size="sm"
@@ -255,25 +257,25 @@ export function LogsPage() {
                 onClick={() => setLines([])}
               >
                 <Trash2 className="mr-1 size-3.5" />
-                清空
+                {tr("清空")}
               </Button>
             </div>
           }
         >
           <div className="mb-3 flex flex-wrap items-end gap-3">
             <div className="w-64">
-              <Field label="关键字" htmlFor="logs-keyword">
+              <Field label={tr("关键字")} htmlFor="logs-keyword">
                 <Input
                   id="logs-keyword"
                   data-testid="logs-keyword"
                   value={keyword}
-                  placeholder="按消息 / logger / request_id 过滤"
+                  placeholder={tr("按消息 / logger / request_id 过滤")}
                   onChange={(event) => setKeyword(event.target.value)}
                 />
               </Field>
             </div>
             <fieldset className="flex flex-wrap items-center gap-3">
-              <legend className="sr-only">级别</legend>
+              <legend className="sr-only">{tr("级别")}</legend>
               {LOG_LEVELS.map((level) => (
                 <label
                   key={level}
@@ -294,7 +296,7 @@ export function LogsPage() {
                 checked={follow}
                 onCheckedChange={() => setFollow((value) => !value)}
               />
-              跟随最新
+              {tr("跟随最新")}
             </label>
           </div>
 
@@ -310,18 +312,18 @@ export function LogsPage() {
             <EmptyState
               icon={<FileTerminal className="size-5" />}
               data-testid="logs-empty"
-              title={lines.length === 0 ? "还没有日志" : "没有符合筛选条件的行"}
+              title={lines.length === 0 ? tr("还没有日志") : tr("没有符合筛选条件的行")}
               description={
                 lines.length === 0
-                  ? "服务产生新日志时会自动出现在这里（打开「跟随最新」保持滚动）。"
-                  : "调整级别勾选或清空关键字查看全部。"
+                  ? tr("服务产生新日志时会自动出现在这里（打开「跟随最新」保持滚动）。")
+                  : tr("调整级别勾选或清空关键字查看全部。")
               }
             />
           ) : (
             <ol
               className="max-h-[60vh] overflow-y-auto rounded-lg border border-border bg-muted/30 p-2 font-mono text-xs"
               data-testid="logs-list"
-              aria-label="日志行"
+              aria-label={tr("日志行")}
             >
               {visible.map((line) => (
                 <li
@@ -345,7 +347,7 @@ export function LogsPage() {
                       <button
                         type="button"
                         className="ml-2 shrink-0 rounded px-1 text-muted-foreground/80 underline-offset-2 hover:text-foreground hover:underline"
-                        title={`只看这条请求的全部日志（request_id=${line.request_id}）`}
+                        title={trText(`只看这条请求的全部日志（request_id=${line.request_id}）`)}
                         data-testid="log-request-id"
                         onClick={() => setKeyword(line.request_id ?? "")}
                       >
@@ -363,9 +365,9 @@ export function LogsPage() {
       )}
 
       <Notice tone="muted">
-        只收本进程日志；缓冲随 <code>log_buffer_lines</code> 热更（调小立即裁掉最旧的行）。
-        脱敏规则：含 token / secret / authorization / cookie / password / api_key /
-        <code>sk-</code> 形态的行整行丢弃——宁可漏一条，也不把凭证送进浏览器。
+        {tr("只收本进程日志；缓冲随")} <code>log_buffer_lines</code> {tr("热更（调小立即裁掉最旧的行）。")}
+        {tr("脱敏规则：含 token / secret / authorization / cookie / password / api_key /")}
+        <code>sk-</code> {tr("形态的行整行丢弃——宁可漏一条，也不把凭证送进浏览器。")}
       </Notice>
     </div>
   );

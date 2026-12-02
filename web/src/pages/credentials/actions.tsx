@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import { trText } from "../../i18n";
+import { tr } from "../../i18n";
 import { api } from "../../api/client";
 import { formatNumber, probeFailureLabel } from "../../api/display";
 import type { CheckinEvent, Credential, CreditEvent } from "../../api/types";
@@ -88,29 +90,29 @@ export function buildActions(deps: ActionsDeps): Actions {
     // 不必删除重建（以前只能删除）。**保留**上游点名的冷却（限流/余额/
     // 权益/风控）——清掉只会立刻再撞一次上游；要强制清走「强制恢复」。
     revive: (credential) =>
-      void run(() => api.reviveCredential(credential.id), "已恢复该凭证，可参与调度。"),
+      void run(() => api.reviveCredential(credential.id), tr("已恢复该凭证，可参与调度。")),
     forceRevive: (credential) =>
       void run(
         () => api.reviveCredential(credential.id, true),
-        "已强制恢复：上游点名的冷却（限流/余额/权益/风控）也一并清除，请留意可能立刻再撞上游。",
+        tr("已强制恢复：上游点名的冷却（限流/余额/权益/风控）也一并清除，请留意可能立刻再撞上游。"),
       ),
     toggle: (credential) =>
       void run(
         () => api.toggleCredential(credential.id, credential.enabled !== 1),
         // 文案与「已暂停」状态一致：只摘对话流量，后台任务不受影响
         credential.enabled === 1
-          ? "已暂停该凭证的对话流量；签到 / 刷新 / 探测照常。"
+          ? tr("已暂停该凭证的对话流量；签到 / 刷新 / 探测照常。")
           // 取消暂停会一并解除硬禁用（见 repo.set_enabled），提示里要说清，
           // 否则运维看到「已禁用」的号点了取消暂停却没意识到已被放回池子
-          : "已恢复该凭证的对话流量（若原先被禁用，硬禁用也一并解除）。",
+          : tr("已恢复该凭证的对话流量（若原先被禁用，硬禁用也一并解除）。"),
       ),
     pin: (credential) =>
       void run(
         () => api.pinCredential(credential.pinned === 1 ? null : credential.id),
-        credential.pinned === 1 ? "已取消指定。" : "已指定为优先使用。",
+        credential.pinned === 1 ? tr("已取消指定。") : tr("已指定为优先使用。"),
       ),
     remove: (credential) =>
-      void run(() => api.deleteCredential(credential.id), "凭证已删除。").then(() =>
+      void run(() => api.deleteCredential(credential.id), tr("凭证已删除。")).then(() =>
         setConfirmDelete(null),
       ),
     probe: (credential) =>
@@ -122,16 +124,16 @@ export function buildActions(deps: ActionsDeps): Actions {
           // 失败原因用可操作的中文说明，不直接把后端枚举或异常类名丢给用户。
           if (result.probed) {
             showNotice(
-              `探测成功：剩余 ${formatNumber(result.remaining)} / ${formatNumber(result.total)}`,
+              trText(`探测成功：剩余 ${formatNumber(result.remaining)} / ${formatNumber(result.total)}`),
             );
           } else {
             showNotice(
-              `探测失败：${probeFailureLabel(result.reason)}（健康度保持为「未探测」）`,
+              trText(`探测失败：${probeFailureLabel(result.reason)}（健康度保持为「未探测」）`),
             );
           }
           await refresh();
         } catch (caught) {
-          showError(errorText(caught, "探测失败"));
+          showError(errorText(caught, tr("探测失败")));
         } finally {
           setBusy(false);
         }
@@ -143,24 +145,24 @@ export function buildActions(deps: ActionsDeps): Actions {
           const result = await api.checkinCredential(credential.id);
           // 渠道可选回填的活动状态：连续天数/今日积分（TRAE 为 null，拼接自动跳过）
           const streak = result.status?.streak_days ?? null;
-          const tail = streak === null ? "" : `（连续 ${streak} 天）`;
+          const tail = streak === null ? "" : trText(`（连续 ${streak} 天）`);
           if (result.ok && result.already_checked_in) {
             // 渠道把「已签到」返回成 HTTP 400 + code=10001，这不是错误
-            showNotice(`${result.message || "今天已签到，请明天再来"}${tail}`);
+            showNotice(trText(`${result.message || tr("今天已签到，请明天再来")}${tail}`));
           } else if (result.ok) {
             showNotice(
               (result.credit === null
-                ? "签到成功"
-                : `签到成功，获得 ${formatNumber(result.credit)} 积分`) + tail,
+                ? tr("签到成功")
+                : trText(`签到成功，获得 ${formatNumber(result.credit)} 积分`)) + tail,
             );
           } else {
             showNotice(
-              `签到未成功（code=${result.code ?? "null"}）${result.message ? ` ${result.message}` : ""}`,
+              trText(`签到未成功（code=${result.code ?? "null"}）${result.message ? ` ${result.message}` : ""}`),
             );
           }
           await refresh();
         } catch (caught) {
-          showError(errorText(caught, "签到失败"));
+          showError(errorText(caught, tr("签到失败")));
         } finally {
           setBusy(false);
         }
@@ -179,7 +181,7 @@ export function buildActions(deps: ActionsDeps): Actions {
           });
           await refresh();
         } catch (caught) {
-          showError(errorText(caught, "成长中心执行失败"));
+          showError(errorText(caught, tr("成长中心执行失败")));
         } finally {
           setBusy(false);
         }
@@ -200,7 +202,7 @@ export function buildActions(deps: ActionsDeps): Actions {
             sort: "ts", order: "desc",
           });
         } catch (caught) {
-          showError(errorText(caught, "流水读取失败"));
+          showError(errorText(caught, tr("流水读取失败")));
         }
       })(),
     // 签到记录：读本地落库的审计日志（不发上游请求，故对已失效凭证也能查）。
@@ -215,7 +217,7 @@ export function buildActions(deps: ActionsDeps): Actions {
           const result = await api.checkinEvents(credential.id);
           setCheckinLog({ credentialId: credential.id, events: result.events });
         } catch (caught) {
-          showError(errorText(caught, "签到记录读取失败"));
+          showError(errorText(caught, tr("签到记录读取失败")));
         }
       })(),
     activity: (credential) =>
@@ -224,11 +226,11 @@ export function buildActions(deps: ActionsDeps): Actions {
         try {
           const result = await api.reportActivity(credential.id);
           showNotice(result.ok
-            ? "活跃上报成功（已补发一条对话事件）"
-            : `活跃上报失败：${result.message || "未知原因"}`);
+            ? tr("活跃上报成功（已补发一条对话事件）")
+            : trText(`活跃上报失败：${result.message || tr("未知原因")}`));
           await refresh();
         } catch (caught) {
-          showError(errorText(caught, "活跃上报失败"));
+          showError(errorText(caught, tr("活跃上报失败")));
         } finally {
           setBusy(false);
         }
@@ -254,9 +256,9 @@ export function buildActions(deps: ActionsDeps): Actions {
           anchor.click();
           anchor.remove();
           URL.revokeObjectURL(url);
-          showNotice("已导出凭证 JSON（含明文令牌，请妥善保管）");
+          showNotice(tr("已导出凭证 JSON（含明文令牌，请妥善保管）"));
         } catch (caught) {
-          showError(errorText(caught, "导出凭证失败"));
+          showError(errorText(caught, tr("导出凭证失败")));
         }
       })(),
   };

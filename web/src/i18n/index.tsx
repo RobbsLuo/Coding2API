@@ -1,5 +1,8 @@
-import { createContext, useCallback, useContext, useMemo, useState } from "react";
+import { Fragment, createContext, useCallback, useContext, useMemo, useState } from "react";
 import { EN, ZH, type MessageKey } from "./messages";
+import { setTrLang } from "./text";
+
+export { tr, trText, TEXT_EN, getTrLang, setTrLang } from "./text";
 
 export type Lang = "zh" | "en";
 
@@ -83,6 +86,9 @@ export function I18nProvider({
   initial?: Lang;
 }) {
   const [lang, setLangState] = useState<Lang>(() => initial ?? detectLang());
+  // 同步「就地文案」翻译器（tr）的当前语言；语言切换时整树重挂（下方 keyed Fragment）
+  // 让直接调用 tr 的组件也能重新求值。
+  setTrLang(lang);
   const setLang = useCallback((next: Lang) => {
     setLangState(next);
     saveLang(next);
@@ -91,7 +97,11 @@ export function I18nProvider({
     () => ({ lang, setLang, t: (key: MessageKey) => translate(key, lang) }),
     [lang, setLang],
   );
-  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+  return (
+    <I18nContext.Provider value={value}>
+      <Fragment key={lang}>{children}</Fragment>
+    </I18nContext.Provider>
+  );
 }
 
 /** 取当前语言与 `t()`。语言变化会通过 context 触发订阅者重渲染。 */

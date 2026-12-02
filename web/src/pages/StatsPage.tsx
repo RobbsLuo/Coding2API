@@ -1,4 +1,6 @@
 import { useMemo, useState } from "react";
+import { trText } from "../i18n";
+import { tr } from "../i18n";
 import { BarChart3 } from "lucide-react";
 import { useSessionContext } from "../Layout";
 import { useSort } from "../hooks/useSort";
@@ -195,11 +197,11 @@ export function StatsPage() {
   };
 
   const drillLabels: string[] = [];
-  if (drill.username) drillLabels.push(`用户：${drill.username}`);
-  if (drill.provider) drillLabels.push(`渠道：${providerLabel(drill.provider)}`);
-  if (drill.model) drillLabels.push(`模型：${drill.model}`);
-  if (drill.credential_id) drillLabels.push(`凭证：${drill.credential_id.slice(0, 12)}`);
-  if (drill.ok !== undefined) drillLabels.push(drill.ok === 0 ? "只看失败" : "只看成功");
+  if (drill.username) drillLabels.push(trText(`用户：${drill.username}`));
+  if (drill.provider) drillLabels.push(trText(`渠道：${providerLabel(drill.provider)}`));
+  if (drill.model) drillLabels.push(trText(`模型：${drill.model}`));
+  if (drill.credential_id) drillLabels.push(trText(`凭证：${drill.credential_id.slice(0, 12)}`));
+  if (drill.ok !== undefined) drillLabels.push(drill.ok === 0 ? tr("只看失败") : tr("只看成功"));
 
   const exportCsv = async () => {
     setExporting(true);
@@ -219,10 +221,10 @@ export function StatsPage() {
       anchor.remove();
       URL.revokeObjectURL(url);
       setExportNotice(truncated
-        ? `已导出 ${rowCount} 条，达到上限被截断；请缩小时间范围或加筛选后重试。`
-        : `已导出 ${rowCount} 条明细。`);
+        ? trText(`已导出 ${rowCount} 条，达到上限被截断；请缩小时间范围或加筛选后重试。`)
+        : trText(`已导出 ${rowCount} 条明细。`));
     } catch (error) {
-      setExportNotice(error instanceof Error ? `导出失败：${error.message}` : "导出失败。");
+      setExportNotice(error instanceof Error ? trText(`导出失败：${error.message}`) : tr("导出失败。"));
     } finally {
       setExporting(false);
     }
@@ -330,9 +332,9 @@ export function StatsPage() {
   return (
     <div className="space-y-6" data-testid="stats-page">
       <PageHeader
-        eyebrow="控制台"
-        title="用量统计"
-        description="按时间范围查看请求量、成功率与 token 消耗；数据按 API Key 归属用户统计，管理员与操作员可看全量，只读用户只能看自己。"
+        eyebrow={tr("控制台")}
+        title={tr("用量统计")}
+        description={tr("按时间范围查看请求量、成功率与 token 消耗；数据按 API Key 归属用户统计，管理员与操作员可看全量，只读用户只能看自己。")}
         icon={<BarChart3 className="size-5" />}
       />
 

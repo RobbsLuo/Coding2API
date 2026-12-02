@@ -12,6 +12,8 @@
  * 与搬出前同址同式，不跨组件传中间值。
  */
 import { ToggleLeft, ToggleRight } from "lucide-react";
+import { trText } from "../../i18n";
+import { tr } from "../../i18n";
 import { Metric, Notice } from "../../ui";
 import {
   formatAssumedCacheRate,
@@ -105,17 +107,17 @@ export function StatsOverviewCards({
     && stats?.input_tokens !== undefined
     && cachedInput < stats.input_tokens;
   const tokenHint =
-    `输入 ${formatCompact(stats?.input_tokens)}（命中 ${hitText} · 未命中 ${missText}）`
-    + ` · 输出 ${formatCompact(stats?.output_tokens)} · 推理 ${formatCompact(stats?.reasoning_tokens)}`
-    + ` · 缓存命中率 ${cacheRateText}`
-    + (cacheReported && partialCache ? "（按已上报请求计算）" : "");
+    trText(`输入 ${formatCompact(stats?.input_tokens)}（命中 ${hitText} · 未命中 ${missText}）`)
+    + trText(` · 输出 ${formatCompact(stats?.output_tokens)} · 推理 ${formatCompact(stats?.reasoning_tokens)}`)
+    + trText(` · 缓存命中率 ${cacheRateText}`)
+    + (cacheReported && partialCache ? tr("（按已上报请求计算）") : "");
   const cacheNotice = stats === undefined
     ? null
     : cacheReported
-      ? (partialCache ? "命中率按已上报请求计算" : null)
+      ? (partialCache ? tr("命中率按已上报请求计算") : null)
       : assumed !== null
-        ? "上游未上报缓存字段，命中数与命中率为按校准比例的推算（≈）"
-        : "上游未上报缓存字段，显示 — 不代表未命中";
+        ? tr("上游未上报缓存字段，命中数与命中率为按校准比例的推算（≈）")
+        : tr("上游未上报缓存字段，显示 — 不代表未命中");
 
   const compression = useCompressionFeed({ stats, isOperator, since, until, rangeReady });
   const counters = compression.counters;
@@ -125,42 +127,42 @@ export function StatsOverviewCards({
       {overviewFailed && (
         <div data-testid="stats-overview-error">
           <Notice tone="danger">
-            总览数据加载失败：服务可能暂时不可用或会话已过期。
-            下方指标显示为「—」是取不到数，不是真的没有用量。
+            {tr("总览数据加载失败：服务可能暂时不可用或会话已过期。")}
+            {tr("下方指标显示为「—」是取不到数，不是真的没有用量。")}
           </Notice>
         </div>
       )}
 
       {/* 一块表面、发丝分隔线：`gap-px` 让相邻格子自己画线，不再给每格套边框。
-          主指标不带 icon、不带 tone：请求量不是「成功」语义，绿色留给真正的
+          {tr("主指标不带 icon、不带 tone：请求量不是「成功」语义，绿色留给真正的")}
           成功状态；装饰性图标不传达信息，label 已说明一切。 */}
       <section
-        aria-label="用量概览统计"
+        aria-label={tr("用量概览统计")}
         className="flex flex-col gap-px overflow-hidden rounded-xl border border-border/70 bg-border/70 shadow-sm"
       >
         <div className="grid grid-cols-2 gap-px bg-border/70 lg:grid-cols-4">
           <Metric
-            label="请求数"
+            label={tr("请求数")}
             value={formatNumber(stats?.requests)}
-            hint={`成功 ${formatNumber(stats?.ok_count)} · 成功率 ${rateText}`}
+            hint={trText(`成功 ${formatNumber(stats?.ok_count)} · 成功率 ${rateText}`)}
             className="rounded-none bg-panel shadow-none ring-0"
           />
           <Metric
-            label="Token 消耗"
+            label={tr("Token 消耗")}
             value={formatCompact(totalTokens)}
             hint={tokenHint}
             className="rounded-none bg-panel shadow-none ring-0"
           />
           <Metric
-            label="成本（估算）"
+            label={tr("成本（估算）")}
             value={formatMoney(stats?.cost_cny, "CNY")}
-            hint={`美元 ${formatMoney(stats?.cost_usd, "USD")} · 按 OpenRouter 刊例价折算`}
+            hint={trText(`美元 ${formatMoney(stats?.cost_usd, "USD")} · 按 OpenRouter 刊例价折算`)}
             className="rounded-none bg-panel shadow-none ring-0"
           />
           <Metric
-            label="平均耗时"
+            label={tr("平均耗时")}
             value={formatLatency(stats?.avg_latency_ms)}
-            hint={`首字延迟 ${formatLatency(stats?.avg_ttfb_ms)}`}
+            hint={trText(`首字延迟 ${formatLatency(stats?.avg_ttfb_ms)}`)}
             className="rounded-none bg-panel shadow-none ring-0"
           />
         </div>
@@ -169,22 +171,22 @@ export function StatsOverviewCards({
             xl 起收成一行 7 格；两种宽度都填满，不留 border 色的空格。 */}
         <div className="grid grid-cols-2 gap-px bg-border/70 xl:grid-cols-7">
           <StatCell
-            label="输出速度"
+            label={tr("输出速度")}
             testId="stat-speed"
             value={formatSpeed(stats?.tps_visible, stats?.tps_estimated)}
             hint={
               stats?.tps === null
-                ? "该范围内没有可用的生成时间样本"
-                : `总产出（含思考）${formatSpeed(stats?.tps, stats?.tps_estimated)}`
+                ? tr("该范围内没有可用的生成时间样本")
+                : trText(`总产出（含思考）${formatSpeed(stats?.tps, stats?.tps_estimated)}`)
             }
           />
           <StatCell
-            label="缓存命中率"
+            label={tr("缓存命中率")}
             testId="stat-cache"
             value={cacheRateText}
             hint={
               <>
-                命中 {hitText} · 未命中 {missText}
+{trText("命中 ")}{hitText}{trText(" · 未命中 ")}{missText}
                 {cacheNotice && (
                   <span className="mt-0.5 block" data-testid="stat-cache-note">
                     {cacheNotice}
@@ -194,10 +196,10 @@ export function StatsOverviewCards({
             }
           />
           <StatCell
-            label="Credit 消耗"
+            label={tr("Credit 消耗")}
             testId="stat-credit"
             value={formatCredit(stats?.credit, stats?.credit_estimated)}
-            hint="渠道可选字段；≈ 为推算值"
+            hint={tr("渠道可选字段；≈ 为推算值")}
             className="col-span-2 xl:col-span-1"
           />
 
@@ -207,28 +209,28 @@ export function StatsOverviewCards({
               data-testid="compress-panel"
             >
               <StatCell
-                label="压缩触发次数"
+                label={tr("压缩触发次数")}
                 value={formatNumber(counters?.triggers)}
-                hint={`tool 输出 ${formatNumber(counters?.tool_triggers)} · 上下文裁剪 ${formatNumber(counters?.context_trims)}`}
+                hint={trText(`tool 输出 ${formatNumber(counters?.tool_triggers)} · 上下文裁剪 ${formatNumber(counters?.context_trims)}`)}
               />
               <StatCell
-                label="省下 token（估算）"
+                label={tr("省下 token（估算）")}
                 value={formatCompact(counters?.tokens_saved)}
                 hint={
                   <>
-                    字符 {formatCompact(counters?.chars_saved)} · 按 0.25 token/字符下界估算
+{trText("字符 ")}{formatCompact(counters?.chars_saved)}{trText(" · 按 0.25 token/字符下界估算")}
                   </>
                 }
               />
               <StatCell
-                label="同期缓存命中率"
+                label={tr("同期缓存命中率")}
                 value={compression.hitRate}
-                hint={`命中 ${formatCompact(stats?.cached_tokens ?? null)} · 输入 ${formatCompact(stats?.input_tokens)}`}
+                hint={trText(`命中 ${formatCompact(stats?.cached_tokens ?? null)} · 输入 ${formatCompact(stats?.input_tokens)}`)}
               />
               <StatCell
-                label="原地不变"
+                label={tr("原地不变")}
                 value={formatNumber(counters?.unchanged)}
-                hint="开关开着但载荷没变 = 白开证据"
+                hint={tr("开关开着但载荷没变 = 白开证据")}
               />
             </div>
           )}
@@ -243,21 +245,21 @@ export function StatsOverviewCards({
               {compression.switchLabel}
             </span>
             {compression.loading && (
-              <span data-testid="compress-panel-loading">正在读取压缩计数…</span>
+              <span data-testid="compress-panel-loading">{tr("正在读取压缩计数…")}</span>
             )}
             {compression.failed && (
               <span data-testid="compress-panel-error">
-                压缩读数不可用（端点无响应或会话已过期）；这不影响压缩本身，按开关继续生效。
+                {tr("压缩读数不可用（端点无响应或会话已过期）；这不影响压缩本身，按开关继续生效。")}
               </span>
             )}
             {compression.idle && (
               <span data-testid="compress-panel-empty">
-                所选时间窗内压缩未触发，也没有可压的 tool 输出或裁掉的历史；上方「缓存命中率」即为当前代价。
+                {tr("所选时间窗内压缩未触发，也没有可压的 tool 输出或裁掉的历史；上方「缓存命中率」即为当前代价。")}
               </span>
             )}
             <span>
-              判断口径：省下的 token 要大于命中率下降造成的未命中 token 才值得开；
-              命中率异常时先看「上下文裁剪」次数。计数按小时分桶、保留 45 天，「全部」为终身累计。
+              {tr("判断口径：省下的 token 要大于命中率下降造成的未命中 token 才值得开；")}
+              {tr("命中率异常时先看「上下文裁剪」次数。计数按小时分桶、保留 45 天，「全部」为终身累计。")}
             </span>
           </div>
         )}

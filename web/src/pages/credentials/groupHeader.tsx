@@ -12,6 +12,8 @@ import {
   Timer,
   ToggleLeft,
 } from "lucide-react";
+import { trText } from "../../i18n";
+import { tr } from "../../i18n";
 import { cn } from "@/lib/utils";
 import {
   formatDuration,
@@ -89,8 +91,8 @@ export function CredentialGroupHeader({
   // 主/次窗口措辞区分开（主窗口 36h 是次窗口 7 天的子集）。
   // 措辞必须点明「窗口」：它是调度窗口（36h / 7d），不是某笔额度的
   // 剩余到期时间——实测「1.5天」被读成倒计时（积分今天到期却显示 1.5 天）。
-  const primaryWindowLabel = `${formatDuration(expiryWindow)}窗口内到期`;
-  const secondaryWindowLabel = `${formatDuration(expirySecondaryWindow)}窗口内到期`;
+  const primaryWindowLabel = trText(`${formatDuration(expiryWindow)}窗口内到期`);
+  const secondaryWindowLabel = trText(`${formatDuration(expirySecondaryWindow)}窗口内到期`);
   // 到期积分按本组那本账取：CodeArts（credits）的到期阶梯与其余渠道（pool）
   // 同源，直接对通用字段求和即可；免费层无额度接口，恒无到期积分。
   const hasExpiring = (group.expiring ?? 0) > 0;
@@ -117,8 +119,8 @@ export function CredentialGroupHeader({
       ? "bg-ok/12 text-ok-ink ring-1 ring-ok/25"
       : "bg-background text-muted-foreground ring-1 ring-border/70";
   const checkinTitle = checkin.failed > 0
-    ? `今日签到（北京时间）：已签 ${checkin.done} / ${checkinTotal}，失败 ${checkin.failed}，未签 ${checkin.pending}。失败原因见行内「签到记录」。`
-    : `今日签到（北京时间）：已签 ${checkin.done} / ${checkinTotal}，未签 ${checkin.pending}（任务未轮到也算未签）。`;
+    ? trText(`今日签到（北京时间）：已签 ${checkin.done} / ${checkinTotal}，失败 ${checkin.failed}，未签 ${checkin.pending}。失败原因见行内「签到记录」。`)
+    : trText(`今日签到（北京时间）：已签 ${checkin.done} / ${checkinTotal}，未签 ${checkin.pending}（任务未轮到也算未签）。`);
   return (
     // 组头：折叠时的「渠道仪表盘」——身份 + 状态分布 + 额度合计 +
     // 1.5 天 / 7 天内将过期的积分 + 今日签到（最右）。每个指标一个带
@@ -129,19 +131,19 @@ export function CredentialGroupHeader({
                             className="bg-muted/40 p-0"
                           >
                             {/* 组头「全选本渠道」的 checkbox 必须在 button **外面**：
-                                checkbox 嵌进 button 会形成嵌套交互元素，读屏与键盘
-                                焦点都会打架（点 checkbox 会连带展开/折叠该组）。
-                                只在**会话可写**时渲染（viewer 整张表都没有选择列，组头
+                                {tr("checkbox 嵌进 button 会形成嵌套交互元素，读屏与键盘")}
+                                {tr("焦点都会打架（点 checkbox 会连带展开/折叠该组）。")}
+                                {tr("只在**会话可写**时渲染（viewer 整张表都没有选择列，组头")}
                                 也不该多出这一格）。 */}
                             {/* 窄屏整块竖排：身份 / 指标 / 右簇各占一行。
-                                外层不换行时，「今日签到 + 模型」是 shrink-0 的 320px，
+                                {tr("外层不换行时，「今日签到 + 模型」是 shrink-0 的 320px，")}
                                 会把中间的展开按钮压成一条 24px 的竖条（文字逐字竖排）。 */}
                             <div className="flex flex-wrap items-center">
                               {canWrite && (
                                 <span className="pl-3">
                                   <Checkbox
                                     checked={allSelected}
-                                    aria-label={`全选 ${group.label} 的账号`}
+                                    aria-label={trText(`全选 ${group.label} 的账号`)}
                                     data-testid={`group-select-${group.key}`}
                                     onCheckedChange={(checked) =>
                                       onToggleGroupSelected(groupIds, checked === true)}
@@ -177,15 +179,15 @@ export function CredentialGroupHeader({
                                     {group.label}
                                   </span>
                                   <span className="block text-xs leading-tight text-muted-foreground tabular-nums">
-                                    {group.items.length} 个账号
+{group.items.length}{trText(" 个账号")}
                                   </span>
                                 </span>
                               </span>
 
                               {/* 指标区：状态 / 额度 / 到期，每个都是「图标 + 标签 + 数值」。
                                   每块**固定宽度**（`w-* shrink-0`），否则内容宽度随渠道变化，
-                                  各组的「状态 / 额度 / 到期」起点会各错各的、读起来不成列。
-                                  窄屏两列网格（固定宽度放不下会各自换行、留出参差的空档），
+                                  {tr("各组的「状态 / 额度 / 到期」起点会各错各的、读起来不成列。")}
+                                  {tr("窄屏两列网格（固定宽度放不下会各自换行、留出参差的空档），")}
                                   宽屏恢复一行。（今日签到在右簇，与模型一起贴右。） */}
                               <span className="flex flex-wrap items-center gap-x-3 gap-y-2 max-md:grid max-md:w-full max-md:grid-cols-2">
                                 {/* 状态分布：只列出现过的态，图标语义与行内状态徽章同源 */}
@@ -194,7 +196,7 @@ export function CredentialGroupHeader({
                                     <Activity className="size-3.5" aria-hidden />
                                   </span>
                                   <span className="min-w-0">
-                                    <span className="block text-xs leading-tight text-muted-foreground">状态</span>
+                                    <span className="block text-xs leading-tight text-muted-foreground">{tr("状态")}</span>
                                     <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                       {STATE_ORDER.filter(
                                         (state) => (group.states[state] ?? 0) > 0,
@@ -225,7 +227,7 @@ export function CredentialGroupHeader({
                                 </span>
 
                                 {/* 额度合计：占比环 + 剩余 / 总量（标签行带精确百分比）。
-                                    免费层（zen / kilo）无额度接口，null 显示 — 且不出环，
+                                    {tr("免费层（zen / kilo）无额度接口，null 显示 — 且不出环，")}
                                     退回一个中性图标位保持各块对齐。 */}
                                 <span className="flex w-48 min-w-0 shrink-0 items-center gap-2 max-md:w-auto">
                                   {quotaPct !== null ? (
@@ -240,11 +242,11 @@ export function CredentialGroupHeader({
                                   <span
                                     className="min-w-0"
                                     title={group.ledger === "credits"
-                                      ? "组内各号**积分账**合计（内置模型计费）；未探测到的号不计入"
-                                      : "组内各号额度合计（只统计有额度接口的号；免费层 —）"}
+                                      ? tr("组内各号**积分账**合计（内置模型计费）；未探测到的号不计入")
+                                      : tr("组内各号额度合计（只统计有额度接口的号；免费层 —）")}
                                   >
                                     <span className="block text-xs leading-tight text-muted-foreground">
-                                      {group.ledger === "credits" ? "积分合计" : "额度合计"}
+                                      {group.ledger === "credits" ? tr("积分合计") : tr("额度合计")}
                                       {quotaPct !== null && (
                                         <span className="ml-1 tabular-nums text-ok-ink">
                                           {Math.round(quotaPct)}%
@@ -271,7 +273,7 @@ export function CredentialGroupHeader({
                                   <span
                                     className="flex w-32 min-w-0 shrink-0 items-center gap-2 max-md:w-auto"
                                     data-testid={`group-${group.key}-expiring`}
-                                    title={`组内各号主窗口（${formatDuration(expiryWindow)}）内将到期的积分合计（调度窗口，非单笔到期时刻）`}
+                                    title={trText(`组内各号主窗口（${formatDuration(expiryWindow)}）内将到期的积分合计（调度窗口，非单笔到期时刻）`)}
                                   >
                                     <span className="grid size-7 shrink-0 place-items-center rounded-md bg-warn/12 text-warn ring-1 ring-warn/25">
                                       <Hourglass className="size-3.5" aria-hidden />
@@ -290,7 +292,7 @@ export function CredentialGroupHeader({
                                   <span
                                     className="flex w-32 min-w-0 shrink-0 items-center gap-2 max-md:w-auto"
                                     data-testid={`group-${group.key}-expiring-secondary`}
-                                    title={`组内各号次窗口（${formatDuration(expirySecondaryWindow)}）内将到期的积分合计，含主窗口的部分（调度窗口，非单笔到期时刻）`}
+                                    title={trText(`组内各号次窗口（${formatDuration(expirySecondaryWindow)}）内将到期的积分合计，含主窗口的部分（调度窗口，非单笔到期时刻）`)}
                                   >
                                     <span className="grid size-7 shrink-0 place-items-center rounded-md bg-warn/12 text-warn ring-1 ring-warn/25">
                                       <CalendarClock className="size-3.5" aria-hidden />
@@ -308,11 +310,11 @@ export function CredentialGroupHeader({
                               </span>
                             </button>
                             {/* 右簇：今日签到 + 模型。两者都贴右，和模型成一对——
-                                「这渠道今天签成功没有、还能打什么模型」是同一类收尾确认，
-                                放在指标区外面还免去它与额度块抢宽度（窄屏时指标区先换行，
-                                右簇始终贴边）。
-                                签到「已签 / 该签」是主数字；失败单独标红——那才是要处置
-                                的东西（失败在 30s 轮询里会随下一轮补签自动回落）。
+                                {tr("「这渠道今天签成功没有、还能打什么模型」是同一类收尾确认，")}
+                                {tr("放在指标区外面还免去它与额度块抢宽度（窄屏时指标区先换行，")}
+                                {tr("右簇始终贴边）。")}
+                                {tr("签到「已签 / 该签」是主数字；失败单独标红——那才是要处置")}
+                                {tr("的东西（失败在 30s 轮询里会随下一轮补签自动回落）。")}
                                 最近时刻只给 HH:MM，日期对「今天」是冗余的。 */}
                             <span className="flex w-full shrink-0 items-center gap-1 max-md:pb-1 max-md:gap-2 lg:w-auto">
                               {showCheckin && (
@@ -329,13 +331,13 @@ export function CredentialGroupHeader({
                                   </span>
                                   <span className="min-w-0">
                                     <span className="block text-xs leading-tight text-muted-foreground">
-                                      今日签到
+                                      {tr("今日签到")}
                                     </span>
                                     <span className="block truncate text-xs leading-tight font-medium tabular-nums text-foreground">
                                       {checkin.done}/{checkinTotal}
                                       {checkin.failed > 0 && (
                                         <span className="ml-1.5 font-normal text-danger-ink">
-                                          {checkin.failed} 失败
+{checkin.failed}{trText(" 失败")}
                                         </span>
                                       )}
                                       {checkin.lastAt !== null && (
@@ -348,18 +350,18 @@ export function CredentialGroupHeader({
                                 </span>
                               )}
                               {/* 本渠道当前能提供的模型：只给数量，全量清单进 hover。
-                                  模型多的渠道有几十条，铺在组头会把这一行撑成十几行；
-                                  而「几个模型、最便宜多少」正是判断这渠道值不值得展开的
-                                  第一信息。清单里每条带**该渠道的**倍率（与模型选择器
-                                  同口径，多渠道模型各渠道倍率不同，不能拿合并值冒充）。
-                                  取不到模型列表时整块不渲染（不显示「0 个」——那会被读成
-                                  这渠道没有模型，实际只是列表还没回来）。
+                                  {tr("模型多的渠道有几十条，铺在组头会把这一行撑成十几行；")}
+                                  {tr("而「几个模型、最便宜多少」正是判断这渠道值不值得展开的")}
+                                  {tr("第一信息。清单里每条带**该渠道的**倍率（与模型选择器")}
+                                  {tr("同口径，多渠道模型各渠道倍率不同，不能拿合并值冒充）。")}
+                                  {tr("取不到模型列表时整块不渲染（不显示「0 个」——那会被读成")}
+                                  {tr("这渠道没有模型，实际只是列表还没回来）。")}
 
                                   **必须在折叠按钮外面**：它自己是个可聚焦按钮（键盘能
-                                  打开清单），按钮套按钮会让 HTML 解析直接拆掉外层结构。
+                                  {tr("打开清单），按钮套按钮会让 HTML 解析直接拆掉外层结构。")}
 
-                                  触屏没有 hover，点击又会被 Radix 的 pointerdown 关掉，
-                                  所以移动端打不开清单（与页面其它 hover 明细同一限制）；
+                                  {tr("触屏没有 hover，点击又会被 Radix 的 pointerdown 关掉，")}
+                                  {tr("所以移动端打不开清单（与页面其它 hover 明细同一限制）；")}
                                   真要在手机上看，需要换成 Popover（点击开合）。 */}
                               {groupModels.length > 0 && (
                                 <LongTextTip
@@ -374,7 +376,7 @@ export function CredentialGroupHeader({
                                           {group.label}
                                         </span>
                                         <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
-                                          {groupModels.length} 个模型
+{groupModels.length}{trText(" 个模型")}
                                         </span>
                                       </div>
                                       {/* 清单：限高内滚（不把弹层顶出视口），行间细分隔线 */}
@@ -407,8 +409,8 @@ export function CredentialGroupHeader({
                                       </ul>
                                       {/* 脚注：口径说明，避免「免 / —」被误读 */}
                                       <div className="border-t border-border px-3 py-1.5 text-xs leading-snug text-muted-foreground">
-                                        倍率＝该渠道的消耗倍率；<span className="text-ok-ink">免</span>＝免费额度，
-                                        — ＝上游未给倍率
+                                        {tr("倍率＝该渠道的消耗倍率；")}<span className="text-ok-ink">{tr("免")}</span>{tr("＝免费额度，")}
+                                        {tr("— ＝上游未给倍率")}
                                       </div>
                                     </div>
                                   }
@@ -422,9 +424,9 @@ export function CredentialGroupHeader({
                                       <Sparkles className="size-3.5" aria-hidden />
                                     </span>
                                     <span className="min-w-0">
-                                      <span className="block text-xs leading-tight text-muted-foreground">模型</span>
+                                      <span className="block text-xs leading-tight text-muted-foreground">{tr("模型")}</span>
                                       <span className="block truncate text-xs leading-tight font-medium tabular-nums text-foreground">
-                                        {groupModels.length} 个
+{groupModels.length}{trText(" 个")}
                                         {rateText !== null && (
                                           <span className="ml-1 font-normal text-muted-foreground">
                                             · {rateText}

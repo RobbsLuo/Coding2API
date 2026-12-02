@@ -1,4 +1,6 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
+import { trText } from "../i18n";
+import { tr } from "../i18n";
 import { Button, Select } from "../ui";
 import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from "../lib/constants";
 
@@ -58,8 +60,8 @@ export function Pagination({
   const next = hasNext ?? (resolvedCount !== null ? page < resolvedCount - 1 : false);
 
   const info = resolvedCount !== null
-    ? `第 ${page + 1} / ${resolvedCount} 页`
-    : `第 ${page + 1} 页`;
+    ? trText(`第 ${page + 1} / ${resolvedCount} 页`)
+    : trText(`第 ${page + 1} 页`);
 
   return (
     <div
@@ -70,7 +72,7 @@ export function Pagination({
         <span data-testid={`${testId}-page-info`}>{info}</span>
         {onPageSizeChange && (
           <label className="flex items-center gap-1.5">
-            每页
+            {tr("每页")}
             <Select
               value={String(pageSize)}
               data-testid={`${testId}-page-size`}
@@ -78,7 +80,7 @@ export function Pagination({
               onChange={(event) => onPageSizeChange(Number(event.target.value))}
             >
               {pageSizeOptions.map((size) => (
-                <option key={size} value={size}>{size} 条</option>
+                <option key={size} value={size}>{size} {trText("条")}</option>
               ))}
             </Select>
           </label>
@@ -93,7 +95,7 @@ export function Pagination({
           onClick={() => onPageChange(Math.max(0, page - 1))}
         >
           <ChevronLeft className="size-3.5" />
-          上一页
+          {tr("上一页")}
         </Button>
         <Button
           size="sm"
@@ -102,7 +104,7 @@ export function Pagination({
           disabled={!next || busy}
           onClick={() => onPageChange(page + 1)}
         >
-          下一页
+          {tr("下一页")}
           <ChevronRight className="size-3.5" />
         </Button>
       </div>

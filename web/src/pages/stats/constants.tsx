@@ -5,6 +5,7 @@
  * 避免把「统计页口径」升级成跨页共享抽象。
  */
 import { Activity, BarChart3, Coins, Gauge, Timer, Wallet } from "lucide-react";
+import { tr } from "../../i18n";
 import type { GroupStats, StatsDrill } from "../../api/types";
 import type { SortOrder } from "../../hooks/useSort";
 
@@ -12,12 +13,12 @@ import type { SortOrder } from "../../hooks/useSort";
 export const LIVE_MAX_ROWS = 50;
 
 export const RANGES = [
-  { value: "24h", label: "最近 24 小时", seconds: 86400 },
-  { value: "7d", label: "最近 7 天", seconds: 7 * 86400 },
-  { value: "30d", label: "最近 30 天", seconds: 30 * 86400 },
-  { value: "all", label: "全部", seconds: 0 },
+  { value: "24h", get label() { return tr("最近 24 小时"); }, seconds: 86400 },
+  { value: "7d", get label() { return tr("最近 7 天"); }, seconds: 7 * 86400 },
+  { value: "30d", get label() { return tr("最近 30 天"); }, seconds: 30 * 86400 },
+  { value: "all", get label() { return tr("全部"); }, seconds: 0 },
   // 自定义：两个 datetime-local 输入，起止任意。以「本地时区、精确到分钟」为准。
-  { value: "custom", label: "自定义", seconds: -1 },
+  { value: "custom", get label() { return tr("自定义"); }, seconds: -1 },
 ];
 
 /**
@@ -28,14 +29,14 @@ export const RANGES = [
  * 八个指标共用一张主图（切换而非叠加），渠道拆分由主图下方的渠道切换控制。
  */
 export const METRICS = [
-  { value: "requests", label: "请求次数", icon: <BarChart3 className="size-3.5" /> },
+  { value: "requests", get label() { return tr("请求次数"); }, icon: <BarChart3 className="size-3.5" /> },
   { value: "tokens", label: "Token", icon: <Coins className="size-3.5" /> },
-  { value: "cost", label: "成本", icon: <Wallet className="size-3.5" /> },
-  { value: "cost_per_request", label: "单请求成本", icon: <Wallet className="size-3.5" /> },
-  { value: "latency", label: "耗时", icon: <Timer className="size-3.5" /> },
-  { value: "ttfb", label: "首字延迟", icon: <Gauge className="size-3.5" /> },
-  { value: "success_rate", label: "成功率", icon: <Activity className="size-3.5" /> },
-  { value: "cache_rate", label: "缓存命中率", icon: <Coins className="size-3.5" /> },
+  { value: "cost", get label() { return tr("成本"); }, icon: <Wallet className="size-3.5" /> },
+  { value: "cost_per_request", get label() { return tr("单请求成本"); }, icon: <Wallet className="size-3.5" /> },
+  { value: "latency", get label() { return tr("耗时"); }, icon: <Timer className="size-3.5" /> },
+  { value: "ttfb", get label() { return tr("首字延迟"); }, icon: <Gauge className="size-3.5" /> },
+  { value: "success_rate", get label() { return tr("成功率"); }, icon: <Activity className="size-3.5" /> },
+  { value: "cache_rate", get label() { return tr("缓存命中率"); }, icon: <Coins className="size-3.5" /> },
 ] as const;
 
 /** 延迟类指标：主图之外再画一张分位图（P50 中位数 + P95 上界）。 */
@@ -48,15 +49,15 @@ export const LATENCY_METRICS = new Set(["latency", "ttfb"]);
  * 约 10（窄屏卡片也少一半字段），排序能力靠列头下拉选子列保留（见 SortMenuHead）。
  */
 export const TOKEN_COLUMNS = [
-  { key: "input_tokens", label: "输入" },
-  { key: "output_tokens", label: "输出" },
-  { key: "cached_tokens", label: "命中" },
-  { key: "cache_rate", label: "命中率" },
+  { key: "input_tokens", get label() { return tr("输入"); } },
+  { key: "output_tokens", get label() { return tr("输出"); } },
+  { key: "cached_tokens", get label() { return tr("命中"); } },
+  { key: "cache_rate", get label() { return tr("命中率"); } },
 ] as const;
 
 export const LATENCY_COLUMNS = [
-  { key: "latency_ms", label: "耗时" },
-  { key: "ttfb_ms", label: "首字" },
+  { key: "latency_ms", get label() { return tr("耗时"); } },
+  { key: "ttfb_ms", get label() { return tr("首字"); } },
 ] as const;
 
 /**
@@ -66,8 +67,8 @@ export const LATENCY_COLUMNS = [
  * 下拉保留（两个子键都还在），故列头同时写明两列。
  */
 export const SOURCE_COLUMNS = [
-  { key: "provider", label: "渠道" },
-  { key: "credential", label: "凭证" },
+  { key: "provider", get label() { return tr("渠道"); } },
+  { key: "credential", get label() { return tr("凭证"); } },
 ] as const;
 
 /**
@@ -75,8 +76,8 @@ export const SOURCE_COLUMNS = [
  * 与 Token 列同例：默认只显示请求数，悬停补全成功数与成功率。
  */
 export const GROUP_REQUEST_COLUMNS = [
-  { key: "requests", label: "请求数" },
-  { key: "ok_count", label: "成功数" },
+  { key: "requests", get label() { return tr("请求数"); } },
+  { key: "ok_count", get label() { return tr("成功数"); } },
 ] as const;
 
 /**
@@ -84,15 +85,15 @@ export const GROUP_REQUEST_COLUMNS = [
  * 只取明细表同名集合的前三项——`cache_rate` 后端没有分组排序键。
  */
 export const GROUP_TOKEN_COLUMNS = [
-  { key: "input_tokens", label: "输入" },
-  { key: "output_tokens", label: "输出" },
-  { key: "cached_tokens", label: "命中" },
+  { key: "input_tokens", get label() { return tr("输入"); } },
+  { key: "output_tokens", get label() { return tr("输出"); } },
+  { key: "cached_tokens", get label() { return tr("命中"); } },
 ] as const;
 
 /** 分组表两种延迟口径：均值读小时汇总，分位读明细（菜单即排序键白名单）。 */
 export const GROUP_AVG_LATENCY_COLUMNS = [
-  { key: "avg_latency_ms", label: "平均耗时" },
-  { key: "avg_ttfb_ms", label: "平均首字" },
+  { key: "avg_latency_ms", get label() { return tr("平均耗时"); } },
+  { key: "avg_ttfb_ms", get label() { return tr("平均首字"); } },
 ] as const;
 
 /**
@@ -116,10 +117,10 @@ export const PERCENTILE_TABS = PERCENTILES.map((value) => ({
  * 给这个 tab 只是噪音。
  */
 export const GROUP_DIMENSIONS = [
-  { value: "provider", label: "按渠道", groupKey: "provider", label2: "渠道", operatorOnly: false },
-  { value: "model", label: "按模型", groupKey: "model", label2: "模型", operatorOnly: false },
-  { value: "user", label: "按用户", groupKey: "username", label2: "用户", operatorOnly: true },
-  { value: "credential", label: "按凭证", groupKey: "credential_id", label2: "凭证", operatorOnly: true },
+  { value: "provider", get label() { return tr("按渠道"); }, groupKey: "provider", get label2() { return tr("渠道"); }, operatorOnly: false },
+  { value: "model", get label() { return tr("按模型"); }, groupKey: "model", get label2() { return tr("模型"); }, operatorOnly: false },
+  { value: "user", get label() { return tr("按用户"); }, groupKey: "username", get label2() { return tr("用户"); }, operatorOnly: true },
+  { value: "credential", get label() { return tr("按凭证"); }, groupKey: "credential_id", get label2() { return tr("凭证"); }, operatorOnly: true },
 ] as const;
 
 /** 分位列名（后端按 PERCENTILES 下发；types.ts 的 GroupStats 只写死了 P95）。 */
@@ -149,8 +150,8 @@ export type PageDrill = StatsDrill & { ok?: number };
  * token（思考成批快速吐出，数字明显更高），故并成一列 + 下拉选排序键。
  */
 export const SPEED_COLUMNS = [
-  { key: "tps_visible", label: "正文速度" },
-  { key: "tps", label: "总产出速度" },
+  { key: "tps_visible", get label() { return tr("正文速度"); } },
+  { key: "tps", get label() { return tr("总产出速度"); } },
 ] as const;
 
 /** 分组维度描述（`GROUP_DIMENSIONS` 的元素）。 */

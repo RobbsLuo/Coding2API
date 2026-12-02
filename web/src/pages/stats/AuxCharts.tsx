@@ -2,6 +2,8 @@
  * 辅助图区：延迟分位图（延迟类指标才有）+ 按模型趋势（自 `pages/StatsPage.tsx` 原样搬出）。
  */
 import { cn } from "cn";
+import { trText } from "../../i18n";
+import { tr } from "../../i18n";
 import { Empty, Panel } from "../../ui";
 import { LatencyChart } from "../../components/LatencyChart";
 import { ModelLegend, ModelTrendChart } from "../../components/ModelTrendChart";
@@ -34,13 +36,13 @@ export function AuxCharts(props: AuxChartsProps) {
         {/* 延迟类指标：主图之外再给一张分位图（P50 中位数 + P95 上界）。
             均值会摊平长尾，分位才看得出「有多少请求在受苦」。 */}
         {LATENCY_METRICS.has(metric) && (
-          <Panel title={metric === "ttfb" ? "首字延迟分位" : "耗时分位"} action={
+          <Panel title={metric === "ttfb" ? tr("首字延迟分位") : tr("耗时分位")} action={
             <span className="text-xs text-muted-foreground">
-              P50 中位数 · P95 上界 · 成功请求
+              {tr("P50 中位数 · P95 上界 · 成功请求")}
             </span>
           }>
             {((percentile?.points.length ?? 0) === 0) ? (
-              <Empty data-testid="no-latency-percentile">该范围内没有可用的延迟样本</Empty>
+              <Empty data-testid="no-latency-percentile">{tr("该范围内没有可用的延迟样本")}</Empty>
             ) : (
               <LatencyChart
                 points={percentile?.points ?? []}
@@ -51,15 +53,15 @@ export function AuxCharts(props: AuxChartsProps) {
           </Panel>
         )}
 
-        <Panel title="按模型趋势" action={
+        <Panel title={tr("按模型趋势")} action={
           modelTimeline?.models.length ? (
             <span className="text-xs text-muted-foreground">
-              请求量 Top {Math.min(3, modelTimeline.models.length)} 模型
+{trText("请求量 Top ")}{Math.min(3, modelTimeline.models.length)}{trText(" 模型")}
             </span>
           ) : undefined
         }>
           {(modelTimeline?.points.length ?? 0) === 0 ? (
-            <Empty data-testid="no-model-trend">该范围内没有小时汇总数据</Empty>
+            <Empty data-testid="no-model-trend">{tr("该范围内没有小时汇总数据")}</Empty>
           ) : (
             <>
               <ModelTrendChart
@@ -69,7 +71,7 @@ export function AuxCharts(props: AuxChartsProps) {
               />
               <ModelLegend
                 models={modelTimeline?.models ?? []}
-                note={modelAxisTruncated ? "Y 轴自 90% 起（便于看清窄幅波动）" : undefined}
+                note={modelAxisTruncated ? tr("Y 轴自 90% 起（便于看清窄幅波动）") : undefined}
               />
             </>
           )}

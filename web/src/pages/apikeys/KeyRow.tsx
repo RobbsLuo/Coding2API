@@ -1,4 +1,6 @@
 import { Gauge, Pencil, Share2, Trash2 } from "lucide-react";
+import { trText } from "../../i18n";
+import { tr } from "../../i18n";
 import { type ApiKeyWindow, USAGE_WINDOW_LABELS } from "../../api/apiKeys";
 import { formatTime } from "../../api/display";
 import {
@@ -44,41 +46,41 @@ export function KeyRow({
 }) {
   return (
     <TableRow key={item.id}>
-      <TableCell label="名称">{item.name || "—"}</TableCell>
+      <TableCell label={tr("名称")}>{item.name || "—"}</TableCell>
       <TableCell label="Key" className="font-mono text-xs">{item.preview}</TableCell>
-      <TableCell label="渠道" className="text-xs" data-testid={`key-binding-${item.id}`}>
+      <TableCell label={tr("渠道")} className="text-xs" data-testid={`key-binding-${item.id}`}>
         {providerBindingLabel(item.provider_binding, providers)}
       </TableCell>
-      <TableCell label="到期" className="text-xs tabular-nums" data-testid={`key-expires-${item.id}`}>
-        {item.expires_at ? formatTime(item.expires_at) : "永不过期"}
+      <TableCell label={tr("到期")} className="text-xs tabular-nums" data-testid={`key-expires-${item.id}`}>
+        {item.expires_at ? formatTime(item.expires_at) : tr("永不过期")}
       </TableCell>
-      <TableCell label="最后使用" className="text-xs tabular-nums">
-        {item.last_used_at ? formatTime(item.last_used_at) : "从未使用"}
+      <TableCell label={tr("最后使用")} className="text-xs tabular-nums">
+        {item.last_used_at ? formatTime(item.last_used_at) : tr("从未使用")}
       </TableCell>
-      <TableCell label="来源 IP" className="font-mono text-xs" data-testid={`key-ips-${item.id}`}>
-        {item.allowed_ips || "不限制"}
+      <TableCell label={tr("来源 IP")} className="font-mono text-xs" data-testid={`key-ips-${item.id}`}>
+        {item.allowed_ips || tr("不限制")}
       </TableCell>
-      <TableCell label="模型白名单" className="font-mono text-xs" data-testid={`key-models-${item.id}`}>
-        {item.allowed_models || "不限制"}
+      <TableCell label={tr("模型白名单")} className="font-mono text-xs" data-testid={`key-models-${item.id}`}>
+        {item.allowed_models || tr("不限制")}
       </TableCell>
-      <TableCell label="配额" className="text-xs" data-testid={`key-quota-${item.id}`}>
+      <TableCell label={tr("配额")} className="text-xs" data-testid={`key-quota-${item.id}`}>
         {quotaSummary(quotaOf(item))}
       </TableCell>
-      <TableCell label={`用量 · ${USAGE_WINDOW_LABELS[window]}`} className="text-xs"
+      <TableCell label={trText(`用量 · ${USAGE_WINDOW_LABELS[window]}`)} className="text-xs"
                  data-testid={`key-usage-${item.id}`}>
         {usageLabel(usageOf(item), window)}
       </TableCell>
-      <TableCell label="创建时间" className="text-xs tabular-nums">
+      <TableCell label={tr("创建时间")} className="text-xs tabular-nums">
         {formatTime(item.created_at)}
       </TableCell>
-      <TableCell label="操作" className="text-right">
+      <TableCell label={tr("操作")} className="text-right">
         {confirming ? (
           <span className="inline-flex gap-2">
             <Button size="sm" variant="danger" onClick={() => onRemove(item.id)}>
-              确认删除
+              {tr("确认删除")}
             </Button>
             <Button size="sm" variant="ghost" onClick={onCancelDelete}>
-              取消
+              {tr("取消")}
             </Button>
           </span>
         ) : (
@@ -90,7 +92,7 @@ export function KeyRow({
               onClick={() => onEdit(item)}
             >
               <Pencil className="mr-1 size-3.5" />
-              编辑
+              {tr("编辑")}
             </Button>
             <Button
               size="sm"
@@ -99,7 +101,7 @@ export function KeyRow({
               onClick={() => onEditQuota(item)}
             >
               <Gauge className="mr-1 size-3.5" />
-              配额
+              {tr("配额")}
             </Button>
             <Button
               size="sm"
@@ -108,11 +110,11 @@ export function KeyRow({
               onClick={() => onImport(item)}
             >
               <Share2 className="mr-1 size-3.5" />
-              导入 CC Switch
+              {tr("导入 CC Switch")}
             </Button>
             <Button size="sm" variant="ghost" onClick={() => onConfirmDelete(item.id)}>
               <Trash2 className="mr-1 size-3.5" />
-              删除
+              {tr("删除")}
             </Button>
           </span>
         )}
