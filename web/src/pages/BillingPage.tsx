@@ -138,7 +138,7 @@ export function BillingPage() {
       {!loading && report && (
         <>
           {/* 汇总 KPI 复用 ui 的 Metric，与「用量统计」页同一套字号/内边距，
-              {tr("不再手拼 Panel，否则两页的 KPI 卡高矮与字号对不上。")}
+              不再手拼 Panel，否则两页的 KPI 卡高矮与字号对不上。
               hint 只写数据能支撑的事实（totals 没有 ok_count，不编造「成功 N」）。 */}
           <div
             className="grid grid-cols-2 gap-3 lg:grid-cols-4"

@@ -67,7 +67,7 @@ export function sourceCell(row: UsageEventRow) {
                title={row.credential_id ?? undefined}>
       <span className="block min-w-0">
         {/* 固定宽度 + truncate 必须落在内层块元素上：`table-cell` 上的 max-width /
-            {tr("truncate 不生效，长邮箱（如 hongsheng900805@gmail.com）会把整列撑到")}
+            truncate 不生效，长邮箱（如 hongsheng900805@gmail.com）会把整列撑到
             192px，逼得最后两列横向滚动。窄屏卡片里交给列宽，不再截断。 */}
         <span className="block w-32 truncate max-md:w-auto">
           {credentialCellLabel(row.credential_name, row.credential_id)}

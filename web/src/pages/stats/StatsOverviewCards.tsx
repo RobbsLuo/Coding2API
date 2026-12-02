@@ -134,7 +134,7 @@ export function StatsOverviewCards({
       )}
 
       {/* 一块表面、发丝分隔线：`gap-px` 让相邻格子自己画线，不再给每格套边框。
-          {tr("主指标不带 icon、不带 tone：请求量不是「成功」语义，绿色留给真正的")}
+          主指标不带 icon、不带 tone：请求量不是「成功」语义，绿色留给真正的
           成功状态；装饰性图标不传达信息，label 已说明一切。 */}
       <section
         aria-label={tr("用量概览统计")}

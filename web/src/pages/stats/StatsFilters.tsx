@@ -30,7 +30,7 @@ export function StatsFilters(props: StatsFiltersProps) {
           的全局开关，分成两张卡会白占一整块高度和一条分隔线。 */}
       <Panel>
         {/* 两组筛选各占一行：标签左对齐固定宽度，分段器贴在其后。窄屏（<sm）
-            {tr("标签落回控件上方——两组标签一旦挤在同一行，第二组就会换行并把标签")}
+            标签落回控件上方——两组标签一旦挤在同一行，第二组就会换行并把标签
             丢到行尾，分组关系就看不出来了。行距 gap-3 只做轻分隔，不再套卡片。 */}
         <div className="space-y-3">
           <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">

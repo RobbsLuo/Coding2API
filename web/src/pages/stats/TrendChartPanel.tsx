@@ -51,7 +51,7 @@ export function TrendChartPanel(props: TrendChartPanelProps) {
           <UsageChart points={points} metric={metric}
                       scope={scope} />
           {/* 渠道构成只在请求量指标下出现（份额需要「请求数」这个分母）。
-              {tr("放在主图卡片底部而不是单独一张卡：它只有一行高度，独立成卡会多出")}
+              放在主图卡片底部而不是单独一张卡：它只有一行高度，独立成卡会多出
               标题栏 + 上下内边距 + 外框，把一行内容撑成 123px。 */}
           {showShare && (
             <div className="mt-3 border-t border-border/70 pt-2.5" data-testid="provider-share-block">

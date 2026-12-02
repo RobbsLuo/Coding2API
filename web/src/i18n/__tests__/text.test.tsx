@@ -34,15 +34,59 @@ describe("就地文案翻译（源串即 msgid）", () => {
     expect(offenders).toEqual([]);
   });
 
+  // 回归：tr() 的 msgid 只要缺英文译文，英文界面就会露出中文。
+  // 直接扫源码里的 tr("…") 字面量（而不是渲染结果），漏译一处就红。
+  it("源码里每个 tr() 的 msgid 都有英文译文", () => {
+    const sources = import.meta.glob("../../**/*.{ts,tsx}", {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    }) as Record<string, string>;
+    const missing: string[] = [];
+    for (const [file, src] of Object.entries(sources)) {
+      if (file.includes("__tests__") || file.includes(".test.")) continue;
+      // 去掉块注释与整行注释，避免把注释里的示例文案当成待翻译项
+      const code = src
+        .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
+        .split("\n")
+        .filter((line) => !/^\s*(\/\/|\*)/.test(line))
+        .join("\n");
+      for (const m of code.matchAll(/\btr\(\s*(["'])((?:[^"'\\]|\\.)*)\1/g)) {
+        // 源码里的转义（如 \" ）要先还原成运行时字符串，才能和词条表对齐
+        const msgid = m[2].replace(/\\(["'`\\])/g, "$1");
+        if (!(msgid in TEXT_EN)) missing.push(`${file}: ${msgid}`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  // 回归：JSX 注释里的 tr() 不是代码而是字面量，会把「tr("…")」原样渲染到页面上。
+  it("JSX 注释里不残留 tr() 调用", () => {
+    const sources = import.meta.glob("../../**/*.tsx", {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    }) as Record<string, string>;
+    const offenders: string[] = [];
+    for (const [file, src] of Object.entries(sources)) {
+      if (file.includes("__tests__") || file.includes(".test.")) continue;
+      for (const m of src.matchAll(/\{\/\*[\s\S]*?\*\/\}/g)) {
+        if (/\btr(Text)?\(/.test(m[0])) offenders.push(`${file}: ${m[0].slice(0, 60)}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
   it("Pagination 在英文下渲染英文分页控件", () => {
     render(
       <I18nProvider initial="en">
         <Pagination page={0} pageSize={10} total={25} onPageChange={() => {}} onPageSizeChange={() => {}} />
       </I18nProvider>,
     );
-    expect(screen.getByTestId("pagination-page-info")).toHaveTextContent("Page 1 / 3");
+    expect(screen.getByTestId("pagination-page-info")).toHaveTextContent("Page 1 of 3");
     expect(screen.getByTestId("pagination-prev")).toHaveTextContent("Previous");
     expect(screen.getByTestId("pagination-next")).toHaveTextContent("Next");
-    expect(screen.getByTestId("pagination")).toHaveTextContent("Rows");
+    expect(screen.getByTestId("pagination")).toHaveTextContent("Per page");
+    expect(screen.getByTestId("pagination")).toHaveTextContent("10 items");
   });
 });

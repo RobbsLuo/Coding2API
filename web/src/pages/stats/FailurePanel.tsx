@@ -32,8 +32,8 @@ export function FailurePanel(props: FailurePanelProps) {
     <>
       {/* 失败归因（operator+）：跨用户看「哪里在坏」。点行 → 钻取到该渠道+模型
           的失败明细（ok=0），与下方「请求明细」联动。
-          {tr("无失败时整张卡不渲染：一张只有「该范围内没有失败请求」的空卡仍占 239px")}
-          {tr("（标题栏 + 空态 + 口径说明），而「没有失败」本身就是好消息，不必占版面。")}
+          无失败时整张卡不渲染：一张只有「该范围内没有失败请求」的空卡仍占 239px
+          （标题栏 + 空态 + 口径说明），而「没有失败」本身就是好消息，不必占版面。
           错误态仍要显示，否则加载失败会被误读成「零失败」。 */}
       {isOperator && (isError || errorRows.length > 0) && (
         <Panel data-testid="error-panel" title={tr("失败归因")} action={

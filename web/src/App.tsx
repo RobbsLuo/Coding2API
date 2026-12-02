@@ -8,6 +8,7 @@ import { ChangePasswordDialog } from "./components/ChangePasswordDialog";
 import { FirstRunWizard } from "./components/FirstRunWizard";
 import { ActivatePage } from "./pages/ActivatePage";
 import { LoginPage } from "./pages/LoginPage";
+import { useI18n } from "./i18n";
 
 // 路由级懒加载：recharts / 大页面不进首屏 chunk（900KB 单 chunk → 拆包）
 const CredentialsPage = lazy(() => import("./pages/CredentialsPage").then(m => ({ default: m.CredentialsPage })));
@@ -24,9 +25,14 @@ const LogsPage = lazy(() => import("./pages/LogsPage").then(m => ({ default: m.L
 const UpstreamStatusPage = lazy(() => import("./pages/UpstreamStatusPage").then(m => ({ default: m.UpstreamStatusPage })));
 const BillingPage = lazy(() => import("./pages/BillingPage").then(m => ({ default: m.BillingPage })));
 
-const LOADING = (
-  <div className="grid h-full place-items-center text-sm text-[var(--color-ink-muted)]">载入中…</div>
-);
+function Loading() {
+  const { t } = useI18n();
+  return (
+    <div className="grid h-full place-items-center text-sm text-[var(--color-ink-muted)]">
+      {t("common.loading")}
+    </div>
+  );
+}
 
 /**
  * admin-only 页面的路由守卫：非 admin 直接送回首页。
@@ -68,7 +74,7 @@ export function App() {
   }, [queryClient]);
 
   if (session.isLoading) {
-    return LOADING;
+    return <Loading />;
   }
 
   if (!session.data) {
@@ -91,7 +97,7 @@ export function App() {
   return (
     <>
       <FirstRunWizard username={session.data.username} isAdmin={session.data.is_admin} />
-      <Suspense fallback={LOADING}>
+      <Suspense fallback={<Loading />}>
       <Routes>
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route element={<Layout session={session.data} />}>

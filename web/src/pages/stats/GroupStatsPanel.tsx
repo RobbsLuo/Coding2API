@@ -101,8 +101,8 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
                             activeKey={groupSort.sort} direction={groupSort.order}
                             onToggle={groupSort.toggle} testId="group-sort-token" />
               {/* 速度合并列：正文 / 总产出（含思考）——同分母（生成时间总和，
-                  {tr("读明细、仅 45 天），分子不同：正文贴近屏幕上看到的刷新速度，")}
-                  {tr("总产出含思考 token（思考成批快速吐出，数字会明显更高）。无首字")}
+                  读明细、仅 45 天），分子不同：正文贴近屏幕上看到的刷新速度，
+                  总产出含思考 token（思考成批快速吐出，数字会明显更高）。无首字
                   数据时回落估算并标 ≈。列头下拉可分别按两个分子排序。 */}
               <SortMenuHead label={tr("速度")} options={[...SPEED_COLUMNS]}
                             activeKey={groupSort.sort} direction={groupSort.order}

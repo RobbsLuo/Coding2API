@@ -36,7 +36,7 @@ export function CredentialFilterBar({
             <div className="flex flex-wrap items-center gap-2 pb-3" data-testid="credentials-toolbar">
               {/* 窄屏：搜索独占一行，三个下拉两列排满；宽屏三者回到同一行顺排
                   （`sm:contents` 让这个栅格在宽屏消失、子项直接参与外层 flex）。
-                  {tr("原先每个控件都 flex-1，390 下只剩 ~100px，「额度从高到低」被截成")}
+                  原先每个控件都 flex-1，390 下只剩 ~100px，「额度从高到低」被截成
                   「额度从高…」。 */}
               <div className="relative w-full sm:w-auto">
                 <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -97,7 +97,7 @@ export function CredentialFilterBar({
                 </Select>
               )}
               {/* 组排序：只重排「渠道组」，不动组内行序（行序仍由列头 / 后端 sort 决定）。
-                  {tr("默认「额度从高到低」——先看还能打最多的渠道；额度排序时无额度接口的")}
+                  默认「额度从高到低」——先看还能打最多的渠道；额度排序时无额度接口的
                   免费层垫底（它们没有「剩余额度」可比）。 */}
               <Select
                 value={groupSort}

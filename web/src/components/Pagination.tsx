@@ -1,8 +1,7 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { trText } from "../i18n";
-import { tr } from "../i18n";
 import { Button, Select } from "../ui";
 import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from "../lib/constants";
+import { useI18n } from "../i18n";
 
 /**
  * 全站统一的分页控件。
@@ -52,6 +51,7 @@ export function Pagination({
   busy?: boolean;
   className?: string;
 }) {
+  const { t } = useI18n();
   // 页数优先用显式 pageCount；否则由 total 现算；都没有 = 未知（游标模式）
   const resolvedCount =
     pageCount ?? (total !== null && total !== undefined
@@ -60,8 +60,10 @@ export function Pagination({
   const next = hasNext ?? (resolvedCount !== null ? page < resolvedCount - 1 : false);
 
   const info = resolvedCount !== null
-    ? trText(`第 ${page + 1} / ${resolvedCount} 页`)
-    : trText(`第 ${page + 1} 页`);
+    ? t("pagination.pageInfo")
+        .replace("{page}", String(page + 1))
+        .replace("{total}", String(resolvedCount))
+    : t("pagination.pageInfoUnknown").replace("{page}", String(page + 1));
 
   return (
     <div
@@ -72,7 +74,7 @@ export function Pagination({
         <span data-testid={`${testId}-page-info`}>{info}</span>
         {onPageSizeChange && (
           <label className="flex items-center gap-1.5">
-            {tr("每页")}
+            {t("pagination.perPage")}
             <Select
               value={String(pageSize)}
               data-testid={`${testId}-page-size`}
@@ -80,7 +82,7 @@ export function Pagination({
               onChange={(event) => onPageSizeChange(Number(event.target.value))}
             >
               {pageSizeOptions.map((size) => (
-                <option key={size} value={size}>{size} {trText("条")}</option>
+                <option key={size} value={size}>{t("pagination.itemCount").replace("{n}", String(size))}</option>
               ))}
             </Select>
           </label>
@@ -95,7 +97,7 @@ export function Pagination({
           onClick={() => onPageChange(Math.max(0, page - 1))}
         >
           <ChevronLeft className="size-3.5" />
-          {tr("上一页")}
+          {t("pagination.prev")}
         </Button>
         <Button
           size="sm"
@@ -104,7 +106,7 @@ export function Pagination({
           disabled={!next || busy}
           onClick={() => onPageChange(page + 1)}
         >
-          {tr("下一页")}
+          {t("pagination.next")}
           <ChevronRight className="size-3.5" />
         </Button>
       </div>

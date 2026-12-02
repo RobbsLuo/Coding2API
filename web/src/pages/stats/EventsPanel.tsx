@@ -151,7 +151,7 @@ export function EventsPanel(props: EventsPanelProps) {
       ) : (
         <>
           {/* 明细表列多（时间/用户/渠道凭证/模型/状态/Token/Credit/成本/延迟/速度），
-              {tr("默认单元格内边距在 1280px 下会让表比容器宽十几像素、逼出横向滚动。")}
+              默认单元格内边距在 1280px 下会让表比容器宽十几像素、逼出横向滚动。
               这里收窄到 px-1.5：省下的正是最后两列被裁掉的宽度。 */}
           <Table data-testid="events-table" cards
                  className="[&_td]:px-1.5 [&_th]:px-1.5">
@@ -195,8 +195,8 @@ export function EventsPanel(props: EventsPanelProps) {
                               activeKey={eventSort.sort} direction={eventSort.order}
                               onToggle={toggleEventSort} testId="event-sort-latency" />
                 {/* 速度合并列：正文 / 总产出（逐行按生成窗口算，无首字数据的
-                    {tr("请求不回落估算，直接 —）。列头下拉可选子列排序。")}
-                    {tr("单位写进列头，行内只留数字（10 列的表每行重复 tok/s 要多占 45px）。")}
+                    请求不回落估算，直接 —）。列头下拉可选子列排序。
+                    单位写进列头，行内只留数字（10 列的表每行重复 tok/s 要多占 45px）。
                     用「速度」+ 小字 tok/s 两行，避免列头被撑宽挤掉数据列。 */}
                 <SortMenuHead label={tr("速度")} unit="tok/s" options={[...SPEED_COLUMNS]}
                               activeKey={eventSort.sort} direction={eventSort.order}
