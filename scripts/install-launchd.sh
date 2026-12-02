@@ -16,7 +16,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LABEL="com.coding2api"
 # 容器名默认由 Compose 项目名推导（缺省 coding2api），INSTALL_LAUNCHD_CONTAINER
-# 可显式覆盖。匹配一律用精确等值（grep -xF / -xE），不做子串/前缀匹配。
+# 可显式覆盖「期望名」。匹配一律用精确等值（grep -xF / -xE），不做子串/前缀匹配。
 PROJECT="${COMPOSE_PROJECT_NAME:-coding2api}"
 SERVICE="${COMPOSE_SERVICE:-coding2api}"
 CONTAINER="${INSTALL_LAUNCHD_CONTAINER:-$PROJECT}"
@@ -56,7 +56,7 @@ _dw_blocked() {
     echo "拒绝安装：$1" >&2
     echo "被检查的容器名=$CONTAINER；DATA_DIR=$DATA_DIR_CHECKED" >&2
     echo "同一 DATA_DIR 不能双写（宿主与容器同时写 SQLite 会损坏库，flock 不跨 virtiofs）。" >&2
-    echo "修复：停掉写者——docker compose stop $CONTAINER，或停掉宿主进程（pgrep -fl '$DATA_DIR_CHECKED'）。" >&2
+    echo "修复：停掉写者——docker compose stop $CONTAINER，或停掉宿主进程（pgrep -fl '$DATA_DIR_CHECKED' / lsof +D '$DATA_DIR_CHECKED'）。" >&2
     echo "确认可承担风险后再绕过：ALLOW_DUAL_WRITE=1 $0" >&2
     exit 1
 }
@@ -73,7 +73,8 @@ _dw_names_hit() {
     local pat
     _DW_MATCHED="$(printf '%s\n' "$1" | grep -xF -m1 -- "$CONTAINER" || true)"
     [[ -n "$_DW_MATCHED" ]] && return 0
-    [[ -n "${INSTALL_LAUNCHD_CONTAINER:-}" ]] && return 1
+    # compose 生成名**始终**要查：显式覆盖名只替换「期望名」，不能顺手关掉真实
+    # 容器的识别——覆盖名与默认名相同时真容器在跑也必须拒装，否则又 fail-open。
     for pat in "${PROJECT//./\\.}-${SERVICE//./\\.}-[0-9]+" \
                "${PROJECT//./\\.}_${SERVICE//./\\.}_[0-9]+"; do
         _DW_MATCHED="$(printf '%s\n' "$1" | grep -xE -m1 -- "$pat" || true)"
@@ -101,16 +102,38 @@ if command -v podman >/dev/null; then
 fi
 
 # 宿主直跑进程或换了运行时：按 DATA_DIR 兜底探测同一份数据的写者。
+# 两路都要查，缺一路就会漏：
+#   pgrep -f DATA_DIR → 命令行里带 DATA_DIR 的进程；
+#   lsof +d/+D DATA_DIR → 持有该目录或目录下文件 fd 的进程（含 cwd）。
+# 只查 argv 会漏掉 `DATA_DIR=... python -m src.main`（环境变量不进 argv，
+# 正是要防的双写形态），所以 fd/cwd 这一路不能省。
 # pgrep 退出 1 = 无命中（正常）；其余非 0 = 查不了，同样拒装。
-if command -v pgrep >/dev/null; then
-    _dw_pg=0
-    pgrep -fl "$DATA_DIR_CHECKED" >/dev/null || _dw_pg=$?
-    if [[ "$_dw_pg" -eq 0 ]]; then
-        _dw_blocked "已发现写者：有宿主进程在使用 $DATA_DIR_CHECKED（pgrep 命中）"
-    elif [[ "$_dw_pg" -ne 1 ]]; then
-        _dw_blocked "无法确认写者：pgrep 执行失败（退出码 $_dw_pg）"
+# lsof 退出码不可靠（有输出时也可能返回 1），只以输出内容为准。
+_DW_HOST_HINT=""
+_dw_host_writer() {
+    local rc=0 out=""
+    if ! command -v pgrep >/dev/null && ! command -v lsof >/dev/null; then
+        _dw_blocked "无法确认写者：本机找不到 pgrep/lsof，无法探测 $DATA_DIR_CHECKED 的宿主写者"
     fi
-fi
+    if command -v pgrep >/dev/null; then
+        pgrep -f -- "$DATA_DIR_CHECKED" >/dev/null || rc=$?
+        if [[ "$rc" -eq 0 ]]; then
+            _DW_HOST_HINT="pgrep -f 命中命令行含 $DATA_DIR_CHECKED 的宿主进程"
+        elif [[ "$rc" -ne 1 ]]; then
+            _dw_blocked "无法确认写者：pgrep 执行失败（退出码 $rc）"
+        fi
+    fi
+    if [[ -z "$_DW_HOST_HINT" ]] && command -v lsof >/dev/null && [[ -d "$DATA_DIR_CHECKED" ]]; then
+        out="$(lsof -nP +d "$DATA_DIR_CHECKED" +D "$DATA_DIR_CHECKED" 2>/dev/null || true)"
+        if [[ -n "$out" ]]; then
+            _DW_HOST_HINT="lsof 命中打开 $DATA_DIR_CHECKED 下文件/目录的宿主进程"
+        fi
+    fi
+    [[ -n "$_DW_HOST_HINT" ]] || return 1
+    _dw_blocked "已发现写者：$_DW_HOST_HINT"
+}
+
+_dw_host_writer || true
 
 if [[ ! -f "$TEMPLATE" ]]; then
     echo "找不到模板: $TEMPLATE" >&2

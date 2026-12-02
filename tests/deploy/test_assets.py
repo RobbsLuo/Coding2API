@@ -359,10 +359,20 @@ def _run_install_launchd(tmp_path, *, docker=None, env_extra=None, extra_stubs=N
     bin_dir.mkdir()
     for tool in _INSTALL_TOOLS:
         (bin_dir / tool).symlink_to(shutil.which(tool))
-    stubs = {"launchctl": "exit 0", "plutil": "exit 0", **(extra_stubs or {})}
+    stubs = {
+        "launchctl": "exit 0",
+        "plutil": "exit 0",
+        # 宿主写者探测的两路默认「无命中」：pgrep 退出 1 = 没找到，lsof 无输出 = 没找到。
+        "pgrep": "exit 1",
+        "lsof": "exit 1",
+        **(extra_stubs or {}),
+    }
     if docker is not None:
         stubs["docker"] = docker
     for name, body in stubs.items():
+        if body is None:
+            # None = 该命令在 PATH 里不存在（模拟未安装）。
+            continue
         stub = bin_dir / name
         stub.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
         stub.chmod(0o755)
@@ -503,13 +513,27 @@ def test_launchd_install_detects_compose_name_from_project_env(tmp_path):
     assert not plist.exists()
 
 
-def test_launchd_install_explicit_container_skips_compose_pattern(tmp_path):
-    """显式覆盖名按字面等值判定，不再套 compose 生成名模式。"""
+def test_launchd_install_explicit_container_still_detects_compose_name(tmp_path):
+    """显式覆盖名只替换「期望名」，不得关掉 compose 生成名识别。
+
+    回归：曾经 `[[ -n "${INSTALL_LAUNCHD_CONTAINER:-}" ]] && return 1` 在覆盖名
+    等于默认名时整体关掉生成名匹配，真容器在跑也放行（fail-open）。
+    """
     result, plist = _run_install_launchd(
         tmp_path, docker='echo "coding2api-coding2api-1"\nexit 0',
+        env_extra={"INSTALL_LAUNCHD_CONTAINER": "coding2api"})
+    assert result.returncode != 0, result.stderr
+    assert "已发现写者" in result.stderr
+    assert "coding2api-coding2api-1" in result.stderr
+    assert not plist.exists()
+
+    # 换成别的名字也一样：真实容器在跑就拒装，与期望名叫什么无关。
+    result, plist = _run_install_launchd(
+        tmp_path / "other", docker='echo "coding2api-coding2api-1"\nexit 0',
         env_extra={"INSTALL_LAUNCHD_CONTAINER": "my-svc"})
-    assert result.returncode == 0, result.stderr
-    assert plist.is_file()
+    assert result.returncode != 0, result.stderr
+    assert "已发现写者" in result.stderr
+    assert not plist.exists()
 
 
 def test_launchd_install_fails_closed_when_podman_query_fails(tmp_path):
@@ -535,12 +559,53 @@ def test_launchd_install_refuses_when_podman_runs_writer(tmp_path):
 
 
 def test_launchd_install_refuses_when_host_process_writes_data_dir(tmp_path):
-    """docker 无同名容器但有宿主进程占用同一 DATA_DIR：同样拒装。"""
+    """docker 无同名容器但宿主进程命令行带 DATA_DIR：同样拒装。"""
     result, plist = _run_install_launchd(
         tmp_path, docker='echo "other"\nexit 0',
         extra_stubs={"pgrep": "exit 0"})
     assert result.returncode != 0
     assert "宿主进程" in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_refuses_when_host_process_holds_data_dir_fd(tmp_path):
+    """`DATA_DIR=... python -m src.main` 的 DATA_DIR 不在 argv 里。
+
+    pgrep -f 只匹配命令行，这种形态永远命中不了；必须靠 lsof 看谁打开着
+    DATA_DIR 下的文件（含 cwd），否则双写防护仍然 fail-open。
+    """
+    (tmp_path / "data").mkdir()
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "other"\nexit 0',
+        extra_stubs={
+            "pgrep": "exit 1",
+            "lsof": 'echo "COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF "\n'
+                    'echo "Python  1234 user    3w   REG  1,14  4096 0 db"',
+        })
+    assert result.returncode != 0, result.stderr
+    assert "宿主进程" in result.stderr
+    assert "lsof" in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_fails_closed_when_no_host_probe_tool(tmp_path):
+    """pgrep 与 lsof 都没有 = 查不了宿主写者 → 拒装（不能当作无写者）。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "other"\nexit 0',
+        extra_stubs={"pgrep": None, "lsof": None})
+    assert result.returncode != 0, result.stderr
+    assert "无法确认写者" in result.stderr
+    assert "pgrep/lsof" in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_fails_closed_when_pgrep_errors(tmp_path):
+    """pgrep 非 0/1（执行失败）同样拒装，与「无命中」区分。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "other"\nexit 0',
+        extra_stubs={"pgrep": "exit 3"})
+    assert result.returncode != 0, result.stderr
+    assert "pgrep 执行失败" in result.stderr
     assert not plist.exists()
 
 
