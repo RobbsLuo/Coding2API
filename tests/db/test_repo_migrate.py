@@ -51,13 +51,18 @@ def test_migration_indexes_not_in_schema_sql():
     写进去会让老库在 `executescript` 阶段就撞上「索引引用的列还没补」而启动
     失败——这条测试就是防有人图省事把它挪回 schema.sql。
     """
-    from src.db.migrate import _MIGRATION_INDEXES, _read_schema
+    from src.db.migrate import _MIGRATION_INDEX_DROPS, _MIGRATION_INDEXES, _read_schema
 
     schema = _read_schema()
     for name, table, column in _MIGRATION_INDEXES:
         assert f"CREATE INDEX IF NOT EXISTS {name}" not in schema, name
         assert f"CREATE TABLE IF NOT EXISTS {table}" in schema, table
         assert column            # 列名非空（真正由迁移循环补）
+    # 已废弃索引不得同时出现在「建」清单里（否则每次启动都建了又删）
+    built = {name for name, _t, _c in _MIGRATION_INDEXES}
+    for name in _MIGRATION_INDEX_DROPS:
+        assert name not in built, name
+        assert f"CREATE INDEX IF NOT EXISTS {name}" not in schema, name
 
 def test_migrate_adds_cached_tokens_to_legacy_db(tmp_path):
     """老库升级：usage_events 无 cached_tokens 列时幂等补齐，且可写入。"""
@@ -134,8 +139,10 @@ def test_migrate_adds_cached_tokens_to_legacy_db(tmp_path):
     event_indexes = {row[1] for row in db.connect().execute(
         "PRAGMA index_list(usage_events)")}
     assert "idx_usage_key" in event_indexes
-    # 失败归因的「换号救回」按 request_id 关联（request_id 是第 19 版补的列）
-    assert "idx_usage_request" in event_indexes
+    # 失败归因的「换号救回」按 request_id 关联（request_id 是第 19 版补的列）：
+    # 只保留覆盖三列的 rescue 索引，单独的 (request_id) 索引第 44 版已删
+    assert "idx_usage_request_rescue" in event_indexes
+    assert "idx_usage_request" not in event_indexes
     alert_columns = {row[1] for row in db.connect().execute("PRAGMA table_info(alert_events)")}
     # 告警恢复时刻：老库补列后历史行 NULL（视为未恢复，不影响既有记录展示）
     assert "resolved_at" in alert_columns
@@ -839,6 +846,48 @@ def test_migrate_creates_rescue_covering_index(tmp_path):
         apply_schema(db.connect())
     finally:
         db.close()
+
+
+def test_migrate_drops_redundant_request_index(tmp_path):
+    """v44：老库上的 `idx_usage_request (request_id)` 被删掉。
+
+    它是最左前缀与 rescue 覆盖索引相同，点查 request_id 时优化器本来就用
+    后者（实测删除前后同一查询计划），留着纯占空间。`CREATE INDEX IF NOT
+    EXISTS` 只建不删，所以必须靠 `_MIGRATION_INDEX_DROPS` 显式清。
+    """
+    from src.db.migrate import _MIGRATION_INDEX_DROPS, SCHEMA_VERSION
+
+    db = Database(tmp_path / "legacy.sqlite3")
+    conn = sqlite3.connect(db.path)
+    # 模拟老库：两张索引都在（rescue 是后来补的）
+    conn.execute("""
+        CREATE TABLE usage_events (
+            id TEXT PRIMARY KEY, ts INTEGER NOT NULL, username TEXT NOT NULL,
+            provider TEXT NOT NULL, credential_id TEXT, model TEXT NOT NULL,
+            ok INTEGER NOT NULL, error_type TEXT, request_id TEXT)
+    """)
+    conn.execute("CREATE INDEX idx_usage_request ON usage_events(request_id)")
+    conn.execute("CREATE INDEX idx_usage_request_rescue "
+                 "ON usage_events(request_id, username, ok)")
+    conn.execute("INSERT INTO usage_events (id, ts, username, provider, model, ok,"
+                 " request_id) VALUES ('e1', 1, 'u', 'trae', 'm', 1, 'req-1')")
+    conn.commit()
+    conn.close()
+
+    apply_schema(db.connect())
+    names = {row[1] for row in db.connect().execute(
+        "PRAGMA index_list(usage_events)")}
+    for dropped in _MIGRATION_INDEX_DROPS:
+        assert dropped not in names, dropped
+    assert "idx_usage_request_rescue" in names
+    # 明细行不受影响
+    assert db.connect().execute(
+        "SELECT request_id FROM usage_events WHERE id = 'e1'").fetchone()[0] == "req-1"
+    assert db.connect().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    # 二次执行幂等：索引已不存在 → `DROP INDEX IF EXISTS` 不抛错
+    apply_schema(db.connect())
+    assert db.connect().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    db.close()
 
 
 def test_schema_v42_adds_refreshable_on_old_db(tmp_path):

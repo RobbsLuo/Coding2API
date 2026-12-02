@@ -29,6 +29,9 @@ ACTION_CREDENTIAL_EXPORT = "credential.export"
 ACTION_CREDENTIAL_WEB_COOKIE = "credential.web_cookie"
 ACTION_CREDENTIAL_LOGIN_SECRET = "credential.login_secret"
 ACTION_CREDENTIAL_WEIGHT = "credential.weight"
+# 启动后的一次性 token 列回填：以前发生在读路径上（无审计），移到后台任务后
+# 必须留痕，否则「派生列谁改的」无从追溯。每次执行最多一条汇总记录。
+ACTION_CREDENTIAL_TOKEN_BACKFILL = "credential.token_backfill"
 ACTION_API_KEY_QUOTA = "api_key.quota"
 ACTION_API_KEY_CREATE = "api_key.create"
 # 编辑策略（名称 / 渠道绑定 / 两个白名单 / 到期时间）：改白名单不再「删键重建」，
@@ -57,6 +60,7 @@ ACTIONS: tuple[str, ...] = (
     ACTION_CREDENTIAL_WEB_COOKIE,
     ACTION_CREDENTIAL_LOGIN_SECRET,
     ACTION_CREDENTIAL_WEIGHT,
+    ACTION_CREDENTIAL_TOKEN_BACKFILL,
     ACTION_USER_POLICY,
     ACTION_API_KEY_QUOTA,
     ACTION_API_KEY_CREATE, ACTION_API_KEY_UPDATE, ACTION_API_KEY_DELETE,
@@ -94,6 +98,7 @@ ACTION_LABELS: dict[str, str] = {
     ACTION_CREDENTIAL_WEB_COOKIE: "设置网页 Cookie",
     ACTION_CREDENTIAL_LOGIN_SECRET: "设置账号密码",
     ACTION_CREDENTIAL_WEIGHT: "设置调度权重",
+    ACTION_CREDENTIAL_TOKEN_BACKFILL: "回填 token 时间",
     ACTION_API_KEY_QUOTA: "设置 Key 配额",
     ACTION_API_KEY_CREATE: "创建 API Key",
     ACTION_API_KEY_UPDATE: "编辑 API Key",

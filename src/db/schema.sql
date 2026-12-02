@@ -157,9 +157,11 @@ CREATE TABLE IF NOT EXISTS usage_events (
 
 CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(ts);
 CREATE INDEX IF NOT EXISTS idx_usage_user ON usage_events(username, ts);
--- `idx_usage_request`（失败归因按 request_id 关联成功行）不在这里建：
--- request_id 是老库后补的列，`executescript` 先于补列执行会报
+-- 失败归因的救援索引 `idx_usage_request_rescue (request_id, username, ok)`
+-- 不在这里建：request_id 是老库后补的列，`executescript` 先于补列执行会报
 -- "no such column"，只能走 `migrate.py` 的 `_MIGRATION_INDEXES`。
+-- 旧版单独的 `idx_usage_request (request_id)` 已被它完全覆盖（前缀相同），
+-- 第 44 版删除：老库由 `_MIGRATION_INDEX_DROPS` 清掉，新库本就不建。
 
 CREATE TABLE IF NOT EXISTS usage_hourly (
     hour_utc      INTEGER NOT NULL,

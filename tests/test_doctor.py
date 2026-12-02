@@ -414,19 +414,21 @@ def test_trusted_proxies_enforced_valid_is_pass(tmp_path):
 
 
 def test_pending_migration_count_counts_each_kind(tmp_path, monkeypatch):
-    """缺列 / 缺索引 / 该删的表 / 该删的列各算一条，缺表的整条跳过。"""
+    """缺列 / 缺索引 / 待删索引 / 该删的表 / 该删的列各算一条，缺表的整条跳过。"""
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE t (a TEXT)")
     conn.execute("CREATE TABLE dead (x TEXT)")
+    conn.execute("CREATE INDEX stale_idx ON t(a)")
     monkeypatch.setattr(doctor, "_MIGRATION_COLUMNS",
                         (("t", "b INTEGER"), ("missing_table", "x INTEGER")))
     monkeypatch.setattr(doctor, "_MIGRATION_INDEXES", (("idx_t", "t", "a"),))
+    monkeypatch.setattr(doctor, "_MIGRATION_INDEX_DROPS", ("stale_idx", "gone_idx"))
     monkeypatch.setattr(doctor, "_MIGRATION_DROPS", ("dead", "never_existed"))
     monkeypatch.setattr(doctor, "_MIGRATION_COLUMN_DROPS",
                         (("t", "a"), ("missing_table", "x")))
     try:
-        # 1 缺列 + 1 缺索引 + 1 待删表 + 1 待删列
-        assert doctor.pending_migration_count(conn) == 4
+        # 1 缺列 + 1 缺索引 + 1 待删索引 + 1 待删表 + 1 待删列
+        assert doctor.pending_migration_count(conn) == 5
     finally:
         conn.close()
 

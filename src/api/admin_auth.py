@@ -30,7 +30,10 @@ from ..provider.base import AuthResult
 from ..provider.trae.callback import login_trace_id
 from ..webapp.security import session_cookie_secure
 from .authorize import PENDING_CALLBACK_TTL_SECONDS
-from .credential_login import save_login_credential, validate_login_credential
+from .credential_login import (
+    save_login_credential,
+    schedule_login_validation,
+)
 from .deps import (
     SESSION_COOKIE,
     Principal,
@@ -102,17 +105,39 @@ def _record_oauth_import(services: Services, principal: Principal, provider_id: 
                           detail=f"上游 {provider_id}；来源 OAuth {outcome}")
 
 
-def _login_success(credential_id: str, merged: bool, warning: str) -> dict:
-    """登录成功响应；`warning` 非空 = 上游仍拒绝该凭据（重登可能无效）。
+def _login_success(credential_id: str, merged: bool,
+                   validation: str = "") -> dict:
+    """登录成功响应；`validation` 非空 = 登录后校验的去向。
 
     单独成函数：poll / complete 两条登录路径必须同形，否则前端只能从其中
-    一条读到 `warning`。`warning` 为空时**不落键**，保持既有响应逐字节不变。
+    一条读到新增字段。空串时**不落键**，保持既有响应逐字节不变。
     """
     body: dict = {"status": "success", "credential_id": credential_id,
                   "merged": merged}
-    if warning:
-        body["warning"] = warning
+    if validation:
+        body["validation"] = validation
     return body
+
+
+async def _finalize_login(services: Services, principal: Principal, pending: list,
+                          *, provider_id: str, credential_data: dict,
+                          nickname: str) -> dict:
+    """登录收尾的唯一实现：落库 → 审计 → 即时探测 → 校验排队 → 成功响应。
+
+    poll 与 complete 两条路径原本各抄一份六步流程，改一步必须同步两处；这里
+    收成一处，调用方只提供「上游换回来的凭证」。
+
+    校验**不在请求内 await**：交给后台任务通道（`pending` = 
+    `app.state.pending_probes`），慢上游不再拖住管理台登录按钮。
+    """
+    credential_id, merged = await save_login_credential(
+        services, provider_id=provider_id, credential_data=credential_data,
+        nickname=nickname, added_by=principal.username)
+    _record_oauth_import(services, principal, provider_id, credential_id,
+                         merged=merged)
+    services.schedule_probe(credential_id)
+    queued = schedule_login_validation(services, credential_id, provider_id, pending)
+    return _login_success(credential_id, merged, "pending" if queued else "")
 
 
 def resolve_public_callback_url(settings: Settings,
@@ -355,7 +380,7 @@ def create_router(services: Services) -> APIRouter:
                 "interval": session.interval, "callback_url": session.callback_url}
 
     @router.post("/api/auth/upstream/poll")
-    async def upstream_auth_poll(payload: dict,
+    async def upstream_auth_poll(request: Request, payload: dict,
                                  _csrf: None = Depends(csrf_protected),
                                  principal=Depends(principal_from_request)):
         require_admin(principal)
@@ -369,16 +394,10 @@ def create_router(services: Services) -> APIRouter:
             return {"status": "pending"}
         # 登录成功：直接落库，绝不在响应里回传 token。
         # 同一上游账号再次登录 = 更新既有凭证，避免池子里出现重复账号。
-        credential_id, merged = await save_login_credential(
-            services, provider_id=provider_id,
-            credential_data=result.credential_data,
-            nickname=result.nickname, added_by=principal.username)
-        _record_oauth_import(services, principal, provider_id, credential_id,
-                             merged=merged)
-        services.schedule_probe(credential_id)
-        warning = await validate_login_credential(
-            services, credential_id, provider_id)
-        return _login_success(credential_id, merged, warning)
+        return await _finalize_login(
+            services, principal, request.app.state.pending_probes,
+            provider_id=provider_id, credential_data=result.credential_data,
+            nickname=result.nickname)
 
     @router.post("/api/auth/upstream/cancel")
     async def upstream_auth_cancel(request: Request, payload: dict,
@@ -432,15 +451,9 @@ def create_router(services: Services) -> APIRouter:
             result = await _complete_callback_paste(
                 services, request.app.state.pending_callbacks,
                 principal.username, provider_id, raw_url, state)
-        credential_id, merged = await save_login_credential(
-            services, provider_id=provider_id,
-            credential_data=result.credential_data,
-            nickname=result.nickname, added_by=principal.username)
-        _record_oauth_import(services, principal, provider_id, credential_id,
-                             merged=merged)
-        services.schedule_probe(credential_id)
-        warning = await validate_login_credential(
-            services, credential_id, provider_id)
-        return _login_success(credential_id, merged, warning)
+        return await _finalize_login(
+            services, principal, request.app.state.pending_probes,
+            provider_id=provider_id, credential_data=result.credential_data,
+            nickname=result.nickname)
 
     return router
