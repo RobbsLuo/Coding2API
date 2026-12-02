@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Any
 
@@ -34,6 +35,13 @@ logger = logging.getLogger(__name__)
 #: 2026-12-01 robbsluo 连登三次仍 401）。其余渠道登录下发的就是聊天凭据
 #: 本身，无须重复探测。
 _CHAT_CREDENTIAL_PROBES = frozenset({"officeace"})
+
+#: 登录后校验的本层超时上限（秒）。
+#:
+#: 校验要额外打一次上游 `list_models`。officeAce 网关慢 / 卡住时，没有本层
+#: 超时的话校验协程会一直挂着；校验只是「这条新凭证能不能用」的补充结论，
+#: 超时按「校验未完成」降级（凭证照常可用），不能反过来拖住登录。
+LOGIN_VALIDATION_TIMEOUT_SECONDS = 5.0
 
 #: 登录落库的渠道锁：单进程内同一渠道的「查 → 合并 → 新增」串行化。
 #:
@@ -99,6 +107,30 @@ async def save_login_credential(
         return credential_id, False
 
 
+def _forget_pending(task: asyncio.Task, pending: list) -> None:
+    """任务完成后从待办列表摘除（与 main 的 `_forget_task` 同口径）。"""
+    with contextlib.suppress(ValueError):
+        pending.remove(task)
+
+
+def schedule_login_validation(services: Services, credential_id: str,
+                              provider_id: str, pending: list) -> bool:
+    """把登录后校验交给后台任务通道（`app.state.pending_probes`）。
+
+    返回是否真的排队了校验：渠道不需要额外校验时返回 False，响应里也就不带
+    `validation`。请求路径上不再 `await` 上游 `list_models`——officeAce 网关
+    慢 / 卡住时，管理台的登录按钮会一直转圈，而校验结论本可以稍后落到凭证行
+    （`disabled` / `disabled_reason`）与日志里。
+    """
+    if provider_id not in _CHAT_CREDENTIAL_PROBES:
+        return False
+    task = asyncio.create_task(
+        validate_login_credential(services, credential_id, provider_id))
+    pending.append(task)
+    task.add_done_callback(lambda done: _forget_pending(done, pending))
+    return True
+
+
 async def validate_login_credential(services: Services, credential_id: str,
                                     provider_id: str) -> str:
     """登录落库后校验「聊天凭据」是否真被上游接受；返回空串=可用。
@@ -109,7 +141,8 @@ async def validate_login_credential(services: Services, credential_id: str,
 
     只在失败被上游明确判 **DEAD** 时写回「需重新登录」并返回原因；网络 /
     限流 / 协议异常等瞬时问题一律视为通过，绝不因一次抖动阻断登录，也绝不
-    把登录本身弄失败（任何异常都吞掉）。
+    把登录本身弄失败（任何异常都吞掉）。上游超过
+    `LOGIN_VALIDATION_TIMEOUT_SECONDS` 没响应 → 按「校验未完成」降级并留日志。
     """
     if provider_id not in _CHAT_CREDENTIAL_PROBES:
         return ""
@@ -126,10 +159,16 @@ async def validate_login_credential(services: Services, credential_id: str,
         return ""
     try:
         with credential_scope(credential_id):
-            await lister(data)
+            await asyncio.wait_for(lister(data),
+                                   timeout=LOGIN_VALIDATION_TIMEOUT_SECONDS)
+    except TimeoutError:  # 3.11+ 起 asyncio.TimeoutError 即内置 TimeoutError
+        logger.warning("登录后校验未完成 %s：上游 %.0fs 内没有响应",
+                       credential_id, LOGIN_VALIDATION_TIMEOUT_SECONDS)
+        return ""
     except Exception as error:  # noqa: BLE001 - 校验失败不影响登录结果
         reason = relogin_reason(provider_id, error, provider)
         if reason:
             services.credentials.mark_relogin_required(credential_id, reason)
+            logger.warning("登录后校验失败 %s：%s", credential_id, reason)
             return reason
     return ""
