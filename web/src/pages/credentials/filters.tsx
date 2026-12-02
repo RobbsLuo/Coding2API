@@ -146,14 +146,14 @@ export function BatchActionBar({
   onRun: (button: BatchButton) => void;
   onClear: () => void;
 }) {
-  const { t, lang } = useI18n();
+  const { t } = useI18n();
   return (
               <div
                 data-testid="credentials-batch-bar"
                 className="mb-3 flex flex-wrap items-center gap-2 rounded-md bg-muted/50 px-3 py-2"
               >
                 <span className="text-xs text-muted-foreground" data-testid="batch-selected-count">
-                  {t("filters.selected")} <strong className="tabular-nums text-foreground">{selectedCount}</strong>{lang === "zh" ? " 个" : ""}
+                  {t("filters.selected")} <strong className="tabular-nums text-foreground">{selectedCount}</strong>{t("filters.selectedUnit")}
                 </span>
                 {BATCH_BUTTONS.map((button) => (
                   <Button

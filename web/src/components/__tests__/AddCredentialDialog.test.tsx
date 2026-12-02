@@ -1,9 +1,10 @@
-import { screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AddCredentialDialog } from "../AddCredentialDialog";
 import { jsonResponse, renderPage } from "@/test-utils";
+import { I18nProvider } from "@/i18n";
 
 function renderDialog(overrides: Partial<Parameters<typeof AddCredentialDialog>[0]> = {}) {
   const props = {
@@ -573,5 +574,42 @@ describe("AddCredentialDialog 邀请链接", () => {
     await screen.findByTestId("cancel-login-officeace");
 
     expect(calls).toEqual([""]);
+  });
+});
+
+describe("AddCredentialDialog 英文文案", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("表单标签、按钮与导入分区说明在英文下不再出现中文", async () => {
+    render(
+      <I18nProvider initial="en">
+        <AddCredentialDialog
+          open
+          onClose={vi.fn()}
+          credentialCount={0}
+          hasZen={false}
+          hasKilo={false}
+          onImported={vi.fn()}
+          onNotice={vi.fn()}
+          onError={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    // 登录分区：免费层说明与三个渠道按钮
+    expect(screen.getByText(/free tiers need no credential/)).toBeInTheDocument();
+    expect(screen.getByTestId("add-zen")).toHaveTextContent("Add OpenCode Zen");
+    expect(screen.getByTestId("add-kilo")).toHaveTextContent("Add Kilo");
+
+    await userEvent.click(screen.getByTestId("add-credential-tab-import"));
+    // 表单标签与占位提示
+    expect(screen.getByText("Nickname (optional)")).toBeInTheDocument();
+    expect(screen.getByText("Credential JSON / cookie / cURL")).toBeInTheDocument();
+    expect(screen.getByText(/All three paste styles work/)).toBeInTheDocument();
+    expect(screen.getByTestId("import-payload")).toHaveAttribute(
+      "placeholder",
+      expect.stringContaining("curl"),
+    );
+    expect(screen.getByTestId("import-submit")).toHaveTextContent("Import");
   });
 });

@@ -105,12 +105,12 @@ export function ColumnHeaderRow({
         <SortableHead label={t("col.growth")} columnKey="growth_last_run_at"
                       active={sort === "growth_last_run_at"} direction={order}
                       onToggle={toggle} testId={`sort-${groupKey}-growth_last_run_at`}
-                      hint={<ColumnHint text="仅 CodeBuddy：最近一轮成长中心（旅行礼物/任务/连登兑换/盲盒）的领取结果与时间，由定时任务或手动执行写入。汇报较长时截断，悬浮看全文。" />} />
+                      hint={<ColumnHint text={t("col.growthHint")} />} />
       ) : (
         <TableHead aria-hidden />
       )}
       {canWrite && (
-        <TableHead className="text-right"><span className="inline-flex items-center gap-1">{t("col.actions")}<ColumnHint text="探测/签到：行内常驻。更多操作（⋯）：成长中心（仅 CodeBuddy）、活跃上报（CodeBuddy 与 CodeBuddy 国际）、指定、暂停/恢复、删除。变动流水在额度列下箭头。" /></span></TableHead>
+        <TableHead className="text-right"><span className="inline-flex items-center gap-1">{t("col.actions")}<ColumnHint text={t("col.actionsHint")} /></span></TableHead>
       )}
     </TableRow>
   );

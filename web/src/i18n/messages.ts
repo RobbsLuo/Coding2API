@@ -67,6 +67,7 @@ export const ZH = {
   "filters.sortQuota": "额度从高到低",
   "filters.sortProvider": "渠道顺序",
   "filters.selected": "已选",
+  "filters.selectedUnit": " 个",
   "filters.filterCount": "筛选后",
   "filters.clear": "清空",
 
@@ -112,6 +113,38 @@ export const ZH = {
   "credentialDialog.submitImport": "导入",
 
   "filters.batchClear": "取消选择",
+  "credentialDialog.xhxHintBefore": "小浣熊没有 OAuth 登录轨道，凭据是网页会话 JWT：在浏览器 DevTools → Application → Cookies 里复制 ",
+  "credentialDialog.xhxHintAfter": " 的值，粘到下方。",
+  "credentialDialog.lingxiHintBefore":
+    "灵犀没有 OAuth 登录轨道，凭据是 WPS 账号 cookie：在浏览器打开 lingxi.kdocs.cn 登录后，DevTools → Application → Cookies 里复制整段 Cookie（含 ",
+  "credentialDialog.lingxiHintAfter": "），粘到下方。有效期约一年，失效后重贴即可。",
+  "credentialDialog.freeTierHintBefore":
+    "OpenCode Zen / Kilo 免费层无需凭证/登录，删除其虚拟凭证后点下方按钮补回（永久停用请改用「暂停」）。Zen 若已充值，可粘贴 Console 的 API Key 切到付费档（走 ",
+  "credentialDialog.freeTierHintAfter": "，模型清单含付费模型）。",
+  "credentialDialog.lingxiWarning":
+    "WPS 同一浏览器只保留最近一次登录：新登录会顶掉旧灵犀会话。多账号请用不同浏览器配置 / 无痕窗口分别登录后各取一次 Cookie；旧凭证会在复探确认 401 后标记「需重新登录」。",
+  "credentialDialog.tosRating": "ToS 评级：",
+  "credentialDialog.tosBasis": "（依据：",
+  "credentialDialog.tosBasisSuffix": "）",
+  "credentialDialog.payloadHint":
+    "三种粘法都收：① 渠道 JSON（选渠道自动填模板，已手写内容不会被覆盖）；② 整段 Cookie（灵犀 wps_sid、小浣熊 xhx_token）；③ 浏览器 DevTools → Network → 右键请求 → Copy as cURL (bash)（含 HttpOnly Cookie，最省事）。识别到渠道会自动切换。",
+  "credentialDialog.payloadPlaceholder": '{"token":"..."}，或 wps_sid=…; uid=…，或 curl …',
+  "credentialDialog.detected": "已识别为",
+  "credentialDialog.detectedManual": "（当前按手选渠道导入）",
+  "credentialDialog.addedXhx": "已添加小浣熊渠道",
+  "credentialDialog.addedLingxi": "已添加灵犀渠道",
+  "credentialDialog.addedKilo": "已添加 Kilo 免费渠道",
+  "credentialDialog.addedZenFree": "已添加 OpenCode Zen 免费渠道",
+  "credentialDialog.updatedZen": "已更新 OpenCode Zen API Key（付费档）",
+  "credentialDialog.addFailed": "添加失败",
+  "credentialDialog.importFailed": "导入失败",
+  "credentialDialog.imported": "凭证已导入。",
+  "credentialDialog.importedTos": "凭证已导入。注意：该渠道 ToS 评级为 ",
+  "col.growthHint":
+    "仅 CodeBuddy：最近一轮成长中心（旅行礼物/任务/连登兑换/盲盒）的领取结果与时间，由定时任务或手动执行写入。汇报较长时截断，悬浮看全文。",
+  "col.actionsHint":
+    "探测/签到：行内常驻。更多操作（⋯）：成长中心（仅 CodeBuddy）、活跃上报（CodeBuddy 与 CodeBuddy 国际）、指定、暂停/恢复、删除。变动流水在额度列下箭头。",
+
 
   "batch.probe": "探测额度",
   "batch.probeDone": "探测完成",
@@ -187,6 +220,7 @@ export const EN: Record<MessageKey, string> = {
   "filters.sortQuota": "Highest quota first",
   "filters.sortProvider": "Channel order",
   "filters.selected": "Selected",
+  "filters.selectedUnit": "",
   "filters.filterCount": "Filtered",
   "filters.clear": "Clear",
 
@@ -232,6 +266,40 @@ export const EN: Record<MessageKey, string> = {
   "credentialDialog.submitImport": "Import",
 
   "filters.batchClear": "Clear selection",
+  "credentialDialog.xhxHintBefore":
+    "Raccoon has no OAuth flow; the credential is a web-session JWT. In DevTools → Application → Cookies copy the value of ",
+  "credentialDialog.xhxHintAfter": " and paste it below.",
+  "credentialDialog.lingxiHintBefore":
+    "Lingxi has no OAuth flow; the credential is a WPS account cookie. Sign in at lingxi.kdocs.cn, then copy the whole cookie (including ",
+  "credentialDialog.lingxiHintAfter":
+    ") from DevTools → Application → Cookies and paste it below. It lasts about a year; re-paste when it expires.",
+  "credentialDialog.freeTierHintBefore":
+    "The OpenCode Zen / Kilo free tiers need no credential or sign-in; after deleting their virtual credential use the buttons below to restore them (use Pause to disable permanently). If your Zen account is topped up, paste a Console API key to switch to the paid tier (via ",
+  "credentialDialog.freeTierHintAfter": "; the model list then includes paid models).",
+  "credentialDialog.lingxiWarning":
+    "WPS keeps only the latest sign-in per browser: a new sign-in replaces the old Lingxi session. For multiple accounts, sign in with separate browser profiles or incognito windows and copy one cookie each; an old credential is marked \"needs re-login\" after a re-probe returns 401.",
+  "credentialDialog.tosRating": "ToS rating: ",
+  "credentialDialog.tosBasis": " (basis: ",
+  "credentialDialog.tosBasisSuffix": ")",
+  "credentialDialog.payloadHint":
+    "All three paste styles work: (1) channel JSON (picking a channel fills a template and never overwrites what you typed); (2) the whole cookie string (wps_sid for Lingxi, xhx_token for Raccoon); (3) DevTools → Network → right-click the request → Copy as cURL (bash), which includes HttpOnly cookies and is the easiest. The channel is detected automatically.",
+  "credentialDialog.payloadPlaceholder": '{"token":"..."}, or wps_sid=…; uid=…, or curl …',
+  "credentialDialog.detected": "Detected",
+  "credentialDialog.detectedManual": " (importing as the manually selected channel)",
+  "credentialDialog.addedXhx": "Raccoon channel added",
+  "credentialDialog.addedLingxi": "Lingxi channel added",
+  "credentialDialog.addedKilo": "Kilo free channel added",
+  "credentialDialog.addedZenFree": "OpenCode Zen free channel added",
+  "credentialDialog.updatedZen": "OpenCode Zen API key updated (paid tier)",
+  "credentialDialog.addFailed": "Failed to add",
+  "credentialDialog.importFailed": "Import failed",
+  "credentialDialog.imported": "Credential imported.",
+  "credentialDialog.importedTos": "Credential imported. Note: this channel's ToS rating is ",
+  "col.growthHint":
+    "CodeBuddy only: result and time of the latest growth-center run (travel gift / tasks / streak exchange / blind box), written by the scheduler or a manual run. Long reports are truncated; hover to read them.",
+  "col.actionsHint":
+    "Probe / check-in: inline per row. More actions (⋯): growth center (CodeBuddy only), activity report (CodeBuddy and CodeBuddy intl), assign, pause/resume, delete. Usage history is the arrow under the quota column.",
+
 
   "batch.probe": "Probe quota",
   "batch.probeDone": "Probe finished",

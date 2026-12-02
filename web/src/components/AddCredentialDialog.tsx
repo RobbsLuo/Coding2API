@@ -394,10 +394,10 @@ export function AddCredentialDialog({
         // 存储不可用不影响导入本身
       }
       onImported(created?.tos && created.tos.level !== "green"
-        ? `凭证已导入。注意：该渠道 ToS 评级为 ${created.tos.level} —— ${created.tos.reason}`
-        : "凭证已导入。");
+        ? `${t("credentialDialog.importedTos")}${created.tos.level} —— ${created.tos.reason}`
+        : t("credentialDialog.imported"));
     } catch (caught) {
-      onError(errorText(caught, "导入失败"));
+      onError(errorText(caught, t("credentialDialog.importFailed")));
     } finally {
       setBusy(false);
     }
@@ -539,8 +539,9 @@ export function AddCredentialDialog({
             )}
             <div className="border-t border-border pt-3">
               <div className="mb-2 text-xs text-muted-foreground">
-                小浣熊没有 OAuth 登录轨道，凭据是网页会话 JWT：在浏览器 DevTools →
-                Application → Cookies 里复制 <code>xhx_token</code> 的值，粘到下方。
+                {t("credentialDialog.xhxHintBefore")}
+                <code>xhx_token</code>
+                {t("credentialDialog.xhxHintAfter")}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <div className="w-64">
@@ -565,9 +566,9 @@ export function AddCredentialDialog({
                         "小浣熊",
                       );
                       setRaccoonToken("");
-                      onImported("已添加小浣熊渠道");
+                      onImported(t("credentialDialog.addedXhx"));
                     } catch (caught) {
-                      onError(errorText(caught, "添加失败"));
+                      onError(errorText(caught, t("credentialDialog.addFailed")));
                     } finally {
                       setBusy(false);
                     }
@@ -579,9 +580,9 @@ export function AddCredentialDialog({
             </div>
             <div className="border-t border-border pt-3">
               <div className="mb-2 text-xs text-muted-foreground">
-                灵犀没有 OAuth 登录轨道，凭据是 WPS 账号 cookie：在浏览器打开
-                lingxi.kdocs.cn 登录后，DevTools → Application → Cookies 里复制整段
-                Cookie（含 <code>wps_sid</code>），粘到下方。有效期约一年，失效后重贴即可。
+                {t("credentialDialog.lingxiHintBefore")}
+                <code>wps_sid</code>
+                {t("credentialDialog.lingxiHintAfter")}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <div className="w-64">
@@ -606,9 +607,9 @@ export function AddCredentialDialog({
                         "灵犀",
                       );
                       setLingxiCookie("");
-                      onImported("已添加灵犀渠道");
+                      onImported(t("credentialDialog.addedLingxi"));
                     } catch (caught) {
-                      onError(errorText(caught, "添加失败"));
+                      onError(errorText(caught, t("credentialDialog.addFailed")));
                     } finally {
                       setBusy(false);
                     }
@@ -620,9 +621,9 @@ export function AddCredentialDialog({
             </div>
             <div className="border-t border-border pt-3">
               <div className="mb-2 text-xs text-muted-foreground">
-                OpenCode Zen / Kilo 免费层无需凭证/登录，删除其虚拟凭证后点下方按钮补回
-                （永久停用请改用「暂停」）。Zen 若已充值，可粘贴 Console 的 API Key
-                切到付费档（走 <code>/inference/openai/v1</code>，模型清单含付费模型）。
+                {t("credentialDialog.freeTierHintBefore")}
+                <code>/inference/openai/v1</code>
+                {t("credentialDialog.freeTierHintAfter")}
               </div>
               <div className="mb-2">
                 <Field label={t("credentialDialog.zenKeyLabel")}>
@@ -652,10 +653,13 @@ export function AddCredentialDialog({
                         "OpenCode Zen",
                       );
                       setZenKey("");
-                      onImported(key ? "已更新 OpenCode Zen API Key（付费档）"
-                                     : "已添加 OpenCode Zen 免费渠道");
+                      onImported(
+                        key
+                          ? t("credentialDialog.updatedZen")
+                          : t("credentialDialog.addedZenFree"),
+                      );
                     } catch (caught) {
-                      onError(errorText(caught, "添加失败"));
+                      onError(errorText(caught, t("credentialDialog.addFailed")));
                     } finally {
                       setBusy(false);
                     }
@@ -676,9 +680,9 @@ export function AddCredentialDialog({
                     setBusy(true);
                     try {
                       await api.importCredential("kilo", {}, "Kilo");
-                      onImported("已添加 Kilo 免费渠道");
+                      onImported(t("credentialDialog.addedKilo"));
                     } catch (caught) {
-                      onError(errorText(caught, "添加失败"));
+                      onError(errorText(caught, t("credentialDialog.addFailed")));
                     } finally {
                       setBusy(false);
                     }
@@ -734,9 +738,7 @@ export function AddCredentialDialog({
             {effectiveProvider === "lingxi" && lingxiCount > 0 && (
               <div data-testid="import-lingxi-warning">
                 <Notice tone="warn">
-                  WPS 同一浏览器只保留最近一次登录：新登录会顶掉旧灵犀会话。
-                  多账号请用不同浏览器配置 / 无痕窗口分别登录后各取一次 Cookie；
-                  旧凭证会在复探确认 401 后标记「需重新登录」。
+                  {t("credentialDialog.lingxiWarning")}
                 </Notice>
               </div>
             )}
@@ -746,8 +748,11 @@ export function AddCredentialDialog({
               return (
                 <div data-testid="import-tos-risk">
                   <Notice tone={risk.level === "green" ? "ok" : "warn"}>
-                    ToS 评级：{risk.level} —— {risk.reason}
-                    {risk.basis !== "运营判断" ? `（依据：${risk.basis}）` : ""}
+                    {t("credentialDialog.tosRating")}
+                    {risk.level} —— {risk.reason}
+                    {risk.basis !== "运营判断"
+                      ? `${t("credentialDialog.tosBasis")}${risk.basis}${t("credentialDialog.tosBasisSuffix")}`
+                      : ""}
                   </Notice>
                 </div>
               );
@@ -755,7 +760,7 @@ export function AddCredentialDialog({
             <Field
               label={t("credentialDialog.payload")}
               htmlFor="import-payload"
-              hint='三种粘法都收：① 渠道 JSON（选渠道自动填模板，已手写内容不会被覆盖）；② 整段 Cookie（灵犀 wps_sid、小浣熊 xhx_token）；③ 浏览器 DevTools → Network → 右键请求 → Copy as cURL (bash)（含 HttpOnly Cookie，最省事）。识别到渠道会自动切换。'
+              hint={t("credentialDialog.payloadHint")}
             >
               <Textarea
                 rows={5}
@@ -763,7 +768,7 @@ export function AddCredentialDialog({
                 value={raw}
                 data-testid="import-payload"
                 className="font-mono text-xs"
-                placeholder='{"token":"..."}，或 wps_sid=…; uid=…，或 curl …'
+                placeholder={t("credentialDialog.payloadPlaceholder")}
                 onChange={(event) => {
                   setRaw(event.target.value);
                   // 改了输入就重新信任内容识别，不再压着手选的渠道
@@ -776,9 +781,9 @@ export function AddCredentialDialog({
                 className="text-xs text-muted-foreground"
                 data-testid="import-detected"
               >
-                已识别为 {providerLabel(detected)}
+                {t("credentialDialog.detected")} {providerLabel(detected)}
                 {manualProvider !== null && manualProvider !== detected
-                  ? "（当前按手选渠道导入）"
+                  ? t("credentialDialog.detectedManual")
                   : ""}
               </p>
             )}
