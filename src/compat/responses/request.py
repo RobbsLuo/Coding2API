@@ -251,9 +251,9 @@ def _map_tools(tools: Any) -> list[dict[str, Any]]:
       `unsupported call`，比不提供更糟。
     * `web_search` / `web_search_preview`：**托管检索**，不进 chat 工具表。
       本网关已能自己执行检索（`/v1/tools/search`），所以由 `api/responses.py`
-      在解析前取检索词跑一遍（`web_search_query`），命中内容注入 `instructions`
-      并把结果作为 `web_search_call` 条目回填给客户端。仍从 chat 工具表跳过：
-      上游没有托管工具语义，透传只会让整轮 400。
+      在配额准入后、调上游前取检索词跑一遍（`web_search_query`），命中内容
+      插到首条 system 消息并把结果作为 `web_search_call` 条目回填给客户端。
+      仍从 chat 工具表跳过：上游没有托管工具语义，透传只会让整轮 400。
     * 其余（`tool_search` / `image_generation` / `file_search` / `custom` …）：
       托管工具由**推理服务端**执行，本网关没有该能力；
       `custom` 是 freeform 工具（`apply_patch` 的 lark 语法），chat 的

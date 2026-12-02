@@ -6,6 +6,7 @@ import json
 
 from fastapi.testclient import TestClient
 
+from src.compat.openai.request import ChatRequest
 from src.config import Settings
 from src.main import build_app
 from src.provider.base import ErrKind, Event, EventKind, Quota, Usage
@@ -336,13 +337,48 @@ def test_search_sink_prelude_is_idempotent_and_delegates():
     assert delegate.usage is sink.usage
 
 
-def test_context_block_skips_empty_snippet():
+def test_inject_instructions_skips_empty_snippet():
     """命中条目没有摘要时不写空行（`snippet` 可选）。"""
-    from src.api.responses import _context_block
+    from src.api.responses import _inject_instructions
 
-    block = _context_block("q", [{"title": "T", "url": "https://d", "snippet": ""}])
-    assert "1. T — https://d" in block
-    assert block.count("\n") == 2
+    chat = ChatRequest(model="m", messages=[{"role": "user", "content": "q"}],
+                       stream=False, raw={})
+    _inject_instructions(chat, "q", [{"title": "T", "url": "https://d",
+                                      "snippet": ""}])
+    assert chat.messages[0]["role"] == "system"
+    assert "1. T — https://d" in chat.messages[0]["content"]
+    assert chat.messages[0]["content"].count("\n") == 2
+
+
+def test_inject_instructions_merges_into_existing_system():
+    """客户端自带的 `instructions` 已在首条 system 里：合并，不造两条。"""
+    from src.api.responses import _inject_instructions
+
+    chat = ChatRequest(model="m",
+                       messages=[{"role": "system", "content": "you are codex"}],
+                       stream=False, raw={})
+    _inject_instructions(chat, "q", [{"title": "T", "url": "https://d",
+                                      "snippet": "s"}])
+    assert len(chat.messages) == 1
+    assert chat.messages[0]["content"].endswith("\n\nyou are codex")
+
+
+def test_endpoint_web_search_respects_quota_before_searching(tmp_path):
+    """配额拒绝发生在检索**之前**：不多消耗一次凭证池检索额度。"""
+    provider = _SearchProvider()
+    app = _app(tmp_path, provider)
+    app.state.user_repo.set_policy("root", allowed_models="",
+                                   quota=json.dumps({"rpm": 1}))
+    payload = {"model": "glm-5.2@codebuddy", "input": "q",
+               "tools": [{"type": "web_search"}]}
+    with TestClient(app) as client:
+        assert client.post("/v1/responses", headers=_auth(app),
+                           json=payload).status_code == 200
+        blocked = client.post("/v1/responses", headers=_auth(app), json=payload)
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["type"] == "quota_exceeded"
+    assert provider.queries == ["q"]        # 第二次没发检索
+    assert provider.calls == 1
 
 
 def test_hosted_search_twice_reuses_created_event():

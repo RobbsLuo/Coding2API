@@ -14,9 +14,11 @@ Responses 协议没有 `[DONE]` 哨兵，终止事件（`response.completed` /
 **托管检索工具 `web_search` 由网关自己执行**：客户端（Codex CLI 默认配置）
 下发的 `web_search` 是推理服务端的托管工具，上游 chat 没有对应语义。这里把
 它接到 `/v1/tools/search` 同一条能力（`api/tools.search_web`，同一套选号 /
-换号）：解析前用最后一条 user 文本检索，命中内容注入 `instructions` 供模型
+换号）：模型白名单与配额准入之后、调用上游之前，用最后一条 user 文本检索，
+命中内容插到首条 `system` 消息（合并客户端自带的 `instructions`）供模型
 引用，并在响应里回填一条 `web_search_call`（含 `query` 与 `results` 条目），
-客户端因此既拿得到答案也拿得到来源。
+客户端因此既拿得到答案也拿得到来源。检索**排在配额准入之后**：它消耗凭证池
+的检索额度，放在准入之前等于给 0 配额 Key 开一条免费通道。
 """
 
 from __future__ import annotations
@@ -29,14 +31,14 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 
-from ..compat.openai.request import InvalidRequest
+from ..compat.openai.request import ChatRequest, InvalidRequest
 from ..compat.responses.request import parse_responses_request, web_search_query
 from ..compat.responses.response import (
     ResponsesStreamTranslator,
     completion_to_response,
 )
 from ..provider.codebuddy.tools import ToolRejected
-from .deps import ApiKeyPrincipal, Services, api_key_user, read_json_body
+from .deps import ApiKeyPrincipal, Services, api_key_user
 from .endpoints import dispatch_compat
 from .tools import search_web
 
@@ -55,35 +57,23 @@ def _sources(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for item in results if isinstance(item, dict)]
 
 
-def _context_block(query: str, sources: list[dict[str, Any]]) -> str:
-    """检索命中 → 注入 `instructions` 的上下文块（带来源 URL）。"""
+def _inject_instructions(chat_request: ChatRequest, query: str,
+                         sources: list[dict[str, Any]]) -> None:
+    """检索命中 → 拼成 `system` 消息插在开头（与 `instructions` 同一位置）。"""
     lines = [f"## 网关内置 web_search 结果（query: {query}）",
              "以下内容由本网关代执行检索得到，回答时优先引用并给出 URL："]
     for index, item in enumerate(sources, start=1):
         lines.append(f"{index}. {item['title']} — {item['url']}")
         if item["snippet"]:
             lines.append(f"   {item['snippet']}")
-    return "\n".join(lines)
-
-
-async def _prefetch(services: Services, body: Any) -> tuple[str, list[dict[str, Any]]] | None:
-    """带 `web_search` 时先跑一次检索，返回 `(query, sources)`。
-
-    无托管工具 → None。上游拒绝时抛可读的 `InvalidRequest`：静默丢弃会让
-    客户端拿到一段无出处的答案却无从判断。
-    """
-    query = web_search_query(body)
-    if query is None:
-        return None
-    try:
-        result = await search_web(services, query, max_results=_WEB_SEARCH_RESULTS)
-    except ToolRejected as error:
-        logger.warning("responses: 内置检索被上游拒绝 status=%s: %s",
-                       error.status, error.message)
-        raise InvalidRequest(
-            f"web_search failed: built-in search upstream returned "
-            f"{error.status}") from error
-    return query, _sources(result.get("results") or [])
+    block = "\n".join(lines)
+    messages = chat_request.messages
+    if messages and messages[0].get("role") == "system":
+        # 与客户端自带的 `instructions` 合并，不造两条 system（部分上游只取第一条）
+        messages[0] = {**messages[0],
+                       "content": f"{block}\n\n{messages[0]['content']}"}
+    else:
+        messages.insert(0, {"role": "system", "content": block})
 
 
 class _SearchSink:
@@ -130,37 +120,56 @@ def create_router(services: Services) -> APIRouter:
     @router.post("/v1/responses")
     async def responses(request: Request,
                         principal: ApiKeyPrincipal = Depends(api_key_user)):
-        # 先读一次体：Starlette 缓存 `request.body()`，`dispatch_compat` 再读
-        # 是同一份字节（但会重新解析成新 dict），所以检索命中的注入必须放在
-        # `parse` 包装里——那里拿到的就是 `dispatch_compat` 要解析的那个 dict。
-        search = await _prefetch(services, await read_json_body(request))
+        # 托管 `web_search` 的代执行时机：必须**晚于**配额准入与模型白名单
+        # （`dispatch_compat` 的 `before_execute` 钩子）。检索会消耗凭证池额度，
+        # 放在准入之前等于给 0 配额 Key 开了一条免费检索通道。检索词在 `parse`
+        # 里取（那里拿到的是 `dispatch_compat` 要解析的那份 dict），命中内容由
+        # `_inject_instructions` 写回同一份 dict，再交给 `parse_responses_request`。
+        search: list[tuple[str, list[dict[str, Any]]]] = []
 
         def parse(body: Any) -> Any:
-            if search is not None:
-                block = _context_block(search[0], search[1])
-                existing = body.get("instructions")
-                body["instructions"] = (
-                    f"{block}\n\n{existing}"
-                    if isinstance(existing, str) and existing else block)
+            query = web_search_query(body)
+            if query is not None:
+                search.append((query, []))
             return parse_responses_request(body)
+
+        async def before_execute(chat_request: ChatRequest) -> None:
+            if not search:
+                return
+            query = search[0][0]
+            try:
+                result = await search_web(services, query,
+                                          max_results=_WEB_SEARCH_RESULTS)
+            except ToolRejected as error:
+                logger.warning("responses: 内置检索被上游拒绝 status=%s: %s",
+                               error.status, error.message)
+                raise InvalidRequest(
+                    f"web_search failed: built-in search upstream returned "
+                    f"{error.status}") from error
+            sources = _sources(result.get("results") or [])
+            search[0] = (query, sources)
+            _inject_instructions(chat_request, query, sources)
 
         def convert(completion: dict[str, Any]) -> dict[str, Any]:
             payload = completion_to_response(completion, created_at=int(time.time()))
-            if search is not None:
+            if search:
+                query, sources = search[0]
                 payload["output"].insert(0, {
                     "id": f"ws_{uuid.uuid4().hex}", "type": "web_search_call",
                     "status": "completed",
-                    "action": {"type": "search", "query": search[0]},
-                    "results": search[1]})
+                    "action": {"type": "search", "query": query},
+                    "results": sources})
             return payload
 
         def translator_for(model: str) -> Any:
-            return _SearchSink(ResponsesStreamTranslator(model), search)
+            return _SearchSink(ResponsesStreamTranslator(model), search[0]
+                               if search else None)
 
         return await dispatch_compat(
             executor, settings, request, principal,
             parse=parse,
             translator_for=translator_for,
-            convert=convert)
+            convert=convert,
+            before_execute=before_execute)
 
     return router
