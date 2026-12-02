@@ -161,6 +161,8 @@ curl http://127.0.0.1:8000/v1/chat/completions \
 
 ## 渠道
 
+> 渠道面对比（one-api / new-api / LiteLLM / claude-code-router）、候选渠道优先级与「本轮不接」清单见 [PROPOSAL.md §8](PROPOSAL.md)。结论：缺口在海外 / IDE 系订阅，首批只接 `qwen_code`（Qwen Code 免费 OAuth）与 `copilot`（GitHub Copilot），Cursor / Windsurf 不接。
+
 > CodeBuddy（含国际）/ TRAE / Qoder / CodeArts / OfficeAce / 小浣熊 / 灵犀 需凭证；**Zen 与 Kilo 无凭证免费层**——池里一条虚拟占位行（调度 / 冷却 / 统计照常），额度列「免费层（无额度接口）」，健康度恒「无探测」。删虚拟行重启复活；永久停用 →「暂停」。
 
 ### OpenCode Zen（`zen`）
