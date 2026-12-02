@@ -2,28 +2,30 @@ import { useState } from "react";
 import { ArrowRight, Boxes, ShieldCheck, TriangleAlert, Zap } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import { BrandMark } from "../components/Sidebar";
+import { useI18n, type MessageKey } from "../i18n";
 import { Button, Input, Notice } from "../ui";
 
-/** 左侧品牌区的三条卖点：说明这个网关到底解决什么。 */
-const HIGHLIGHTS = [
+/** 左侧品牌区的三条卖点：说明这个网关到底解决什么。文案走 i18n 表。 */
+const HIGHLIGHTS: { icon: typeof Boxes; title: MessageKey; text: MessageKey }[] = [
   {
     icon: Boxes,
-    title: "统一调度",
-    text: "CodeBuddy / TRAE / Qoder / CodeArts 与免费层汇入单一 OpenAI 兼容出口。",
+    title: "login.highlightSchedule",
+    text: "login.highlightScheduleText",
   },
   {
     icon: Zap,
-    title: "自动选号",
-    text: "按额度与冷却状态挑号，失败自动轮换，会话保持粘性。",
+    title: "login.highlightPick",
+    text: "login.highlightPickText",
   },
   {
     icon: ShieldCheck,
-    title: "凭证集中管理",
-    text: "账号加密入库、全员共享；用量按 Key 归属统计并留审计。",
+    title: "login.highlightCreds",
+    text: "login.highlightCredsText",
   },
 ];
 
 export function LoginPage() {
+  const { t } = useI18n();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -39,7 +41,7 @@ export function LoginPage() {
       window.location.href = "/";
     } catch (caught) {
       const status = caught instanceof ApiError ? caught.status : 0;
-      setError(status === 401 ? "用户名或密码错误" : "登录失败，请稍后重试");
+      setError(status === 401 ? t("login.errorInvalid") : t("login.errorGeneric"));
       setPending(false);
     }
   };
@@ -68,7 +70,7 @@ export function LoginPage() {
         <div className="relative flex flex-1 items-center py-8">
           <div className="w-full max-w-md space-y-6">
             <p className="text-2xl leading-snug font-semibold tracking-tight">
-              多路渠道，一个出口。
+              {t("login.tagline")}
             </p>
             <ul className="space-y-5">
               {HIGHLIGHTS.map((item) => (
@@ -77,8 +79,8 @@ export function LoginPage() {
                     <item.icon className="size-4" />
                   </span>
                   <div>
-                    <div className="text-sm font-medium">{item.title}</div>
-                    <p className="text-xs leading-relaxed text-muted-foreground">{item.text}</p>
+                    <div className="text-sm font-medium">{t(item.title)}</div>
+                    <p className="text-xs leading-relaxed text-muted-foreground">{t(item.text)}</p>
                   </div>
                 </li>
               ))}
@@ -86,7 +88,7 @@ export function LoginPage() {
           </div>
         </div>
         <p className="relative text-xs text-muted-foreground">
-          仅供学习研究，未做安全审计。
+          {t("login.disclaimer")}
         </p>
       </aside>
 
@@ -95,15 +97,15 @@ export function LoginPage() {
         <form onSubmit={submit} className="w-full max-w-sm">
           <div className="mb-8 text-center lg:text-left">
             <BrandMark className="mx-auto mb-3 size-11 rounded-xl lg:hidden" />
-            <h1 className="text-2xl font-semibold tracking-tight">登录管理台</h1>
+            <h1 className="text-2xl font-semibold tracking-tight">{t("login.title")}</h1>
             <p className="mt-1 text-sm text-muted-foreground">
-              多渠道统一调度 · OpenAI 兼容
+              {t("login.subtitle")}
             </p>
           </div>
 
           <div className="space-y-4">
             <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-muted-foreground">用户名</span>
+              <span className="text-xs font-medium text-muted-foreground">{t("login.username")}</span>
               <Input
                 value={username}
                 autoComplete="username"
@@ -113,7 +115,7 @@ export function LoginPage() {
               />
             </label>
             <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-muted-foreground">密码</span>
+              <span className="text-xs font-medium text-muted-foreground">{t("login.password")}</span>
               <Input
                 type="password"
                 value={password}
@@ -139,13 +141,13 @@ export function LoginPage() {
               disabled={pending}
               className="w-full gap-1.5"
             >
-              {pending ? "登录中…" : "登录"}
+              {pending ? t("login.submitting") : t("login.submit")}
               {!pending && <ArrowRight className="size-4" />}
             </Button>
           </div>
 
           <p className="mt-6 text-center text-xs leading-relaxed text-muted-foreground lg:text-left">
-            账号由管理员创建，你会收到一次性激活链接来自设密码。
+            {t("login.footnote")}
           </p>
         </form>
       </div>

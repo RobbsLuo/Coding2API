@@ -1,5 +1,6 @@
 import type { BatchResult, GrowthRunResult } from "../../api/types";
-import { batchRowReason, GROWTH_STEP_LABEL, GROWTH_STEP_TONE, growthNotice } from "./helpers";
+import { useI18n } from "../../i18n";
+import { batchRowReason, GROWTH_STEP_KEY, GROWTH_STEP_TONE, growthNotice } from "./helpers";
 
 /**
  * 批量结果浮层：成功数 + 失败明细。
@@ -22,22 +23,27 @@ export function BatchToastContent({
    */
   done: string;
 }) {
+  const { t } = useI18n();
   const failures = result.results.filter((row) => !row.ok);
   return (
     <div className="space-y-1">
       <div className="font-medium">
-        {done}：成功 {result.succeeded} / {result.total}
-        {result.failed > 0 && `，失败 ${result.failed}`}
+        {done}
+        {t("toast.batchSummary")}
+        {result.succeeded} / {result.total}
+        {result.failed > 0 && `${t("toast.batchFailed")}${result.failed}`}
       </div>
       {failures.length > 0 && (
         <ul className="space-y-0.5 text-xs text-muted-foreground">
           {failures.slice(0, 5).map((row) => (
             <li key={row.id} data-testid="batch-failure">
               {names.get(row.id) ?? row.id.slice(0, 12)}：
-              {batchRowReason(result.action, row)}
+              {batchRowReason(result.action, row, t)}
             </li>
           ))}
-          {failures.length > 5 && <li>另有 {failures.length - 5} 条失败</li>}
+          {failures.length > 5 && (
+            <li>{t("toast.batchMoreFailed").replace("{n}", String(failures.length - 5))}</li>
+          )}
         </ul>
       )}
     </div>
@@ -48,14 +54,18 @@ export function BatchToastContent({
  * 因此给它比普通提示更长的停留时间，并在浮层内保留完整清单（idle 不是失败，
  * 必须与 failed 分开显示）。 */
 export function GrowthToastContent({ result }: { result: GrowthRunResult }) {
+  const { t } = useI18n();
   return (
     <div className="space-y-1">
-      <div className="font-medium">成长中心：{growthNotice(result)}</div>
+      <div className="font-medium">
+        {t("toast.growthTitle")}
+        {growthNotice(result, t)}
+      </div>
       <ul className="space-y-0.5 text-xs text-muted-foreground">
         {result.steps.map((step, index) => (
           <li key={`${step.name}-${index}`} data-testid="growth-step">
             <span className={GROWTH_STEP_TONE[step.status]}>
-              {GROWTH_STEP_LABEL[step.status]}
+              {t(GROWTH_STEP_KEY[step.status])}
             </span>
             {step.name}
             {step.detail && `：${step.detail}`}
@@ -63,7 +73,7 @@ export function GrowthToastContent({ result }: { result: GrowthRunResult }) {
         ))}
       </ul>
       {result.session_dead && (
-        <div className="text-xs">登录态已失效，需重新登录该渠道后才能领取。</div>
+        <div className="text-xs">{t("toast.sessionDead")}</div>
       )}
     </div>
   );

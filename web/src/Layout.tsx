@@ -7,6 +7,8 @@ import { useNavBadges } from "./api/hooks";
 import { Button } from "./components/ui/button";
 import { ChangePasswordDialog } from "./components/ChangePasswordDialog";
 import { ThemeToggle } from "./components/ThemeToggle";
+import { LanguageToggle } from "./components/LanguageToggle";
+import { useI18n } from "./i18n";
 import { UserMenu } from "./components/UserMenu";
 import { BrandMark, SidebarNav } from "./components/Sidebar";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -26,6 +28,7 @@ function Brand() {
 }
 
 export function Layout({ session }: { session: SessionInfo }) {
+  const { t } = useI18n();
   const [changingPassword, setChangingPassword] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const location = useLocation();
@@ -68,7 +71,7 @@ export function Layout({ session }: { session: SessionInfo }) {
         href="#main"
         className="sr-only rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground focus:not-sr-only focus:absolute focus:top-3 focus:left-3 focus:z-50"
       >
-        跳到主内容
+        {t("layout.skip")}
       </a>
       {/* 顶栏：全尺寸一致（汉堡仅移动端可见），账号与主题常驻右侧 */}
       <div className="flex min-w-0 flex-1 flex-col">
@@ -79,7 +82,7 @@ export function Layout({ session }: { session: SessionInfo }) {
               variant="ghost"
               size="icon"
               className="lg:hidden"
-              aria-label="打开导航菜单"
+              aria-label={t("layout.openNav")}
               aria-expanded={drawerOpen}
               onClick={() => setDrawerOpen(true)}
             >
@@ -92,12 +95,13 @@ export function Layout({ session }: { session: SessionInfo }) {
                   href="https://github.com/RobbsLuo/coding2api"
                   target="_blank"
                   rel="noopener noreferrer"
-                  aria-label="项目仓库"
-                  title="项目仓库"
+                  aria-label={t("layout.repo")}
+                  title={t("layout.repo")}
                 >
                   <GitBranch />
                 </a>
               </Button>
+              <LanguageToggle />
               <ThemeToggle />
               <UserMenu
                 username={session.username}
@@ -122,7 +126,7 @@ export function Layout({ session }: { session: SessionInfo }) {
               </ErrorBoundary>
             </main>
             <footer className="pt-6 pb-2 text-xs text-muted-foreground/70">
-              Coding2API · 仅供学习研究，未做安全审计
+              {t("layout.footer")}
             </footer>
           </div>
         </div>
@@ -136,7 +140,7 @@ export function Layout({ session }: { session: SessionInfo }) {
             ref={drawerRef}
             role="dialog"
             aria-modal="true"
-            aria-label="导航菜单"
+            aria-label={t("layout.navMenu")}
             data-testid="nav-drawer"
             onClick={(event) => event.stopPropagation()}
             className="relative flex h-full w-64 max-w-[80vw] flex-col border-r border-border bg-card shadow-lg"
@@ -146,7 +150,7 @@ export function Layout({ session }: { session: SessionInfo }) {
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label="关闭导航"
+                aria-label={t("layout.closeNav")}
                 onClick={() => setDrawerOpen(false)}
               >
                 <X />

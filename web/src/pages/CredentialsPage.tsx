@@ -5,6 +5,7 @@ import { useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import { useCredentials, usePlaygroundModels, useQueryClient } from "../api/hooks";
 import { groupModelsByProvider } from "../components/ModelPicker";
+import { useI18n } from "../i18n";
 import { PageHeader } from "../components/PageHeader";
 import { PageSkeleton } from "../components/PageSkeleton";
 import { PoolOverview } from "../components/PoolOverview";
@@ -39,6 +40,7 @@ import { CredentialTable } from "./credentials/table";
  * 这里保留 hook 的调用顺序与请求时机不变。
  */
 export function CredentialsPage() {
+  const { t } = useI18n();
   const session = useSessionContext();
   // 默认 created_at 升序（与后端一致）；额度 / 健康度等数值列首点降序
   const { sort, order, toggle } = useSort("created_at", "asc",
@@ -247,7 +249,7 @@ export function CredentialsPage() {
         ? { ...previous, events: result.events, sort: columnKey, order }
         : previous));
     } catch (caught) {
-      if (seq === creditSortSeq.current) showError(errorText(caught, "流水读取失败"));
+      if (seq === creditSortSeq.current) showError(errorText(caught, t("credentials.errCreditFlow")));
     }
   };
 
@@ -258,7 +260,7 @@ export function CredentialsPage() {
       if (successMessage) showNotice(successMessage);
       await refresh();
     } catch (caught) {
-      showError(errorText(caught, "操作失败"));
+      showError(errorText(caught, t("credentials.errAction")));
     } finally {
       setBusy(false);
     }
@@ -282,12 +284,12 @@ export function CredentialsPage() {
       push({
         tone,
         testId: "credentials-batch-result",
-        content: <BatchToastContent result={result} names={credentialNames} done={button.done} />,
+        content: <BatchToastContent result={result} names={credentialNames} done={t(button.done)} />,
       });
       setSelected(new Set());
       await refresh();
     } catch (caught) {
-      showError(errorText(caught, "批量操作失败"));
+      showError(errorText(caught, t("credentials.errBatch")));
     } finally {
       setBusy(false);
     }
@@ -341,32 +343,29 @@ export function CredentialsPage() {
   return (
     <div className="space-y-6" data-testid="credentials-page">
       <PageHeader
-        eyebrow="控制台"
-        title="凭证管理"
-        description="凭证＝调度池里可被选中的渠道账号。登录授权或粘贴 JSON 导入后可探测额度、签到、启停；顶部池概况按健康度四态说明还剩多少可用。"
+        eyebrow={t("credentials.eyebrow")}
+        title={t("credentials.title")}
+        description={t("credentials.description")}
         icon={<Database className="size-5" />}
       />
       {/* 池概览（原「池仪表盘」页内容合并于此）：统计卡 + 健康度四态分布 */}
       <PoolOverview credentials={credentials} now={now} />
       {!canWrite && (
         <div data-testid="readonly-banner">
-          <Notice tone="muted">只读模式：仅管理员与操作员可以导入、启停或删除凭证。</Notice>
+          <Notice tone="muted">{t("credentials.readOnly")}</Notice>
         </div>
       )}
       {isError && (
         <div data-testid="credentials-load-error">
           <Notice tone="danger">
-            凭证列表加载失败：服务可能暂时不可用或会话已过期。下面显示「没有凭证」
-            是取不到数据，不是真的空池——别据此以为凭证丢了。
+            {t("credentials.loadErrorBanner")}
           </Notice>
         </div>
       )}
       {!isError && credentials.length === 0 && canWrite && (
         <div data-testid="first-run-hint">
           <Notice tone="muted">
-            还没有凭证。点凭证池右上角「添加凭证」登录渠道账号（CodeBuddy / TRAE /
-            Qoder / CodeArts），或直接粘贴凭证 JSON 导入；OpenCode Zen / Kilo
-            Gateway 免费层在对话框里一键添加。
+            {t("credentials.firstRunHint")}
           </Notice>
         </div>
       )}
@@ -375,7 +374,7 @@ export function CredentialsPage() {
       <ToastViewport toasts={toasts} onDismiss={dismiss} />
 
       <Panel
-        title="凭证池"
+        title={t("credentials.pool")}
         action={canWrite && (
           <div className="flex items-center gap-2">
             <Button
@@ -385,7 +384,7 @@ export function CredentialsPage() {
               disabled={busy}
               onClick={() => setBatchOpen(true)}
             >
-              <Upload className="size-4" /> 批量导入
+              <Upload className="size-4" /> {t("credentials.bulkImport")}
             </Button>
             <Button
               size="sm"
@@ -394,7 +393,7 @@ export function CredentialsPage() {
               disabled={busy}
               onClick={() => setAddOpen(true)}
             >
-              <Plus className="size-4" /> 添加凭证
+              <Plus className="size-4" /> {t("credentials.add")}
             </Button>
           </div>
         )}
@@ -403,15 +402,15 @@ export function CredentialsPage() {
           // 加载失败不是「空池」：给出错误态，不显示「还没有凭证」
           <EmptyState
             icon={<Database className="size-5" />}
-            title="凭证列表加载失败"
-            description="服务暂时不可用或会话已过期，请稍后重试。"
+            title={t("credentials.loadFailedTitle")}
+            description={t("credentials.loadFailedDesc")}
             data-testid="credentials-error-state"
           />
         ) : credentials.length === 0 ? (
           <EmptyState
             icon={<Database className="size-5" />}
-            title="还没有凭证"
-            description="用右上角「添加凭证」登录渠道账号或导入凭证 JSON 即可开始调度。"
+            title={t("credentials.emptyTitle")}
+            description={t("credentials.emptyDesc")}
             data-testid="no-credentials"
           />
         ) : (
@@ -448,8 +447,8 @@ export function CredentialsPage() {
             {filtered.length === 0 ? (
               <EmptyState
                 icon={<Search className="size-5" />}
-                title="没有匹配的凭证"
-                description="换个关键词或清空筛选查看全部。"
+                title={t("credentials.noMatchTitle")}
+                description={t("credentials.noMatchDesc")}
                 data-testid="no-credential-match"
               />
             ) : (
