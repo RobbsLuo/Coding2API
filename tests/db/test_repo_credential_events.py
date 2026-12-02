@@ -71,10 +71,11 @@ def test_set_enabled_true_clears_hard_disable(repo):
     复现 2026-12-01 officeace：硬禁用后管理台点「取消暂停」只翻 enabled，
     界面仍显示 session dead。启用是「我要它可用」的明确意图，两列必须自洽。
 
-    契约边界（与 `set_enabled` docstring 呼应）：`err_count` 是自动硬禁用的
-    阈值计数器，必须跟着 `disabled` 一起清零——只清 `disabled` 的话，从复活
-    的那一刻起第一次失败就又撞阈值重回禁用，用户点了启用却救不回来。除此
-    之外的冷却状态一律不碰：账号级冷却、模型级冷却/负缓存都逐字节不变。
+    契约边界（与 `set_enabled` docstring 呼应）：启用连同 `err_count` 一起清零，
+    语义是「这条凭证重新开始计失败」——阈值只换一次冷却、不禁用（硬禁用只来自
+    `ErrKind.DEAD`，落库处自己已清零，见 `save_error`），所以这里不解禁用，
+    也不是 revive。除此之外的冷却状态一律不碰：账号级冷却、模型级冷却/负缓存
+    都逐字节不变，一次性锁死「启用不清冷却」这条边界。
     """
     credentials, db = repo
     cid = _add(credentials)
