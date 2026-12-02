@@ -456,7 +456,7 @@ export function AddCredentialDialog({
                   <div key={item} className="col-span-2 flex items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-1.5">
                     <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
                       <span className="size-1.5 animate-pulse rounded-full bg-primary" aria-hidden />
-                      {providerLabel(item)} 登录中…
+                      {providerLabel(item)} {t("credentialDialog.loggingIn")}
                     </span>
                     <Button
                       size="sm"
@@ -464,7 +464,7 @@ export function AddCredentialDialog({
                       data-testid={`cancel-login-${item}`}
                       onClick={() => void cancelLogin(item)}
                     >
-                      取消登录
+                      {t("credentialDialog.cancelLogin")}
                     </Button>
                   </div>
                 ) : (
@@ -477,7 +477,7 @@ export function AddCredentialDialog({
                       disabled={busy}
                       onClick={() => void startLogin(item)}
                     >
-                      登录 {providerLabel(item)}
+                      {t("credentialDialog.login")} {providerLabel(item)}
                     </Button>
                     {item === "officeace" && (
                       // 华为云会话按浏览器走：不先登出，云端会直接放行现有账号，
@@ -490,7 +490,7 @@ export function AddCredentialDialog({
                         disabled={busy}
                         onClick={() => void startLogin(item, true)}
                       >
-                        换账号
+                        {t("credentialDialog.switchAccount")}
                       </Button>
                     )}
                   </div>
@@ -498,15 +498,14 @@ export function AddCredentialDialog({
               })}
             </div>
             <ul className="space-y-1 text-xs leading-relaxed text-muted-foreground">
-              <li>CodeBuddy：设备码轮询，自动检测完成。</li>
-              <li>TRAE：浏览器回调，授权后直接落库；期间勿关闭对话框。</li>
-              <li>Qoder：设备码登录。</li>
-              <li>CodeArts：OAuth2 授权码；把打不开的 127.0.0.1 回调链接粘回本对话框。</li>
-              <li>OfficeAce：云端承接回调，多账号用「换账号」。</li>
+              {/* 一句 key 用 `|` 分隔多条提示，避免为 5 行说明各开一个 key */}
+              {t("credentialDialog.loginHint").split("|").map((line) => (
+                <li key={line}>{line}</li>
+              ))}
             </ul>
             {pasteProvider && (
               <div className="space-y-2" data-testid="paste-callback">
-                <Field label={`${providerLabel(pasteProvider)} 授权回调链接`} htmlFor="paste-callback-input-el">
+                <Field label={`${providerLabel(pasteProvider)} ${t("credentialDialog.callbackLabel")}`} htmlFor="paste-callback-input-el">
                   <Input
                     id="paste-callback-input-el"
                     data-testid="paste-callback-input"
@@ -525,7 +524,7 @@ export function AddCredentialDialog({
                     disabled={busy || pasteUrl.trim().length === 0}
                     onClick={() => void completeLogin()}
                   >
-                    完成登录
+                    {t("credentialDialog.finishLogin")}
                   </Button>
                   <Button
                     size="sm"
@@ -533,7 +532,7 @@ export function AddCredentialDialog({
                     data-testid="paste-callback-cancel"
                     onClick={() => void cancelLogin(pasteProvider)}
                   >
-                    取消
+                    {t("credentialDialog.cancel")}
                   </Button>
                 </div>
               </div>
@@ -548,7 +547,7 @@ export function AddCredentialDialog({
                   <Input
                     data-testid="raccoon-token"
                     value={raccoonToken}
-                    placeholder="粘贴 xhx_token 的值（或整段 cookie）"
+                    placeholder={t("credentialDialog.xhxPlaceholder")}
                     onChange={(event) => setRaccoonToken(event.target.value)}
                   />
                 </div>
@@ -574,7 +573,7 @@ export function AddCredentialDialog({
                     }
                   }}
                 >
-                  添加小浣熊
+                  {t("credentialDialog.addXhx")}
                 </Button>
               </div>
             </div>
@@ -589,7 +588,7 @@ export function AddCredentialDialog({
                   <Input
                     data-testid="lingxi-cookie"
                     value={lingxiCookie}
-                    placeholder="粘贴 Cookie 或 wps_sid 的值"
+                    placeholder={t("credentialDialog.lingxiPlaceholder")}
                     onChange={(event) => setLingxiCookie(event.target.value)}
                   />
                 </div>
@@ -615,7 +614,7 @@ export function AddCredentialDialog({
                     }
                   }}
                 >
-                  添加灵犀
+                  {t("credentialDialog.addLingxi")}
                 </Button>
               </div>
             </div>
@@ -626,7 +625,7 @@ export function AddCredentialDialog({
                 切到付费档（走 <code>/inference/openai/v1</code>，模型清单含付费模型）。
               </div>
               <div className="mb-2">
-                <Field label="Zen API Key（可选，sk-…）">
+                <Field label={t("credentialDialog.zenKeyLabel")}>
                   <Input
                     data-testid="zen-api-key"
                     type="password"
@@ -664,9 +663,9 @@ export function AddCredentialDialog({
                 >
                   {hasZen
                     ? zenKey.trim()
-                      ? "更新 Zen API Key"
-                      : "OpenCode Zen 已添加"
-                    : "添加 OpenCode Zen"}
+                      ? t("credentialDialog.updateZen")
+                      : t("credentialDialog.zenAdded")
+                    : t("credentialDialog.addZen")}
                 </Button>
                 <Button
                   size="sm"
@@ -685,7 +684,7 @@ export function AddCredentialDialog({
                     }
                   }}
                 >
-                  {hasKilo ? "Kilo 已添加" : "添加 Kilo"}
+                  {hasKilo ? t("credentialDialog.kiloAdded") : t("credentialDialog.addKilo")}
                 </Button>
               </div>
             </div>
@@ -694,7 +693,7 @@ export function AddCredentialDialog({
           <form onSubmit={submitImport} className="mt-4 space-y-3" data-testid="add-credential-import">
             <div className="flex flex-wrap gap-3">
               <div className="w-40">
-                <Field label="渠道" htmlFor="import-provider-select">
+                <Field label={t("credentialDialog.provider")} htmlFor="import-provider-select">
                   <Select
                     id="import-provider-select"
                     value={effectiveProvider}
@@ -722,7 +721,7 @@ export function AddCredentialDialog({
                 </Field>
               </div>
               <div className="w-48">
-                <Field label="昵称（可选）" htmlFor="import-nickname-input">
+                <Field label={t("credentialDialog.nickname")} htmlFor="import-nickname-input">
                   <Input
                     id="import-nickname-input"
                     value={nickname}
@@ -754,7 +753,7 @@ export function AddCredentialDialog({
               );
             })()}
             <Field
-              label="凭证 JSON / Cookie / cURL"
+              label={t("credentialDialog.payload")}
               htmlFor="import-payload"
               hint='三种粘法都收：① 渠道 JSON（选渠道自动填模板，已手写内容不会被覆盖）；② 整段 Cookie（灵犀 wps_sid、小浣熊 xhx_token）；③ 浏览器 DevTools → Network → 右键请求 → Copy as cURL (bash)（含 HttpOnly Cookie，最省事）。识别到渠道会自动切换。'
             >
@@ -789,7 +788,7 @@ export function AddCredentialDialog({
               </div>
             )}
             <Button type="submit" variant="primary" disabled={busy} data-testid="import-submit">
-              导入
+              {t("credentialDialog.submitImport")}
             </Button>
           </form>
         )}

@@ -284,7 +284,7 @@ export function CredentialsPage() {
       push({
         tone,
         testId: "credentials-batch-result",
-        content: <BatchToastContent result={result} names={credentialNames} done={button.done} />,
+        content: <BatchToastContent result={result} names={credentialNames} done={t(button.done)} />,
       });
       setSelected(new Set());
       await refresh();

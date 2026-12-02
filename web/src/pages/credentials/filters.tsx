@@ -164,7 +164,7 @@ export function BatchActionBar({
                     data-testid={`batch-${button.key}`}
                     onClick={() => onRun(button)}
                   >
-                    {button.verb}
+                    {t(button.verb)}
                   </Button>
                 ))}
                 <Button
@@ -174,7 +174,7 @@ export function BatchActionBar({
                   data-testid="batch-clear"
                   onClick={onClear}
                 >
-                  取消选择
+                  {t("filters.batchClear")}
                 </Button>
               </div>
   );

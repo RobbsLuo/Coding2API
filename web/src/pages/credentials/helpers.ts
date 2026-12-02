@@ -1,6 +1,7 @@
 import { probeFailureLabel } from "../../api/display";
 import { CHECKIN_PROVIDERS } from "../../api/providers";
 import type { BatchAction, BatchResult, Credential, GrowthRunResult } from "../../api/types";
+import type { MessageKey } from "../../i18n/messages";
 
 /**
  * 渠道是否支持每日签到。
@@ -66,18 +67,19 @@ export type BatchButton = {
   action: BatchAction;
   /** 仅 toggle 需要：显式目标状态，不做「各自取反」。 */
   enabled?: boolean;
-  verb: string;
-  done: string;
+  /** 文案 key，不是字面文案：按钮与结果句都要过 `t()`。 */
+  verb: MessageKey;
+  done: MessageKey;
 };
 
 export const BATCH_BUTTONS: readonly BatchButton[] = [
-  { key: "probe", action: "probe", verb: "探测额度", done: "探测完成" },
-  { key: "checkin", action: "checkin", verb: "每日签到", done: "签到完成" },
-  { key: "pause", action: "toggle", enabled: false, verb: "暂停", done: "已暂停" },
-  { key: "resume", action: "toggle", enabled: true, verb: "取消暂停", done: "已取消暂停" },
+  { key: "probe", action: "probe", verb: "batch.probe", done: "batch.probeDone" },
+  { key: "checkin", action: "checkin", verb: "batch.checkin", done: "batch.checkinDone" },
+  { key: "pause", action: "toggle", enabled: false, verb: "batch.pause", done: "batch.pauseDone" },
+  { key: "resume", action: "toggle", enabled: true, verb: "batch.resume", done: "batch.resumeDone" },
   // 「恢复」= revive（解除 session 死亡硬禁用），与「取消暂停」是两件事；
   // 单条菜单里已按同样口径区分，批量条保持一致。
-  { key: "revive", action: "revive", verb: "恢复", done: "已恢复" },
+  { key: "revive", action: "revive", verb: "batch.revive", done: "batch.reviveDone" },
 ];
 
 /**
