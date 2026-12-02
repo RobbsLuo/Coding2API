@@ -1225,13 +1225,7 @@ class Executor:
             username=username, provider=provider_id,
             credential_id=credential_id, model=model, ok=False,
             error_type="invalid_request",
-            input_tokens=_usage_field(usage, "input_tokens"),
-            output_tokens=_usage_field(usage, "output_tokens"),
-            reasoning_tokens=_usage_field(usage, "reasoning_tokens"),
-            cached_tokens=_usage_field(usage, "cached_tokens"),
-            cached_tokens_effective=_usage_field(usage, "cached_tokens_effective"),
-            credit=_usage_field(usage, "credit"),
-            credit_estimated=bool(_usage_field(usage, "credit_estimated")),
+            **_usage_fields(usage),
             ttfb_ms=ttfb_ms, latency_ms=_elapsed_ms(started))
         return reason
 
@@ -1790,17 +1784,7 @@ class Executor:
                             last_error,
                             quota_exhausted=self._quota_exhausted(
                                 credential_id, provider_id)),
-                        input_tokens=_usage_field(usage, "input_tokens"),
-                        output_tokens=_usage_field(usage, "output_tokens"),
-                        # 与 `_record_success` 同款字段：漏记 reasoning/cached 会让
-                        # 缓存命中率与推理 token 偏低；漏记 credit 会让
-                        # `daily_credits` 护栏按 SUM(credit) 低估实扣（半途失败的
-                        # 上游可能已真实计费），客户端频繁中断即可绕过限额。
-                        reasoning_tokens=_usage_field(usage, "reasoning_tokens"),
-                        cached_tokens=_usage_field(usage, "cached_tokens"),
-                        cached_tokens_effective=_usage_field(usage, "cached_tokens_effective"),
-                        credit=_usage_field(usage, "credit"),
-                        credit_estimated=bool(_usage_field(usage, "credit_estimated")),
+                        **_usage_fields(usage),
                         latency_ms=_elapsed_ms(state.started))
                 if isinstance(last_error, _StreamTimeout):
                     # 空闲超时（已出帧）：半截输出不可回滚，不换号，直接以错误帧
@@ -2008,13 +1992,7 @@ class Executor:
             username=state.username, provider=provider_id, credential_id=credential_id,
             model=target.model, ok=not truncated,
             **fields,
-            input_tokens=_usage_field(usage, "input_tokens"),
-            output_tokens=_usage_field(usage, "output_tokens"),
-            reasoning_tokens=_usage_field(usage, "reasoning_tokens"),
-            cached_tokens=_usage_field(usage, "cached_tokens"),
-            cached_tokens_effective=_usage_field(usage, "cached_tokens_effective"),
-            credit=_usage_field(usage, "credit"),
-            credit_estimated=bool(_usage_field(usage, "credit_estimated")),
+            **_usage_fields(usage),
             ttfb_ms=state.ttfb_ms(), latency_ms=_elapsed_ms(state.started))
         self._check_usage_consistency(
             provider_id=provider_id, credential_id=credential_id, model=target.model,
@@ -2035,13 +2013,7 @@ class Executor:
         self._deps.record(
             username=state.username, provider=provider_id, credential_id=credential_id,
             model=target.model, ok=False, error_type="empty_output",
-            input_tokens=_usage_field(usage, "input_tokens"),
-            output_tokens=_usage_field(usage, "output_tokens"),
-            reasoning_tokens=_usage_field(usage, "reasoning_tokens"),
-            cached_tokens=_usage_field(usage, "cached_tokens"),
-            cached_tokens_effective=_usage_field(usage, "cached_tokens_effective"),
-            credit=_usage_field(usage, "credit"),
-            credit_estimated=bool(_usage_field(usage, "credit_estimated")),
+            **_usage_fields(usage),
             ttfb_ms=state.ttfb_ms(), latency_ms=_elapsed_ms(state.started))
 
     def _check_usage_consistency(self, *, provider_id: str, credential_id: str,
@@ -2091,13 +2063,7 @@ class Executor:
             username=state.username, provider=state.provider,
             credential_id=state.credential_id, model=target.model, ok=False,
             error_type="client_disconnect",
-            input_tokens=_usage_field(usage, "input_tokens"),
-            output_tokens=_usage_field(usage, "output_tokens"),
-            reasoning_tokens=_usage_field(usage, "reasoning_tokens"),
-            cached_tokens=_usage_field(usage, "cached_tokens"),
-            cached_tokens_effective=_usage_field(usage, "cached_tokens_effective"),
-            credit=_usage_field(usage, "credit"),
-            credit_estimated=bool(_usage_field(usage, "credit_estimated")),
+            **_usage_fields(usage),
             ttfb_ms=state.ttfb_ms(), latency_ms=_elapsed_ms(state.started))
 
     def _record_complete_disconnect(self, *, username: str, provider_id: str,
@@ -2116,13 +2082,7 @@ class Executor:
             username=username, provider=provider_id,
             credential_id=credential_id, model=model, ok=False,
             error_type="client_disconnect",
-            input_tokens=_usage_field(usage, "input_tokens"),
-            output_tokens=_usage_field(usage, "output_tokens"),
-            reasoning_tokens=_usage_field(usage, "reasoning_tokens"),
-            cached_tokens=_usage_field(usage, "cached_tokens"),
-            cached_tokens_effective=_usage_field(usage, "cached_tokens_effective"),
-            credit=_usage_field(usage, "credit"),
-            credit_estimated=bool(_usage_field(usage, "credit_estimated")),
+            **_usage_fields(usage),
             ttfb_ms=(int((first_event_at - started) * 1000)
                      if first_event_at is not None else None),
             latency_ms=_elapsed_ms(started))
@@ -3245,13 +3205,7 @@ class Executor:
             # kind 为 None 时 `_failure_type` 落到受控兜底值 `upstream_protocol`
             # （与「上游响应不符合协议」同一归因口径）。
             error_type=_failure_type(None, error),
-            input_tokens=_usage_field(usage, "input_tokens"),
-            output_tokens=_usage_field(usage, "output_tokens"),
-            reasoning_tokens=_usage_field(usage, "reasoning_tokens"),
-            cached_tokens=_usage_field(usage, "cached_tokens"),
-            cached_tokens_effective=_usage_field(usage, "cached_tokens_effective"),
-            credit=_usage_field(usage, "credit"),
-            credit_estimated=bool(_usage_field(usage, "credit_estimated")),
+            **_usage_fields(usage),
             latency_ms=_elapsed_ms(started))
 
     def _pause_provider_on_burst(self, provider_id: str, credential_id: str) -> None:
@@ -3762,6 +3716,25 @@ def _stream_error_frame(translator: StreamSink | None, message: str, code: str) 
 def _usage_field(usage: object, name: str) -> object:
     """上游可能完全没有 usage 帧，统计字段要容忍缺失。"""
     return getattr(usage, name, None) if usage is not None else None
+
+
+def _usage_fields(usage: object) -> dict[str, Any]:
+    """`Usage` → 统计落库的用量七字段（成功 / 失败 / 断开各行共用同一口径）。
+
+    与 `_record_success` 同款字段，集中在此而不是每个落行点各写一遍：漏记
+    reasoning / cached 会让缓存命中率与推理 token 偏低；漏记 credit 会让
+    `daily_credits` 护栏按 `SUM(credit)` 低估实扣（半途失败 / 客户端中断的
+    上游可能已真实计费），客户端频繁中断即可绕过限额。新增用量字段只改这一处。
+    """
+    return {
+        "input_tokens": _usage_field(usage, "input_tokens"),
+        "output_tokens": _usage_field(usage, "output_tokens"),
+        "reasoning_tokens": _usage_field(usage, "reasoning_tokens"),
+        "cached_tokens": _usage_field(usage, "cached_tokens"),
+        "cached_tokens_effective": _usage_field(usage, "cached_tokens_effective"),
+        "credit": _usage_field(usage, "credit"),
+        "credit_estimated": bool(_usage_field(usage, "credit_estimated")),
+    }
 
 
 def _with_pool_hint(text: str, hint: str) -> str:
