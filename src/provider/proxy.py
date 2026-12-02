@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import ssl
 import time
 from collections.abc import Callable, Iterable
@@ -160,8 +161,13 @@ def build_client(*, timeout: httpx.Timeout, proxy: str | None = None,
 # 连续失败 → 打开时长：首次 30s，之后按连续失败数翻倍，封顶 5min。
 # 为什么不一开就 5min：坏代理常常是「进程重启中 / 抖动」，首次短冷却让恢复
 # 足够快；真坏（连续探测失败）才升级到 5min，避免每 30s 往死代理上打一枪。
-EGRESS_FAILURE_COOLDOWN_SECONDS = 30.0
-EGRESS_MAX_COOLDOWN_SECONDS = 300.0
+# 可通过环境变量调整（启动期配置，改后需重启）：
+#   EGRESS_FAILURE_COOLDOWN_SECONDS  首次冷却秒数（默认 30）
+#   EGRESS_MAX_COOLDOWN_SECONDS      最大冷却秒数（默认 300）
+EGRESS_FAILURE_COOLDOWN_SECONDS = float(
+    os.environ.get("EGRESS_FAILURE_COOLDOWN_SECONDS", "30.0"))
+EGRESS_MAX_COOLDOWN_SECONDS = float(
+    os.environ.get("EGRESS_MAX_COOLDOWN_SECONDS", "300.0"))
 
 # 「出口挂了」的异常形态：代理拒绝凭证（407 由 httpcore 抛 `ProxyError`）、
 # 连不上（`ConnectError` 含 DNS / TCP / TLS 握手）、连接超时。

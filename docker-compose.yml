@@ -336,6 +336,9 @@ services:
       PROVIDER_PROXIES: ${PROVIDER_PROXIES:-}
       # 出口 IP 粘性：全局代理池，按凭证 id 稳定哈希分配；留空 = 直连/渠道代理
       CREDENTIAL_PROXY_POOL: ${CREDENTIAL_PROXY_POOL:-}
+      # 出口熔断器参数（启动期）：首次冷却秒数 / 最大冷却秒数
+      EGRESS_FAILURE_COOLDOWN_SECONDS: ${EGRESS_FAILURE_COOLDOWN_SECONDS:-30}
+      EGRESS_MAX_COOLDOWN_SECONDS: ${EGRESS_MAX_COOLDOWN_SECONDS:-300}
       ENABLE_DOCS: ${ENABLE_DOCS:-false}
       # 服务监听地址（容器内必须 0.0.0.0 才能被映射访问）
       HOST: ${HOST:-0.0.0.0}
