@@ -384,3 +384,52 @@ def test_undecryptable_legacy_row_keeps_columns_untouched(tmp_path):
                                                   "token_issued_at": None,
                                                   "refreshable": None}
     db.close()
+
+
+def test_backfill_refreshable_marks_legacy_rows_only(tmp_path):
+    """v42 老库回填：token 两列已写、refreshable 仍 NULL 的老行补回「不可续期」。
+
+    反向约束：有刷新凭据（可续期）的行同样是 NULL，不能被误标；已非 NULL 的
+    行不被改写；密文坏掉的行不写、留待重试；连续执行两次结果一致。
+    """
+    from src.db.migrate import backfill_refreshable
+
+    db = Database(tmp_path / "t.sqlite3")
+    apply_schema(db.connect())
+    cipher = CredentialCipher(SECRET)
+    credentials = CredentialRepository(db, cipher)
+    now = int(time.time())
+    legacy = credentials.add(
+        provider="codebuddy",
+        credential_data={"bearer_token": _jwt(now + 3600, iat=now)}, now=now)
+    renewable = credentials.add(
+        provider="codebuddy",
+        credential_data={"bearer_token": _jwt(now + 3600, iat=now),
+                         "refresh_token": "r"}, now=now)
+    decided = credentials.add(
+        provider="codebuddy",
+        credential_data={"bearer_token": _jwt(now + 3600, iat=now)}, now=now)
+    broken = credentials.add(provider="codebuddy",
+                             credential_data={"bearer_token": "t"}, now=now)
+    db.connect().execute("UPDATE credentials SET refreshable = NULL WHERE id = ?",
+                         (legacy,))
+    db.connect().execute("UPDATE credentials SET refreshable = 7 WHERE id = ?",
+                         (decided,))
+    # 坏密文那行也造出「token 已写回」的形态，才能落进回填范围
+    db.connect().execute(
+        "UPDATE credentials SET token_expires_at = ?, data_enc = ? WHERE id = ?",
+        (now + 3600, b"not-a-fernet-token", broken))
+    db.connect().commit()
+
+    backfill_refreshable(db.connect(), cipher)
+    assert _columns(db, legacy, ("refreshable",)) == {"refreshable": 1}
+    assert _columns(db, renewable, ("refreshable",)) == {"refreshable": None}
+    assert _columns(db, decided, ("refreshable",)) == {"refreshable": 7}
+    assert _columns(db, broken, ("refreshable",)) == {"refreshable": None}
+
+    # 幂等：再跑一次结果一致（已非 NULL 的行不进范围）
+    backfill_refreshable(db.connect(), cipher)
+    assert _columns(db, legacy, ("refreshable",)) == {"refreshable": 1}
+    assert _columns(db, renewable, ("refreshable",)) == {"refreshable": None}
+    assert _columns(db, decided, ("refreshable",)) == {"refreshable": 7}
+    db.close()

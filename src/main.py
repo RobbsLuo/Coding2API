@@ -86,7 +86,7 @@ from .db.crypto import CredentialCipher, CredentialDecryptError
 from .db.key_usage import KeyUsageRepository
 from .db.limits import LimitsRepository, day_usage
 from .db.log_repo import LogRepository
-from .db.migrate import apply_schema
+from .db.migrate import apply_schema, backfill_refreshable
 from .db.paid_models import PaidModelRepository
 from .db.repo import (
     AccessFreezeRepository,
@@ -486,6 +486,9 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     # 必须在 apply_schema 之后构造——新库的 runtime_settings 表由上面建好。
     runtime = load_runtime_settings(config, RuntimeSettingsRepository(db))
     cipher = CredentialCipher(config.app_secret)
+    # v42 老库 refreshable 回填：需要解密判定，故放在 cipher 建好之后、
+    # 首次读凭证之前（幂等，每次启动重试解不开的行）。
+    backfill_refreshable(db.connect(), cipher)
     credentials = CredentialRepository(db, cipher)
     growth_events = GrowthRepository(db)
     credit_events = CreditEventRepository(db)
