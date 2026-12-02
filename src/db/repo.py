@@ -447,8 +447,18 @@ class CredentialRepository:
         与软开关是两列，原先「启用」只翻 `enabled`，于是出现 `enabled=1` 且
         `disabled=1` 的僵尸态——管理台点「取消暂停」后凭证仍在池外，界面继续
         显示「已禁用 / session dead」，运维只会反复重登或反复点启用。启用是
-        「我要它可用」的明确意图，必须让两列自洽。它**不清冷却**（`cooling_*`）
-        与模型级负缓存——那是「恢复 / 强制恢复」的职责，语义不同。
+        「我要它可用」的明确意图，必须让两列自洽。
+
+        为什么启用还要清 `err_count`：它是 `save_error` 里「连续失败累计到
+        `ERR_THRESHOLD` 即自动硬禁用」的那个计数器。只清 `disabled` 不清它，
+        凭证就带着已达阈值的旧计数复活——**启用后的第一次失败立刻重新自动
+        硬禁用**，用户点了「启用」却救不回来。所以清零 `err_count` 是解自动
+        硬禁用的**必要一步**，不是顺手清理；二者必须一起写。
+
+        除此以外一概不碰：账号级冷却（`cooling_*`）、模型级冷却与负缓存
+        （`credential_model_cooldowns`）、`health`、用量统计都保持原值——它们
+        各有专门入口（`revive` / `purge_expired_*` / `save_success`），在这里
+        顺手清会绕过各自语义。新增清理前先回答：这是「启用的必要一步」吗？
         """
         with self._db.transaction() as conn:
             row = conn.execute(
@@ -458,6 +468,9 @@ class CredentialRepository:
                 return False
             if enabled:
                 cleared = bool(row["disabled"])
+                # err_count 必须与 disabled 同批清零：阈值计数留着会让启用后
+                # 首次失败就自动硬禁用（见 docstring）。冷却 / 模型负缓存 /
+                # health 不在此列，别往这条 UPDATE 里加。
                 conn.execute(
                     "UPDATE credentials SET enabled = 1, disabled = 0, "
                     "disabled_reason = NULL, err_count = 0, "
