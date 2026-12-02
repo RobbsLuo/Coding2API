@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from .api import (
@@ -118,6 +118,7 @@ from .engine.scheduler import Scheduler
 from .instance_lock import AlreadyRunning, hold_instance_lock
 from .key_quota import KeyQuotaGuard
 from .observability.otlp import OtlpExporter, metrics_snapshot
+from .observability.zen_bridge import ZenBridgeMonitor
 from .persistence.compress_buckets import snapshot_path as compress_buckets_path
 from .platform_support import require_supported_platform
 from .provider.codearts import CodeArtsProvider
@@ -1103,6 +1104,9 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     app.state.login_throttle = LoginThrottle()
     # 上游状态页快照（纯内存）：任务就地替换，路由每请求现读。
     app.state.upstream_status = upstream_status_store
+    # zen 免费档 Bun 侧车存活探测（`/health`、`/metrics` 共用同一个实例，
+    # 内部 TTL 缓存；重启由镜像 CMD 的看守循环负责，见 Dockerfile）。
+    app.state.zen_bridge = ZenBridgeMonitor(config.zen_bridge_url)
 
     # 路由层共享依赖容器（TECHNICAL §2 deps.py）
     services = Services(
@@ -1158,8 +1162,17 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     # 协议丢弃，处理函数照常返回同一份内容即可。
     @app.get("/health")
     @app.head("/health", include_in_schema=False)
-    async def health():
-        return {"status": "ok"}
+    async def health(request: Request):
+        """存活探针（HTTP 恒 200）+ zen 免费档侧车存活。
+
+        HTTP 状态码不随侧车变化：容器 healthcheck 是**存活**语义，重启修不好
+        一个死掉的侧车，而侧车只影响 zen 一条渠道（其余九条必须照常可用）。
+        故障通过 `status="degraded"` 与 `zen_bridge.status="down"` 出进程，
+        外部监控据此报警。
+        """
+        bridge = await request.app.state.zen_bridge.state()
+        return {"status": "degraded" if bridge.status == "down" else "ok",
+                "zen_bridge": {"status": bridge.status, "detail": bridge.detail}}
 
     @app.get("/healthz")
     @app.head("/healthz", include_in_schema=False)

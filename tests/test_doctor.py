@@ -748,6 +748,37 @@ def test_check_upstreams_returns_one_check_per_endpoint():
     assert seen == ["https://a.example.com", "https://b.example.com"]
 
 
+def test_check_zen_bridge_passes_when_bridge_disabled(tmp_path):
+    """未配置 ZEN_BRIDGE_URL = 免费档本就关着：不探端口、不制造噪声。"""
+    calls: list[str] = []
+    check = doctor.check_zen_bridge(_settings(tmp_path), calls.append)
+    assert (check.status, check.ok) == (doctor.PASS, True)
+    assert "未配置" in check.detail and calls == []
+
+
+def test_check_zen_bridge_probes_healthz(tmp_path):
+    """探的是侧车自己的 /healthz（不是上游域名）。"""
+    seen: list[str] = []
+
+    def prober(url: str) -> tuple[str, str]:
+        seen.append(url)
+        return doctor.PASS, "HTTP 200"
+
+    check = doctor.check_zen_bridge(
+        _settings(tmp_path, ZEN_BRIDGE_URL="http://127.0.0.1:18799/"), prober)
+    assert (check.name, check.status) == ("zen 侧车", doctor.PASS)
+    assert seen == ["http://127.0.0.1:18799/healthz"]
+
+
+def test_check_zen_bridge_warns_when_sidecar_dead(tmp_path):
+    """侧车不可达 → WARN（明说免费档会失效），但一条渠道不拦整个部署。"""
+    check = doctor.check_zen_bridge(
+        _settings(tmp_path, ZEN_BRIDGE_URL="http://127.0.0.1:18799"),
+        lambda _url: (doctor.FAIL, "连接失败"))
+    assert (check.status, check.ok) == (doctor.WARN, True)
+    assert "免费档 zen 将失效" in check.detail
+
+
 def test_check_ok_property_ignores_warn_but_not_fail():
     assert doctor.Check("x", doctor.PASS).ok is True
     assert doctor.Check("x", doctor.WARN).ok is True

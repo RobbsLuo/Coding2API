@@ -318,3 +318,21 @@ const server = Bun.serve({
 console.log(`zen bridge listening on http://${server.hostname}:${server.port}`);
 if (PROXY) console.log(`zen bridge egress proxy: ${PROXY}`);
 else console.log("zen bridge egress: direct (no proxy)");
+
+/**
+ * 优雅收尾：`docker stop` / 看守循环结束时先关监听再退出，不留残留进程。
+ *
+ * 没有这段时 Bun 收到 SIGTERM 直接死，正在透传的 SSE 被硬切断；3 秒兜底：
+ * `server.stop()` 卡住（还有长连接）也必须以 0 退出，否则看守循环把它当崩溃
+ * 重启，容器停机变成「关不掉」。
+ */
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.on(signal, () => {
+    console.log(`zen bridge received ${signal}, closing listener`);
+    const force = setTimeout(() => process.exit(0), 3000);
+    server.stop(true).then(() => {
+      clearTimeout(force);
+      process.exit(0);
+    });
+  });
+}

@@ -528,6 +528,28 @@ def probe_upstream(url: str, client: object | None = None) -> tuple[str, str]:
     return PASS, f"HTTP {response.status_code}"
 
 
+def check_zen_bridge(
+    settings: Settings,
+    prober: Callable[[str], tuple[str, str]] = probe_upstream,
+) -> Check:
+    """zen 免费档 Bun 侧车（`bridge/zen/bridge.ts`）是否还活着。
+
+    侧车与 Python 同容器启动，被 OOM kill 后没人重启：免费档 zen 从此静默
+    失效，而其余九条渠道照常、`/healthz` 也照常——doctor 不探这里就等于
+    宣称「全绿」。用 WARN 而不是 FAIL：zen 只是一条渠道，把它判死会挡住整个
+    部署（其余渠道与付费档都还可用）。`ZEN_BRIDGE_URL` 未配置 = 免费档本就
+    关着，按 PASS 处理，不制造噪声。
+    """
+    url = settings.zen_bridge_url.strip()
+    if not url:
+        return Check("zen 侧车", PASS, "未配置 ZEN_BRIDGE_URL（免费档关闭）")
+    status, detail = prober(url.rstrip("/") + "/healthz")
+    if status == PASS:
+        return Check("zen 侧车", PASS, f"{url} {detail}")
+    return Check("zen 侧车", WARN,
+                 f"{url} {detail}；免费档 zen 将失效（其余渠道与付费档不受影响）")
+
+
 def check_upstreams(
     endpoints: list[tuple[str, str]],
     prober: Callable[[str], tuple[str, str]] = probe_upstream,

@@ -17,8 +17,34 @@ def test_healthz_reports_pool_counts(client):
     counts = body["credentials"]
     # 默认装配会种子 zen / kilo 两条无凭证虚拟凭证（可选中 → ready）
     assert counts == {"total": 2, "ready": 2, "cooling": 0, "paused": 0, "disabled": 0}
-    # 老端点保留
-    assert client.get("/health").json() == {"status": "ok"}
+    # 老端点保留：未配置 ZEN_BRIDGE_URL 时侧车状态为 disabled（免费档关闭）
+    assert client.get("/health").json() == {
+        "status": "ok",
+        "zen_bridge": {"status": "disabled",
+                       "detail": "ZEN_BRIDGE_URL 未配置，免费档关闭"}}
+
+
+def test_health_reports_zen_sidecar_down_as_degraded(client):
+    """侧车被 OOM kill 后：HTTP 仍 200（存活语义），但 status 降级 + 带明细。
+
+    容器 healthcheck 不该因为一条渠道死掉而重启整个进程；外部监控看
+    `status="degraded"` / `zen_bridge.status="down"` 报警。
+    """
+    from src.observability.zen_bridge import BridgeState
+
+    class _Fake:
+        async def state(self) -> BridgeState:
+            return BridgeState("down", "http://127.0.0.1:18799/healthz 不可达")
+
+    client.app.state.zen_bridge = _Fake()
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "degraded",
+        "zen_bridge": {"status": "down",
+                       "detail": "http://127.0.0.1:18799/healthz 不可达"}}
+    # 监控常用 `curl -I /health`：HEAD 走同一处理函数
+    assert client.head("/health").status_code == 200
 
 
 def test_every_response_carries_request_id(client):

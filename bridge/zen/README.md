@@ -57,8 +57,13 @@ coding2api 的 zen **免费档**出站通道。Python 进程只把 OpenAI 形状
 容器内由 `Dockerfile` 的 `CMD` 与 Python 一起启动：
 
 ```
-bun /app/bridge/zen/bridge.ts & exec python -m src.main
+while :; do bun /app/bridge/zen/bridge.ts; sleep 2; done & exec python -m src.main
 ```
+
+侧车被 OOM kill 后由看守循环自动拉起（2s 后重试）；本进程收到
+`SIGTERM`/`SIGINT` 时先 `server.stop()` 关监听再以 0 退出，3 秒兜底强制退出，
+不留残留进程。存活状态由后端探测 `GET /healthz` 出进程：`/health` 的
+`zen_bridge` 字段、`/metrics` 的 `coding2api_zen_bridge_up`、doctor 的「zen 侧车」。
 
 本地：
 

@@ -37,7 +37,10 @@ def _login(client, username="root"):
     client.cookies.set("coding2api_session", token)
 
 def test_health_endpoint(client):
-    assert client.get("/health").json() == {"status": "ok"}
+    """存活探针：未配置 ZEN_BRIDGE_URL 时侧车状态为 disabled，整体仍 ok。"""
+    body = client.get("/health").json()
+    assert body["status"] == "ok"
+    assert body["zen_bridge"]["status"] == "disabled"
 
 def test_api_requires_key(client):
     response = client.post("/v1/chat/completions", json={"messages": [{"role": "user"}]})

@@ -82,6 +82,8 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
     CMD python -c "import os,urllib.request;urllib.request.urlopen(f\"http://127.0.0.1:{os.environ.get('PORT','8000')}/health\")"
 
 # 一个容器两个进程：Python 服务 + zen 出站桥（Bun）。`exec` 让 Python 接管
-# PID 1 并接收 docker stop 的 SIGTERM；桥随容器退出（孤儿进程由内核回收）。
-# 桥失败不拖垮主服务——zen 只是其中一条渠道，其余渠道必须照常可用。
-CMD ["sh", "-c", "bun /app/bridge/zen/bridge.ts & exec python -m src.main"]
+# PID 1 并接收 docker stop 的 SIGTERM。桥外面套一层看守循环：侧车被 OOM kill
+# 后 2s 内自动重启（后面有 `/health` 的 zen_bridge 状态与 `coding2api_zen_bridge_up`
+# 指标，探测周期内能看到抖动）；不加看守时侧车一死，免费档 zen 会静默失效而
+# 主服务仍然「健康」。桥失败不拖垮主服务——zen 只是其中一条渠道。
+CMD ["sh", "-c", "while :; do bun /app/bridge/zen/bridge.ts; echo \"zen bridge exited ($?), restarting\" >&2; sleep 2; done & exec python -m src.main"]
