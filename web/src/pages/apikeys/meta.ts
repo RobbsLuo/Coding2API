@@ -1,4 +1,5 @@
 import { PROVIDER_LABEL, PROVIDER_ORDER, providerLabel } from "../../api/providers";
+import { tr } from "../../i18n";
 
 /**
  * 渠道绑定的下拉选项：值与后端 `provider_catalog()` 对齐，空串 = 自动。
@@ -14,7 +15,7 @@ export function providerBindingOptions(
   const builtin = new Set<string>(PROVIDER_ORDER);
   const extra = providers.filter((provider) => !builtin.has(provider));
   return [
-    { value: "", label: "自动（不限定渠道）" },
+    { value: "", get label() { return tr("自动（不限定渠道）"); } },
     ...PROVIDER_ORDER.map((provider) => ({ value: provider, label: PROVIDER_LABEL[provider] })),
     ...extra.map((provider) => ({ value: provider, label: providerLabel(provider) })),
   ];
@@ -25,7 +26,7 @@ export function providerBindingLabel(
   binding: string | null | undefined,
   providers: readonly string[] = [],
 ): string {
-  if (!binding) return "自动";
+  if (!binding) return tr("自动");
   return (
     providerBindingOptions(providers).find((o) => o.value === binding)?.label ?? binding
   );

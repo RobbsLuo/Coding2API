@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { tr } from "../../i18n";
 import { usePlaygroundModels } from "../../api/hooks";
 import { buildSections, displayName, modelValue } from "../../components/ModelPicker";
 import { Button as RawButton } from "../../components/ui/button";
@@ -34,7 +35,7 @@ function ModelSelect({
       data-testid={testid}
       onChange={(event) => onChange(event.target.value)}
     >
-      <option value="">不写入（留空）</option>
+      <option value="">{tr("不写入（留空）")}</option>
       {sections.map((section) => (
         <optgroup key={section.key} label={section.label}>
           {section.items.map((item) => (
@@ -56,7 +57,7 @@ function ModelSelect({
 export function CcSwitchImportButtons({
   apiKey,
   testidPrefix = "ccswitch",
-  warning = "深链含 API Key 明文，勿分享、勿在不可信环境使用。",
+  warning = tr("深链含 API Key 明文，勿分享、勿在不可信环境使用。"),
 }: {
   apiKey: string;
   /** data-testid 前缀：列表行导入对话框用 `ccswitch-row`，避免与创建对话框撞名。 */
@@ -70,9 +71,9 @@ export function CcSwitchImportButtons({
   return (
     <div className="space-y-3" data-testid={`${testidPrefix}-import`}>
       <Field
-        label="默认模型（可选）"
+        label={tr("默认模型（可选）")}
         htmlFor={`${testidPrefix}-model-select`}
-        hint="留空不写入。Claude Code 无模型名时回落内置列表；非原生模型建议选本服务模型。"
+        hint={tr("留空不写入。Claude Code 无模型名时回落内置列表；非原生模型建议选本服务模型。")}
       >
         <ModelSelect
           value={model}
@@ -89,7 +90,7 @@ export function CcSwitchImportButtons({
                 href={buildCcSwitchLink(target, { origin, apiKey, model })}
                 data-testid={`${testidPrefix}-${target.app}`}
               >
-                导入到 {target.label}
+{tr("导入到 ")}{target.label}
               </a>
             </RawButton>
           ) : (
@@ -100,7 +101,7 @@ export function CcSwitchImportButtons({
               disabled
               data-testid={`${testidPrefix}-${target.app}`}
             >
-              导入到 {target.label}
+{tr("导入到 ")}{target.label}
             </Button>
           ),
         )}

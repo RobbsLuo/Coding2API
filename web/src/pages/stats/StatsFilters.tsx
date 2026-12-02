@@ -4,6 +4,7 @@
  * 状态仍由页面持有：这里只渲染与回传，不自己存一份，避免两处范围值打偏。
  */
 import { Field, Input, Panel, Tabs } from "../../ui";
+import { tr } from "../../i18n";
 import { METRICS, RANGES } from "./constants";
 
 interface StatsFiltersProps {
@@ -34,7 +35,7 @@ export function StatsFilters(props: StatsFiltersProps) {
         <div className="space-y-3">
           <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
             <span className="shrink-0 text-sm font-medium text-muted-foreground sm:w-20">
-              时间范围
+              {tr("时间范围")}
             </span>
             <Tabs
               value={range}
@@ -45,7 +46,7 @@ export function StatsFilters(props: StatsFiltersProps) {
           </div>
           <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
             <span className="shrink-0 text-sm font-medium text-muted-foreground sm:w-20">
-              图表指标
+              {tr("图表指标")}
             </span>
             <Tabs
               value={metric}
@@ -59,7 +60,7 @@ export function StatsFilters(props: StatsFiltersProps) {
             起点晚于终点时提示并暂停取数（见 buildCustomRange）。 */}
         {range === "custom" && (
           <div className="mt-3 flex flex-wrap items-end gap-3" data-testid="custom-range">
-            <Field label="开始时间" htmlFor="custom-from-input">
+            <Field label={tr("开始时间")} htmlFor="custom-from-input">
               <Input
                 id="custom-from-input"
                 type="datetime-local"
@@ -69,7 +70,7 @@ export function StatsFilters(props: StatsFiltersProps) {
                 onChange={(event) => onCustomFromChange(event.target.value)}
               />
             </Field>
-            <Field label="结束时间" htmlFor="custom-to-input">
+            <Field label={tr("结束时间")} htmlFor="custom-to-input">
               <Input
                 id="custom-to-input"
                 type="datetime-local"
@@ -81,7 +82,7 @@ export function StatsFilters(props: StatsFiltersProps) {
             </Field>
             {customInvalid && (
               <p className="pb-2 text-xs text-destructive" data-testid="custom-range-invalid">
-                开始时间须早于结束时间，且格式有效；已暂停取数。
+                {tr("开始时间须早于结束时间，且格式有效；已暂停取数。")}
               </p>
             )}
           </div>

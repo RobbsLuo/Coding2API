@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { tr } from "../i18n";
 import { Download, Receipt } from "lucide-react";
 import { api } from "../api/client";
 import { formatCompact, formatMoney, formatNumber } from "../api/display";
@@ -58,7 +59,7 @@ export function BillingPage() {
       })
       .catch((caught) => {
         if (!cancelled) setError(
-          caught instanceof Error ? caught.message : "账单加载失败");
+          caught instanceof Error ? caught.message : tr("账单加载失败"));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -81,9 +82,9 @@ export function BillingPage() {
       anchor.click();
       anchor.remove();
       URL.revokeObjectURL(url);
-      setNotice(`已导出 ${month} 的 ${format.toUpperCase()} 账单。`);
+      setNotice(tr("已导出 {0} 的 {1} 账单。", [month, format.toUpperCase()]));
     } catch (caught) {
-      setNotice(caught instanceof Error ? `导出失败：${caught.message}` : "导出失败。");
+      setNotice(caught instanceof Error ? tr("导出失败：{0}", [caught.message]) : tr("导出失败。"));
     } finally {
       setExporting(null);
     }
@@ -93,15 +94,15 @@ export function BillingPage() {
   return (
     <div className="space-y-6" data-testid="billing-page">
       <PageHeader
-        eyebrow="运维"
-        title="月度账单"
+        eyebrow={tr("运维")}
+        title={tr("月度账单")}
         icon={<Receipt className="size-4" />}
-        description="按用户与 API Key 汇总指定月份的请求、token 与成本；可导出 CSV（按人）或 JSONL（逐条明细）。"
+        description={tr("按用户与 API Key 汇总指定月份的请求、token 与成本；可导出 CSV（按人）或 JSONL（逐条明细）。")}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <input
               type="month"
-              aria-label="账单月份"
+              aria-label={tr("账单月份")}
               data-testid="billing-month"
               value={month}
               onChange={(event) => setMonth(event.target.value || currentMonth())}
@@ -114,7 +115,7 @@ export function BillingPage() {
               disabled={exporting !== null}
               onClick={() => void exportFile("csv")}
             >
-              <Download className="size-3.5" /> 导出 CSV
+              <Download className="size-3.5" />{tr("导出 CSV")}
             </Button>
             <Button
               size="sm"
@@ -123,7 +124,7 @@ export function BillingPage() {
               disabled={exporting !== null}
               onClick={() => void exportFile("jsonl")}
             >
-              <Download className="size-3.5" /> 导出 JSONL
+              <Download className="size-3.5" />{tr("导出 JSONL")}
             </Button>
           </div>
         }
@@ -142,41 +143,41 @@ export function BillingPage() {
             className="grid grid-cols-2 gap-3 lg:grid-cols-4"
             data-testid="billing-totals"
           >
-            <Metric label="请求数" value={formatNumber(totals?.requests)} />
+            <Metric label={tr("请求数")} value={formatNumber(totals?.requests)} />
             <Metric
-              label="输入 / 输出 token"
+              label={tr("输入 / 输出 token")}
               value={`${formatCompact(totals?.input_tokens)} / ${formatCompact(totals?.output_tokens)}`}
             />
             <Metric
-              label="成本（人民币）"
+              label={tr("成本（人民币）")}
               value={formatMoney(totals?.cost_cny)}
-              hint={`美元 ${formatMoney(totals?.cost_usd, "USD")}`}
+              hint={tr("美元 {0}", [formatMoney(totals?.cost_usd, "USD")])}
             />
-            <Metric label="成功率" value={percent(totals?.success_rate)} />
+            <Metric label={tr("成功率")} value={percent(totals?.success_rate)} />
           </div>
 
-          <Panel title="按用户" data-testid="billing-users">
+          <Panel title={tr("按用户")} data-testid="billing-users">
             {report.users.length === 0 ? (
-              <EmptyState title="该月没有请求记录" description="换一个月，或确认明细是否已过保留期。" />
+              <EmptyState title={tr("该月没有请求记录")} description={tr("换一个月，或确认明细是否已过保留期。")} />
             ) : (
               <Table cards>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>用户</TableHead>
-                    <TableHead className="text-right">请求</TableHead>
-                    <TableHead className="text-right">成功</TableHead>
-                    <TableHead className="text-right">输入 / 输出 token</TableHead>
-                    <TableHead className="text-right">成本</TableHead>
+                    <TableHead>{tr("用户")}</TableHead>
+                    <TableHead className="text-right">{tr("请求")}</TableHead>
+                    <TableHead className="text-right">{tr("成功")}</TableHead>
+                    <TableHead className="text-right">{tr("输入 / 输出 token")}</TableHead>
+                    <TableHead className="text-right">{tr("成本")}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {report.users.map((row) => (
                     <TableRow key={row.username ?? "-"}>
-                      <TableCell label="用户">{row.username ?? "—"}</TableCell>
-                      <TableCell label="请求" className="text-right">{formatNumber(row.requests)}</TableCell>
-                      <TableCell label="成功" className="text-right">{formatNumber(row.ok_count)}</TableCell>
-                      <TableCell label="输入 / 输出 token" className="text-right">{tokenCell(row)}</TableCell>
-                      <TableCell label="成本" className="text-right">{formatMoney(row.cost_cny)}</TableCell>
+                      <TableCell label={tr("用户")}>{row.username ?? "—"}</TableCell>
+                      <TableCell label={tr("请求")} className="text-right">{formatNumber(row.requests)}</TableCell>
+                      <TableCell label={tr("成功")} className="text-right">{formatNumber(row.ok_count)}</TableCell>
+                      <TableCell label={tr("输入 / 输出 token")} className="text-right">{tokenCell(row)}</TableCell>
+                      <TableCell label={tr("成本")} className="text-right">{formatMoney(row.cost_cny)}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -184,19 +185,19 @@ export function BillingPage() {
             )}
           </Panel>
 
-          <Panel title="按 API Key" data-testid="billing-keys">
+          <Panel title={tr("按 API Key")} data-testid="billing-keys">
             {report.keys.length === 0 ? (
-              <EmptyState title="该月没有带 Key 的请求"
-                description="明细只保留 45 天；更早的月份按 Key 聚合为空，按人汇总仍来自小时表。" />
+              <EmptyState title={tr("该月没有带 Key 的请求")}
+                description={tr("明细只保留 45 天；更早的月份按 Key 聚合为空，按人汇总仍来自小时表。")} />
             ) : (
               <Table cards>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Key</TableHead>
-                    <TableHead>归属用户</TableHead>
-                    <TableHead className="text-right">请求</TableHead>
-                    <TableHead className="text-right">输入 / 输出 token</TableHead>
-                    <TableHead className="text-right">成本</TableHead>
+                    <TableHead>{tr("归属用户")}</TableHead>
+                    <TableHead className="text-right">{tr("请求")}</TableHead>
+                    <TableHead className="text-right">{tr("输入 / 输出 token")}</TableHead>
+                    <TableHead className="text-right">{tr("成本")}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -205,10 +206,10 @@ export function BillingPage() {
                       <TableCell label="Key">
                         {row.key_name || (row.api_key_id ?? "").slice(0, 12) || "—"}
                       </TableCell>
-                      <TableCell label="归属用户">{row.username ?? "—"}</TableCell>
-                      <TableCell label="请求" className="text-right">{formatNumber(row.requests)}</TableCell>
-                      <TableCell label="输入 / 输出 token" className="text-right">{tokenCell(row)}</TableCell>
-                      <TableCell label="成本" className="text-right">{formatMoney(row.cost_cny)}</TableCell>
+                      <TableCell label={tr("归属用户")}>{row.username ?? "—"}</TableCell>
+                      <TableCell label={tr("请求")} className="text-right">{formatNumber(row.requests)}</TableCell>
+                      <TableCell label={tr("输入 / 输出 token")} className="text-right">{tokenCell(row)}</TableCell>
+                      <TableCell label={tr("成本")} className="text-right">{formatMoney(row.cost_cny)}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

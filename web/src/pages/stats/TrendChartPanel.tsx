@@ -5,6 +5,7 @@
  * 放页面能和其他图共用同一份判断。
  */
 import { Empty, Panel, Tabs } from "../../ui";
+import { tr } from "../../i18n";
 import { ProviderShare, UsageChart } from "../../components/UsageChart";
 import { providerLabel } from "../../api/providers";
 import type { ProviderStats, TimelinePoint } from "../../api/types";
@@ -23,7 +24,7 @@ export function TrendChartPanel(props: TrendChartPanelProps) {
   const { metric, points, scope, scopeProviders, onScopeChange, showShare, providers } = props;
   return (
     <Panel
-      title="指标趋势"
+      title={tr("指标趋势")}
       action={
         /* 渠道切换：一次只画一条线。默认「全部渠道」读后端的 `__total`
            （均值/比率按同一小时的 sum/count 重新相除，不能前端相加）。 */
@@ -32,7 +33,7 @@ export function TrendChartPanel(props: TrendChartPanelProps) {
             value={scope}
             compact
             options={[
-              { value: "total", label: "全部渠道" },
+              { value: "total", label: tr("全部渠道") },
               ...scopeProviders.map((provider) => ({
                 value: provider, label: providerLabel(provider),
               })),
@@ -44,7 +45,7 @@ export function TrendChartPanel(props: TrendChartPanelProps) {
       }
     >
       {points.length === 0 ? (
-        <Empty>该范围内没有小时汇总数据</Empty>
+        <Empty>{tr("该范围内没有小时汇总数据")}</Empty>
       ) : (
         <>
           <UsageChart points={points} metric={metric}
@@ -55,8 +56,8 @@ export function TrendChartPanel(props: TrendChartPanelProps) {
           {showShare && (
             <div className="mt-3 border-t border-border/70 pt-2.5" data-testid="provider-share-block">
               <div className="mb-1.5 flex items-baseline justify-between">
-                <span className="text-xs font-medium text-muted-foreground">渠道构成</span>
-                <span className="text-xs text-muted-foreground">按请求数占比</span>
+                <span className="text-xs font-medium text-muted-foreground">{tr("渠道构成")}</span>
+                <span className="text-xs text-muted-foreground">{tr("按请求数占比")}</span>
               </div>
               <ProviderShare
                 rows={providers.map((row) => ({
