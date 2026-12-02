@@ -1215,7 +1215,7 @@ class StatsQuery:
         故单列下发：`failures - rescued` 是**未被救回的失败尝试数**（同一请求多
         次失败会计多次，不等于受损请求数）。救援判定**不叠加时间窗**：成功行
         可能落在窗口右界之后（同一请求的重试），按 `request_id` 全表关联，走
-        `idx_usage_request`。
+        `idx_usage_request_rescue`（点查 request_id 即命中其最左前缀）。
 
         **必须加 `s.username = e.username`**：`request_id` 取自入站
         `X-Request-ID`，客户端可伪造；只按 ID 关联会让别的用户的成功行把本用户
@@ -1223,7 +1223,7 @@ class StatsQuery:
 
         **为什么保留逐行 `EXISTS` 而不是「先聚合成功集再 LEFT JOIN」（P2-16）**：
         本查询的实际形态是「24h 窗口内几十~几千行失败」，逐行 `EXISTS` 每次都
-        是 `idx_usage_request` 上的一次点查（微秒级）。改成聚合写法后，由于
+        是 `idx_usage_request_rescue` 上的一次点查（微秒级）。改成聚合写法后，由于
         救援判定**刻意不叠加时间窗**（成功行可能在窗口外），聚合侧必须物化
         **全表**成功集——90 天可达 70~85 万行。下面是本机实测（SQLite 3.x，
         30 万~90 万行、窗口内失败 480~46 000 行，取多次运行最小值）：

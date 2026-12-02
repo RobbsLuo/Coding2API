@@ -456,7 +456,7 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 - **凭证级模型白名单 / 黑名单**：`credentials.allowed_models` / `credentials.blocked_models`（fnmatch glob，逗号分隔，`''` = 不限制，与 `api_keys` 同语法）。两者在 `candidates(model=...)` 生成候选时取**交集**、黑名单优先，**不硬禁用、不写冷却**——换个模型立刻可用。不传 `model` 的后台路径（签到 / 刷新 / 探活 / 额度 / 模型列表）看到全量。黑名单匹配走 `auth.access.model_matched`（空列表恒不命中、无法归因时 fail open），白名单走 `model_allowed`（空列表恒命中、无法归因时 fail closed）——方向相反是刻意的。
 - **编辑版本号**：`credentials.updated_at` 只有**人工编辑**推进（`MAX(now, 旧值+1)`），后台自动写（冷却 / 额度 / 探活 / 心跳）不推进——否则 30s 轮询会让打开中的编辑页永远 409。编辑端点带 `expected_updated_at` 做乐观并发，不匹配回 409 + 当前行快照；不传 = 兼容旧调用方（最后写入者赢）。
 - **统计写入**：`record()` 先入队、由抢到写锁的写者一次写空（每批 20 行），保持 read-after-write；停机前 `flush()` 排空。失败行回填队首并计入 `stats_write_failures_total`（不再只留一行 WARNING）。
-- **救援判定索引**：`idx_usage_request_rescue (request_id, username, ok)`。刻意不改 SQL（先聚合成功集、把全表成功行物化出来反而更慢——实测 5 个场景 4 个更慢），改用覆盖索引消掉回表。
+- **救援判定索引**：`idx_usage_request_rescue (request_id, username, ok)`。刻意不改 SQL（先聚合成功集、把全表成功行物化出来反而更慢——实测 5 个场景 4 个更慢），改用覆盖索引消掉回表。旧版单独的 `idx_usage_request (request_id)` 是它的最左前缀，第 44 版删除（`_MIGRATION_INDEX_DROPS` 清老库）——`usage_events` 的索引字节比表本身还大，冗余索引纯占空间。
 - **迁移纪律**：`schema.sql` 只加不改；新增列走 `_MIGRATION_COLUMNS`，删表走 `_MIGRATION_DROPS`，删列走 `_MIGRATION_COLUMN_DROPS`，均 `SCHEMA_VERSION + 1`；版本记 `PRAGMA user_version`，库版本高于程序 → 启动报错；升级只在启动时发生。
 
 ## 9. 模型目录与模型名

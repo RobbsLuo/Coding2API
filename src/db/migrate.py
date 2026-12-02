@@ -5,6 +5,8 @@ schema.sql 只含 CREATE TABLE IF NOT EXISTS，已存在的表不会被改动：
 - 删除表 → `_MIGRATION_DROPS`（DROP TABLE IF EXISTS；schema.sql 里删定义
   不会作用于老库，遗留表必须在这里显式删，否则 schema.sql 与实际库不一致）
 - 删除列 → `_MIGRATION_COLUMN_DROPS`（ALTER TABLE DROP COLUMN，列不存在时忽略）
+- 删除索引 → `_MIGRATION_INDEX_DROPS`（DROP INDEX IF EXISTS，索引不存在时忽略；
+  `CREATE INDEX IF NOT EXISTS` 只建不删，冗余索引必须在这里显式清）
 
 schema 版本记在 SQLite 的 `PRAGMA user_version` 里，便于运维判断
 "这个库是哪一代"；旧库（user_version=0）在升级时只补列/删表不丢数据。
@@ -124,7 +126,12 @@ SCHEMA_NAME = "schema.sql"
 # 43：usage_events 新增 cache_hit，usage_hourly 新增 cache_hits（精确响应缓存）。
 # 老库补 0 = 「升级前无命中」，命中率读路径按 0 处理，出口行为与补列前一致
 # （缓存默认关闭，见 runtime_settings 的 response_cache_enabled）。
-SCHEMA_VERSION = 43
+# 44：删除冗余索引 `idx_usage_request (request_id)`。它已被
+# `idx_usage_request_rescue (request_id, username, ok)` 完全覆盖（前缀相同，
+# 点查 request_id 时 SQLite 直接用后者），保留只是白占约 12MB/30 万行——
+# `usage_events` 是明细表里最大的一张，索引字节比表本身还多。老库在
+# `_MIGRATION_INDEX_DROPS` 里 DROP，新库本就不建。
+SCHEMA_VERSION = 44
 
 # (表, 列定义)：历史库升级时逐条补列
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -240,12 +247,24 @@ _MIGRATION_INDEXES: tuple[tuple[str, str, str], ...] = (
     ("idx_usage_key", "usage_events", "api_key_id, ts"),
     # 失败归因的「换号救回」按 request_id 关联同一请求的成功行（见
     # stats.query.errors）：request_id 是第 19 版补的列，索引只能在这里建。
-    ("idx_usage_request", "usage_events", "request_id"),
+    # 只建这一个覆盖索引：旧版单独的 (request_id) 索引是它的最左前缀，已被
+    # 完全覆盖（第 44 版删除，见 `_MIGRATION_INDEX_DROPS`）。
     # 覆盖「救援判定」的完整关联条件（request_id + username + ok）：只带
     # request_id 时 SQLite 取到候选行后还要回表比对 username 与 ok，热数据下
     # 是 46k 次回表（实测 117ms → 79ms，约 1.5x）。这是**而不是**改写
     # `errors()` 的 SQL：改成先聚合成功集全表物化反而更慢（见该函数 docstring）。
     ("idx_usage_request_rescue", "usage_events", "request_id, username, ok"),
+)
+
+# 已废弃的索引：schema.sql / _MIGRATION_INDEXES 里已删定义，但老库里可能还留着。
+# `CREATE INDEX IF NOT EXISTS` 只建不删，故必须显式 DROP；索引不存在时忽略
+# （新库本就没有）。只放**确定冗余**的索引：每删一个都要能说清「谁替它干活」。
+_MIGRATION_INDEX_DROPS: tuple[str, ...] = (
+    # (request_id) 是 idx_usage_request_rescue (request_id, username, ok) 的
+    # 最左前缀，点查 request_id 时优化器直接用后者（实测删除前后同一查询计划
+    # 都走 rescue 覆盖索引，耗时不变）。usage_events 索引占用比表本身还大，
+    # 这张 12MB 的索引纯属重复存储。
+    "idx_usage_request",
 )
 
 
@@ -278,6 +297,8 @@ def apply_schema(conn) -> None:
                 raise
     for table in _MIGRATION_DROPS:
         conn.execute(f"DROP TABLE IF EXISTS {table}")
+    for index in _MIGRATION_INDEX_DROPS:
+        conn.execute(f"DROP INDEX IF EXISTS {index}")
     for table, column in _MIGRATION_COLUMN_DROPS:
         try:
             conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")

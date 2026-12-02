@@ -38,6 +38,7 @@ from .db.migrate import (
     _MIGRATION_COLUMN_DROPS,
     _MIGRATION_COLUMNS,
     _MIGRATION_DROPS,
+    _MIGRATION_INDEX_DROPS,
     _MIGRATION_INDEXES,
     SCHEMA_VERSION,
 )
@@ -354,7 +355,7 @@ def check_trusted_proxies(settings: Settings) -> Check:
 def pending_migration_count(conn: sqlite3.Connection) -> int:
     """统计**尚未应用**的迁移条目数（只读，绝不执行）。
 
-    口径与 `apply_schema` 一致：缺列、缺索引、该删的遗留表/列各算一条。
+    口径与 `apply_schema` 一致：缺列、缺索引、该删的遗留索引/表/列各算一条。
     只用于展示「差多少」，具体怎么补由服务启动时的 `apply_schema` 负责。
     """
     tables = {row[0] for row in conn.execute(
@@ -369,6 +370,7 @@ def pending_migration_count(conn: sqlite3.Connection) -> int:
     indexes = {row[0] for row in conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'index'")}
     count += sum(1 for name, _table, _column in _MIGRATION_INDEXES if name not in indexes)
+    count += sum(1 for name in _MIGRATION_INDEX_DROPS if name in indexes)
     count += sum(1 for table in _MIGRATION_DROPS if table in tables)
     for table, column in _MIGRATION_COLUMN_DROPS:
         if table not in tables:
