@@ -5,7 +5,7 @@ import { adminKey } from "./hooks";
  * 失败归因（`GET /api/stats/errors`，operator+）。
  *
  * 数据源是逐请求明细（`usage_hourly` 没有 `error_type` 维度），故只覆盖明细
- * 保留期（90 天）；后端默认窗口 24 小时。这里单独成文件而不是塞进 `client.ts`：
+ * 保留期（45 天）；后端默认窗口 24 小时。这里单独成文件而不是塞进 `client.ts`：
  * 统计页的这批新接口与既有请求函数没有共用逻辑，独立文件让改动面最小。
  */
 export interface StatsErrorRow {

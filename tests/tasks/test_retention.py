@@ -19,13 +19,14 @@ class _RecordingCollector:
     def __init__(self) -> None:
         self.since: int | None = -1
         self.purged_now: int | None = -1     # run_once 必须把 now 也传给清理
+        self.purged_days: int | None = None
 
     def rollup_hourly(self, since: int | None = None) -> int:
         self.since = since
         return 0
 
-    def purge_expired(self, _days: int, now: int | None = None) -> int:
-        self.purged_now = now
+    def purge_expired(self, days: int, now: int | None = None) -> int:
+        self.purged_days, self.purged_now = days, now
         return 0
 
 
@@ -124,3 +125,67 @@ def test_retention_prunes_access_freezes():
     assert report["purged_access_freezes"] == 3
     bare = RetentionTask(_RecordingCollector()).run_once(now=1_700_000_000)
     assert bare["purged_access_freezes"] == 0
+
+
+def test_retention_days_defaults_to_45():
+    """默认保留期与 `Settings.retention_days` 一致（8 类数据共用）。"""
+    from src.config import Settings
+
+    assert RetentionTask(_RecordingCollector())._retention_days() == 45
+    # 显式传值：不得依赖本地 .env（CI 没有）
+    assert Settings(APP_SECRET="x" * 32).retention_days == 45
+
+
+def test_retention_days_callable_is_read_every_round():
+    """生产装配传取值器：管理台改完下一轮即生效，无需重启。"""
+    class _Events:
+        def __init__(self) -> None:
+            self.keeps: list[int] = []
+
+        def prune(self, *, keep_days: int) -> int:
+            self.keeps.append(keep_days)
+            return 0
+
+    current = {"days": 45}
+    events = _Events()
+    task = RetentionTask(_RecordingCollector(), checkin_events=events,
+                         retention_days=lambda: current["days"])
+    task.run_once(now=1_700_000_000)
+    current["days"] = 30
+    task.run_once(now=1_700_000_000)
+    assert events.keeps == [45, 30]
+
+
+def test_retention_days_reaches_all_eight_targets():
+    """同一个值必须传到每一类数据的清理入口，不能有漏项。"""
+    class _Sink:
+        def __init__(self) -> None:
+            self.keeps: list[int] = []
+
+        def prune(self, *, keep_days: int) -> int:
+            self.keeps.append(keep_days)
+            return 0
+
+    class _Logs:
+        def __init__(self) -> None:
+            self.keeps: list[int] = []
+
+        def purge(self, *, keep_days: int, now: int | None = None) -> int:
+            self.keeps.append(keep_days)
+            return 0
+
+    class _Freezes(_Sink):
+        def prune(self, *, keep_days: int, now: int | None = None) -> int:
+            self.keeps.append(keep_days)
+            return 0
+
+    sinks = {name: _Sink() for name in
+             ("credit_events", "audit", "alerts", "growth_events", "checkin_events")}
+    logs = _Logs()
+    freezes = _Freezes()
+    collector = _RecordingCollector()
+    RetentionTask(collector, retention_days=45, logs=logs, access_freezes=freezes,
+                  **sinks).run_once(now=1_700_000_000)
+    assert collector.purged_days == 45
+    assert logs.keeps == [45] and freezes.keeps == [45]
+    assert [sink.keeps for sink in sinks.values()] == [[45]] * len(sinks)

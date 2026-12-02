@@ -494,7 +494,7 @@ export const api = {
                        metric?: StatsMetric) =>
     request<ModelTimelineResponse>(
       `/api/stats/model-timeline${query({ username, since, until, metric })}`),
-  /** 延迟分位时序（P50 中位数 + P95 上界）：读明细表，仅覆盖 90 天。 */
+  /** 延迟分位时序（P50 中位数 + P95 上界）：读明细表，仅覆盖 45 天。 */
   statsPercentileTimeline: (username?: string, since?: number, until?: number,
                             metric?: "latency" | "ttfb") =>
     request<PercentileTimelineResponse>(

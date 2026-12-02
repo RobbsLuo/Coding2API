@@ -126,6 +126,9 @@ services:
       # SQLite 备份后台任务：周期（分钟）与保留份数；0 份表示不清理
       BACKUP_INTERVAL_MINUTES: ${BACKUP_INTERVAL_MINUTES:-1440}
       BACKUP_KEEP: ${BACKUP_KEEP:-7}
+      # 明细与运维流水保留期（天）：用量明细 / 审计 / 签到 / 积分流水 / 告警 /
+      # 成长记录 / 日志 / 内容冻结共用；小时汇总永久保留。管理台可热更
+      RETENTION_DAYS: ${RETENTION_DAYS:-45}
       # 上游状态页聚合（只读展示，不参与选号/熔断）：周期（分钟）与开关。
       # 数据只在内存、不落盘；单源 HTTP 超时（秒）供 8 个源并发抓取
       UPSTREAM_STATUS_ENABLED: ${UPSTREAM_STATUS_ENABLED:-true}

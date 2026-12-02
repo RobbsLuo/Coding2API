@@ -36,7 +36,7 @@ export function FailurePanel(props: FailurePanelProps) {
       {isOperator && (isError || errorRows.length > 0) && (
         <Panel data-testid="error-panel" title="失败归因" action={
           <span className="text-xs text-muted-foreground">
-            按渠道 / 模型 / 错误类型分组 · 取自逐请求明细（仅 90 天）
+            按渠道 / 模型 / 错误类型分组 · 取自逐请求明细（仅 45 天）
           </span>
         }>
           {isError ? (

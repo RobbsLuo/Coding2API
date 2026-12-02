@@ -1,15 +1,17 @@
-"""usage_events 明细 90 天清理 + 小时汇总（永久保留）。"""
+"""明细与运维流水按保留期清理 + 小时汇总（永久保留）。"""
 
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 
+from ..config import live
 from ..stats.collector import StatsCollector
 
 # 周期 rollup 只重算最近窗口（秒）。
 #
 # `record()` 已经在同一事务里增量维护 `usage_hourly`，周期任务的重算只是
-# 对账。此前每 5 分钟做一次**全表** GROUP BY（最多 90 天明细）：事务期间持有
+# 对账。此前每 5 分钟做一次**全表** GROUP BY（最多一个保留期的明细）：事务期间持有
 # SQLite 写锁，期间的 `record()` 撞上 busy_timeout 后异常被上层吞掉 → 这段
 # 时间的用量直接丢失。窗口取 2 小时且按整点对齐：边界小时必须整小时都进入
 # 重算，否则 REPLACE 会把该小时覆盖成「只剩窗口内那部分」的偏小值。
@@ -18,7 +20,12 @@ ROLLUP_OVERLAP_SECONDS = 2 * 3600
 
 
 class RetentionTask:
-    """明细 90 天清理 + 小时汇总（永久保留）。
+    """按保留期清理明细与运维流水 + 小时汇总（永久保留）。
+
+    `retention_days` 可以是零参取值器（生产装配传 `lambda: config.retention_days`，
+    管理台改完下一轮即生效），也可以是标量（测试 / 老调用方）。每轮只读一次，
+    8 类数据共用同一个值——它们是同一份「留存承诺」，拆开只会让界面文案与
+    实际行为静默分叉。
 
     `credentials` 非 None 时顺带清理已过期的冷却行——模型级
     `credential_model_cooldowns` 整行删除、账号级 `credentials.cooling_until`
@@ -48,12 +55,13 @@ class RetentionTask:
     一行，不回收会让表与运维页的聚合查询无界增长。
     """
 
-    def __init__(self, collector: StatsCollector, *, retention_days: int = 90,
+    def __init__(self, collector: StatsCollector, *,
+                 retention_days: int | Callable[[], int] = 45,
                  credentials=None, credit_events=None, audit=None,
                  alerts=None, growth_events=None, checkin_events=None,
                  logs=None, credential_events=None, access_freezes=None) -> None:
         self._collector = collector
-        self.retention_days = retention_days
+        self._retention_days = live(retention_days)
         self._credentials = credentials
         self._credit_events = credit_events
         self._audit = audit
@@ -82,7 +90,9 @@ class RetentionTask:
         rolled = self._collector.rollup_hourly(since=self.rollup_since(now))
         # now 同样传播给清理：调用方注入 now（测试/手动触发）时清理必须跟随，
         # 否则这里会用真实时间删掉测试里的早期明细——测试输出依赖系统时钟。
-        purged = self._collector.purge_expired(self.retention_days, now=now)
+        # 每轮现读一次：8 类数据共用同一个值（见类 docstring）。
+        retention_days = int(self._retention_days())
+        purged = self._collector.purge_expired(retention_days, now=now)
         expired_coolings = (
             self._credentials.purge_expired_model_cooldowns()
             if self._credentials is not None else 0)
@@ -90,27 +100,27 @@ class RetentionTask:
             self._credentials.purge_expired_account_cooldowns()
             if self._credentials is not None else 0)
         purged_credit_events = (
-            self._credit_events.prune(keep_days=self.retention_days)
+            self._credit_events.prune(keep_days=retention_days)
             if self._credit_events is not None else 0)
         purged_audit = (
-            self._audit.prune(keep_days=self.retention_days)
+            self._audit.prune(keep_days=retention_days)
             if self._audit is not None else 0)
         purged_alerts = (
-            self._alerts.prune(keep_days=self.retention_days)
+            self._alerts.prune(keep_days=retention_days)
             if self._alerts is not None else 0)
         purged_growth = (
-            self._growth_events.prune(keep_days=self.retention_days)
+            self._growth_events.prune(keep_days=retention_days)
             if self._growth_events is not None else 0)
         purged_checkin_events = (
-            self._checkin_events.prune(keep_days=self.retention_days)
+            self._checkin_events.prune(keep_days=retention_days)
             if self._checkin_events is not None else 0)
-        purged_logs = (self._logs.purge(keep_days=self.retention_days, now=now)
+        purged_logs = (self._logs.purge(keep_days=retention_days, now=now)
                        if self._logs is not None else 0)
         purged_credential_events = (
             self._credential_events.prune(now=now)
             if self._credential_events is not None else 0)
         purged_access_freezes = (
-            self._access_freezes.prune(keep_days=self.retention_days, now=now)
+            self._access_freezes.prune(keep_days=retention_days, now=now)
             if self._access_freezes is not None else 0)
         return {"rolled_up": rolled, "purged": purged,
                 "expired_coolings": expired_coolings,

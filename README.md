@@ -19,7 +19,7 @@
 - **公共凭证池**：admin 维护、全员共享、`APP_SECRET` 加密入库；设备码 / OAuth 登录、多账号切换、额度探测、签到、token 预刷新。
 - **三角色**：`admin` / `operator` / `viewer`（SQLite）；一次性激活链接、首登强制改密、改角色 / 停用即时吊销会话；登录与写操作留审计。
 - **成长中心**（仅 CodeBuddy）：领礼、派 Buddy、领任务奖、断登补登、连登兑换、开盲盒。`GROWTH_IRREVERSIBLE_ACTIONS=false` 关停不可逆动作；企业版账号自动跳过。
-- **脱敏统计**：不存对话；明细 90 天、小时汇总永久；按人 / 渠道 / 模型 / 凭证可视化；成本按 OpenRouter 刊例价估算；明细走 SSE。
+- **脱敏统计**：不存对话；明细 45 天、小时汇总永久；按人 / 渠道 / 模型 / 凭证可视化；成本按 OpenRouter 刊例价估算；明细走 SSE。
 - **月度账单**（`operator` 起）：按月按人 / 按 Key 汇总请求、token 与成本；CSV / JSONL 导出并写审计。
 - **工具调用健壮性**：`id` 缺失按 index 补并记忆；DeepSeek DSML 泄漏回读成结构化调用；非流式坏 `arguments` fail-closed（400，不冷却凭证）。
 - **失败分流**：`11134` 供应商过载按排队语义（不罚号）；请求级错误换号后不搬会话粘性；全池耗尽 503 带 `Retry-After` 与**池子成因拆解**（`total=25 cooling=20 disabled=3 …`）。
@@ -107,7 +107,7 @@ python3 scripts/create_user.py alice --role admin --init   # 库还不存在时�
 
 ## 审计与服务端日志
 
-- **审计**（`/audit`，仅 admin）：登录（成败都记）+ 写操作，按操作者 / 动作筛选、分页。每条：时间 / 操作者 / 动作 / 对象 / 说明 / 来源 IP。**不含密码 / 令牌明文**（激活令牌只存 SHA-256）。留 90 天。
+- **审计**（`/audit`，仅 admin）：登录（成败都记）+ 写操作，按操作者 / 动作筛选、分页。每条：时间 / 操作者 / 动作 / 对象 / 说明 / 来源 IP。**不含密码 / 令牌明文**（激活令牌只存 SHA-256）。留 45 天（`RETENTION_DAYS`）。
 - **服务端日志**（`/logs`，仅 admin）：进程内实时日志。`GET /api/logs` 取最近 N 行，`GET /api/logs/stream` SSE 先回放再推新行；级别筛选、关键字过滤、跟随、暂停、清空。**无写入入口**。
   - **脱敏是硬前提**：每行发出前过白名单；命中 `token` / `secret` / `authorization` / `cookie` / `password` / `api_key`、`sk-…` 形状或 `Bearer <值>` → 整行丢弃。
   - 内存缓冲 `LOG_BUFFER_LINES`（默认 500，可热更，`0` 关整页）；**落库** `LOG_PERSIST_LINES`（默认 2000，可热更）写 SQLite `log_events` 环形表，重启后可回看，支持 `?request_id=` / `?since=<epoch>` / `?level=ERROR`。容量按最近 N 行裁剪。写库失败只告警一次，不上抛。
@@ -484,20 +484,20 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 - **失败类型**（`CONTROLLED_ERROR_TYPES`）：收尾行取**最后一次错误的真实归因**——`model_unavailable` / `rate_limit` / `upstream_timeout` / `network_error`（本机 DNS / 连接失败，不冷却凭证）/ `context_overflow`（11115）/ `model_capability`（CodeArts 001001020）/ `model_not_found`（模型下线，与「请求无效」分开）/ `truncated_stream`（流正常关闭但没走到终态）/ `empty_output`（上游走到终态却没有任何正文 / 思考 / 工具调用 / 用量——同号重试一次仍空才记失败，零冷却）。只有**一次都没选中凭证**才回落 `no_healthy_credential`。对外码相同，仅统计口径不同。
 - **请求 ID**：响应带 `X-Request-ID`，入站合法沿用否则自生成（`[A-Za-z0-9._:-]`、1–128 字符）；落 `usage_events.request_id`，**不透传上游**。
 - **尝试链响应头**（`EXPOSE_UPSTREAM_HEADERS=true` 才开，默认关）：`X-Upstream-Attempts` = 本次请求实际用过的凭证数，`X-Upstream-Degraded` = 是否走了 `MODEL_FALLBACK_GROUPS` 回退。关闭时中间件主动剥离同名头（含上游或中间盒回传的伪造值）。默认关的原因：这两个头等于把账号池规模、成本与路由指纹递给调用方。流式场景只反映**发响应头之前**的尝试，首帧之后的轮换无法回改已发出的头。
-- **内容拒绝冻结**：上游内容安全拒绝（当前只识别 CodeBuddy `11128`）不换号、不冷却，按发起者（用户名优先，无用户名用 API Key id）记一次。`ACCESS_FREEZE_THRESHOLD=N`（默认 `0` = 只记录）达到后对该「发起者 × 渠道」在发往上游前回 `403 provider_access_frozen`；`GET /api/access-freezes` 看命中与冻结状态，`POST /api/access-freezes/unfreeze` 解冻（operator+，写审计）。命中记录按明细同保留期（90 天）回收，列表在 SQL 侧过滤分页。
+- **内容拒绝冻结**：上游内容安全拒绝（当前只识别 CodeBuddy `11128`）不换号、不冷却，按发起者（用户名优先，无用户名用 API Key id）记一次。`ACCESS_FREEZE_THRESHOLD=N`（默认 `0` = 只记录）达到后对该「发起者 × 渠道」在发往上游前回 `403 provider_access_frozen`；`GET /api/access-freezes` 看命中与冻结状态，`POST /api/access-freezes/unfreeze` 解冻（operator+，写审计）。命中记录按明细同保留期（`RETENTION_DAYS`，默认 45 天）回收，列表在 SQL 侧过滤分页。
 - **Credit**：CodeBuddy = 上游真值；TRAE 按官方单价推算并标 `≈`（`src/provider/trae/pricing.py`，未收录不推算）。历史用 `scripts/backfill_trae_credit.py` 补。
 - **TRAE 缓存不再上报**：TRAE 自 2026-10 起 `cache_read_input_tokens` 恒 0 / `prompt_cache_pool_record` 恒 null，但**缓存折扣仍生效**。本服务把这类「未上报」记为 NULL（不撒谎），报表缓存率显示 **`≈` 推算值**（数据仍是 NULL，不算作已上报），积分 / 成本按**可校准的假定命中率**估算（`TRAE_ASSUMED_CACHE_RATIO`，默认 `0.95`，来自生产 `credit_events` 余额差实测）。后台「缓存命中率校准」任务每 `CACHE_RATIO_INTERVAL_MINUTES`（默认 6h）用近 7 天余额差对 token **整窗合并**反推实际命中率（按 UTC 天切会让余额差与 token 错位），漂移 ≥0.01 才回写配置。**历史明细**用 `scripts/normalize_trae_cache.py` 一次性把分界之后的 0 置 NULL（预览默认，`--apply` 写库），再跑 `backfill_trae_credit.py --apply` / `backfill_cost.py --provider trae --apply` 按假定比例重算过去高估的积分与成本（限定渠道，避免顺带按今天口径改写其他渠道历史成本）。
 - **成本（估算 ≈）**：token × 公开刊例价，非上游真实扣费。`(输入−命中)×输入价 + 命中×缓存价 + 输出×输出价` 折 USD → 写入时按 `USD_CNY_RATE` 折 CNY，历史不重算。匹配不到就不计（成本是下限），渠道分发代号按显式等价规则归到基础模型。
 - **缓存命中率**：命中 token ÷ **已上报缓存明细的输入 token**（1 位小数）。未上报的渠道 / 请求不进分母（否则一篇大输入就把全场命中率拉成 0），全部未上报或分母 0 → `—`。
 - **输出速度** = `token 总量 ÷ 生成时间总和`（非逐条比值平均）。两口径：**正文速度** `output_tokens - reasoning_tokens`、**总产出速度**含思考。仅算经本服务路由、产出 ≥1 token 的成功请求；生成时间 = `latency_ms - ttfb_ms`，剔除窗口 <200ms 或单条 >1000 tok/s。无样本 → 估算口径（前置 `≈`），两口径皆无 → `—`。
-- **图表**：请求次数 / Token / 成本 / 单请求成本 / 耗时 / 首字延迟 / 成功率 / 缓存命中率。派生指标按 `sum ÷ sum` 算，无样本给 `—`（断线）不画 0；耗时 / 首字另配分位图（P50 + P95，读明细，仅 90 天）。时间轴按小时补齐。`metric` 取值域外显式 400；自定义范围非法时暂停取数。
-- **压缩收益面板**：触发次数（tool 输出 / 上下文体裁剪）、省下的字符与 token（下界估算）、同期前缀缓存命中率、两个压缩开关状态，同屏展示。省 token 必须与缓存代价一起看，否则无法判断「该开还是该关」；`GET /api/stats/compression?since=&until=`（operator+，按小时桶汇总，与总览同时间窗；不传两端为终身累计）。小时桶与终身累计落盘到 `DATA_DIR/compress_buckets.json`（60s 节流、退出补写），重启续接、保留 90 天。
+- **图表**：请求次数 / Token / 成本 / 单请求成本 / 耗时 / 首字延迟 / 成功率 / 缓存命中率。派生指标按 `sum ÷ sum` 算，无样本给 `—`（断线）不画 0；耗时 / 首字另配分位图（P50 + P95，读明细，仅保留期）。时间轴按小时补齐。`metric` 取值域外显式 400；自定义范围非法时暂停取数。
+- **压缩收益面板**：触发次数（tool 输出 / 上下文体裁剪）、省下的字符与 token（下界估算）、同期前缀缓存命中率、两个压缩开关状态，同屏展示。省 token 必须与缓存代价一起看，否则无法判断「该开还是该关」；`GET /api/stats/compression?since=&until=`（operator+，按小时桶汇总，与总览同时间窗；不传两端为终身累计）。小时桶与终身累计落盘到 `DATA_DIR/compress_buckets.json`（60s 节流、退出补写），重启续接、保留 45 天。
 
 ### 积分与签到记录
 
-- **变动流水**（额度数字后下箭头）= **两次额度探测之间的净变化**，非动作归因（签到、成长、对话都改余额而上游不打日志 → 界面一律写「净变化」）。首次探测只建基线，余额没变不记，变「未知」仍记但不填变化量；留 90 天。
+- **变动流水**（额度数字后下箭头）= **两次额度探测之间的净变化**，非动作归因（签到、成长、对话都改余额而上游不打日志 → 界面一律写「净变化」）。首次探测只建基线，余额没变不记，变「未知」仍记但不填变化量；留 45 天。
 - **按账本分流**：流水带 `ledger`（`pool` / `credits`）；CodeArts 与小浣熊记 `credits`，其余 `pool`。`GET /api/credentials/{id}/credit-events?ledger=`。
-- **签到记录**（「更多操作 → 签到记录」）= 签到审计日志，每轮一行（时间 / 结果 / 领取积分 / 上游业务码 / 文案 / 触发方式），保留 90 天；`GET /api/credentials/{id}/checkin-events?limit=`。这是**动作的逐次结果**，不依赖余额 diff，故「显示成功却没加积分」可直接对上游答复定位。
+- **签到记录**（「更多操作 → 签到记录」）= 签到审计日志，每轮一行（时间 / 结果 / 领取积分 / 上游业务码 / 文案 / 触发方式），保留 45 天；`GET /api/credentials/{id}/checkin-events?limit=`。这是**动作的逐次结果**，不依赖余额 diff，故「显示成功却没加积分」可直接对上游答复定位。
 - **可用性时间线**（凭证详情 →「查看时间线」）= 状态迁移历史（冷却开始 / 冷却结束 / 硬失败 / 恢复 / 启停），每行带模型（模型级冷却时）、脱敏原因、可读说明与触发请求 ID；`GET /api/credentials/{id}/timeline?since=&until=&limit=`（operator+），保留 30 天。与 `credential_model_cooldowns` 的**当前态**互补：回答「昨天 14:00 这个号为什么不可用」不必再翻服务端日志。
 - **今日签到汇总**：`GET /api/credentials` 每条附 `checkin_today`（本地审计里今天最近一条，今日无记录 `null`）。`null` = 还没有结论（任务未轮到 / 暂停 / 无签到能力），不是失败。
 
@@ -505,8 +505,8 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 
 四维 tabs（渠道 / 模型 / 用户 / 凭证）共用一表（渠道 / 请求 / Credit / 成本 / Token / 速度 / 平均延迟 / P95 延迟），端点 `GET /api/stats/by-provider|by-model|by-user|by-credential`。**延迟分位 P50 / P90 / P95 / P99**（默认 P95，nearest-rank）。用户 / 凭证维度仅 admin / operator。
 
-- **口径差异**：渠道 / 模型 / 用户读 `usage_hourly`，凭证 / Key 读 `usage_hourly_dim`（两张汇总表均永久保留，近 5 分钟未计入）；只有逐请求明细、延迟分位、失败归因的「救回数」读明细表（90 天）。
-- **延迟**：只统计成功请求。平均 = `latency_sum ÷ 成功数`；分位从明细算（仅 90 天）。`ttfb_ms` 为 `NULL` 的两列各自独立排名。
+- **口径差异**：渠道 / 模型 / 用户读 `usage_hourly`，凭证 / Key 读 `usage_hourly_dim`（两张汇总表均永久保留，近 5 分钟未计入）；只有逐请求明细、延迟分位、失败归因的「救回数」读明细表（保留期，默认 45 天）。
+- **延迟**：只统计成功请求。平均 = `latency_sum ÷ 成功数`；分位从明细算（仅保留期）。`ttfb_ms` 为 `NULL` 的两列各自独立排名。
 - **失败归因**（`GET /api/stats/errors`，operator+）：按 `(渠道, 模型, 错误类型)` 聚合 `ok=0`，返回失败次数 / **未救回数** / 最近失败时刻（`limit` ≤5000）。**落行口径**：硬失败（`credential_unavailable` / `account_restricted` / `invalid_request` / `model_capability`）每次尝试各一行；其余分类每次请求只落收尾一行。同用户同 `request_id` 另有成功行 = 已救回。特殊判据：凭证 401 落 `credential_unavailable`，**额度耗尽证据成立时**（officeace `401 APIG.1009`）改判 `CREDIT`（冷却到次日 04:00、不硬禁用）；`11140` → `account_restricted`（2h 账号级冷却；同渠道 10 分钟内**全部**凭证都中招才整渠道退避）；`11102` / `11158` → `model_not_found`（负缓存，不冷却账号）；`11115` → `context_overflow`、`001001020` → `model_capability`（不惩罚凭证）；`001001044` → `invalid_request`。一次凭证都没选中时明细落**候选渠道**。完整分类与冷却时长见 TECHNICAL.md §3.2。
 - **钻取**：点分组表任一行 → 明细按该行过滤，条件可叠加；`GET /api/stats/events` 接受 `provider` / `model` / `credential_id`（AND）+ `ok=0`。
 - **列合并**：Token、延迟、速度、渠道 / 凭证各并一列，悬停展开；合并列头可下拉选子列排序（`sort=cache_rate` / `tps_visible` / `tps` / `provider` / `credential`）。
@@ -547,7 +547,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 - **签到失败只看活凭证**：`checkin_failing` 只统计 `enabled=1` 且未硬禁用的凭证——暂停/禁用的号签到任务直接跳过，事件里那段失败会一直停着，不过滤会让告警每轮命中且永不恢复。
 - **迟滞**：连续命中 N 轮才告警，连续未命中 M 轮才确认恢复；恢复时给该 `(规则, 对象)` 全部未恢复行写 `resolved_at` 并外推 `status="resolved"`。
 - **多出口**：通用 Webhook（完整 JSON + 签名）+ 飞书机器人 + Slack Incoming Webhook 可同时配；任一失败不影响其它，但整体记未投递。
-- **重启自愈**：迟滞计数进程内维护，「哪些未恢复」从库重建。人工「标记恢复」需 admin + CSRF + 审计。保留期同明细（90 天）。
+- **重启自愈**：迟滞计数进程内维护，「哪些未恢复」从库重建。人工「标记恢复」需 admin + CSRF + 审计。保留期同明细（`RETENTION_DAYS`）。
 
 ### 数据库备份与恢复
 
@@ -623,6 +623,7 @@ python3 scripts/restore_db.py data/backups/coding2api-20261014-030000.sqlite3 --
 | `ALERT_BUDGET_LEVELS` | `50,80,95,100` | 预算分层档位；只报最高档，100% 为 critical |
 | `BACKUP_INTERVAL_MINUTES` | `1440` | 备份周期（下限 60） |
 | `BACKUP_KEEP` | `7` | 备份保留份数；`0` = 不清理 |
+| `RETENTION_DAYS` | `45` | 明细与运维流水保留期（天）；审计 / 签到 / 积分流水 / 告警 / 成长记录 / 日志 / 内容冻结共用，小时汇总永久 |
 | `UPSTREAM_STATUS_ENABLED` | `true` | 上游状态页开关 |
 | `UPSTREAM_STATUS_MINUTES` | `5` | 状态抓取周期（下限 1） |
 | `UPSTREAM_STATUS_TIMEOUT_SECONDS` | `10.0` | 单源 HTTP 超时 |

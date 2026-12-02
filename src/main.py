@@ -782,7 +782,9 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     # （统计页要「省下的 token」与「同期命中率」并排读）。启动从
     # `DATA_DIR/compress_buckets.json` 读回小时桶，重启不再清空窗口差异；
     # 挂到 app.state 是为了测试可以注入独立实例，不影响进程级单例。
-    compress_stats = CompressStats.load(compress_buckets_path(config.data_dir))
+    compress_stats = CompressStats.load(
+        compress_buckets_path(config.data_dir),
+        retention_days=runtime.retention_days)
     executor = Executor(ExecutorDeps(providers=registry, credentials=credentials,
                                      scheduler=Scheduler(
                                          expiry_window=lambda: runtime.quota_expiry_window_seconds,
@@ -1126,7 +1128,10 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
         # TRAE 上游不再上报缓存命中：展示层按校准后的假定命中率给 ≈ 值
         # （只影响显示，不改变 cached_tokens / 聚合口径）
         cache_assumption=lambda provider: (
-            runtime.trae_assumed_cache_ratio if provider == "trae" else None))
+            runtime.trae_assumed_cache_ratio if provider == "trae" else None),
+        # 明细保留期：前端「分位只覆盖 N 天」等文案与清理任务共用同一配置，
+        # 改运行时覆盖后新请求即反映，避免界面承诺与实际裁剪静默分叉。
+        retention_days=lambda: runtime.retention_days)
     # SSE 实时流的订阅中心（与 StatsCollector 的 on_record 同源）
     app.state.live_events = live_events
     app.state.log_buffer = log_buffer

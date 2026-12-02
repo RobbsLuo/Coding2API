@@ -209,7 +209,7 @@ export function AuditPage() {
       </Panel>
 
       <Notice tone="muted">
-        日志保留期与请求明细一致（默认 90 天），由后台清理任务裁剪。
+        日志保留期与请求明细一致（默认 45 天），由后台清理任务裁剪。
       </Notice>
     </div>
   );

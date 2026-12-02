@@ -74,7 +74,7 @@ def test_stats_endpoints_accept_custom_window(admin_client):
 
     用两个相邻整点写两条；`until` 只留前一条，`since` 只留后一条。
     **必须用近期时间**：服务启动时 retention 会抢先跑一轮（`TaskRunner.start`），
-    90 天前的明细会在 lifespan 里被清掉，拿 1970 的 ts 写数据等于自己删自己。
+    超出保留期的明细会在 lifespan 里被清掉，拿 1970 的 ts 写数据等于自己删自己。
     """
     import time as _time
 

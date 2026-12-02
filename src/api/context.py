@@ -78,6 +78,8 @@ class CompressStats:
     buckets: dict[int, dict[str, int]] = field(default_factory=dict)
     #: 时钟可注入：测试按整点定位桶，不必 sleep。
     clock: Callable[[], float] = time.time
+    #: 小时桶保留天数：生产装配传运行时生效值（与明细保留期同一配置）。
+    retention_days: int = RETENTION_DAYS
     #: 上次裁剪到的小时（同一小时内不重复扫描；不参与比较/展示）。
     _pruned_hour: int | None = field(default=None, repr=False, compare=False)
     #: 落盘快照路径；None = 纯内存（测试与单次装配默认）。
@@ -91,10 +93,13 @@ class CompressStats:
 
     @classmethod
     def load(cls, path: str, *,
-             clock: Callable[[], float] = time.time) -> CompressStats:
+             clock: Callable[[], float] = time.time,
+             retention_days: int = RETENTION_DAYS) -> CompressStats:
         """从落盘快照恢复小时桶与终身累计；缺失/损坏时回到全新计数器。"""
-        buckets, lifetime = load_buckets(path, now=clock())
-        stats = cls(clock=clock, persist_path=path, **lifetime)
+        buckets, lifetime = load_buckets(path, now=clock(),
+                                        retention_days=retention_days)
+        stats = cls(clock=clock, persist_path=path,
+                    retention_days=retention_days, **lifetime)
         stats.buckets = buckets
         return stats
 
@@ -133,7 +138,7 @@ class CompressStats:
             # 只在跨小时时扫一次：一条长会话里压缩是逐轮调用的常态，
             # 每次请求都遍历全部桶是纯浪费。
             self._pruned_hour = hour
-            cutoff = hour - RETENTION_DAYS * 24 * HOUR_SECONDS
+            cutoff = hour - self.retention_days * 24 * HOUR_SECONDS
             for key in [key for key in self.buckets if key < cutoff]:
                 del self.buckets[key]
         self._dirty = True

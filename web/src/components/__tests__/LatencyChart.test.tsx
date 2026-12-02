@@ -51,8 +51,8 @@ describe("LatencyChart", () => {
   });
 
   it("图例写明口径与窗口天数（分位只覆盖明细保留期）", () => {
-    render(<LatencyChart points={POINTS} windowDays={90} />);
-    expect(screen.getByTestId("latency-chart-legend")).toHaveTextContent("仅 90 天");
+    render(<LatencyChart points={POINTS} windowDays={45} />);
+    expect(screen.getByTestId("latency-chart-legend")).toHaveTextContent("仅 45 天");
     expect(screen.getByTestId("latency-chart-legend")).toHaveTextContent("只统计成功请求");
   });
 

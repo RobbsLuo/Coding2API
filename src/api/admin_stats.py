@@ -239,7 +239,7 @@ def create_router(services: Services) -> APIRouter:
                            credential_id: str | None = None,
                            ok: int | None = None,
                            format: str = "json"):
-        # 明细保留 90 天；单页上限 200，防止一次拉爆
+        # 明细只保留一个保留期；单页上限 200，防止一次拉爆
         # 凭证昵称来自共享池：仅 admin/operator 可见，viewer 只看自己的记录
         scope = _scope(principal, username)
         names = principal.is_operator

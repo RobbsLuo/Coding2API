@@ -45,7 +45,7 @@ export function AuxCharts(props: AuxChartsProps) {
               <LatencyChart
                 points={percentile?.points ?? []}
                 metric={percentile?.metric ?? "latency"}
-                windowDays={percentile?.window_days ?? 90}
+                windowDays={percentile?.window_days ?? 45}
               />
             )}
           </Panel>

@@ -422,6 +422,12 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
     HotSetting("backup_keep", int, "备份保留份数",
                "只保留最近这么多份备份，更旧的按时间删除；0 表示不清理（只备份）。",
                minimum=0, task="backup"),
+    # 明细保留期：8 类数据共用同一个值，所以文案必须写清作用范围。
+    HotSetting("retention_days", int, "明细与流水保留期（天）",
+               "用量明细、审计、签到、积分流水、告警、成长记录、日志、内容冻结"
+               "共用这一个保留期；小时汇总永久保留。改小只影响之后的清理，"
+               "已被删的明细找不回来——要缩短先备份。",
+               minimum=1, task="retention", floor=1),
     # 上游状态页聚合：改周期时人就在看这个任务最近抓到了什么。
     HotSetting("upstream_status_enabled", bool, "上游状态页抓取",
                "是否抓取各模型 / 网关提供方的官方状态接口并在「上游状态」页展示。"
@@ -1237,6 +1243,12 @@ class RuntimeSettings:
     @property
     def backup_keep(self) -> int:
         return int(self.get("backup_keep"))
+
+    # ------------------------------------------------------ 明细与流水保留期
+
+    @property
+    def retention_days(self) -> int:
+        return int(self.get("retention_days"))
 
     # ------------------------------------------------------ 上游状态页聚合
 

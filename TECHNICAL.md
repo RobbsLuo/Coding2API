@@ -482,8 +482,8 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 
 ### 9.3 用量统计与成本
 
-- `overview` / `by_provider` / `by_model` / `by_user` / `timeline` / `model-timeline` 读 `usage_hourly`（永久），`by_credential` / `billing` 的按 Key 部分读 `usage_hourly_dim`（同样永久，多带凭证/Key/错误类型三个维度），`events` / 延迟分位 / 失败归因的救回数读明细（90 天）。
-- **两张汇总表的分工**：`usage_hourly` 主键 `(小时, 用户, 渠道, 模型)`，服务最高频的总览与图表（行少、扫得快）；`usage_hourly_dim` 多带 `credential_id` / `api_key_id` / `error_type`（90 天实测约 4600 行 / 0.7MB），服务明细被清理后仍需按凭证、按 Key 统计的路径。三个维度列用 `''` 哨兵而非 `NULL`——SQLite 主键里 NULL 不参与唯一性判定，`ON CONFLICT` 会失效导致无限 INSERT。两表由同一条明细在同一事务内增量写入，`rollup_hourly` 同时重算，总量必须逐列相等（`scripts/rollup_hourly.py` 的预览会比对）。
+- `overview` / `by_provider` / `by_model` / `by_user` / `timeline` / `model-timeline` 读 `usage_hourly`（永久），`by_credential` / `billing` 的按 Key 部分读 `usage_hourly_dim`（同样永久，多带凭证/Key/错误类型三个维度），`events` / 延迟分位 / 失败归因的救回数读明细（保留期，`RETENTION_DAYS` 默认 45 天）。
+- **两张汇总表的分工**：`usage_hourly` 主键 `(小时, 用户, 渠道, 模型)`，服务最高频的总览与图表（行少、扫得快）；`usage_hourly_dim` 多带 `credential_id` / `api_key_id` / `error_type`（45 天明细实测约 4600 行 / 0.7MB），服务明细被清理后仍需按凭证、按 Key 统计的路径。三个维度列用 `''` 哨兵而非 `NULL`——SQLite 主键里 NULL 不参与唯一性判定，`ON CONFLICT` 会失效导致无限 INSERT。两表由同一条明细在同一事务内增量写入，`rollup_hourly` 同时重算，总量必须逐列相等（`scripts/rollup_hourly.py` 的预览会比对）。
 - 双写：`record()` 写明细 + 增量累加当前小时；`rollup_hourly` 每 5 分钟只重算最近 `ROLLUP_OVERLAP_SECONDS`（2h，整点对齐）而非全量，幂等。
 - 成本 = 刊例价 × token（输入 − 命中 / 命中 / 输出三段），写入时按 `USD_CNY_RATE` 折 CNY，历史不重算；匹配不到不计（`cost_known=0`）。
 - 失败归因：`failures` 是尝试口径，`rescued` 为同用户同 `request_id` 另有成功行，`failures − rescued` 为未救回次数。`BLOCKED` → `model_not_found`；`CONTEXT` → `context_overflow`；`CAPABILITY` → `model_capability`；`NETWORK` → `network_error`；`SOFT` → `rate_limit`。
@@ -500,7 +500,7 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 | 每日签到 | `CHECKIN_TIMES` 空 → 每 10 分钟 | 成功封账；失败指数退避 10m→1h；每次落 `checkin_events` |
 | 成长中心 | 每 `GROWTH_INTERVAL_MINUTES`（60，下限 5） | 仅 CB：7 类领取；落 `growth_events` |
 | 活跃上报 | 每 10 分钟醒，仅 `ACTIVITY_REPORT_HOUR`（10 点）窗口 | CB + 国际版；按「endpoint + userId」隔离、当日封账 |
-| 明细清理 | 每 5 分钟 | 重算小时汇总 + 90 天清理 + 过期冷却；`asyncio.to_thread` |
+| 明细清理 | 每 5 分钟 | 重算小时汇总 + 按 `RETENTION_DAYS` 清理明细与运维流水 + 过期冷却；`asyncio.to_thread` |
 | 数据库备份 | 每 `BACKUP_INTERVAL_MINUTES`（1440） | `VACUUM INTO` + `integrity_check`，保留 `BACKUP_KEEP`（7） |
 | 渠道模型列表刷新 | 每 `MODEL_CATALOG_MINUTES`（30） | 兜底重拉（TTL + 逐渠道 publish + 落盘） |
 | 模型目录刷新 | 每 `OPENROUTER_CATALOG_MINUTES`（1440） | 拉 OpenRouter → 三张表 → 落盘 |

@@ -55,7 +55,7 @@ export function formatLatencyTooltip(value: number | [number, number]): string {
 export function LatencyChart({
   points,
   metric = "latency",
-  windowDays = 90,
+  windowDays = 45,
 }: {
   points: PercentilePoint[];
   metric?: "latency" | "ttfb";

@@ -243,7 +243,7 @@ export interface GroupStats {
   /** 平均首字延迟（ms）：ttfb_sum ÷ 成功数，读小时汇总；无成功请求为 null */
   avg_ttfb_ms: number | null;
   /**
-   * 输出速度（tok/s，总产出）：总输出 token ÷ 生成时间总和，读明细表（仅 90 天）；
+   * 输出速度（tok/s，总产出）：总输出 token ÷ 生成时间总和，读明细表（仅 45 天）；
    * 该维度无路由样本时回落估算口径（分母改用端到端耗时，含首字等待）。
    * 分母已剔除物理上不可测的样本（生成窗口 < 200ms 或单条 > 1000 tok/s）。
    */
@@ -252,7 +252,7 @@ export interface GroupStats {
   tps_visible: number | null;
   /** tps 是否为估算值（展示加 ≈）；两个口径都无样本时为 false 且 tps 为 null */
   tps_estimated: boolean;
-  /** P95 耗时（ms）：按成功请求 nearest-rank 取第 ⌈0.95n⌉ 小，读明细表（仅 90 天） */
+  /** P95 耗时（ms）：按成功请求 nearest-rank 取第 ⌈0.95n⌉ 小，读明细表（仅 45 天） */
   p95_latency_ms: number | null;
   /** P95 首字延迟（ms）：同 p95_latency_ms，只数上报过 ttfb 的样本 */
   p95_ttfb_ms: number | null;
@@ -312,7 +312,7 @@ export interface ModelTimelineResponse {
   points: ModelTimelinePoint[];
 }
 
-/** 分位时序点：某小时的 P50（中位数）与 P95（上界）延迟，读明细表（仅 90 天）。 */
+/** 分位时序点：某小时的 P50（中位数）与 P95（上界）延迟，读明细表（仅 45 天）。 */
 export interface PercentilePoint {
   hour: number;
   /** 该小时 P50；无成功样本为 null（断线） */
@@ -330,7 +330,7 @@ export interface PercentileTimelineResponse {
   window_days: number;
 }
 
-/** 逐请求明细（usage_events，仅保留 90 天）。 */
+/** 逐请求明细（usage_events，仅保留 45 天）。 */
 export interface UsageEventRow {
   rowid: number;
   ts: number;

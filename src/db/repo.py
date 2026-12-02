@@ -1702,7 +1702,7 @@ class CredentialEventRepository:
 
         每次状态迁移都可能落一行，不回收会无界增长（读侧有 LIMIT，但表本身
         会一直变大）。保留期默认 30 天：排障看的是「最近几周发生了什么」，
-        比请求明细（90 天）短是刻意的——时间线只解释状态，不承担合规审计。
+        比请求明细的保留期短是刻意的——时间线只解释状态，不承担合规审计。
         """
         cutoff = _now(now) - keep_days * 86400
         with self._db.transaction() as conn:
@@ -2202,7 +2202,7 @@ class AccessFreezeRepository:
         """删除超过保留期的命中行（与 usage_events 同一保留策略入口）。
 
         阈值判定是「窗口内累计命中」：不回收会随内容拒绝长期无界增长，且
-        运维页的聚合查询会越来越慢。保留期与请求明细一致（90 天）。
+        运维页的聚合查询会越来越慢。保留期与请求明细一致（`RETENTION_DAYS`）。
         """
         cutoff = _now(now) - keep_days * 86400
         with self._db.transaction() as conn:

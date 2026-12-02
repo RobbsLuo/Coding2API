@@ -109,3 +109,17 @@ def test_save_without_directory_component_uses_cwd(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert save_buckets("snap.json", {"version": VERSION}) is True
     assert (tmp_path / "snap.json").exists()
+
+def test_load_buckets_honors_custom_retention_days(tmp_path):
+    """保留期是配置项：调用方传更短的窗口时，更早的桶必须被丢掉。"""
+    path = Path(snapshot_path(str(tmp_path)))
+    now = 1_700_000_000.0
+    kept_hour = int(now // 3600) * 3600 - 10 * 24 * 3600
+    path.write_text(json.dumps({
+        "version": VERSION,
+        "lifetime": _counters(),
+        "buckets": {str(kept_hour): _counters(triggers=1)},
+    }), encoding="utf-8")
+    assert load_buckets(str(path), now=now, retention_days=45)[0] == {
+        kept_hour: _counters(triggers=1)}
+    assert load_buckets(str(path), now=now, retention_days=5)[0] == {}

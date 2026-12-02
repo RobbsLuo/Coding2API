@@ -178,7 +178,7 @@ def pending_hourly(conn, limit: int = 10) -> dict[str, Any]:
     - `events` / `hourly` / `hourly_dim`：明细条数与两张汇总表的行数；
     - `events_span` / `hourly_span`：两侧各自的时间跨度。
 
-    **口径**：明细只保留 90 天，故「汇总起点晚于明细起点」意味着更早的小时既无
+    **口径**：明细只保留一个保留期，故「汇总起点晚于明细起点」意味着更早的小时既无
     明细也无汇总，无法还原（由调用方提示，不是本函数的缺口）。同理，老库升级到
     v45 之前的历史明细从未写进 `usage_hourly_dim`，需要跑一次 `rollup_hourly`
     回填（明细还在的范围内）。

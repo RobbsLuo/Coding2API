@@ -199,7 +199,7 @@ def test_stats_overview_empty_and_filters(stats):
 def test_stats_groups_report_latency_percentiles(stats):
     """分组行带 P95 延迟（耗时/首字各算一条），与均值一起下发。
 
-    分位值只能从明细算（小时汇总只有 sum/count），故只覆盖 90 天；
+    分位值只能从明细算（小时汇总只有 sum/count），故只覆盖明细保留期；
     口径与均值一致：只算成功请求。
     """
     collector, query = stats
@@ -350,14 +350,14 @@ def test_stats_group_percentiles_survive_hourly_rollup(stats):
     assert query.by_provider(username="u")[0]["p95_latency_ms"] == before == 300
 
 def test_overview_matches_timeline_beyond_retention_window(stats):
-    """超过 90 天的时段：总览与图表必须同值（同读小时汇总）。
+    """超出明细保留期的时段：总览与图表必须同值（同读小时汇总）。
 
-    此前总览读 usage_events（90 天）、图表读 usage_hourly（永久），
+    此前总览读 usage_events（明细）、图表读 usage_hourly（永久），
     选「全部」时同屏两个数字矛盾：明细被清理后总览缩水、图表不变。
     """
     collector, query = stats
     now = int(time.time())
-    old = now - 200 * 86400               # 已超出 90 天明细保留期
+    old = now - 200 * 86400               # 已超出明细保留期
     for ts in (old, now):
         collector.record(username="u", provider="trae", model="m", ok=True,
                          input_tokens=5, now=ts)
@@ -706,7 +706,7 @@ def test_stats_percentile_timeline(stats):
                      latency_ms=700, now=base + 2 * 3600)
 
     result = query.percentile_timeline(username="u", since=base)
-    assert result["metric"] == "latency" and result["window_days"] == 90
+    assert result["metric"] == "latency" and result["window_days"] == 45
     points = result["points"]
     assert [point["hour"] for point in points] == [base, base + 3600, base + 7200]
     # 5 个样本：P50 = ⌈0.5·5⌉ = 第 3 小 = 300；P95 = ⌈0.95·5⌉ = 第 5 小 = 1000
@@ -722,7 +722,7 @@ def test_stats_percentile_timeline(stats):
 
 
 def test_percentile_timeline_defaults_to_recent_window(stats):
-    """`since` 缺省必须收敛到最近 24h：否则会对 90 天明细全表跑窗口函数。
+    """`since` 缺省必须收敛到最近 24h：否则会对整个保留期的明细全表跑窗口函数。
 
     这条 SQL 带 `ROW_NUMBER() OVER (PARTITION BY 小时)`，无窗口时是全表排序；
     任意登录用户（含 viewer）都能反复触发，是现成的 DB CPU DoS。
@@ -993,7 +993,7 @@ def test_stats_events_csv_export(admin_client):
     """CSV 导出：带 BOM、表头、公式防护，含行数/截断响应头。
 
     时间戳取「刚刚」而不是 2023 年的常量：`admin_client` 建 app 会启动后台任务，
-    `start()` 现在抢先跑一轮 retention，把超出明细保留期（90 天）的固定时间戳
+    `start()` 现在抢先跑一轮 retention，把超出明细保留期的固定时间戳
     当成过期数据清掉——那会让本用例断言 3 行却拿到 0 行。
     """
     _app, client = admin_client
@@ -1506,7 +1506,7 @@ def test_assumed_rate_in_overview_groups_and_events(repo):
 def test_by_credential_survives_detail_purge(stats):
     """明细被清理后，按凭证统计仍完整——这是全维度汇总表存在的理由。
 
-    旧实现读 `usage_events`，`purge_expired` 一跑，凭证页 90 天前的数据就没了。
+    旧实现读 `usage_events`，`purge_expired` 一跑，凭证页超出保留期的数据就没了。
     """
     collector, query = stats
     now = int(time.time())
@@ -1523,7 +1523,7 @@ def test_by_credential_survives_detail_purge(stats):
 
 
 def test_billing_keys_survive_detail_purge(stats):
-    """按 Key 的月度账单同样读汇总表，不再随 90 天明细清理而凭空少掉。"""
+    """按 Key 的月度账单同样读汇总表，不再随明细清理而凭空少掉。"""
     from src.request_context import set_api_key_id
 
     collector, query = stats
@@ -1572,3 +1572,22 @@ def test_attach_credential_names_skips_rows_without_ids(stats):
     rows = [{"credential_id": "", "requests": 1}]
     assert query._attach_credential_names(rows) == rows
     assert query._attach_credential_names([]) == []
+
+
+def test_retention_days_drives_window_days_and_follows_hot_reload(stats):
+    """`window_days` 取当前明细保留期：默认 45，传取值器时改完立即生效。
+
+    前端「分位只覆盖 N 天」的文案直接读这个字段，与清理任务共用同一配置，
+    否则界面承诺与实际裁剪会静默分叉。
+    """
+    from src.stats.query import StatsQuery
+
+    _collector, query = stats
+    assert query.retention_days == 45
+    assert query.percentile_timeline(username="u", since=0)["window_days"] == 45
+
+    current = {"days": 30}
+    live_query = StatsQuery(query._db, retention_days=lambda: current["days"])
+    assert live_query.retention_days == 30
+    current["days"] = 90
+    assert live_query.percentile_timeline(username="u", since=0)["window_days"] == 90

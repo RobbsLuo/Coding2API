@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from typing import Any
 
+from ..config import live
 from ..sorting import parse_sort_order, sql_order
 
 # 图表指标 → 取值语义。小时汇总只存 sum / count，因此**派生比率必须在聚合后
@@ -60,7 +62,7 @@ _METRIC_AGGREGATES = f"""
 PERCENTILES: tuple[int, ...] = (50, 90, 95, 99)
 
 # 稠密时间轴上限：`timeline` 按小时补桶，超过这个跨度就不再补（「全部」范围
-# 可能横跨几个月，几万个空点只会拖垮图表）。约 92 天，覆盖最长的 90 天窗口。
+# 可能横跨几个月，几万个空点只会拖垮图表）。约 92 天，够覆盖明细保留期数倍。
 MAX_DENSE_HOURS = 92 * 24
 
 # 明细聚合子查询（分位 + 输出速度）在主查询里的 JOIN 别名：`_percentile_join`
@@ -187,7 +189,7 @@ GROUP_SORT_COLUMNS: dict[str, str] = {
     "cost_cny": "cost_cny_sum",
     "avg_latency_ms": "CAST(latency_sum AS REAL) / ok_count",
     "avg_ttfb_ms": "CAST(ttfb_sum AS REAL) / ok_count",
-    # 输出速度：读明细聚合（与分位同源，只覆盖 90 天）。路由口径（生成时间总和）
+    # 输出速度：读明细聚合（与分位同源，只覆盖明细保留期）。路由口径（生成时间总和）
     # 优先；该组无路由样本时回落估算口径（端到端耗时含首字等待）。两口径都是
     # 总量相除，tokens/ms 与 tok/s 单调同序，排序直接按该表达式。
     # `tps` 是总产出（含思考 token），`tps_visible` 是正文（不含思考）；
@@ -250,12 +252,12 @@ EVENT_SORT_COLUMNS: dict[str, str] = {
 _GROUP_KEYS = frozenset({"provider", "model", "username", "credential_id",
                         "api_key_id"})
 
-# CSV 导出单次上限：明细只留 90 天，但全量导出（几万行）会一次性拉进内存并
+# CSV 导出单次上限：明细只留一个保留期，但全量导出（几万行）会一次性拉进内存并
 # 撑爆响应。超上限时明确告知「被截断、请收窄条件」，而不是静默给半份文件。
 EXPORT_MAX_ROWS = 10000
 
 # 失败归因（`/api/stats/errors`）：默认窗口 24 小时、单次最多 5000 组。
-# 窗口是硬要求——没有 `ts` 下界就是全表扫（明细留 90 天，几十万行）。
+# 窗口是硬要求——没有 `ts` 下界就是全表扫（明细留一个保留期，几十万行）。
 ERROR_WINDOW_SECONDS = 86400
 ERROR_MAX_GROUPS = 5000
 
@@ -382,8 +384,8 @@ def _percentile_join(key: str, *, where: str = "", params: list[Any] | None = No
 
     分位与速度**只能从明细表算**：小时汇总只存 `latency_sum` / `ttfb_sum`（和与
     成功计数），既无法还原分布，也无法按「单请求输出量 / 生成窗口」筛选样本。
-    代价是只覆盖明细保留期（90 天），均值列仍读小时汇总（永久）——表尾文案把这个
-    差异写明。
+    代价是只覆盖明细保留期（`RETENTION_DAYS`，默认 45 天），均值列仍读小时汇总
+    （永久）——表尾文案把这个差异写明。
 
     口径与均值一致：**只算成功请求**（`ok = 1`，TECHNICAL §9.7）。`ttfb_ms`
     对非流式 / 未产出首字的成功请求为 NULL，故 latency 与 ttfb 各自独立排名
@@ -445,13 +447,25 @@ def _group_order(sort: str | None, order: str | None) -> str:
 
 
 class StatsQuery:
-    def __init__(self, db, *, cache_assumption=None) -> None:
+    def __init__(self, db, *, cache_assumption=None,
+                 retention_days: int | Callable[[], int] = 45) -> None:
         """`cache_assumption(provider) -> 0..1 | None`：上游不上报缓存时的
         假定命中率（TRAE 由校准任务回写）。只用于**展示**的 `≈` 值，不改变
         `cached_tokens`（仍为 NULL = 未上报），也不进任何聚合分母。
+
+        `retention_days`：明细表（`usage_events`）的保留期，下发给前端用于
+        标注「分位只覆盖 N 天」。可以传零参取值器（生产装配读运行时覆盖层），
+        管理台改完立即反映在文案上；与 `RetentionTask` 共用同一个配置项，
+        避免界面承诺与实际清理周期静默分叉。
         """
         self._db = db
         self._cache_assumption = cache_assumption
+        self._retention_days = live(retention_days)
+
+    @property
+    def retention_days(self) -> int:
+        """明细保留期（天）：读时现取，热更后新请求即生效。"""
+        return int(self._retention_days())
 
     def _assumed_cache_rate(self, provider: str | None,
                             cached_tokens: int | None) -> float | None:
@@ -524,7 +538,7 @@ class StatsQuery:
         （只给一端 = 单边不限），也可都不给（全部，与历史行为一致）。
 
         `before` 是**游标**不是时间：它按 `rowid`（插入序）取「更小的一页」，
-        与 90 天时间窗无关，故与 `until` 分开、各用一列。
+        与明细保留期无关，故与 `until` 分开、各用一列。
 
         `ok`：只看成功（1）或只看失败（0）的明细。`None` = 不限制（历史行为）。
         """
@@ -563,13 +577,13 @@ class StatsQuery:
         """总览。admin 传 username=None 看全局；普通用户只看自己。
 
         数据源是 `usage_hourly`（与 timeline/model-timeline 同源）：
-        明细只留 90 天，读明细会让选「全部」时总览小于图表；小时汇总永久保留。
+        明细只留一个保留期，读明细会让选「全部」时总览小于图表；小时汇总永久保留。
         代价：最近 ≤5 分钟未进汇总的请求不计入（retention 每 5 分钟 rollup），
         刷新一次即可。延迟类均值统一按 `ok_count` 归一（与图表同口径）。
 
         **例外：输出速度**（`tps` / `tps_estimated`）读明细表——小时汇总没有
         单请求输出量与逐请求耗时，无法按「单请求输出量 / 生成窗口」筛样本；
-        代价是只覆盖明细保留期（90 天），选「全部」时它只反映最近 90 天（前端
+        代价是只覆盖明细保留期，选「全部」时它只反映最近一个保留期（前端
         卡片文案写明）。路由口径优先（生成时间总和），无路由样本时回落估算口径
         （含首字等待）并标 `tps_estimated=True`。
 
@@ -656,7 +670,7 @@ class StatsQuery:
     def metrics_provider_model(self) -> list[tuple[str, str, int, int]]:
         """按 (渠道, 模型) 汇总请求数 / 成功数（/metrics 的 requests_total）。
 
-        读**永久保留**的 `usage_hourly`（与总览同源）：明细只留 90 天，
+        读**永久保留**的 `usage_hourly`（与总览同源）：明细只留一个保留期，
         用它算累计计数器会随裁剪下降。返回 (provider, model, requests, ok_count)，
         由调用方拆成 status=ok / error 两条样本。排序稳定（provider, model）。
         """
@@ -747,7 +761,7 @@ class StatsQuery:
         延迟指标两种来源、两套口径（表尾文案对用户说明）：
         - 均值读小时汇总（永久保留），与 `overview()` 逐字节同口径：
           `round(sum / ok_count)`，无成功请求给 None（前端显示 —）；
-        - 分位读明细表（只覆盖 90 天），SQL 里已按成功请求算好，NULL =
+        - 分位读明细表（只覆盖明细保留期），SQL 里已按成功请求算好，NULL =
           该组无成功样本（全失败 / 未上报延迟）。
 
         输出速度（`tps` / `tps_visible` / `tps_estimated`）也读明细表：路由口径
@@ -893,7 +907,7 @@ class StatsQuery:
 
         两套都读小时汇总（永久保留）：按人读 `usage_hourly`，按 Key 读
         `usage_hourly_dim`（多带 `api_key_id` 维度）。**跨月账单不再受明细保留期
-        影响**——这是全维度汇总表存在的理由（此前超过 90 天的月份会变空）。
+        影响**——这是全维度汇总表存在的理由（此前超出明细保留期的月份会变空）。
         行里补 `key_name`（api_keys.name，空串保持空串）与本 Key 的归属用户，
         便于对账时不需要再查出 Key 是谁的。
         """
@@ -1059,7 +1073,7 @@ class StatsQuery:
                provider: str | None = None, model: str | None = None,
                credential_id: str | None = None,
                ok: int | None = None) -> dict[str, Any]:
-        """逐请求明细（默认新→旧，rowid 游标分页）。明细仅保留 90 天。
+        """逐请求明细（默认新→旧，rowid 游标分页）。明细只保留一个保留期。
 
         **两种分页模式**：
 
@@ -1070,7 +1084,7 @@ class StatsQuery:
           额外返回 `total`（总条数）供前端算页数；`next_before` 恒为 null。
 
         之所以分两套：任意列排序与「rowid 游标」不兼容（游标只在按 rowid 走时
-        成立）。明细只留 90 天，offset 的深翻页成本可接受。
+        成立）。明细只留一个保留期，offset 的深翻页成本可接受。
 
         `provider` / `model` / `credential_id`：钻取过滤（分组表点行 → 只看该
         渠道/模型/凭证的明细）。三者独立、可叠加，`AND` 语义。
@@ -1187,14 +1201,14 @@ class StatsQuery:
         """失败归因：按 `(provider, model, error_type)` 分组计数 + 最近失败时刻。
 
         数据源是**明细表**（`usage_hourly_dim` 虽然有 `error_type` 维度，但小时
-        桶粒度撑不起这个端点的契约——见下）。故只覆盖明细保留期（90 天）；
+        桶粒度撑不起这个端点的契约——见下）。故只覆盖明细保留期；
         调用方必须给窗口，未给 `since` 时默认「最近 24 小时」，避免一次扫全表。
 
         **为什么不能改读汇总表**：本端点的窗口是**秒级半开区间**
         （`since`/`until` 由前端自定义范围直接传入），而 `hour_utc` 是整点桶
         起点。要覆盖窗口只能把两端对齐到小时边界，于是「`until` 那一刻之后
         同小时内的失败」也会被算进来——实测这个端点有两个用例正是靠秒级精度
-        成立（半开区间右端点、默认 24h 窗口边界）。宁可保留 90 天限制，也不能
+        成立（半开区间右端点、默认 24h 窗口边界）。宁可保留这个保留期限制，也不能
         让失败归因多算。
 
         `error_type` 为 NULL 的历史行（老库 / 未上报）单独成组：它们也是失败，
@@ -1306,17 +1320,18 @@ class StatsQuery:
         延迟图只画均值会盖住长尾：池级均值 10 s 时 P95 可能 40 s，而「少数请求
         卡住」正是最该看见的故障形态。故一张图给「中位数线 + P95 上界带」。
 
-        **只能读明细表**（`usage_events`，仅 90 天）：小时汇总只存 sum/count，
+        **只能读明细表**（`usage_events`，仅保留期）：小时汇总只存 sum/count，
         数学上无法还原分布。`metric` 只接受 `latency` / `ttfb`（其余回退
         `latency`）；口径与分组表分位一致——只统计成功请求、nearest-rank
         （`⌈pct·n/100⌉`）、NULL 不参与排名。
 
         `since` 缺省时强制「最近 24 小时」（与 `errors` 同口径）：这条 SQL 带
-        `ROW_NUMBER() OVER (PARTITION BY 小时)`，无窗口时会对 90 天明细全表做
+        `ROW_NUMBER() OVER (PARTITION BY 小时)`，无窗口时会对整个保留期的明细全表做
         窗口函数排序；**任意登录用户（含 viewer）**都能反复触发，是现成的 DB
         CPU DoS。`now` 可注入（测试确定性），只在缺省时用于推算窗口。
 
-        返回 `{"points": [{hour, p50, p95, samples}], "metric": ..., "window_days": 90}`；
+        返回 `{"points": [{hour, p50, p95, samples}], "metric": ..., "window_days": N}`，
+        `N` 取当前明细保留期（`retention_days`，热更后新请求即反映）；
         缺失小时补 None（前端断线，不画成 0）。`samples` 是该小时的样本数，
         前端可据此说明「该点样本很少」。
         """
@@ -1357,4 +1372,4 @@ class StatsQuery:
                 "samples": row["samples"] if row else 0,
             })
         return {"points": points, "metric": column.removesuffix("_ms"),
-                "window_days": 90}
+                "window_days": self.retention_days}

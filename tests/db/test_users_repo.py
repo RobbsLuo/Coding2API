@@ -210,7 +210,7 @@ def test_audit_prune(tmp_path):
     db, _, audit = _open(tmp_path)
     audit.record(actor="root", action="login.success", now=0)
     audit.record(actor="root", action="login.success", now=100 * 86400)
-    # 保留 90 天，cutoff = 100*86400 - 90*86400 > 0 → 第一条被清
+    # 保留期 90 天（本用例显式传值），cutoff = 100*86400 - 90*86400 > 0 → 第一条被清
     assert audit.prune(keep_days=90, now=100 * 86400) == 1
     assert [r["ts"] for r in audit.query()] == [100 * 86400]
     db.close()

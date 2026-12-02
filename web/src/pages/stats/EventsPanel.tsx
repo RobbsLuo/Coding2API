@@ -56,7 +56,7 @@ export function EventsPanel(props: EventsPanelProps) {
   return (
     <Panel data-testid="events-panel" title="请求明细" action={
       <div className="flex items-center gap-3 text-xs text-muted-foreground">
-        <span>共 {formatNumber(totalRequests)} 条 · 保留 90 天</span>
+        <span>共 {formatNumber(totalRequests)} 条 · 保留 45 天</span>
         {/* 实时流：默认关闭（翻页看历史是常态），打开后追加「刚落库」的行 */}
         <Label className="w-fit cursor-pointer gap-1.5 text-xs font-normal text-muted-foreground">
           <Checkbox checked={live} data-testid="events-live-toggle"

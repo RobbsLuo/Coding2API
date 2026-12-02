@@ -46,7 +46,7 @@ describe("BillingPage", () => {
     mockFetch({ ...REPORT, users: [], keys: [] });
     renderPage(<BillingPage />);
     expect(await screen.findByText("该月没有请求记录")).toBeInTheDocument();
-    expect(screen.getByText(/明细只保留 90 天/)).toBeInTheDocument();
+    expect(screen.getByText(/明细只保留 45 天/)).toBeInTheDocument();
   });
 
   it("接口失败展示错误提示", async () => {

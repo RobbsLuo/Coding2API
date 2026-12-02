@@ -154,7 +154,7 @@ export function CheckinLogDrawer({
         <div className="text-sm font-medium">
           签到记录
           <span className="ml-2 text-xs text-muted-foreground">
-            本地落库的签到审计日志（定时任务与手动签到都记），保留 90 天
+            本地落库的签到审计日志（定时任务与手动签到都记），保留 45 天
           </span>
         </div>
         <Button size="sm" variant="ghost" onClick={onClose}

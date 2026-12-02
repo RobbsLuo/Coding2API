@@ -185,7 +185,7 @@ def create_router(services: Services) -> APIRouter:
                                  limit=limit, offset=offset)
         # 列表「窗口用量」：一次批量聚合（不是逐行查库）。只算当前页的 Key，
         # 口径与配额判定同一自然日边界（北京时间 0 点起）；窗口只是把起点
-        # 往前挪 N-1 天，明细保留 90 天，30d 完全在留存范围内。
+        # 往前挪 N-1 天，明细保留期 ≥ 45 天，30d 完全在留存范围内。
         since = _usage_since(window, int(time.time()))
         usage_map = services.key_usage.map_for(
             [row["id"] for row in rows], since=since)

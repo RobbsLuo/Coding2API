@@ -94,7 +94,7 @@ def test_sync_hourly_aligns_aggregate(db):
 
 
 def test_sync_hourly_keeps_permanent_hours_outside_deleted_range(db):
-    """删除区间的孤儿清理不能碰历史小时：90 天前明细已被 retention 删掉，
+    """删除区间的孤儿清理不能碰历史小时：超出保留期的明细已被 retention 删掉，
     那些小时行是永久汇总（PROPOSAL §6），无条件清孤儿会整批删掉。"""
     database, collector = db
     _seed(collector)

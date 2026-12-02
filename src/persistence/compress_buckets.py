@@ -26,8 +26,10 @@ _WHAT = "压缩收益快照"
 VERSION = 1
 #: 小时桶的秒数；键与 `usage_hourly.hour_utc` 同一口径（整点起点）。
 HOUR_SECONDS = 3600
-#: 小时桶保留天数：与 `usage_events` 的保留期一致。
-RETENTION_DAYS = 90
+#: 小时桶保留天数的默认值：与 `Settings.retention_days` 一致。
+#: 生产装配把运行时生效值传进来（`CompressStats.load(..., retention_days=...)`），
+#: 这里只是纯内存实例（测试 / 单次装配）的默认。
+RETENTION_DAYS = 45
 #: 桶/终身累计里被落盘的字段（`tokens_saved` 是派生值，不存）。
 COUNTER_FIELDS = ("triggers", "tool_triggers", "context_trims",
                   "chars_saved", "unchanged")
@@ -53,14 +55,16 @@ def _counters(value: Any) -> dict[str, int]:
     return counters
 
 
-def _restore(raw: Any, now: float, _max_age: float) -> tuple[
+def _restore(raw: Any, now: float, max_age: float) -> tuple[
         dict[int, dict[str, int]], dict[str, int]]:
     """把磁盘 payload 还原成 `(小时桶, 终身累计)`；坏字段抛异常交给公共层兜底。
 
     加载时顺手丢掉超过保留期的小时桶（进程停机很久再启动也能自愈）；终身
     累计不裁剪——`/metrics` 的 counter 不能因为旧桶被丢而倒退。
     """
-    cutoff = now - RETENTION_DAYS * 24 * HOUR_SECONDS
+    # `max_age` 在这里是「保留天数 × 一天秒数」，由 `load_buckets` 折算后传入：
+    # 保留期是配置项（可热更），不能固化成模块常量。
+    cutoff = now - max_age
     buckets_raw = raw.get("buckets", {})
     if not isinstance(buckets_raw, dict):
         raise ValueError("buckets 不是对象")
@@ -73,18 +77,20 @@ def _restore(raw: Any, now: float, _max_age: float) -> tuple[
     return buckets, _counters(raw.get("lifetime"))
 
 
-def load_buckets(path: str, *, now: float | None = None) -> tuple[
+def load_buckets(path: str, *, now: float | None = None,
+                 retention_days: int = RETENTION_DAYS) -> tuple[
         dict[int, dict[str, int]], dict[str, int]]:
     """读回 `(小时桶, 终身累计)`；任何异常都退化为空快照。
 
     读写口径与模型目录等目录快照共用 `json_snapshot`（原子写 + 宽容读取 +
-    版本校验），这里只保留自己的版本号与 payload 校验。
+    版本校验），这里只保留自己的版本号与 payload 校验。`retention_days`
+    折成秒后经 `max_age` 交给 validator——它只负责丢掉超过保留期的桶。
     """
     empty: tuple[dict[int, dict[str, int]], dict[str, int]] = ({}, {})
     return load_snapshot(
         path,
         version=VERSION,
-        max_age=0.0,
+        max_age=retention_days * 24 * HOUR_SECONDS,
         validator=_restore,
         fallback=empty,
         now=now,

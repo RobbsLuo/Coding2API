@@ -98,7 +98,7 @@ def hour_range(conn, where: str, params: list[object]) -> tuple[int, int] | None
     """`where` 命中行覆盖的小时区间（整点对齐、闭区间）；无行返回 None。
 
     删除失败明细前先取这个区间，`sync_hourly` 只在该区间清孤儿行：区间外的
-    小时**本来就没有明细**（`purge_expired` 删 90 天前明细，小时汇总永久保留），
+    小时**本来就没有明细**（`purge_expired` 按保留期删明细，小时汇总永久保留），
     无条件清会把历史汇总一起删掉。
     """
     row = conn.execute(

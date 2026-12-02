@@ -71,10 +71,10 @@ export const TIMELINE = {
   ],
 };
 
-/** 延迟分位时序：P50 中位数 + P95 上界（读明细表，仅 90 天）。 */
+/** 延迟分位时序：P50 中位数 + P95 上界（读明细表，仅 45 天）。 */
 export const PERCENTILE_TIMELINE = {
   metric: "latency",
-  window_days: 90,
+  window_days: 45,
   points: [
     { hour: 1700000000, p50: 1200, p95: 5200, samples: 40 },
     { hour: 1700003600, p50: 2400, p95: 9800, samples: 12 },

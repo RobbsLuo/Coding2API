@@ -237,7 +237,7 @@ export function useStatsByUser(username?: string, target?: string, since?: numbe
   });
 }
 
-/** 按凭证聚合：数据源是明细表（仅 90 天），非 admin/operator 看不到他人凭证。 */
+/** 按凭证聚合：数据源是明细表（仅 45 天），非 admin/operator 看不到他人凭证。 */
 export function useStatsByCredential(username?: string, target?: string, since?: number,
                                      until?: number, sort?: string, order?: string,
                                      enabled = true) {
@@ -266,7 +266,7 @@ export function useStatsModelTimeline(username?: string, target?: string, since?
   });
 }
 
-/** 延迟分位时序（P50 中位数 + P95 上界）：读明细表，仅覆盖 90 天。
+/** 延迟分位时序（P50 中位数 + P95 上界）：读明细表，仅覆盖 45 天。
  *
  * `enabled=false` 时不发请求：该图只在延迟类指标下展示，其余指标用不上，
  * 没必要为每次切指标都扫一遍明细表。 */

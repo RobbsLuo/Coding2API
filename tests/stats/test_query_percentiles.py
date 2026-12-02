@@ -278,7 +278,7 @@ def test_errors_rescued_sees_success_after_window_end(stats):
 #: P2-16 原本要求把这段改写成「先聚合成功集再 LEFT JOIN」，但实测该写法在
 #: 所有场景下都更慢（见 `errors()` docstring 与 `tests/stats/test_query_percentiles.py`
 #: 里的说明）：救援判定**不叠加时间窗**，聚合侧因此必须物化全表成功集
-#: （90 天可达 85 万行），而逐行 `EXISTS` 是走索引的点查。
+#: （保留期满时可近百万行），而逐行 `EXISTS` 是走索引的点查。
 _REFERENCE_ERRORS_SQL = """
     SELECT e.provider, e.model, e.error_type, COUNT(*) AS failures,
            SUM(CASE WHEN EXISTS (

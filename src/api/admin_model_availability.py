@@ -57,7 +57,7 @@ from ..provider.naming import name_matches, normalize_model_key
 from ..tasks.model_probe import ModelProbeTask
 from .deps import Services, csrf_protected, principal_from_request
 
-# 窗口：默认 7 天、上限 30 天（`usage_events` 只保留 90 天，30 天足够判断
+# 窗口：默认 7 天、上限 30 天（`usage_events` 只保留一个保留期，30 天足够判断
 # 「最近是不是坏了」，再宽只是把早已恢复的历史失败翻出来）。
 DEFAULT_WINDOW_DAYS = 7
 MAX_WINDOW_DAYS = 30

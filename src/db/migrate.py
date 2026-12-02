@@ -135,7 +135,7 @@ SCHEMA_NAME = "schema.sql"
 # error_type）。新增表只需进 schema.sql（CREATE TABLE IF NOT EXISTS 对老库
 # 同样生效），无需迁移动作；老库升级后表为空，由首次 `rollup_hourly` 从仍在
 # 保留期内的明细回填（见 `scripts/rollup_hourly.py`）。这张表让「按凭证统计 /
-# 按 Key 账单与配额 / 失败归因」不再依赖 90 天明细，是后续缩短明细保留期的
+# 按 Key 账单与配额 / 失败归因」不再依赖明细保留期，是后续缩短明细保留期的
 # 前置条件。
 SCHEMA_VERSION = 45
 

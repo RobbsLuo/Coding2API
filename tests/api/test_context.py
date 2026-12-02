@@ -765,7 +765,7 @@ def test_compress_counters_are_bucketed_by_hour():
 
 
 def test_compress_buckets_prune_beyond_retention_but_lifetime_keeps():
-    """超 90 天的小时桶被丢弃；终身累计不倒退（Prometheus counter 语义）。"""
+    """超出保留期的小时桶被丢弃；终身累计不倒退（Prometheus counter 语义）。"""
     from src.api.context import CompressStats
 
     now = {"t": 1_700_000_000.0}
@@ -784,7 +784,7 @@ def test_compress_buckets_prune_beyond_retention_but_lifetime_keeps():
     assert old_hour not in stats.buckets
     assert len(stats.buckets) == 1
     assert stats.as_dict()["unchanged"] == 3
-    # 窗口落在被裁掉的小时上 → 0（保留期只有 90 天）
+    # 窗口落在被裁掉的小时上 → 0（桶已超出保留期）
     assert stats.as_dict(since=old_hour, until=old_hour + 3600)["unchanged"] == 0
 
 
@@ -846,3 +846,21 @@ def test_compress_stats_load_restores_lifetime_and_buckets(tmp_path):
     assert restored.chars_saved == 800
     assert restored.buckets == stats.buckets
     assert restored.persist_path == path
+
+
+def test_compress_stats_retention_days_is_configurable():
+    """小时桶保留期跟随配置：默认 45，注入更短的值时旧桶按新窗口裁剪。"""
+    from src.api.context import CompressStats
+
+    now = {"t": 1_700_000_000.0}
+    stats = CompressStats(clock=lambda: now["t"], retention_days=45)
+    stats._bump(triggers=1)
+    first_hour = int(now["t"] // 3600) * 3600
+    now["t"] += 10 * 86400
+    stats._bump(triggers=1)                 # 跨小时触发裁剪
+    assert first_hour in stats.buckets
+
+    tight = CompressStats(clock=lambda: now["t"], retention_days=5)
+    tight.buckets = {first_hour: dict.fromkeys(("triggers",), 1)}
+    tight._bump(triggers=1)
+    assert first_hour not in tight.buckets

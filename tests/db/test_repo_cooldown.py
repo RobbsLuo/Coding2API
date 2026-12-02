@@ -267,7 +267,7 @@ def test_retention_task_keeps_active_account_cooldown(repo):
     assert RetentionTask(collector).run_once()["expired_account_coolings"] == 0
 
 def test_retention_task_prunes_audit_events(repo):
-    """留存任务按保留期回收审计流水；未注入时计数为 0（README「审计保留 90 天」）。"""
+    """留存任务按保留期回收审计流水；未注入时计数为 0（README「审计按保留期留存」）。"""
     from src.db.repo import AuditRepository
 
     _credentials, db = repo

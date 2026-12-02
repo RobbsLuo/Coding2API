@@ -58,7 +58,8 @@ TASK_SPECS: tuple[TaskSpec, ...] = (
              "按配置时点为 CodeBuddy 账号补发对话事件；关闭时每轮都是 no-op。",
              group="account"),
     TaskSpec("retention", "明细清理",
-             "小时汇总 + 90 天明细清理，顺带回收过期冷却与积分流水。",
+             "小时汇总 + 按保留期清理明细与运维流水（审计 / 签到 / 积分流水 / "
+             "告警 / 成长记录 / 日志 / 内容冻结），顺带回收过期冷却。",
              group="ops"),
     TaskSpec("model_catalog", "渠道模型列表刷新",
              "兜底重拉各渠道模型表：没有它，列表只在有人访问 /v1/models 或 "

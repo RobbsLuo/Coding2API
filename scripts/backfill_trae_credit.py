@@ -13,7 +13,7 @@
   - 上游真值（`credit_estimated=0`）不覆盖；值未变化的行也不重写。
 
 补完明细后全量重算 `usage_hourly`（幂等 upsert），使汇总的 `credit_sum` /
-`credit_estimated_known` 与明细一致。汇总永久保留、明细只留 90 天，所以更早
+`credit_estimated_known` 与明细一致。汇总永久保留、明细只留保留期，所以更早
 的小时汇总无法再推算（那时明细已不在）。
 
 用法：

@@ -195,7 +195,7 @@ def build_otlp_payload(
 
     维度取舍：小时汇总只有「按渠道的延迟/token」与「按 (渠道, 模型) 的请求数」，
     没有 (渠道, 模型) 的延迟/token 列；要给 duration / token 加模型标签就得去
-    明细表做分位 join（重量级且只覆盖 90 天）。这里只在 `requests` 计数器上带
+    明细表做分位 join（重量级且只覆盖明细保留期）。这里只在 `requests` 计数器上带
     `gen_ai.request.model`，duration / token 按 `gen_ai.provider.name` 聚合。
     """
     metrics: list[dict[str, Any]] = []

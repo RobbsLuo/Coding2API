@@ -71,7 +71,7 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
               onChange={(value) => onPercentileChange(value as Percentile)}
               testId="percentile-tabs" compact />
         <span className="text-xs text-muted-foreground">
-          取自逐请求明细（仅 90 天），只统计成功请求
+          取自逐请求明细（仅 45 天），只统计成功请求
         </span>
       </div>
       {groupRows.length === 0 ? (
@@ -99,13 +99,13 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
                             activeKey={groupSort.sort} direction={groupSort.order}
                             onToggle={groupSort.toggle} testId="group-sort-token" />
               {/* 速度合并列：正文 / 总产出（含思考）——同分母（生成时间总和，
-                  读明细、仅 90 天），分子不同：正文贴近屏幕上看到的刷新速度，
+                  读明细、仅 45 天），分子不同：正文贴近屏幕上看到的刷新速度，
                   总产出含思考 token（思考成批快速吐出，数字会明显更高）。无首字
                   数据时回落估算并标 ≈。列头下拉可分别按两个分子排序。 */}
               <SortMenuHead label="速度" options={[...SPEED_COLUMNS]}
                             activeKey={groupSort.sort} direction={groupSort.order}
                             onToggle={groupSort.toggle} testId="group-sort-speed" />
-              {/* 延迟两列：均值读小时汇总（与总览同口径），分位读明细表（仅 90 天）。
+              {/* 延迟两列：均值读小时汇总（与总览同口径），分位读明细表（仅 45 天）。
                   两套口径各自合并成一列，靠表尾说明与悬停文案区分。 */}
               <SortMenuHead label="平均延迟" options={[...GROUP_AVG_LATENCY_COLUMNS]}
                             activeKey={groupSort.sort} direction={groupSort.order}
@@ -282,21 +282,21 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
       <Footnote summary="口径说明（数据源 · 延迟 · 速度）" testId="group-footnote">
         <p>
           {groupKey === "credential_id"
-            ? "凭证分组取自逐请求明细（仅保留 90 天），无凭证的预热失败等请求不计入。"
+            ? "凭证分组取自逐请求明细（仅保留 45 天），无凭证的预热失败等请求不计入。"
             : "各维度数据源为小时汇总（永久保留），最近 5 分钟内的请求可能尚未计入。"}
           {" "}点任意一行可钻取到下方「请求明细」。
         </p>
-        {/* 延迟列的两套口径必须写明：均值永久、分位只覆盖 90 天，
+        {/* 延迟列的两套口径必须写明：均值永久、分位只覆盖 45 天，
             混在同一行里不说明会被读成「同一个范围」。 */}
         <p>
           延迟列只统计成功请求。平均耗时 / 平均首字取自小时汇总（与总览卡片同口径）；
           分位为第 P50/P90/P95/P99 百分位（向上取整名次，默认 P95），取自逐请求明细，
-          只覆盖最近 90 天。速度列两个分子分母相同（生成时间总和，不是逐条平均），正文
+          只覆盖最近 45 天。速度列两个分子分母相同（生成时间总和，不是逐条平均），正文
           token（output − reasoning）贴近屏幕上看到的刷新速度，总产出 token（含思考）
           含思考成批吐出的部分；成功请求只要有产出就计入（不设输出量下限），并剔除生成
           窗口 &lt;200ms 或单条 &gt;1000 tok/s 的样本——那是上游把内容攒成一批吐出、生成
           时长根本不可测，不是「很快」。无首字数据时按端到端耗时估算（同样不设输出门槛，
-          分母含首字等待，前置 ≈），同样取自逐请求明细（仅 90 天）。
+          分母含首字等待，前置 ≈），同样取自逐请求明细（仅 45 天）。
         </p>
       </Footnote>
     </Panel>

@@ -6,7 +6,7 @@
 
 口径与数据源（TECHNICAL §11.2）：
 - `requests_total` / `tokens_total`：读**永久保留**的 `usage_hourly`（与总览、
-  图表同源），因此是跨重启单调的累计值；明细表 `usage_events` 只留 90 天，
+  图表同源），因此是跨重启单调的累计值；明细表 `usage_events` 只留保留期，
   拿它当 `_total` 会随裁剪下降，且 scrape 时全表 GROUP BY 正是本端点要避免的。
 - `credentials`：`pool_counts()`（与 `/healthz` 同口径，四态互斥）。
 - `upstream_errors_total`：`StatsCollector.error_totals()`（进程内计数器）。
@@ -310,7 +310,7 @@ def create_router(services: Services) -> APIRouter:
         （「全部」）。不传窗口就等于旧行为，`/metrics` 始终读终身累计。
 
         刻意不做成 `/metrics` 的替代品，也不新增重型聚合：数据来自压缩闭包里的
-        进程内计数器，按小时桶求和（最多 90 天 × 24 桶），O(桶数)。
+        进程内计数器，按小时桶求和（最多保留期 × 24 桶），O(桶数)。
 
         仅 operator+：计数是**池级/进程级**的，viewer 的个人视图做不了「与我的
         命中率同窗口」的对比；给出全局数只会让两边口径错位。

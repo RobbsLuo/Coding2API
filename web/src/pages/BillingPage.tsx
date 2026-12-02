@@ -187,7 +187,7 @@ export function BillingPage() {
           <Panel title="按 API Key" data-testid="billing-keys">
             {report.keys.length === 0 ? (
               <EmptyState title="该月没有带 Key 的请求"
-                description="明细只保留 90 天；更早的月份按 Key 聚合为空，按人汇总仍来自小时表。" />
+                description="明细只保留 45 天；更早的月份按 Key 聚合为空，按人汇总仍来自小时表。" />
             ) : (
               <Table cards>
                 <TableHeader>

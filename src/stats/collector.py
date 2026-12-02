@@ -165,7 +165,7 @@ class StatsCollector:
         self._on_write = on_write
         # 进程内「失败请求 × 原因」计数（供 /metrics 的 errors_total）。
         # 为什么不落库、不读明细表：① usage_hourly 没有 error_type 维度；
-        # ② usage_events 只留 90 天，用它算 `_total` 会让计数器随裁剪**下降**
+        # ② usage_events 只留一个保留期，用它算 `_total` 会让计数器随裁剪**下降**
         #   （Prometheus 视作 reset）；③ scrape 时对明细全表 GROUP BY 正是
         #   /metrics 要避免的开销。进程内计数器随重启归零，Prometheus 原生
         #   把 counter 下降当作 reset 处理，语义自洽。
@@ -595,7 +595,7 @@ class StatsCollector:
         """近窗口内的 (请求数, 失败数)，供上游错误率告警。
 
         读明细表 `usage_events` 而不是小时汇总：告警窗是分钟级（默认 15 分钟），
-        小时粒度要么整点才更新、要么跨小时口径错乱。明细只保留 90 天，而告警
+        小时粒度要么整点才更新、要么跨小时口径错乱。明细只保留一个保留期，而告警
         只看最近几十分钟，不受保留期影响。
 
         `failed` **排除** `client_disconnect`：那是客户端自己关掉页面/连接，
@@ -687,8 +687,11 @@ class StatsCollector:
         return sorted((provider, kind, count)
                       for (provider, kind), count in self._error_totals.items())
 
-    def purge_expired(self, retention_days: int = 90, now: int | None = None) -> int:
-        """明细保留 90 天；小时汇总永久（PROPOSAL §6）。
+    def purge_expired(self, retention_days: int = 45, now: int | None = None) -> int:
+        """明细按保留期（默认 45 天）清理；小时汇总永久（PROPOSAL §6）。
+
+        默认值与 `Settings.retention_days` 一致，生产路径由 `RetentionTask`
+        显式传入运行时生效值（可热更）。
 
         切点向上对齐到小时边界：只删**整个小时都已过期**的明细。
         这不是保守取值而是正确性要求——`rollup_hourly` 对整行用 REPLACE
