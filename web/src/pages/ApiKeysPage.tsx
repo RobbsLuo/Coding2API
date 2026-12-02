@@ -1,4 +1,5 @@
 import { Gauge, KeyRound, Pencil, Plus, Share2, X } from "lucide-react";
+import { tr } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { type ApiKeyWindow, updateApiKey, USAGE_WINDOWS, USAGE_WINDOW_LABELS } from "../api/apiKeys";
@@ -150,7 +151,7 @@ export function ApiKeysPage() {
       // 具体哪里不对）；只有非受控异常才回落通用兜底。裸 catch{} 会把后端
       // 已经写好的原因丢掉，用户只能对着「创建失败」猜。
       setError(errorText(caught,
-        "创建失败：请检查渠道绑定、模型白名单、IP 白名单与到期时间格式（配额须为非负数字）"));
+        tr("创建失败：请检查渠道绑定、模型白名单、IP 白名单与到期时间格式（配额须为非负数字）")));
     } finally {
       creatingRef.current = false;
       setCreating(false);
@@ -171,7 +172,7 @@ export function ApiKeysPage() {
       setEditingQuota(null);
       await client.invalidateQueries({ queryKey: ["admin"] });
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "保存配额失败");
+      setError(failure instanceof Error ? failure.message : tr("保存配额失败"));
     }
   };
 
@@ -208,7 +209,7 @@ export function ApiKeysPage() {
       setEditingKey(null);
       await client.invalidateQueries({ queryKey: ["admin"] });
     } catch (caught) {
-      setError(errorText(caught, "保存失败：请检查渠道绑定、模型白名单与 IP 白名单格式"));
+      setError(errorText(caught, tr("保存失败：请检查渠道绑定、模型白名单与 IP 白名单格式")));
     } finally {
       setSavingEdit(false);
     }
@@ -222,7 +223,7 @@ export function ApiKeysPage() {
       await client.invalidateQueries({ queryKey: ["admin"] });
     } catch (caught) {
       // 裸 catch 会把后端已经写好的原因（不存在 / 权限不足）丢掉
-      setError(errorText(caught, "删除失败"));
+      setError(errorText(caught, tr("删除失败")));
     }
   };
 
@@ -262,21 +263,21 @@ export function ApiKeysPage() {
   return (
     <div className="space-y-6" data-testid="api-keys-page">
       <PageHeader
-        eyebrow="控制台"
-        title="API Key 管理"
-        description="创建外部客户端（ChatGPT Next Web、LobeChat、Cursor 等）接入用的 Key，协议与 OpenAI 兼容。Key 仅在创建时完整显示一次，请立即保存；用量按 Key 归属用户统计。"
+        eyebrow={tr("控制台")}
+        title={tr("API Key 管理")}
+        description={tr("创建外部客户端（ChatGPT Next Web、LobeChat、Cursor 等）接入用的 Key，协议与 OpenAI 兼容。Key 仅在创建时完整显示一次，请立即保存；用量按 Key 归属用户统计。")}
         icon={<KeyRound className="size-5" />}
       />
       {/* 主任务是 Key 管理，接入说明是辅助文档：Key 面板在前，两个接入面板在后并排 */}
       <Panel
-        title="我的 API Key"
+        title={tr("我的 API Key")}
         action={
           <div className="flex flex-wrap items-center justify-end gap-2">
             {/* 用量窗口切换：三档对应服务端 `window` 参数（今日 / 近 7 天 / 近 30 天） */}
             <div
               className="inline-flex rounded-lg border border-border p-0.5"
               role="group"
-              aria-label="用量窗口"
+              aria-label={tr("用量窗口")}
             >
               {USAGE_WINDOWS.map((option) => (
                 <Button
@@ -297,7 +298,7 @@ export function ApiKeysPage() {
               data-testid="open-create-key-dialog"
               onClick={() => setCreateOpen(true)}
             >
-              <Plus className="size-4" /> 创建 API Key
+              <Plus className="size-4" />{tr("创建 API Key")}
             </Button>
           </div>
         }
@@ -313,16 +314,16 @@ export function ApiKeysPage() {
           <PageSkeleton variant="table" rows={4} />
         ) : isError ? (
           <QueryErrorState
-            title="API Key 列表加载失败"
-            description={errorText(queryError, "拿不到 API Key 列表，请稍后重试。")}
+            title={tr("API Key 列表加载失败")}
+            description={errorText(queryError, tr("拿不到 API Key 列表，请稍后重试。"))}
             onRetry={() => void refetch()}
             data-testid="api-keys-error-state"
           />
         ) : keys.length === 0 ? (
           <EmptyState
             icon={<KeyRound className="size-5" />}
-            title="还没有 API Key"
-            description="点右上角「创建 API Key」生成一个，复制到外部客户端即可接入。"
+            title={tr("还没有 API Key")}
+            description={tr("点右上角「创建 API Key」生成一个，复制到外部客户端即可接入。")}
             data-testid="no-keys"
           />
         ) : (
@@ -330,24 +331,24 @@ export function ApiKeysPage() {
           <Table data-testid="keys-table" cards>
             <TableHeader>
               <TableRow>
-                <SortableHead label="名称" columnKey="name" active={sort === "name"}
+                <SortableHead label={tr("名称")} columnKey="name" active={sort === "name"}
                               direction={order} onToggle={toggleSort} testId="sort-name" />
                 <TableHead>Key</TableHead>
-                <SortableHead label="渠道" columnKey="provider_binding"
+                <SortableHead label={tr("渠道")} columnKey="provider_binding"
                               active={sort === "provider_binding"} direction={order}
                               onToggle={toggleSort} testId="sort-provider_binding" />
-                <SortableHead label="到期" columnKey="expires_at" active={sort === "expires_at"}
+                <SortableHead label={tr("到期")} columnKey="expires_at" active={sort === "expires_at"}
                               direction={order} onToggle={toggleSort} testId="sort-expires_at" />
-                <SortableHead label="最后使用" columnKey="last_used_at"
+                <SortableHead label={tr("最后使用")} columnKey="last_used_at"
                               active={sort === "last_used_at"} direction={order}
                               onToggle={toggleSort} testId="sort-last_used_at" />
-                <TableHead>来源 IP</TableHead>
-                <TableHead>模型白名单</TableHead>
-                <TableHead>配额</TableHead>
-                <TableHead>用量 · {USAGE_WINDOW_LABELS[usageWindow]}</TableHead>
-                <SortableHead label="创建时间" columnKey="created_at" active={sort === "created_at"}
+                <TableHead>{tr("来源 IP")}</TableHead>
+                <TableHead>{tr("模型白名单")}</TableHead>
+                <TableHead>{tr("配额")}</TableHead>
+                <TableHead>{tr("用量 · ")}{USAGE_WINDOW_LABELS[usageWindow]}</TableHead>
+                <SortableHead label={tr("创建时间")} columnKey="created_at" active={sort === "created_at"}
                               direction={order} onToggle={toggleSort} testId="sort-created_at" />
-                <TableHead className="text-right">操作</TableHead>
+                <TableHead className="text-right">{tr("操作")}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -397,7 +398,7 @@ export function ApiKeysPage() {
             ref={createDialogRef}
             role="dialog"
             aria-modal="true"
-            aria-label="创建 API Key"
+            aria-label={tr("创建 API Key")}
             data-testid="create-key-dialog"
             onClick={(event) => event.stopPropagation()}
             className="max-h-[90vh] w-full max-w-lg animate-in overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-xl fade-in-0 zoom-in-95"
@@ -405,12 +406,12 @@ export function ApiKeysPage() {
             <div className="mb-4 flex items-center justify-between">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
                 <Plus className="size-4 text-muted-foreground" />
-                创建 API Key
+                {tr("创建 API Key")}
               </h2>
               <Button
                 size="icon"
                 variant="ghost"
-                aria-label="关闭"
+                aria-label={tr("关闭")}
                 data-testid="create-key-close"
                 onClick={closeCreate}
               >
@@ -420,7 +421,7 @@ export function ApiKeysPage() {
 
             {created ? (
               <div aria-live="polite">
-                <Notice tone="warn">此 Key 只会显示这一次，请立即复制保存；关闭后无法再次查看。</Notice>
+                <Notice tone="warn">{tr("此 Key 只会显示这一次，请立即复制保存；关闭后无法再次查看。")}</Notice>
                 <div className="mt-3 flex items-center gap-3">
                   <code
                     data-testid="new-key-plaintext"
@@ -428,36 +429,36 @@ export function ApiKeysPage() {
                   >
                     {created.api_key}
                   </code>
-                  <CopyButton label={copied ? "已复制" : "复制"} onCopy={copy} />
+                  <CopyButton label={copied ? tr("已复制") : tr("复制")} onCopy={copy} />
                   <Button size="sm" variant="ghost" onClick={closeCreate}>
-                    我已保存
+                    {tr("我已保存")}
                   </Button>
                 </div>
                 {copyFailed && (
                   <p className="mt-2 text-xs text-danger" data-testid="new-key-copy-failed">
-                    浏览器不允许自动复制，请手动选中上方 Key 复制后再关闭。
+                    {tr("浏览器不允许自动复制，请手动选中上方 Key 复制后再关闭。")}
                   </p>
                 )}
                 {/* 导入按钮与明文 Key 同生命周期：只在这里（对话框开着时）才有可用的深链 */}
                 <div className="mt-4 border-t border-border/70 pt-4">
                   <CcSwitchImportButtons
                     apiKey={created.api_key}
-                    warning="深链含 API Key 明文，勿分享、勿在不可信环境使用；关闭对话框后不再保留。"
+                    warning={tr("深链含 API Key 明文，勿分享、勿在不可信环境使用；关闭对话框后不再保留。")}
                   />
                 </div>
               </div>
             ) : (
               <form onSubmit={create} className="space-y-3">
-                <Field label="名称（可选）" htmlFor="key-name-input">
+                <Field label={tr("名称（可选）")} htmlFor="key-name-input">
                   <Input
                     id="key-name-input"
                     value={name}
                     data-testid="key-name"
-                    placeholder="例如 laptop"
+                    placeholder={tr("例如 laptop")}
                     onChange={(event) => setName(event.target.value)}
                   />
                 </Field>
-                <Field label="渠道绑定" htmlFor="key-binding-select">
+                <Field label={tr("渠道绑定")} htmlFor="key-binding-select">
                   <Select
                     id="key-binding-select"
                     value={binding}
@@ -471,25 +472,25 @@ export function ApiKeysPage() {
                     ))}
                   </Select>
                 </Field>
-                <Field label="来源 IP 白名单（逗号分隔 IP/CIDR，留空不限制）" htmlFor="key-allowed-ips-input">
+                <Field label={tr("来源 IP 白名单（逗号分隔 IP/CIDR，留空不限制）")} htmlFor="key-allowed-ips-input">
                   <Input
                     id="key-allowed-ips-input"
                     value={allowedIps}
                     data-testid="key-allowed-ips"
-                    placeholder="例如 203.0.113.9,10.0.0.0/8"
+                    placeholder={tr("例如 203.0.113.9,10.0.0.0/8")}
                     onChange={(event) => setAllowedIps(event.target.value)}
                   />
                 </Field>
-                <Field label="模型白名单（逗号分隔模型名或 glob，留空不限制）" htmlFor="key-allowed-models-input">
+                <Field label={tr("模型白名单（逗号分隔模型名或 glob，留空不限制）")} htmlFor="key-allowed-models-input">
                   <Input
                     id="key-allowed-models-input"
                     value={allowedModels}
                     data-testid="key-allowed-models"
-                    placeholder="例如 glm-*,kimi-k3"
+                    placeholder={tr("例如 glm-*,kimi-k3")}
                     onChange={(event) => setAllowedModels(event.target.value)}
                   />
                 </Field>
-                <Field label="到期时间（留空永不过期）" htmlFor="key-expires-at-input">
+                <Field label={tr("到期时间（留空永不过期）")} htmlFor="key-expires-at-input">
                   <Input
                     id="key-expires-at-input"
                     type="datetime-local"
@@ -498,7 +499,7 @@ export function ApiKeysPage() {
                     onChange={(event) => setExpiresAt(event.target.value)}
                   />
                 </Field>
-                <QuotaSection title="配额（可选）" value={quota} onChange={setQuota}
+                <QuotaSection title={tr("配额（可选）")} value={quota} onChange={setQuota}
                               testid="key-quota" />
                 {/* 创建结果（成功/失败）无焦点变化，aria-live 让读屏可感知 */}
                 <div aria-live="polite">
@@ -510,12 +511,12 @@ export function ApiKeysPage() {
                 </div>
                 <div className="flex justify-end gap-2">
                   <Button type="button" variant="ghost" onClick={closeCreate}>
-                    取消
+                    {tr("取消")}
                   </Button>
                   <Button type="submit" variant="primary" disabled={creating}
                           data-testid="create-key-submit">
                     <Plus className="mr-1 size-4" />
-                    {creating ? "创建中…" : "创建"}
+                    {creating ? tr("创建中…") : tr("创建")}
                   </Button>
                 </div>
               </form>
@@ -533,7 +534,7 @@ export function ApiKeysPage() {
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="设置 Key 配额"
+            aria-label={tr("设置 Key 配额")}
             data-testid="key-quota-dialog"
             ref={quotaDialogRef}
             onClick={(event) => event.stopPropagation()}
@@ -542,12 +543,12 @@ export function ApiKeysPage() {
             <div className="mb-4 flex items-center justify-between">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
                 <Gauge className="size-4 text-muted-foreground" />
-                设置配额 · {editingQuota.name || editingQuota.preview}
+{tr("设置配额 · ")}{editingQuota.name || editingQuota.preview}
               </h2>
               <Button
                 size="icon"
                 variant="ghost"
-                aria-label="关闭"
+                aria-label={tr("关闭")}
                 data-testid="key-quota-close"
                 onClick={() => setEditingQuota(null)}
               >
@@ -558,7 +559,7 @@ export function ApiKeysPage() {
               <QuotaFields value={quotaDraft} onChange={setQuotaDraft}
                            testidPrefix="key-quota-edit" />
               <p className="text-xs text-muted-foreground">
-                全部填 0 = 清除配额（恢复不限制）。保存后下一个请求立即生效。
+                {tr("全部填 0 = 清除配额（恢复不限制）。保存后下一个请求立即生效。")}
               </p>
               <div aria-live="polite">
                 {error && (
@@ -569,10 +570,10 @@ export function ApiKeysPage() {
               </div>
               <div className="flex justify-end gap-2">
                 <Button variant="ghost" onClick={() => setEditingQuota(null)}>
-                  取消
+                  {tr("取消")}
                 </Button>
                 <Button variant="primary" data-testid="key-quota-save" onClick={() => void saveQuota()}>
-                  保存
+                  {tr("保存")}
                 </Button>
               </div>
             </div>
@@ -589,7 +590,7 @@ export function ApiKeysPage() {
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="编辑 API Key"
+            aria-label={tr("编辑 API Key")}
             data-testid="edit-key-dialog"
             ref={editDialogRef}
             onClick={(event) => event.stopPropagation()}
@@ -598,12 +599,12 @@ export function ApiKeysPage() {
             <div className="mb-4 flex items-center justify-between">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
                 <Pencil className="size-4 text-muted-foreground" />
-                编辑 · {editingKey.name || editingKey.preview}
+{tr("编辑 · ")}{editingKey.name || editingKey.preview}
               </h2>
               <Button
                 size="icon"
                 variant="ghost"
-                aria-label="关闭"
+                aria-label={tr("关闭")}
                 data-testid="edit-key-close"
                 onClick={closeEdit}
               >
@@ -617,16 +618,16 @@ export function ApiKeysPage() {
                 void saveEdit();
               }}
             >
-              <Field label="名称（可选）" htmlFor="edit-key-name-input">
+              <Field label={tr("名称（可选）")} htmlFor="edit-key-name-input">
                 <Input
                   id="edit-key-name-input"
                   value={editName}
                   data-testid="edit-key-name"
-                  placeholder="例如 laptop"
+                  placeholder={tr("例如 laptop")}
                   onChange={(event) => setEditName(event.target.value)}
                 />
               </Field>
-              <Field label="渠道绑定" htmlFor="edit-key-binding-select">
+              <Field label={tr("渠道绑定")} htmlFor="edit-key-binding-select">
                 <Select
                   id="edit-key-binding-select"
                   value={editBinding}
@@ -640,27 +641,27 @@ export function ApiKeysPage() {
                   ))}
                 </Select>
               </Field>
-              <Field label="来源 IP 白名单（逗号分隔 IP/CIDR，留空不限制）"
+              <Field label={tr("来源 IP 白名单（逗号分隔 IP/CIDR，留空不限制）")}
                      htmlFor="edit-key-allowed-ips-input">
                 <Input
                   id="edit-key-allowed-ips-input"
                   value={editIps}
                   data-testid="edit-key-allowed-ips"
-                  placeholder="例如 203.0.113.9,10.0.0.0/8"
+                  placeholder={tr("例如 203.0.113.9,10.0.0.0/8")}
                   onChange={(event) => setEditIps(event.target.value)}
                 />
               </Field>
-              <Field label="模型白名单（逗号分隔模型名或 glob，留空不限制）"
+              <Field label={tr("模型白名单（逗号分隔模型名或 glob，留空不限制）")}
                      htmlFor="edit-key-allowed-models-input">
                 <Input
                   id="edit-key-allowed-models-input"
                   value={editModels}
                   data-testid="edit-key-allowed-models"
-                  placeholder="例如 glm-*,kimi-k3"
+                  placeholder={tr("例如 glm-*,kimi-k3")}
                   onChange={(event) => setEditModels(event.target.value)}
                 />
               </Field>
-              <Field label="到期时间（留空永不过期）" htmlFor="edit-key-expires-at-input">
+              <Field label={tr("到期时间（留空永不过期）")} htmlFor="edit-key-expires-at-input">
                 <Input
                   id="edit-key-expires-at-input"
                   type="datetime-local"
@@ -670,7 +671,7 @@ export function ApiKeysPage() {
                 />
               </Field>
               <p className="text-xs text-muted-foreground">
-                明文 Key 与 id 不可修改；改完下一个请求立即按新策略鉴权。配额请用「配额」按钮。
+                {tr("明文 Key 与 id 不可修改；改完下一个请求立即按新策略鉴权。配额请用「配额」按钮。")}
               </p>
               <div aria-live="polite">
                 {error && (
@@ -681,11 +682,11 @@ export function ApiKeysPage() {
               </div>
               <div className="flex justify-end gap-2">
                 <Button type="button" variant="ghost" onClick={closeEdit}>
-                  取消
+                  {tr("取消")}
                 </Button>
                 <Button type="submit" variant="primary" disabled={savingEdit}
                         data-testid="edit-key-save">
-                  {savingEdit ? "保存中…" : "保存"}
+                  {savingEdit ? tr("保存中…") : tr("保存")}
                 </Button>
               </div>
             </form>
@@ -703,7 +704,7 @@ export function ApiKeysPage() {
             ref={importDialogRef}
             role="dialog"
             aria-modal="true"
-            aria-label="导入到 CC Switch"
+            aria-label={tr("导入到 CC Switch")}
             data-testid="ccswitch-row-dialog"
             onClick={(event) => event.stopPropagation()}
             className="max-h-[90vh] w-full max-w-lg animate-in overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-xl fade-in-0 zoom-in-95"
@@ -711,12 +712,12 @@ export function ApiKeysPage() {
             <div className="mb-4 flex items-center justify-between">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
                 <Share2 className="size-4 text-muted-foreground" />
-                导入到 CC Switch
+                {tr("导入到 CC Switch")}
               </h2>
               <Button
                 size="icon"
                 variant="ghost"
-                aria-label="关闭"
+                aria-label={tr("关闭")}
                 data-testid="ccswitch-row-close"
                 onClick={closeImport}
               >
@@ -725,10 +726,10 @@ export function ApiKeysPage() {
             </div>
             <div className="space-y-3">
               <p className="text-xs text-muted-foreground">
-                本列表只保留脱敏预览（{importing.preview}），服务端不再存明文，故需
-                粘贴创建时保存的完整 Key 才能生成导入深链（CC Switch v4.0.10+）。
+{tr("本列表只保留脱敏预览（")}{importing.preview}{tr("），服务端不再存明文，故需")}
+                {tr("粘贴创建时保存的完整 Key 才能生成导入深链（CC Switch v4.0.10+）。")}
               </p>
-              <Field label="API Key" htmlFor="ccswitch-row-key-input" hint="仅本次导入的内存中使用，关闭即清除，不落库、不上传。">
+              <Field label="API Key" htmlFor="ccswitch-row-key-input" hint={tr("仅本次导入的内存中使用，关闭即清除，不落库、不上传。")}>
                 <Input
                   id="ccswitch-row-key-input"
                   value={importKey}
@@ -741,7 +742,7 @@ export function ApiKeysPage() {
               <CcSwitchImportButtons
                 apiKey={importKey}
                 testidPrefix="ccswitch-row"
-                warning="深链含粘贴的 API Key 明文，勿分享、勿在不可信环境使用；关闭对话框后不再保留。"
+                warning={tr("深链含粘贴的 API Key 明文，勿分享、勿在不可信环境使用；关闭对话框后不再保留。")}
               />
             </div>
           </div>

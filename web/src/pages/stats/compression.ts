@@ -17,6 +17,7 @@
  * CSRF 头即可；共享 `api/client.ts` 会增加一层与页面生命周期无关的耦合。
  */
 import { useQuery } from "@tanstack/react-query";
+import { tr } from "../../i18n";
 import { formatAssumedCacheRate, formatCacheRate } from "../../api/display";
 import type { StatsOverview } from "../../api/types";
 
@@ -58,8 +59,8 @@ async function fetchCompression(
 /** 开关状态文案：明确写「哪一项开着」，而不是笼统的「已启用」。 */
 export function compressionSwitchLabel(data: CompressionResponse | undefined): string {
   if (!data) return "—";
-  const context = data.context_compress_enabled ? "上下文裁剪 开" : "上下文裁剪 关";
-  const tool = data.tool_output_compress_enabled ? "tool 输出 开" : "tool 输出 关";
+  const context = data.context_compress_enabled ? tr("上下文裁剪 开") : tr("上下文裁剪 关");
+  const tool = data.tool_output_compress_enabled ? tr("tool 输出 开") : tr("tool 输出 关");
   return `${context} · ${tool}`;
 }
 

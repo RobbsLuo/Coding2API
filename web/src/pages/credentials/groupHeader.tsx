@@ -12,6 +12,7 @@ import {
   Timer,
   ToggleLeft,
 } from "lucide-react";
+import { tr } from "../../i18n";
 import { cn } from "@/lib/utils";
 import {
   formatDuration,
@@ -89,8 +90,8 @@ export function CredentialGroupHeader({
   // 主/次窗口措辞区分开（主窗口 36h 是次窗口 7 天的子集）。
   // 措辞必须点明「窗口」：它是调度窗口（36h / 7d），不是某笔额度的
   // 剩余到期时间——实测「1.5天」被读成倒计时（积分今天到期却显示 1.5 天）。
-  const primaryWindowLabel = `${formatDuration(expiryWindow)}窗口内到期`;
-  const secondaryWindowLabel = `${formatDuration(expirySecondaryWindow)}窗口内到期`;
+  const primaryWindowLabel = tr("{0}窗口内到期", [formatDuration(expiryWindow)]);
+  const secondaryWindowLabel = tr("{0}窗口内到期", [formatDuration(expirySecondaryWindow)]);
   // 到期积分按本组那本账取：CodeArts（credits）的到期阶梯与其余渠道（pool）
   // 同源，直接对通用字段求和即可；免费层无额度接口，恒无到期积分。
   const hasExpiring = (group.expiring ?? 0) > 0;
@@ -117,8 +118,8 @@ export function CredentialGroupHeader({
       ? "bg-ok/12 text-ok-ink ring-1 ring-ok/25"
       : "bg-background text-muted-foreground ring-1 ring-border/70";
   const checkinTitle = checkin.failed > 0
-    ? `今日签到（北京时间）：已签 ${checkin.done} / ${checkinTotal}，失败 ${checkin.failed}，未签 ${checkin.pending}。失败原因见行内「签到记录」。`
-    : `今日签到（北京时间）：已签 ${checkin.done} / ${checkinTotal}，未签 ${checkin.pending}（任务未轮到也算未签）。`;
+    ? tr("今日签到（北京时间）：已签 {0} / {1}，失败 {2}，未签 {3}。失败原因见行内「签到记录」。", [checkin.done, checkinTotal, checkin.failed, checkin.pending])
+    : tr("今日签到（北京时间）：已签 {0} / {1}，未签 {2}（任务未轮到也算未签）。", [checkin.done, checkinTotal, checkin.pending]);
   return (
     // 组头：折叠时的「渠道仪表盘」——身份 + 状态分布 + 额度合计 +
     // 1.5 天 / 7 天内将过期的积分 + 今日签到（最右）。每个指标一个带
@@ -141,7 +142,7 @@ export function CredentialGroupHeader({
                                 <span className="pl-3">
                                   <Checkbox
                                     checked={allSelected}
-                                    aria-label={`全选 ${group.label} 的账号`}
+                                    aria-label={tr("全选 {0} 的账号", [group.label])}
                                     data-testid={`group-select-${group.key}`}
                                     onCheckedChange={(checked) =>
                                       onToggleGroupSelected(groupIds, checked === true)}
@@ -177,7 +178,7 @@ export function CredentialGroupHeader({
                                     {group.label}
                                   </span>
                                   <span className="block text-xs leading-tight text-muted-foreground tabular-nums">
-                                    {group.items.length} 个账号
+{group.items.length}{tr(" 个账号")}
                                   </span>
                                 </span>
                               </span>
@@ -194,7 +195,7 @@ export function CredentialGroupHeader({
                                     <Activity className="size-3.5" aria-hidden />
                                   </span>
                                   <span className="min-w-0">
-                                    <span className="block text-xs leading-tight text-muted-foreground">状态</span>
+                                    <span className="block text-xs leading-tight text-muted-foreground">{tr("状态")}</span>
                                     <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                       {STATE_ORDER.filter(
                                         (state) => (group.states[state] ?? 0) > 0,
@@ -240,11 +241,11 @@ export function CredentialGroupHeader({
                                   <span
                                     className="min-w-0"
                                     title={group.ledger === "credits"
-                                      ? "组内各号**积分账**合计（内置模型计费）；未探测到的号不计入"
-                                      : "组内各号额度合计（只统计有额度接口的号；免费层 —）"}
+                                      ? tr("组内各号**积分账**合计（内置模型计费）；未探测到的号不计入")
+                                      : tr("组内各号额度合计（只统计有额度接口的号；免费层 —）")}
                                   >
                                     <span className="block text-xs leading-tight text-muted-foreground">
-                                      {group.ledger === "credits" ? "积分合计" : "额度合计"}
+                                      {group.ledger === "credits" ? tr("积分合计") : tr("额度合计")}
                                       {quotaPct !== null && (
                                         <span className="ml-1 tabular-nums text-ok-ink">
                                           {Math.round(quotaPct)}%
@@ -271,7 +272,7 @@ export function CredentialGroupHeader({
                                   <span
                                     className="flex w-32 min-w-0 shrink-0 items-center gap-2 max-md:w-auto"
                                     data-testid={`group-${group.key}-expiring`}
-                                    title={`组内各号主窗口（${formatDuration(expiryWindow)}）内将到期的积分合计（调度窗口，非单笔到期时刻）`}
+                                    title={tr("组内各号主窗口（{0}）内将到期的积分合计（调度窗口，非单笔到期时刻）", [formatDuration(expiryWindow)])}
                                   >
                                     <span className="grid size-7 shrink-0 place-items-center rounded-md bg-warn/12 text-warn ring-1 ring-warn/25">
                                       <Hourglass className="size-3.5" aria-hidden />
@@ -290,7 +291,7 @@ export function CredentialGroupHeader({
                                   <span
                                     className="flex w-32 min-w-0 shrink-0 items-center gap-2 max-md:w-auto"
                                     data-testid={`group-${group.key}-expiring-secondary`}
-                                    title={`组内各号次窗口（${formatDuration(expirySecondaryWindow)}）内将到期的积分合计，含主窗口的部分（调度窗口，非单笔到期时刻）`}
+                                    title={tr("组内各号次窗口（{0}）内将到期的积分合计，含主窗口的部分（调度窗口，非单笔到期时刻）", [formatDuration(expirySecondaryWindow)])}
                                   >
                                     <span className="grid size-7 shrink-0 place-items-center rounded-md bg-warn/12 text-warn ring-1 ring-warn/25">
                                       <CalendarClock className="size-3.5" aria-hidden />
@@ -329,13 +330,13 @@ export function CredentialGroupHeader({
                                   </span>
                                   <span className="min-w-0">
                                     <span className="block text-xs leading-tight text-muted-foreground">
-                                      今日签到
+                                      {tr("今日签到")}
                                     </span>
                                     <span className="block truncate text-xs leading-tight font-medium tabular-nums text-foreground">
                                       {checkin.done}/{checkinTotal}
                                       {checkin.failed > 0 && (
                                         <span className="ml-1.5 font-normal text-danger-ink">
-                                          {checkin.failed} 失败
+{checkin.failed}{tr(" 失败")}
                                         </span>
                                       )}
                                       {checkin.lastAt !== null && (
@@ -374,7 +375,7 @@ export function CredentialGroupHeader({
                                           {group.label}
                                         </span>
                                         <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
-                                          {groupModels.length} 个模型
+{groupModels.length}{tr(" 个模型")}
                                         </span>
                                       </div>
                                       {/* 清单：限高内滚（不把弹层顶出视口），行间细分隔线 */}
@@ -407,8 +408,8 @@ export function CredentialGroupHeader({
                                       </ul>
                                       {/* 脚注：口径说明，避免「免 / —」被误读 */}
                                       <div className="border-t border-border px-3 py-1.5 text-xs leading-snug text-muted-foreground">
-                                        倍率＝该渠道的消耗倍率；<span className="text-ok-ink">免</span>＝免费额度，
-                                        — ＝上游未给倍率
+                                        {tr("倍率＝该渠道的消耗倍率；")}<span className="text-ok-ink">{tr("免")}</span>{tr("＝免费额度，")}
+                                        {tr("— ＝上游未给倍率")}
                                       </div>
                                     </div>
                                   }
@@ -422,9 +423,9 @@ export function CredentialGroupHeader({
                                       <Sparkles className="size-3.5" aria-hidden />
                                     </span>
                                     <span className="min-w-0">
-                                      <span className="block text-xs leading-tight text-muted-foreground">模型</span>
+                                      <span className="block text-xs leading-tight text-muted-foreground">{tr("模型")}</span>
                                       <span className="block truncate text-xs leading-tight font-medium tabular-nums text-foreground">
-                                        {groupModels.length} 个
+{groupModels.length}{tr(" 个")}
                                         {rateText !== null && (
                                           <span className="ml-1 font-normal text-muted-foreground">
                                             · {rateText}

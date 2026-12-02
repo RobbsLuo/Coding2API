@@ -1,4 +1,5 @@
 import { ChevronDown, Plus } from "lucide-react";
+import { tr } from "../../i18n";
 import { useState } from "react";
 import { copyText } from "../../lib/clipboard";
 import { cn } from "../../lib/utils";
@@ -30,7 +31,7 @@ export function openaiExamples(baseUrl: string, apiKey: string): {
   -H "Content-Type: application/json" \\
   -d '{
     "model": "glm-5.2",
-    "messages": [{"role": "user", "content": "你好"}],
+    "messages": [{"role": "user", "content": tr("你好")}],
     "stream": true
   }'`,
     python: `from openai import OpenAI
@@ -38,7 +39,7 @@ export function openaiExamples(baseUrl: string, apiKey: string): {
 client = OpenAI(base_url="${baseUrl}", api_key="${key}")
 resp = client.chat.completions.create(
     model="glm-5.2",
-    messages=[{"role": "user", "content": "你好"}],
+    messages=[{"role": "user", "content": tr("你好")}],
 )
 print(resp.choices[0].message.content)`,
     balance: `curl ${baseUrl}/user/balance \\
@@ -48,7 +49,7 @@ print(resp.choices[0].message.content)`,
 codex -c "model_providers.coding2api={ name='coding2api', base_url='${baseUrl}', wire_api='responses', env_key='CODING2API_KEY' }" \\
       -c model_provider=coding2api \\
       -c model='glm-5.2' \\
-      '你的任务'`,
+      'your task'`,
   };
 }
 
@@ -85,7 +86,7 @@ function CodeExample({
     <div>
       <div className="mb-1 flex items-center justify-between text-foreground">
         <span>{label}</span>
-        <CopyButton label={copied ? "已复制" : "复制"} onCopy={onCopy} testid={copyTestid} />
+        <CopyButton label={copied ? tr("已复制") : tr("复制")} onCopy={onCopy} testid={copyTestid} />
       </div>
       <pre data-testid={testid} className="overflow-x-auto rounded-lg border border-input bg-muted/40 p-3 font-mono text-xs">
         {text}
@@ -124,7 +125,7 @@ function EndpointRow({
         <Badge>{method}</Badge> <code>{path}</code>
         <span>{description}</span>
         <span className="ml-auto inline-flex items-center gap-1 text-muted-foreground group-data-[state=open]:hidden">
-          <Plus className="size-3" />调用示例
+          <Plus className="size-3" />{tr("调用示例")}
         </span>
       </CollapsibleTrigger>
       <CollapsibleContent forceMount className="mt-3 space-y-3 data-[state=closed]:hidden">
@@ -166,7 +167,7 @@ function ClientEntryPanel({
           onClick={() => setOpen((value) => !value)}
         >
           <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} />
-          {open ? "收起" : "说明"}
+          {open ? tr("收起") : tr("说明")}
         </Button>
       }
     >
@@ -201,7 +202,7 @@ function BaseUrlRow({
         >
           {baseUrl}
         </code>
-        <CopyButton label={copied ? "已复制" : "复制"} onCopy={onCopy} />
+        <CopyButton label={copied ? tr("已复制") : tr("复制")} onCopy={onCopy} />
       </div>
     </div>
   );
@@ -229,7 +230,7 @@ export function OpenAIEntry({ apiKey }: { apiKey: string }) {
   const { copied, copyFailed, copy } = useCopyFeedback();
 
   return (
-    <ClientEntryPanel title="OpenAI 客户端接入" testid="openai-entry">
+    <ClientEntryPanel title={tr("OpenAI 客户端接入")} testid="openai-entry">
       <BaseUrlRow
         baseUrl={baseUrl}
         copied={copied === "url"}
@@ -238,42 +239,42 @@ export function OpenAIEntry({ apiKey }: { apiKey: string }) {
       />
       {copyFailed && (
         <p className="mt-2 text-xs text-danger" data-testid="openai-copy-failed">
-          浏览器不允许自动复制，请手动选中内容复制。
+          {tr("浏览器不允许自动复制，请手动选中内容复制。")}
         </p>
       )}
       <ul className="space-y-1 text-xs text-muted-foreground">
         <li>
           {/* 示例默认折叠：点开端点行查看 curl / SDK 调用方式 */}
-          <EndpointRow method="POST" path={`${baseUrl}/chat/completions`} description="对话补全（流式 / 非流式）" testid="example-details">
-            <CodeExample label="curl 示例" text={examples.curl} copied={copied === "curl"} onCopy={() => void copy("curl", examples.curl)} testid="example-curl" copyTestid="copy-curl" />
+          <EndpointRow method="POST" path={`${baseUrl}/chat/completions`} description={tr("对话补全（流式 / 非流式）")} testid="example-details">
+            <CodeExample label={tr("curl 示例")} text={examples.curl} copied={copied === "curl"} onCopy={() => void copy("curl", examples.curl)} testid="example-curl" copyTestid="copy-curl" />
             <CodeExample label="OpenAI Python SDK" text={examples.python} copied={copied === "python"} onCopy={() => void copy("python", examples.python)} testid="example-python" copyTestid="copy-python" />
           </EndpointRow>
         </li>
         <li>
-          <EndpointRow method="GET" path={`${baseUrl}/user/balance`} description="余额查询（上游额度，DeepSeek 兼容结构）" testid="example-details-balance">
-            <CodeExample label="curl 示例" text={examples.balance} copied={copied === "balance"} onCopy={() => void copy("balance", examples.balance)} testid="example-balance-curl" copyTestid="copy-balance-curl" />
+          <EndpointRow method="GET" path={`${baseUrl}/user/balance`} description={tr("余额查询（上游额度，DeepSeek 兼容结构）")} testid="example-details-balance">
+            <CodeExample label={tr("curl 示例")} text={examples.balance} copied={copied === "balance"} onCopy={() => void copy("balance", examples.balance)} testid="example-balance-curl" copyTestid="copy-balance-curl" />
           </EndpointRow>
         </li>
         <li>
-          <EndpointRow method="POST" path={`${baseUrl}/responses`} description="Responses 子集（供 Codex CLI 接入）" testid="example-details-responses">
-            <CodeExample label="Codex CLI 配置" text={examples.responses} copied={copied === "responses"} onCopy={() => void copy("responses", examples.responses)} testid="example-responses" copyTestid="copy-responses" />
+          <EndpointRow method="POST" path={`${baseUrl}/responses`} description={tr("Responses 子集（供 Codex CLI 接入）")} testid="example-details-responses">
+            <CodeExample label={tr("Codex CLI 配置")} text={examples.responses} copied={copied === "responses"} onCopy={() => void copy("responses", examples.responses)} testid="example-responses" copyTestid="copy-responses" />
           </EndpointRow>
         </li>
         <li>
-          <Badge>GET</Badge> <code>{baseUrl}/models</code>　模型列表
+          <Badge>GET</Badge> <code>{baseUrl}/models</code>　{tr("模型列表")}
         </li>
       </ul>
       <Notice tone="muted">
-        任何兼容 OpenAI 协议的客户端（ChatGPT Next Web、LobeChat、Cursor 等）
-        都可以按上面的 Base URL + API Key 接入。模型名从 /v1/models 获取。
+        {tr("任何兼容 OpenAI 协议的客户端（ChatGPT Next Web、LobeChat、Cursor 等）")}
+        {tr("都可以按上面的 Base URL + API Key 接入。模型名从 /v1/models 获取。")}
       </Notice>
       <Notice tone="muted">
         {/* 整段包一层 span：ShadAlert 是 grid 容器，直接放多个行内元素会被拆成多行 */}
         <span>
-          <code>POST /v1/responses</code> 只实现 Codex CLI 用到的子集，与{" "}
-          <code>/v1/chat/completions</code> 共用同一套选号、冷却、轮换与会话粘性。
-          <code>store=true</code>、<code>previous_response_id</code> 与{" "}
-          <code>web_search</code> 等服务端私有工具会被显式拒绝（400），不静默降级。
+          <code>POST /v1/responses</code> {tr("只实现 Codex CLI 用到的子集，与")}{" "}
+          <code>/v1/chat/completions</code> {tr("共用同一套选号、冷却、轮换与会话粘性。")}
+          <code>store=true</code>、<code>previous_response_id</code> {tr("与")}{" "}
+          <code>web_search</code> {tr("等服务端私有工具会被显式拒绝（400），不静默降级。")}
         </span>
       </Notice>
     </ClientEntryPanel>
@@ -287,7 +288,7 @@ export function AnthropicEntry({ apiKey }: { apiKey: string }) {
   const { copied, copyFailed, copy } = useCopyFeedback();
 
   return (
-    <ClientEntryPanel title="Anthropic 客户端接入" testid="anthropic-entry">
+    <ClientEntryPanel title={tr("Anthropic 客户端接入")} testid="anthropic-entry">
       <BaseUrlRow
         baseUrl={baseUrl}
         copied={copied === "url"}
@@ -296,30 +297,30 @@ export function AnthropicEntry({ apiKey }: { apiKey: string }) {
       />
       {copyFailed && (
         <p className="mt-2 text-xs text-danger" data-testid="anthropic-copy-failed">
-          浏览器不允许自动复制，请手动选中内容复制。
+          {tr("浏览器不允许自动复制，请手动选中内容复制。")}
         </p>
       )}
       <ul className="space-y-1 text-xs text-muted-foreground">
         <li>
-          <EndpointRow method="POST" path={`${baseUrl}/v1/messages`} description="对话补全（流式 / 非流式，SDK 自动拼接路径）" testid="example-details-messages">
-            <CodeExample label="Claude Code 配置" text={examples.messages} copied={copied === "messages"} onCopy={() => void copy("messages", examples.messages)} testid="example-messages" copyTestid="copy-messages" />
+          <EndpointRow method="POST" path={`${baseUrl}/v1/messages`} description={tr("对话补全（流式 / 非流式，SDK 自动拼接路径）")} testid="example-details-messages">
+            <CodeExample label={tr("Claude Code 配置")} text={examples.messages} copied={copied === "messages"} onCopy={() => void copy("messages", examples.messages)} testid="example-messages" copyTestid="copy-messages" />
           </EndpointRow>
         </li>
         <li>
-          <Badge>POST</Badge> <code>{baseUrl}/v1/messages/count_tokens</code>　输入 token 估算
+          <Badge>POST</Badge> <code>{baseUrl}/v1/messages/count_tokens</code>　{tr("输入 token 估算")}
         </li>
       </ul>
       <Notice tone="muted">
-        Claude Code 等 Anthropic 协议客户端按上面的 Base URL + API Key 接入；
-        与 OpenAI 出口共用同一套 Key、选号、冷却、轮换与会话粘性。
+        {tr("Claude Code 等 Anthropic 协议客户端按上面的 Base URL + API Key 接入；")}
+        {tr("与 OpenAI 出口共用同一套 Key、选号、冷却、轮换与会话粘性。")}
       </Notice>
       <Notice tone="muted">
         {/* 整段包一层 span：ShadAlert 是 grid 容器，直接放多个行内元素会被拆成多行 */}
         <span>
-          鉴权同时接受 <code>x-api-key</code>（<code>ANTHROPIC_API_KEY</code>）与{" "}
+          {tr("鉴权同时接受")} <code>x-api-key</code>（<code>ANTHROPIC_API_KEY</code>）{tr("与")}{" "}
           <code>Authorization: Bearer</code>（<code>ANTHROPIC_AUTH_TOKEN</code>）。
-          只实现 Anthropic Messages 子集：图片 / 文档块与 Anthropic 服务端工具
-          （<code>web_search</code> / <code>computer</code> 等）一律显式 400，不静默降级。
+          {tr("只实现 Anthropic Messages 子集：图片 / 文档块与 Anthropic 服务端工具")}
+          {tr("（")}<code>web_search</code> / <code>computer</code> {tr("等）一律显式 400，不静默降级。")}
         </span>
       </Notice>
     </ClientEntryPanel>

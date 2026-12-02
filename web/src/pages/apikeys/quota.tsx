@@ -1,4 +1,5 @@
 import { ChevronDown } from "lucide-react";
+import { tr } from "../../i18n";
 import { QUOTA_FIELDS, type KeyQuota, quotaSummary } from "../../api/keyQuota";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger, Field, Input } from "../../ui";
 
@@ -62,8 +63,8 @@ export function QuotaSection({
       <CollapsibleContent className="mt-3">
         <QuotaFields value={value} onChange={onChange} testidPrefix={`${testid}-input`} />
         <p className="mt-2 text-xs text-muted-foreground">
-          0 = 不限制。每日类按北京时间自然日统计（与凭证限额同一口径）；
-          RPM/TPM/并发是进程内计数，重启清零。
+          {tr("0 = 不限制。每日类按北京时间自然日统计（与凭证限额同一口径）；")}
+          {tr("RPM/TPM/并发是进程内计数，重启清零。")}
         </p>
       </CollapsibleContent>
     </Collapsible>
