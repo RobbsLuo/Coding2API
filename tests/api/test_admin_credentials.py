@@ -164,6 +164,49 @@ def test_checkin_message_localized_at_once_for_success_paths(admin_client):
     assert english["credit"] == chinese["credit"] == 5
 
 
+def test_checkin_unknown_success_message_is_not_reported_as_failure(admin_client):
+    """渠道新增的成功文案在英文下不得落成 "check-in failed"（COD-43 回归）。"""
+    app, client = admin_client
+
+    class NewSuccessCheckin:
+        id = "codebuddy"
+        endpoint = "https://e"
+
+        async def checkin(self, _data):
+            return CheckinResult(ok=True, message="渠道新增的成功文案", credit=1,
+                                 already_checked_in=True)
+
+    app.state.services.registry["codebuddy"] = NewSuccessCheckin()
+    credential_id = app.state.credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "t"})
+    english = client.post(f"/api/credentials/{credential_id}/checkin",
+                          headers={"Accept-Language": "en-US"}).json()
+    assert english["ok"] is True
+    assert english["already_checked_in"] is True
+    assert english["message"] == "check-in finished"
+
+
+def test_checkin_already_checked_in_phrases_follow_language(admin_client):
+    """各渠道的「已签到」整句在英文下译出，不落错误码兜底。"""
+    app, client = admin_client
+
+    class AlreadyCheckin:
+        id = "codebuddy"
+        endpoint = "https://e"
+
+        async def checkin(self, _data):
+            return CheckinResult(ok=True, message="今日已签到", credit=2,
+                                 already_checked_in=True)
+
+    app.state.services.registry["codebuddy"] = AlreadyCheckin()
+    credential_id = app.state.credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "t"})
+    english = client.post(f"/api/credentials/{credential_id}/checkin",
+                          headers={"Accept-Language": "en-US"}).json()
+    assert english["message"] == "already checked in today"
+    assert english["ok"] is True
+
+
 def test_credential_account_endpoints_unsupported_for_trae(admin_client):
     app, client = admin_client
     credential_id = app.state.credentials.add(provider="trae",

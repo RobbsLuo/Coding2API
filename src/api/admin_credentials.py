@@ -49,7 +49,7 @@ from ..provider.tos import tos_for
 from ..request_context import credential_scope
 from ..sorting import sort_rows
 from ..tags import parse_tags
-from ..webapp.i18n import localize, resolve_language
+from ..webapp.i18n import localize, localize_for, resolve_language
 from .deps import Services, csrf_protected, principal_from_request
 
 logger = logging.getLogger(__name__)
@@ -291,9 +291,13 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
         # 重探——它同样意味着「上游那边有积分了」。
         schedule_probe(credential_id)
     checkin_events.record(credential_id=credential_id, result=result, trigger="manual")
+    # 成功/已签分支的错误码必须与失败分支区分（COD-43）：两者共用
+    # `checkin_failed` 时，词典里没有的新成功文案会落到 "check-in failed"，
+    # 把成功报成失败。
+    code = "checkin_succeeded" if result.ok else "checkin_failed"
     # already_checked_in 必须透传：前端靠它区分「刚签到」与「今天已签过」
     return {"ok": result.ok, "credit": result.credit, "code": result.code,
-            "message": localize(result.message, "checkin_failed", language),
+            "message": localize(result.message, code, language),
             "already_checked_in": result.already_checked_in,
             # 渠道可选的活动状态（连续天数/今日积分）；无此能力的渠道为 None
             "status": result.status}
@@ -580,7 +584,7 @@ def create_router(services: Services) -> APIRouter:
         return {"ok": True}
 
     @router.put("/api/credentials/{credential_id}/limits")
-    async def set_credential_limits(credential_id: str, payload: dict,
+    async def set_credential_limits(credential_id: str, payload: dict, request: Request,
                                     _csrf: None = Depends(csrf_protected),
                                     principal=Depends(principal_from_request)):
         """设置/清除一条凭证的限额护栏 + 账号级模型白/黑名单（整体替换）。
@@ -632,8 +636,11 @@ def create_router(services: Services) -> APIRouter:
         if version is None:
             record = services.limits.get(credential_id)
             current = credentials.edit_snapshot(credential_id)
+            # 409 也是对外提示，同样得随 Accept-Language 切换（COD-43）。
             content = error_payload(
-                "凭证已被他人修改，请刷新后重试", "credential_conflict", 409)
+                localize_for(request.headers, "凭证已被他人修改，请刷新后重试",
+                             "credential_conflict"),
+                "credential_conflict", 409)
             content["current"] = {
                 "id": credential_id,
                 "updated_at": current.get("updated_at", 0),
@@ -1137,7 +1144,7 @@ def create_router(services: Services) -> APIRouter:
                            "credit": step.credit} for step in result.steps]}
 
     @router.post("/api/credentials/{credential_id}/activity")
-    async def run_activity(credential_id: str,
+    async def run_activity(credential_id: str, request: Request,
                            _csrf: None = Depends(csrf_protected),
                            principal=Depends(principal_from_request)):
         """手动补发一条活跃上报：与定时任务同一条路径。
@@ -1160,7 +1167,12 @@ def create_router(services: Services) -> APIRouter:
                     steps=[GrowthStep("活跃上报", StepStatus.DONE, detail)]))
         logger.info("管理员 %s 手动活跃上报 %s（ok=%s）", principal.username,
                     credential_id, result.ok)
-        return {"ok": result.ok, "message": result.message}
+        # 结果是**正常响应体**（不是异常），本地化得在这里做（COD-43）。
+        # ok=True 时 message 是渠道拼的受控句子；ok=False 时是一句人话原因。
+        message = localize_for(
+            request.headers, result.message,
+            "activity_succeeded" if result.ok else "activity_failed")
+        return {"ok": result.ok, "message": message}
 
     @router.get("/api/credentials/{credential_id}/accounts")
     async def list_credential_accounts(credential_id: str, sort: str | None = None,

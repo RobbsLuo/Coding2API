@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from src.compat.openai.request import InvalidRequest
 from src.webapp.handlers import register_exception_handlers
-from src.webapp.i18n import localize, resolve_language
+from src.webapp.i18n import localize, localize_for, resolve_language
 
 _CJK = re.compile(r"[\u4e00-\u9fff]")
 
@@ -61,6 +61,77 @@ def test_localize_en_translates_controlled_phrases():
 
 def test_localize_en_unknown_code_falls_back():
     assert localize("含中文的未知错误", "totally_unknown", "en") == "request failed"
+
+
+def test_localize_en_success_code_does_not_report_failure():
+    """成功分支的错误码不能回 "check-in failed"（语义反了）。"""
+    assert localize("渠道新增的成功文案", "checkin_succeeded", "en") == (
+        "check-in finished")
+    assert localize("渠道新增的失败文案", "checkin_failed", "en") == "check-in failed"
+    assert localize("渠道新增的上报文案", "activity_succeeded", "en") == (
+        "activity reported")
+    assert localize("渠道新增的上报失败", "activity_failed", "en") == (
+        "activity report failed")
+    assert localize("凭证已被他人修改", "credential_conflict", "en") == (
+        "credential was modified by someone else, refresh and retry")
+
+
+def test_localize_en_checkin_success_phrases():
+    """各渠道的签到成功文案必须译出，不能落到错误码兜底。"""
+    cases = {
+        "今日已签到": "already checked in today",
+        "今日已签到（上游幂等，余额未变化）":
+            "already checked in today (upstream is idempotent, balance unchanged)",
+        "签到成功（活动响应异常）": "checked in (unexpected campaign response)",
+        "今日暂无可领取的签到奖励": "no check-in reward to claim today",
+        "签到成功，领到 5 积分": "checked in, earned 5 credits",
+        "签到成功 +5": "checked in +5",
+        "每日积分 +3（2026-01-01 到期）": "daily credits +3 (expires 2026-01-01)",
+        "每日积分 +3": "daily credits +3",
+        "今日已发放 3（不是本次触发）": "granted today 3 (not this run)",
+        "今日已发放 3（不是本次触发）（2026-01-01 到期）":
+            "granted today 3 (not this run, expires 2026-01-01)",
+    }
+    for message, expected in cases.items():
+        assert localize(message, "checkin_succeeded", "en") == expected
+
+
+def test_localize_en_activity_phrases():
+    """活跃上报的渠道文案（含 `；` 拼接的复合句）逐段译出。"""
+    assert localize("无法确定账号 userId（凭证与 token 均无）", "activity_failed", "en") == (
+        "cannot determine the account userId (neither credential nor token)")
+    assert localize("需在网页端重新登录后重新导入凭据", "activity_failed", "en") == (
+        "sign in on the web portal again and re-import the credential")
+    assert localize("会话已不被上游信任，需在网页端重新登录后重新导入凭据（上游 suspicious）",
+                    "activity_failed", "en") == (
+        "session no longer trusted upstream, sign in on the web portal again and "
+        "re-import the credential (upstream suspicious)")
+    assert localize("心跳失败（HTTP 400）；需在网页端重新登录后重新导入凭据",
+                    "activity_failed", "en") == (
+        "heartbeat failed (HTTP 400); "
+        "sign in on the web portal again and re-import the credential")
+    assert localize("页面访问已上报；设备心跳已上报", "activity_succeeded", "en") == (
+        "page visit reported; device heartbeat reported")
+    assert localize("设备心跳已上报（上游 last_seen_at=2026-01-01T00:00:00Z）",
+                    "activity_succeeded", "en") == (
+        "device heartbeat reported (upstream last_seen_at=2026-01-01T00:00:00Z)")
+    assert localize("页面访问失败（HTTP 502）", "activity_failed", "en") == (
+        "page visit failed (HTTP 502)")
+    assert localize("心跳响应格式异常", "activity_failed", "en") == (
+        "unexpected heartbeat response")
+    assert localize("页面访问响应格式异常", "activity_failed", "en") == (
+        "unexpected page-visit response")
+    assert localize("已上报一条对话事件", "activity_succeeded", "en") == (
+        "one conversation event reported")
+
+
+def test_localize_for_uses_accept_language():
+    """端点内自己拼响应体时按请求头定语言（缺省中文）。"""
+    assert localize_for({"accept-language": "en-US"}, "凭证已被他人修改",
+                        "credential_conflict") == (
+        "credential was modified by someone else, refresh and retry")
+    assert localize_for({}, "凭证已被他人修改", "credential_conflict") == (
+        "凭证已被他人修改")
 
 
 def _client_raising(message: str) -> TestClient:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -246,9 +247,11 @@ def test_daily_cost_blocks_when_unknown_cost_requests_present():
     with pytest.raises(QuotaExceeded) as info:
         guard.admit("k1", KeyQuota(daily_cost_usd=10.0))
     message = str(info.value)
-    assert "无法定价" in message and "成本配额无法精确判定" in message
+    assert "no price" in message and "cannot be decided" in message
+    # 文案必须全英文（COD-43）：英文模式下不得把中文带出去
+    assert not re.search(r"[\u4e00-\u9fff]", message)
     # 与「已知成本超限」文案可辨：带上括号说明，不冒充金额超限
-    assert "per day（" in message
+    assert "per day (" in message
 
 
 def test_daily_cost_blocks_on_known_amount_only():
@@ -259,6 +262,7 @@ def test_daily_cost_blocks_on_known_amount_only():
     with pytest.raises(QuotaExceeded) as info:
         guard.admit("k1", KeyQuota(daily_cost_usd=2.0))
     assert "无法定价" not in str(info.value)
+    assert "no price" not in str(info.value)
     assert "$2 per day" in str(info.value)
     # 未超：放行
     assert guard.admit("k1", KeyQuota(daily_cost_usd=3.0)).counted is True

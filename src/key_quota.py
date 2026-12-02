@@ -295,10 +295,12 @@ class KeyQuotaGuard:
                 f"{subject} quota exceeded: {quota.daily_tokens} tokens per day", retry)
         if quota.daily_cost_usd:
             if usage.cost_unknown_requests > 0:
+                # 文案必须与其余配额一致**全英文**（COD-43）：这句子会被原样
+                # 下发给 OpenAI 兼容客户端，中英混排会让英文模式页面出中文。
                 raise QuotaExceeded(
                     f"{subject} quota exceeded: ${quota.daily_cost_usd:g} per day"
-                    f"（窗口内有 {usage.cost_unknown_requests} 条无法定价的模型请求，"
-                    "成本配额无法精确判定）", retry)
+                    f" ({usage.cost_unknown_requests} requests in the window have no"
+                    " price, so the cost quota cannot be decided)", retry)
             if usage.cost_usd >= quota.daily_cost_usd:
                 raise QuotaExceeded(
                     f"{subject} quota exceeded: ${quota.daily_cost_usd:g} per day", retry)

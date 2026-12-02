@@ -105,6 +105,32 @@ def test_concurrent_writes_only_one_succeeds(admin_client):
     assert statuses.count(409) == 1
 
 
+def test_conflict_message_follows_accept_language(admin_client):
+    """409 冲突文案也随 Accept-Language 切换，且状态码/错误码不变（COD-43）。"""
+    app, client = admin_client
+    credential_id = _add(app)
+    first = client.put(f"/api/credentials/{credential_id}/limits",
+                       json={"daily_tokens": 1000, "expected_updated_at": 0})
+    version = first.json()["updated_at"]
+    body = {"daily_tokens": 5, "expected_updated_at": 0}
+    english = client.put(f"/api/credentials/{credential_id}/limits", json=body,
+                         headers={"Accept-Language": "en-US"})
+    chinese = client.put(f"/api/credentials/{credential_id}/limits", json=body,
+                         headers={"Accept-Language": "zh-CN"})
+    assert english.status_code == chinese.status_code == 409
+    assert english.json()["error"]["code"] == chinese.json()["error"]["code"] == (
+        "credential_conflict")
+    assert english.json()["error"]["message"] == (
+        "credential was modified by someone else, refresh and retry")
+    assert chinese.json()["error"]["message"] == "凭证已被他人修改，请刷新后重试"
+    # 快照字段不受语言影响
+    assert english.json()["current"] == chinese.json()["current"]
+    assert english.json()["current"]["updated_at"] == version
+    # 缺省 Accept-Language = 中文
+    assert client.put(f"/api/credentials/{credential_id}/limits",
+                      json=body).json()["error"]["message"] == "凭证已被他人修改，请刷新后重试"
+
+
 def test_other_edit_endpoint_advances_version_and_wins_the_race(admin_client):
     """别的编辑端点（标签）先保存 → 手上的限额版本变陈旧 → 409。
 
