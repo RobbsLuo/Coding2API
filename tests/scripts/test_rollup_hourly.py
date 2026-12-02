@@ -62,8 +62,8 @@ def test_pending_hourly_empty_db_spans_none(db):
     """空库：两侧跨度都是 None，不炸。"""
     report = pending_hourly(db.connect())
     assert report == {
-        "missing": 0, "mismatched": 0, "samples": [],
-        "events": 0, "hourly": 0,
+        "missing": 0, "mismatched": 0, "dim_gaps": 0, "samples": [],
+        "events": 0, "hourly": 0, "hourly_dim": 0,
         "events_span": None, "hourly_span": None,
     }
 

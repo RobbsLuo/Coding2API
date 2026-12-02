@@ -478,7 +478,12 @@ class StatsCollector:
 
     @staticmethod
     def _bump_hourly(conn, event: UsageEvent) -> None:
-        """把一条明细增量累加进所属小时行（同 key 则累加，不存在则插入）。"""
+        """把一条明细增量累加进所属小时行（同 key 则累加，不存在则插入）。
+
+        同一事务里写两张汇总表：`usage_hourly`（按人/渠道/模型，服务总览与图表）
+        与 `usage_hourly_dim`（多带凭证/Key/错误类型，服务明细被清理后的按凭证
+        与按 Key 统计）。两张表的值都由同一条明细算出，不会互相漂移。
+        """
         conn.execute(
             """
             INSERT INTO usage_hourly (hour_utc, username, provider, model, requests, ok_count,
@@ -524,6 +529,63 @@ class StatsCollector:
              event.cost_usd or 0.0,
              event.cost_cny or 0.0,
              0 if event.cost_usd is None else 1,
+             (event.latency_ms or 0) if event.ok else 0,
+             (event.ttfb_ms or 0) if event.ok else 0,
+             1 if event.cache_hit else 0),
+        )
+        # 全维度表：维度列用哨兵 '' 而不是 NULL——SQLite 的主键里 NULL 不参与
+        # 唯一性判定，`ON CONFLICT` 不会命中，增量累加会退化成无限 INSERT。
+        conn.execute(
+            """
+            INSERT INTO usage_hourly_dim (hour_utc, username, provider, model,
+                                          credential_id, api_key_id, error_type,
+                                          requests, ok_count,
+                                          input_tokens, output_tokens, reasoning_tokens,
+                                          cached_tokens, cached_known, cached_input_tokens,
+                                          credit_sum, credit_known, credit_estimated_known,
+                                          cost_usd_sum, cost_cny_sum, cost_known, cost_unknown,
+                                          latency_sum, ttfb_sum, cache_hits)
+            VALUES (?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(hour_utc, username, provider, model,
+                        credential_id, api_key_id, error_type) DO UPDATE SET
+                requests = requests + 1,
+                ok_count = ok_count + excluded.ok_count,
+                input_tokens = input_tokens + excluded.input_tokens,
+                output_tokens = output_tokens + excluded.output_tokens,
+                reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
+                cached_tokens = cached_tokens + excluded.cached_tokens,
+                cached_known = cached_known + excluded.cached_known,
+                cached_input_tokens = cached_input_tokens + excluded.cached_input_tokens,
+                credit_sum = COALESCE(credit_sum, 0) + excluded.credit_sum,
+                credit_known = credit_known + excluded.credit_known,
+                credit_estimated_known = credit_estimated_known + excluded.credit_estimated_known,
+                cost_usd_sum = COALESCE(cost_usd_sum, 0) + excluded.cost_usd_sum,
+                cost_cny_sum = COALESCE(cost_cny_sum, 0) + excluded.cost_cny_sum,
+                cost_known = cost_known + excluded.cost_known,
+                cost_unknown = cost_unknown + excluded.cost_unknown,
+                latency_sum = latency_sum + excluded.latency_sum,
+                ttfb_sum = ttfb_sum + excluded.ttfb_sum,
+                cache_hits = cache_hits + excluded.cache_hits
+            """,
+            ((event.ts // 3600) * 3600, event.username, event.provider, event.model,
+             event.credential_id or "", event.api_key_id or "",
+             event.error_type or "",
+             int(event.ok),
+             event.input_tokens or 0, event.output_tokens or 0,
+             event.reasoning_tokens or 0,
+             event.cached_tokens or 0,
+             0 if event.cached_tokens is None else 1,
+             0 if event.cached_tokens is None else (event.input_tokens or 0),
+             event.credit or 0.0,
+             0 if event.credit is None else 1,
+             1 if event.credit_estimated else 0,
+             event.cost_usd or 0.0,
+             event.cost_cny or 0.0,
+             0 if event.cost_usd is None else 1,
+             # 拿到用量却定不了价：Key 成本配额据此 fail closed（见 schema 注释）
+             (1 if event.cost_usd is None
+              and (event.input_tokens is not None
+                   or event.output_tokens is not None) else 0),
              (event.latency_ms or 0) if event.ok else 0,
              (event.ttfb_ms or 0) if event.ok else 0,
              1 if event.cache_hit else 0),
@@ -691,6 +753,63 @@ class StatsCollector:
                     cost_usd_sum = excluded.cost_usd_sum,
                     cost_cny_sum = excluded.cost_cny_sum,
                     cost_known = excluded.cost_known,
+                    latency_sum = excluded.latency_sum,
+                    ttfb_sum = excluded.ttfb_sum,
+                    cache_hits = excluded.cache_hits
+                """, (since, since))
+            # 全维度表同样重算。两张表的聚合值必须一致（同一条明细、同一套
+            # SUM 口径），所以放在同一事务里，避免中途失败留下「一张新一张旧」。
+            conn.execute(
+                """
+                INSERT INTO usage_hourly_dim (hour_utc, username, provider, model,
+                                              credential_id, api_key_id, error_type,
+                                              requests, ok_count,
+                                              input_tokens, output_tokens, reasoning_tokens,
+                                              cached_tokens, cached_known, cached_input_tokens,
+                                              credit_sum, credit_known, credit_estimated_known,
+                                              cost_usd_sum, cost_cny_sum, cost_known, cost_unknown,
+                                              latency_sum, ttfb_sum, cache_hits)
+                SELECT (ts / 3600) * 3600 AS hour_utc, username, provider, model,
+                       COALESCE(credential_id, ''), COALESCE(api_key_id, ''),
+                       COALESCE(error_type, ''),
+                       COUNT(*), SUM(ok),
+                       COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+                       COALESCE(SUM(reasoning_tokens), 0),
+                       COALESCE(SUM(cached_tokens), 0),
+                       SUM(CASE WHEN cached_tokens IS NULL THEN 0 ELSE 1 END),
+                       COALESCE(SUM(CASE WHEN cached_tokens IS NOT NULL
+                                         THEN input_tokens END), 0),
+                       COALESCE(SUM(credit), 0), SUM(CASE WHEN credit IS NULL THEN 0 ELSE 1 END),
+                       SUM(CASE WHEN credit_estimated = 1 AND credit IS NOT NULL THEN 1 ELSE 0 END),
+                       COALESCE(SUM(cost_usd), 0), COALESCE(SUM(cost_cny), 0),
+                       SUM(CASE WHEN cost_usd IS NULL THEN 0 ELSE 1 END),
+                       SUM(CASE WHEN cost_usd IS NULL
+                                 AND (input_tokens IS NOT NULL
+                                      OR output_tokens IS NOT NULL)
+                           THEN 1 ELSE 0 END),
+                       COALESCE(SUM(CASE WHEN ok = 1 THEN latency_ms END), 0),
+                       COALESCE(SUM(CASE WHEN ok = 1 THEN ttfb_ms END), 0),
+                       COALESCE(SUM(cache_hit), 0)
+                FROM usage_events WHERE (? IS NULL OR ts >= ?)
+                GROUP BY hour_utc, username, provider, model,
+                         credential_id, api_key_id, error_type
+                ON CONFLICT(hour_utc, username, provider, model,
+                            credential_id, api_key_id, error_type) DO UPDATE SET
+                    requests = excluded.requests,
+                    ok_count = excluded.ok_count,
+                    input_tokens = excluded.input_tokens,
+                    output_tokens = excluded.output_tokens,
+                    reasoning_tokens = excluded.reasoning_tokens,
+                    cached_tokens = excluded.cached_tokens,
+                    cached_known = excluded.cached_known,
+                    cached_input_tokens = excluded.cached_input_tokens,
+                    credit_sum = excluded.credit_sum,
+                    credit_known = excluded.credit_known,
+                    credit_estimated_known = excluded.credit_estimated_known,
+                    cost_usd_sum = excluded.cost_usd_sum,
+                    cost_cny_sum = excluded.cost_cny_sum,
+                    cost_known = excluded.cost_known,
+                    cost_unknown = excluded.cost_unknown,
                     latency_sum = excluded.latency_sum,
                     ttfb_sum = excluded.ttfb_sum,
                     cache_hits = excluded.cache_hits

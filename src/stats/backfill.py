@@ -130,6 +130,33 @@ _EVENT_HOURLY_SQL = """
     FROM usage_events GROUP BY 1, 2, 3, 4
 """
 
+# 明细按 (小时, 用户, 渠道, 模型, 凭证, Key, 错误类型) 聚合——与 usage_hourly_dim
+# 的主键同粒度。维度列用 `COALESCE(..., '')` 与写入路径的哨兵口径一致。
+_EVENT_HOURLY_DIM_SQL = """
+    SELECT (ts / 3600) * 3600 AS hour_utc, username, provider, model,
+           COALESCE(credential_id, '') AS credential_id,
+           COALESCE(api_key_id, '') AS api_key_id,
+           COALESCE(error_type, '') AS error_type,
+           COUNT(*) AS requests, SUM(ok) AS ok_count,
+           COALESCE(SUM(input_tokens), 0) AS input_tokens,
+           COALESCE(SUM(output_tokens), 0) AS output_tokens,
+           COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+           COALESCE(SUM(CASE WHEN cached_tokens IS NOT NULL
+                             THEN input_tokens ELSE 0 END), 0) AS cached_input_tokens
+    FROM usage_events
+    GROUP BY 1, 2, 3, 4, 5, 6, 7
+"""
+
+# 维度表比对同四列数值（维度列本身参与 JOIN 条件，不需要再比）
+_GAP_MISMATCH_DIM_SQL = """
+    h.requests IS NULL OR h.requests != ev.requests
+    OR h.ok_count != ev.ok_count
+    OR h.input_tokens != ev.input_tokens
+    OR h.output_tokens != ev.output_tokens
+    OR h.cached_tokens != ev.cached_tokens
+    OR h.cached_input_tokens != ev.cached_input_tokens
+"""
+
 
 def _span(conn, table: str, column: str) -> tuple[int, int] | None:
     """表内 `column` 的 (最小, 最大)；空表返回 None。"""
@@ -145,12 +172,16 @@ def pending_hourly(conn, limit: int = 10) -> dict[str, Any]:
 
     - `missing`：明细有、汇总里**没有该行**的分组键数；
     - `mismatched`：汇总行在，但请求数 / 令牌数与明细对不上的分组键数；
+    - `dim_gaps`：全维度汇总（`usage_hourly_dim`）的缺口行数（缺行 + 不符），
+      它服务按凭证 / 按 Key 统计，粒度是 7 元组，故单独计数；
     - `samples`：前 `limit` 个缺口样例（便于人工确认是不是真缺）；
-    - `events` / `hourly`：明细条数与汇总行数；
+    - `events` / `hourly` / `hourly_dim`：明细条数与两张汇总表的行数；
     - `events_span` / `hourly_span`：两侧各自的时间跨度。
 
     **口径**：明细只保留 90 天，故「汇总起点晚于明细起点」意味着更早的小时既无
-    明细也无汇总，无法还原（由调用方提示，不是本函数的缺口）。
+    明细也无汇总，无法还原（由调用方提示，不是本函数的缺口）。同理，老库升级到
+    v45 之前的历史明细从未写进 `usage_hourly_dim`，需要跑一次 `rollup_hourly`
+    回填（明细还在的范围内）。
     """
     gaps: list[tuple[int, str, str, str, int, bool]] = []
     for row in conn.execute(
@@ -166,13 +197,33 @@ def pending_hourly(conn, limit: int = 10) -> dict[str, Any]:
             """):
         gaps.append((row["hour_utc"], row["username"], row["provider"],
                      row["model"], row["requests"], bool(row["missing"])))
+    # 全维度汇总同样比对：它服务按凭证 / 按 Key 统计，缺行会让那些页面少数据。
+    # 单独计数而不是并进上面：两者粒度不同（这里是 7 元组），样例要能区分。
+    dim_gaps = 0
+    for _row in conn.execute(
+            f"""
+            SELECT ev.hour_utc, ev.username, ev.provider, ev.model,
+                   ev.credential_id, ev.api_key_id, ev.error_type, ev.requests,
+                   (h.hour_utc IS NULL) AS missing
+            FROM ({_EVENT_HOURLY_DIM_SQL}) ev
+            LEFT JOIN usage_hourly_dim h
+              ON h.hour_utc = ev.hour_utc AND h.username = ev.username
+             AND h.provider = ev.provider AND h.model = ev.model
+             AND h.credential_id = ev.credential_id AND h.api_key_id = ev.api_key_id
+             AND h.error_type = ev.error_type
+            WHERE {_GAP_MISMATCH_DIM_SQL}
+            """):
+        dim_gaps += 1
 
     return {
         "missing": sum(1 for gap in gaps if gap[5]),
         "mismatched": sum(1 for gap in gaps if not gap[5]),
+        "dim_gaps": dim_gaps,
         "samples": gaps[:limit],
         "events": conn.execute("SELECT COUNT(*) c FROM usage_events").fetchone()["c"],
         "hourly": conn.execute("SELECT COUNT(*) c FROM usage_hourly").fetchone()["c"],
+        "hourly_dim": conn.execute(
+            "SELECT COUNT(*) c FROM usage_hourly_dim").fetchone()["c"],
         "events_span": _span(conn, "usage_events", "ts"),
         "hourly_span": _span(conn, "usage_hourly", "hour_utc"),
     }
