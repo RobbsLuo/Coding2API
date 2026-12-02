@@ -1,9 +1,48 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { RotateCcw, TriangleAlert } from "lucide-react";
 import { Button } from "./ui/button";
+import { useI18n } from "../i18n";
 
 type Props = { children: ReactNode };
 type State = { error: Error | null };
+
+/** 失败面板（函数组件以便读 i18n；仍由上方 class 边界捕获）。 */
+function ErrorFallback({ error }: { error: Error }) {
+  const { t } = useI18n();
+  return (
+    <div
+      role="alert"
+      data-testid="error-boundary"
+      className="grid min-h-[50vh] place-items-center p-6"
+    >
+      <div className="w-full max-w-md space-y-3 rounded-xl border border-border bg-card p-5 shadow-sm">
+        <div className="flex items-center gap-2 text-sm font-semibold">
+          <TriangleAlert className="size-4 text-[var(--color-danger,#dc2626)]" />
+          {t("common.errorBoundaryTitle")}
+        </div>
+        <p className="text-sm text-muted-foreground">{t("common.errorBoundaryDesc")}</p>
+        <pre
+          data-testid="error-boundary-message"
+          className="max-h-40 overflow-auto rounded-md bg-muted p-2 text-xs whitespace-pre-wrap break-words"
+        >
+          {error.message || String(error)}
+        </pre>
+        <div className="flex justify-end gap-2">
+          <Button asChild variant="ghost">
+            <a href="/">{t("common.backHome")}</a>
+          </Button>
+          <Button
+            variant="default"
+            data-testid="error-boundary-reload"
+            onClick={() => window.location.reload()}
+          >
+            <RotateCcw className="size-3.5" /> {t("common.reload")}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /**
  * 渲染错误兜底：任何页面组件抛错时给一页可读的失败面板，而不是白屏。
@@ -30,41 +69,6 @@ export class ErrorBoundary extends Component<Props, State> {
   render(): ReactNode {
     const { error } = this.state;
     if (!error) return this.props.children;
-    return (
-      <div
-        role="alert"
-        data-testid="error-boundary"
-        className="grid min-h-[50vh] place-items-center p-6"
-      >
-        <div className="w-full max-w-md space-y-3 rounded-xl border border-border bg-card p-5 shadow-sm">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <TriangleAlert className="size-4 text-[var(--color-danger,#dc2626)]" />
-            页面出错了
-          </div>
-          <p className="text-sm text-muted-foreground">
-            这个页面渲染时遇到异常，其他功能不受影响。可以重载页面重试；若反复出现，
-            请把下面的错误信息与浏览器控制台日志一并反馈。
-          </p>
-          <pre
-            data-testid="error-boundary-message"
-            className="max-h-40 overflow-auto rounded-md bg-muted p-2 text-xs whitespace-pre-wrap break-words"
-          >
-            {error.message || String(error)}
-          </pre>
-          <div className="flex justify-end gap-2">
-            <Button asChild variant="ghost">
-              <a href="/">回到首页</a>
-            </Button>
-            <Button
-              variant="default"
-              data-testid="error-boundary-reload"
-              onClick={() => window.location.reload()}
-            >
-              <RotateCcw className="size-3.5" /> 重新加载
-            </Button>
-          </div>
-        </div>
-      </div>
-    );
+    return <ErrorFallback error={error} />;
   }
 }
