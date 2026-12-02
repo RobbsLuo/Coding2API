@@ -1005,6 +1005,11 @@ class Executor:
         2. 目录级：目录已就绪（`model_aliases` 非空）时，目标模型必须登记在
            某个候选渠道上。"写错的模型名" 与 "没凭证" 对调用方是同一件事：
            档位没生效，照原模型走，另记一条 warning 供运维查配置。
+        3. 凭证级：剩下的凭证里至少有一个**真能选**（`selectable_only=True`：
+           剔除硬禁用与用户暂停，再按账号级模型白名单收窄）。判档位可用性
+           必须与选号口径一致——拿「库里有行」当可用会把硬禁用/暂停/白名单
+           排除的号算成可用，于是档位照切、选号却 0 个候选，小请求直接 503
+           而不是回落原模型。
         """
         providers = self._registered(target)
         if provider_binding:
@@ -1017,7 +1022,8 @@ class Executor:
             providers = [pid for pid in providers if lower in aliases.get(pid, {})]
             if not providers:
                 return False
-        return bool(self._scope().all_rows(providers))
+        return bool(self._deps.credentials.candidates(
+            providers, selectable_only=True, model=target.model))
 
     def resolve_target(self, request: ChatRequest,
                        provider_binding: str | None = None) -> ModelTarget:

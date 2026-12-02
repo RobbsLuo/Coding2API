@@ -9,7 +9,7 @@ import pytest
 from src.compat.openai.request import parse_chat_request
 from src.engine.executor import Executor, ExecutorDeps
 from src.engine.model_tier import parse_tier_rules
-from src.engine.scheduler import Scheduler
+from src.engine.scheduler import ErrorOutcome, Scheduler
 from tests.engine._fallback_support import GOOD, ScriptedProvider
 from tests.engine._fallback_support import add_credential as _add
 from tests.helpers.chat import chat_request as _request
@@ -20,6 +20,12 @@ def _executor(providers, credentials, rules, aliases=None):
         providers=providers, credentials=credentials,
         scheduler=Scheduler(), default_model="glm-5.2",
         model_aliases=aliases or {}, tier_rules=rules))
+
+
+def _cheap_credential_id(credentials) -> str:
+    """trae 渠道那条凭证的 id（`add` 不返回 id，从列表里挑）。"""
+    return next(row["id"] for row in credentials.list_all()
+                if row["provider"] == "trae")
 
 
 def _small_request(model: str = "glm-5.2"):
@@ -198,3 +204,51 @@ async def test_stream_tier_falls_back_to_original_when_no_credentials(repo):
     assert frames and cb.models_seen == ["glm-5.2"]
     db.close()
 
+
+
+@pytest.mark.parametrize("blocked", ["disabled", "paused", "whitelist"])
+def test_tier_falls_back_when_only_credential_is_unselectable(repo, caplog, blocked):
+    """档位目标只有「选不了」的号（硬禁用 / 暂停 / 白名单排除）→ 回落原模型。
+
+    判档位可用性必须与选号同口径：否则档位照切、选号 0 个候选，小请求从
+    「降级失败」变成 503（回归：`all_rows(selectable_only=False)` 只看行数）。
+    """
+    credentials, db = repo
+    _add(credentials, "codebuddy", "cb")
+    _add(credentials, "trae", "tr")
+    cheap_id = _cheap_credential_id(credentials)
+    aliases = {"codebuddy": {"glm-5.2": "glm-5.2"},
+               "trae": {"glm-4.6-flash": "glm-4.6-flash"}}
+    if blocked == "paused":
+        credentials.set_enabled(cheap_id, False)
+    elif blocked == "whitelist":
+        credentials.apply_credential_edit(cheap_id, allowed_models="other-*")
+    else:
+        credentials.save_error(cheap_id, ErrorOutcome(disabled=True))
+    cb = ScriptedProvider("codebuddy", [GOOD])
+    tr = ScriptedProvider("trae", [GOOD])
+    executor = _executor({"codebuddy": cb, "trae": tr}, credentials,
+                         lambda: parse_tier_rules("background:512=glm-4.6-flash"),
+                         aliases)
+    with caplog.at_level(logging.WARNING, logger="src.engine.executor"):
+        assert executor.resolve_target(_small_request()).model == "glm-5.2"
+    assert "无可用上游凭证" in caplog.text
+    db.close()
+
+
+@pytest.mark.asyncio
+async def test_stream_tier_skips_unselectable_credential(repo):
+    """端到端：廉价号全不可选时小请求照原模型成功，不 503。"""
+    credentials, db = repo
+    _add(credentials, "codebuddy", "cb")
+    _add(credentials, "trae", "tr")
+    credentials.set_enabled(_cheap_credential_id(credentials), False)
+    cb = ScriptedProvider("codebuddy", [GOOD])
+    tr = ScriptedProvider("trae", [GOOD])
+    executor = _executor({"codebuddy": cb, "trae": tr}, credentials,
+                         lambda: parse_tier_rules("background:512=glm-4.6-flash"),
+                         {"codebuddy": {"glm-5.2": "glm-5.2"},
+                          "trae": {"glm-4.6-flash": "glm-4.6-flash"}})
+    frames = [frame async for frame in executor.stream(_small_request())]
+    assert frames and cb.models_seen == ["glm-5.2"] and tr.calls == 0
+    db.close()
