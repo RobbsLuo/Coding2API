@@ -377,7 +377,7 @@ def test_refreshable_derived_on_merge_login_credential(repo):
 
 
 def test_refreshable_legacy_row_derived_on_read(repo):
-    """老库行（三列全 NULL）：读路径按需从密文派生一次并回写。"""
+    """老库行（三列全 NULL）：读路径只派生、不写库；回填任务负责落库。"""
     credentials, db = repo
     credential_id = credentials.add(
         provider="codebuddy",
@@ -389,6 +389,10 @@ def test_refreshable_legacy_row_derived_on_read(repo):
     db.connect().commit()
     row = next(item for item in credentials.list_all() if item["id"] == credential_id)
     assert row["refreshable"] == 1
+    assert tuple(db.connect().execute(
+        "SELECT token_expires_at, refreshable FROM credentials WHERE id = ?",
+        (credential_id,)).fetchone()) == (None, None)
+    assert credentials.backfill_token_columns() == 1
     assert tuple(db.connect().execute(
         "SELECT token_expires_at, refreshable FROM credentials WHERE id = ?",
         (credential_id,)).fetchone()) == (2_000_000_000, 1)

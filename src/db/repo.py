@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping
@@ -29,6 +30,8 @@ from ..provider.token_expiry import credential_token_times
 from ..request_context import get_request_id
 from ..sorting import sort_rows, sql_order
 from ..tags import tags_text, tags_value
+
+logger = logging.getLogger(__name__)
 
 
 def _now(now: int | None) -> int:
@@ -289,9 +292,10 @@ def _legacy_token_facts(
 ) -> tuple[int, int, int | None] | None:
     """老库行的一次性派生：`(签发, 到期, refreshable)`；解不开返回 None。
 
-    老库升级后三列都为 NULL：本列写回前不做一次性回填（解密全池会拖慢启动），
-    改在列表读到 / 到期告警时按需派生。**同一份密文只解一次**——token 时间与
-    refreshable 都从这一个明文对象出，不再为两列各付一次密码学开销。
+    老库升级后三列都为 NULL：读路径按需派生（只供本次响应），写回由启动时的一次
+    性任务 `CredentialRepository.backfill_token_columns` 完成。**同一份密文只解
+    一次**——token 时间与 refreshable 都从这一个明文对象出，不再为两列各付一次
+    密码学开销。
 
     None = 密文损坏 / 明文非法：调用方只把展示值退化成 (0, 0, None) 且**不回写**，
     留着下次还能重试；否则一次坏密文会把这三列永久钉成「未知」。
@@ -330,42 +334,66 @@ class CredentialRepository:
         # 锁只按凭证 id 分键，不同凭证互不阻塞。
         self._edit_locks: dict[str, asyncio.Lock] = {}
 
-    def _resolve_token_facts(
-        self, row, data_enc: bytes | None, pending: list[tuple[str, int, int, int | None]],
+    def _token_facts(
+        self, row, data_enc: bytes | None,
     ) -> tuple[int, int, int | None]:
-        """列表页与到期告警共用：`(签发, 到期, refreshable)` + 排队回写。
+        """列表页与到期告警共用：`(签发, 到期, refreshable)`，**纯读**。
 
         判定「需要按需派生」的口径统一为 **`token_expires_at IS NULL`**（老库未
-        回写）。`refreshable` 列值为 NULL 只表示「可续期 / 未知」，**不做派生触发
+        回填）。`refreshable` 列值为 NULL 只表示「可续期 / 未知」，**不做派生触发
         器**——否则派生结果本身为 NULL 的行会被误当成未判定，每刷新一次列表就
-        白解一遍。`token_expires_at` 为 0 = 已写回但确实未知，同样不再解密。
+        白解一遍。`token_expires_at` 为 0 = 已回填但确实未知，同样不再解密。
+
+        派生结果只用于本次响应，不再写库：写回由启动时的一次性任务
+        `backfill_token_columns` 完成。读接口因此不做任何 UPDATE——SQLite 写锁
+        竞争 / BUSY、只读副本部署都不会再让 GET /api/credentials 500。
+
+        派生失败（密文坏、cipher 抛非预期异常）只记日志并退化成「未知」：读接口
+        不该因为一行脏数据而整体失败。
         """
         if row["token_expires_at"] is not None:
             return row["token_issued_at"] or 0, row["token_expires_at"], row["refreshable"]
-        facts = _legacy_token_facts(data_enc, self._cipher)
+        try:
+            facts = _legacy_token_facts(data_enc, self._cipher)
+        except Exception as error:  # noqa: BLE001 - 读路径兜底，绝不让 GET 500
+            logger.warning("凭证 %s token 时间派生失败: %s", row["id"], error)
+            return 0, 0, None
         if facts is None:
             return 0, 0, None
-        pending.append((row["id"], *facts))
         return facts
 
-    def _backfill_token_columns(
-        self, pending: list[tuple[str, int, int, int | None]],
-    ) -> None:
-        """把按需派生的三列写回，后续读路径直接走列值、不再解密。
+    def backfill_token_columns(self) -> int:
+        """一次性幂等回填老库行的三列派生值；返回实际补齐的行数。
 
-        只改这三列：`updated_at` 是编辑冲突检测的版本号，后台派生推进它会让
-        打开中的编辑页误判「被别人改了」；`enabled/disabled/pinned` 等运维状态
-        同理不碰。`WHERE token_expires_at IS NULL` 兜住并发：预刷新若在本次读取
-        之后刚写回真实值，那一次派生不该覆盖它。
+        由启动后的后台任务调用（`src/main.py`），**不在读路径上**：读接口只派生
+        展示值、不写库。只碰这三列：`updated_at` 是编辑冲突检测的版本号，后台
+        派生推进它会让打开中的编辑页误判「被别人改了」；`enabled/disabled/pinned`
+        等运维状态同理不碰。
+
+        `WHERE token_expires_at IS NULL` 让重复执行只处理尚未回填的行（幂等），
+        也兜住并发：预刷新若在本任务读取之后刚写回真实值，这次派生不覆盖它。
+        密文坏掉的行走 `_legacy_token_facts` 的 None 分支直接跳过，留着下次重试。
         """
+        rows = self._db.connect().execute(
+            "SELECT id, data_enc, token_expires_at, token_issued_at, refreshable "
+            "FROM credentials WHERE token_expires_at IS NULL").fetchall()
+        pending: list[tuple[str, int, int, int | None]] = []
+        for row in rows:
+            facts = _legacy_token_facts(row["data_enc"], self._cipher)
+            if facts is None:
+                continue
+            pending.append((row["id"], *facts))
         if not pending:
-            return
+            return 0
+        filled = 0
         with self._db.transaction() as conn:
             for credential_id, issued_at, expires_at, refreshable in pending:
-                conn.execute(
+                cursor = conn.execute(
                     "UPDATE credentials SET token_expires_at = ?, token_issued_at = ?, "
                     "refreshable = ? WHERE id = ? AND token_expires_at IS NULL",
                     (expires_at, issued_at, refreshable, credential_id))
+                filled += cursor.rowcount
+        return filled
 
     def edit_lock(self, credential_id: str) -> asyncio.Lock:
         """取该凭证的编辑锁；调用方把「读 → await → 覆写」整段包在 `async with`。
@@ -1264,16 +1292,15 @@ class CredentialRepository:
                 {"model": item["model"], "cooling_until": item["cooling_until"],
                  "hits": item["hits"], "reason": item["reason"]})
         out: list[dict[str, Any]] = []
-        pending: list[tuple[str, int, int, int | None]] = []
         for row in rows:
             rec = dict(row)
             # data_enc 只用于派生 token 时间，绝不进响应
             data_enc = rec.pop("data_enc", None)
             if not include_nickname:
                 rec["nickname"] = ""
-            # 老库行（token_expires_at IS NULL）在这里派生一次并排队回写。
-            issued_at, expires_at, refreshable = self._resolve_token_facts(
-                row, data_enc, pending)
+            # 老库行（token_expires_at IS NULL）在这里派生一次供本次响应；
+            # 写回由启动时的一次性任务完成，读路径不发 UPDATE。
+            issued_at, expires_at, refreshable = self._token_facts(row, data_enc)
             rec["token_expires_at"] = expires_at
             rec["token_issued_at"] = issued_at
             rec["refreshable"] = refreshable
@@ -1290,7 +1317,6 @@ class CredentialRepository:
                 None if ladder is None else expiring_credits(ladder, secondary, now))
             rec["model_cooldowns"] = cooling.get(row["id"], [])
             out.append(rec)
-        self._backfill_token_columns(pending)
         # 排序在组装后做：额度占比 / 到期额度是派生字段，SQL 排不了。
         # 默认 created_at 升序，与历史行为一致。
         return sort_rows(out, sort, order, CREDENTIAL_SORT_KEYS,
@@ -1320,10 +1346,9 @@ class CredentialRepository:
             "SELECT id, provider, nickname, data_enc, token_expires_at, token_issued_at, "
             "refreshable FROM credentials WHERE disabled = 0").fetchall()
         out: list[dict[str, Any]] = []
-        pending: list[tuple[str, int, int, int | None]] = []
         for row in rows:
-            issued_at, expires_at, _refreshable = self._resolve_token_facts(
-                row, row["data_enc"], pending)
+            issued_at, expires_at, _refreshable = self._token_facts(
+                row, row["data_enc"])
             lifetime = expires_at - issued_at if issued_at > 0 else 0
             if lifetime and lifetime <= within_seconds:
                 continue
@@ -1331,7 +1356,6 @@ class CredentialRepository:
                 out.append({"id": row["id"], "provider": row["provider"],
                             "nickname": row["nickname"],
                             "token_expires_at": expires_at})
-        self._backfill_token_columns(pending)
         return out
 
 
