@@ -333,19 +333,157 @@ def test_launchd_install_script_renders_placeholder():
     assert "--uninstall" in body
 
 
-def test_launchd_install_script_refuses_while_docker_writer_runs():
-    """安装脚本必须在 bootstrap 前挡住双写：容器在跑就拒绝安装。
+INSTALL_LAUNCHD = ROOT / "scripts" / "install-launchd.sh"
+# 安装脚本用到的外部命令：假 docker 用例要精确控制 PATH（CI 的 /usr/bin 有真
+# docker），所以只把必要工具链软链进沙箱 bin，其余一概不可见。
+_INSTALL_TOOLS = ("grep", "sed", "mkdir", "dirname", "id", "sleep")
 
-    2026-12-01 有人重跑安装脚本，宿主进程与容器同时写同一 DATA_DIR，
-    flock 不跨 virtiofs 挡不住，库两次 malformed。防护必须常在。
+
+def _run_install_launchd(tmp_path, *, docker=None, env_extra=None, extra_stubs=None):
+    """在沙箱里真跑安装脚本，返回 (CompletedProcess, 目标 plist 路径)。
+
+    `docker=None` 表示 PATH 里没有 docker（模拟未安装）；`docker` 是替身脚本文本。
+    launchctl / plutil 也必须用替身：CI 的 ubuntu 没有 launchctl，真跑会 127，
+    那样测到的就不是防护分支了。
     """
-    body = (ROOT / "scripts" / "install-launchd.sh").read_text(encoding="utf-8")
+    import shutil
+    import subprocess
+
+    proj = tmp_path / "proj"
+    (proj / "scripts").mkdir(parents=True)
+    (proj / "deploy").mkdir()
+    shutil.copytree(ROOT / "deploy" / "launchd", proj / "deploy" / "launchd")
+    shutil.copy2(INSTALL_LAUNCHD, proj / "scripts" / "install-launchd.sh")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in _INSTALL_TOOLS:
+        (bin_dir / tool).symlink_to(shutil.which(tool))
+    stubs = {"launchctl": "exit 0", "plutil": "exit 0", **(extra_stubs or {})}
+    if docker is not None:
+        stubs["docker"] = docker
+    for name, body in stubs.items():
+        stub = bin_dir / name
+        stub.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
+        stub.chmod(0o755)
+
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        "HOME": str(home),
+        "PATH": str(bin_dir),
+        "DATA_DIR": str(tmp_path / "data"),
+        **(env_extra or {}),
+    }
+    result = subprocess.run(
+        ["/bin/bash", str(proj / "scripts" / "install-launchd.sh")],
+        capture_output=True, text=True, env=env,
+    )
+    return result, home / "Library" / "LaunchAgents" / "com.coding2api.plist"
+
+
+def test_launchd_guard_has_no_swallowed_docker_query():
+    """docker 查询失败不得被 2>/dev/null 吞掉（正是 fail-open 的来源）。"""
+    body = INSTALL_LAUNCHD.read_text(encoding="utf-8")
     assert "docker ps" in body
-    assert "CONTAINER=" in body
-    assert "双写" in body
+    assert "docker ps --format '{{.Names}}' 2>/dev/null" not in body
+    assert "grep -qxF" in body, "容器名必须精确等值匹配，不能子串命中"
     # 卸载分支必须先于防护（卸载永远允许），防护必须先于 bootstrap。
     assert body.index("--uninstall") < body.index("docker ps")
     assert body.index("docker ps") < body.index("launchctl bootstrap")
+    assert INSTALL_LAUNCHD.stat().st_mode & 0o111, "安装脚本没有执行位"
+
+
+def test_launchd_install_fails_closed_when_docker_missing(tmp_path):
+    """查不了（未装 docker）必须拒装，文案与「未发现同名容器」可区分。"""
+    result, plist = _run_install_launchd(tmp_path)
+    assert result.returncode != 0
+    assert "无法确认写者" in result.stderr
+    assert "docker 命令" in result.stderr
+    assert "已发现写者" not in result.stderr
+    assert "未发现写者" not in result.stderr
+    assert not plist.exists(), "拒装时不得落盘 plist"
+
+
+def test_launchd_install_fails_closed_when_daemon_down(tmp_path):
+    """docker ps 非 0（daemon 未起）同样 fail-closed，且原因文案不同。"""
+    stub = 'echo "Cannot connect to the Docker daemon" >&2\nexit 1'
+    result, plist = _run_install_launchd(tmp_path, docker=stub)
+    assert result.returncode != 0
+    assert "daemon 不可达" in result.stderr
+    assert "docker 命令" not in result.stderr, "必须与「命令不存在」分支区分开"
+    assert "已发现写者" not in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_refuses_while_container_writer_runs(tmp_path):
+    """docker 查到同名容器：拒装，且提示里带容器名与 DATA_DIR。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "coding2api"\necho "other"\nexit 0')
+    assert result.returncode != 0
+    assert "已发现写者" in result.stderr
+    assert "coding2api" in result.stderr
+    assert str(tmp_path / "data") in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_proceeds_when_no_writer(tmp_path):
+    """查询成功且未命中 → 继续安装，plist really 落盘。"""
+    result, plist = _run_install_launchd(tmp_path, docker='echo "other"\nexit 0')
+    assert result.returncode == 0, result.stderr
+    assert plist.is_file()
+    assert str(tmp_path / "proj") in plist.read_text(encoding="utf-8"), \
+        "占位符应被渲染成沙箱项目根"
+
+
+@pytest.mark.parametrize(
+    ("env_extra", "names", "refused"),
+    [
+        # 默认名 coding2api：精确命中才拒装，coding2api-foo 不得误判。
+        ({}, "coding2api", True),
+        ({}, "coding2api-foo", False),
+        # 默认名由 COMPOSE_PROJECT_NAME 推导。
+        ({"COMPOSE_PROJECT_NAME": "proj"}, "proj", True),
+        ({"COMPOSE_PROJECT_NAME": "proj"}, "coding2api", False),
+        # 显式覆盖优先于 COMPOSE_PROJECT_NAME。
+        ({"COMPOSE_PROJECT_NAME": "proj", "INSTALL_LAUNCHD_CONTAINER": "my-svc"},
+         "my-svc", True),
+        ({"COMPOSE_PROJECT_NAME": "proj", "INSTALL_LAUNCHD_CONTAINER": "my-svc"},
+         "proj", False),
+    ],
+)
+def test_launchd_install_container_name_matching(tmp_path, env_extra, names, refused):
+    """容器名来源与精确等值匹配：名字对不上就装，对得上就拒。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker=f'echo "{names}"\nexit 0', env_extra=env_extra)
+    if refused:
+        assert result.returncode != 0
+        assert "已发现写者" in result.stderr
+        assert not plist.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert plist.is_file()
+
+
+def test_launchd_install_refuses_when_host_process_writes_data_dir(tmp_path):
+    """docker 无同名容器但有宿主进程占用同一 DATA_DIR：同样拒装。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "other"\nexit 0',
+        extra_stubs={"pgrep": "exit 0"})
+    assert result.returncode != 0
+    assert "宿主进程" in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_install_allow_dual_write_escape_hatch(tmp_path):
+    """ALLOW_DUAL_WRITE=1 是唯一放行口，必须留醒目警告。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "coding2api"\nexit 0',
+        env_extra={"ALLOW_DUAL_WRITE": "1"})
+    assert result.returncode == 0, result.stderr
+    assert "ALLOW_DUAL_WRITE" in result.stderr
+    assert "跳过双写检查" in result.stderr
+    assert plist.is_file()
 
 
 def test_launchd_template_starts_via_wrapper_not_bare_uvicorn():

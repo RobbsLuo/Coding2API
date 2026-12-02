@@ -15,7 +15,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LABEL="com.coding2api"
-CONTAINER="coding2api"
+# 容器名默认由 Compose 项目名推导（缺省 coding2api），INSTALL_LAUNCHD_CONTAINER
+# 可显式覆盖。匹配一律用精确等值（grep -xF），不做子串/前缀匹配。
+CONTAINER="${INSTALL_LAUNCHD_CONTAINER:-${COMPOSE_PROJECT_NAME:-coding2api}}"
 TEMPLATE="$ROOT/deploy/launchd/$LABEL.plist"
 DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DOMAIN="gui/$(id -u)"
@@ -31,10 +33,43 @@ fi
 # launchd 与容器会同时写同一份 SQLite，且 flock 不跨 virtiofs，单实例锁
 # 挡不住（2026-12-01 实测两次 database disk image is malformed）。
 # 卸载分支在上面，永远允许；切回 launchd 必须先停容器。
-if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER"; then
-    echo "拒绝安装：$CONTAINER 容器仍在运行，同一 DATA_DIR 不能双写。" >&2
-    echo "先停容器：docker compose -f docker-compose.yml -f docker-compose.public.yml stop $CONTAINER" >&2
+#
+# 判定是 fail-closed 三态：明确查到写者 → 拒装；确认无写者 → 继续；
+# **查不了**（docker 未安装 / daemon 未起）→ 也拒装。放行只在「查询成功且
+# 未命中」之后发生，否则 daemon 停着或改用 podman/宿主直跑时防护会静默失效，
+# 正是要防的双写场景。逃生阀 ALLOW_DUAL_WRITE=1 默认关闭，仅供确认风险后手工放行。
+DATA_DIR_CHECKED="${DATA_DIR:-$ROOT/data}"
+
+_dw_escape() {
+    [[ "${ALLOW_DUAL_WRITE:-0}" == "1" ]] || return 1
+    echo "警告：ALLOW_DUAL_WRITE=1 已跳过双写检查——同一 DATA_DIR 可能出现两个写者，请自行审计。" >&2
+    return 0
+}
+
+# 命中写者或查不了时调用：逃生阀放行，否则拒装并给出可复制的修复/绕过命令。
+_dw_blocked() {
+    if _dw_escape; then
+        return 0
+    fi
+    echo "拒绝安装：$1" >&2
+    echo "被检查的容器名=$CONTAINER；DATA_DIR=$DATA_DIR_CHECKED" >&2
+    echo "同一 DATA_DIR 不能双写（宿主与容器同时写 SQLite 会损坏库，flock 不跨 virtiofs）。" >&2
+    echo "修复：停掉写者——docker compose stop $CONTAINER，或停掉宿主进程（pgrep -fl '$DATA_DIR_CHECKED'）。" >&2
+    echo "确认可承担风险后再绕过：ALLOW_DUAL_WRITE=1 $0" >&2
     exit 1
+}
+
+if ! command -v docker >/dev/null; then
+    _dw_blocked "无法确认写者：本机找不到 docker 命令（未安装或不在 PATH）"
+elif ! _dw_names="$(docker ps --format '{{.Names}}')"; then
+    _dw_blocked "无法确认写者：docker daemon 不可达（docker ps 执行失败）"
+elif printf '%s\n' "$_dw_names" | grep -qxF "$CONTAINER"; then
+    _dw_blocked "已发现写者：docker 容器 $CONTAINER 正在运行"
+elif command -v podman >/dev/null && podman ps --format '{{.Names}}' | grep -qxF "$CONTAINER"; then
+    _dw_blocked "已发现写者：podman 容器 $CONTAINER 正在运行"
+elif command -v pgrep >/dev/null && pgrep -fl "$DATA_DIR_CHECKED" >/dev/null; then
+    # 宿主直跑进程或换了运行时：按 DATA_DIR 兜底探测同一份数据的写者。
+    _dw_blocked "已发现写者：有宿主进程在使用 $DATA_DIR_CHECKED（pgrep 命中）"
 fi
 
 if [[ ! -f "$TEMPLATE" ]]; then
