@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { api } from "../api/client";
+import { useI18n } from "../i18n";
 import { providerLabel } from "../api/providers";
 import type { BuiltinProvider, Provider, TosRisk } from "../api/types";
 import { useDialogFocus } from "../hooks/useDialogFocus";
@@ -134,6 +135,7 @@ export function AddCredentialDialog({
   onNotice: (message: string) => void;
   onError: (message: string) => void;
 }) {
+  const { t } = useI18n();
   const [tab, setTab] = useState<TabValue>("login");
   const [busy, setBusy] = useState(false);
   // 进行中的登录：state 用于 cancel 精确取消那一次流程，timer 用于卸载时清轮询
@@ -410,7 +412,7 @@ export function AddCredentialDialog({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="添加凭证"
+        aria-label={t("credentialDialog.open")}
         data-testid="add-credential-dialog"
         onClick={(event) => event.stopPropagation()}
         className="max-h-[90vh] w-full max-w-lg animate-in overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-xl fade-in-0 zoom-in-95"
@@ -418,12 +420,12 @@ export function AddCredentialDialog({
         <div className="mb-4 flex items-center justify-between">
           <h2 className="flex items-center gap-2 text-sm font-semibold">
             <Plus className="size-4 text-muted-foreground" />
-            添加凭证
+            {t("credentialDialog.open")}
           </h2>
           <Button
             size="icon"
             variant="ghost"
-            aria-label="关闭"
+            aria-label={t("credentialDialog.close")}
             data-testid="add-credential-close"
             disabled={loginProviders.includes("trae")}
             onClick={requestClose}
@@ -437,8 +439,8 @@ export function AddCredentialDialog({
           testId="add-credential-tab"
           onChange={(value) => setTab(value as TabValue)}
           options={[
-            { value: "login", label: "登录渠道" },
-            { value: "import", label: "JSON 导入" },
+            { value: "login", label: t("credentialDialog.tabLogin") },
+            { value: "import", label: t("credentialDialog.tabImport") },
           ]}
         />
 

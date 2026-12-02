@@ -18,10 +18,12 @@ import type { NavBadgeKey, NavBadges, SessionInfo } from "../api/types";
 import { navBadgeView } from "@/lib/navBadges";
 import { NavBadge } from "@/ui";
 import { cn } from "@/lib/utils";
+import { useI18n, type MessageKey } from "../i18n";
 
 export interface NavItem {
   to: string;
-  label: string;
+  /** 文案 key（见 `i18n/messages.ts`）；语言切换后按当前语言渲染。 */
+  labelKey: MessageKey;
   icon: typeof Database;
   end?: boolean;
   /** 操作员（含 admin）也可见；缺省 = 仅 admin。与路由守卫同一门槛。 */
@@ -32,10 +34,10 @@ export interface NavItem {
 
 /** 桌面端一级导航，按使用频率排序。 */
 export const NAV: NavItem[] = [
-  { to: "/", label: "凭证管理", icon: Database, end: true, badgeKey: "credentials" },
-  { to: "/stats", label: "用量统计", icon: BarChart3 },
-  { to: "/playground", label: "Playground", icon: TerminalSquare },
-  { to: "/api-keys", label: "API Key", icon: KeyRound, badgeKey: "api_keys" },
+  { to: "/", labelKey: "nav.credentials", icon: Database, end: true, badgeKey: "credentials" },
+  { to: "/stats", labelKey: "nav.stats", icon: BarChart3 },
+  { to: "/playground", labelKey: "nav.playground", icon: TerminalSquare },
+  { to: "/api-keys", labelKey: "nav.apiKeys", icon: KeyRound, badgeKey: "api_keys" },
 ];
 
 /**
@@ -49,16 +51,16 @@ export const NAV: NavItem[] = [
  * 自然不渲染角标，无需在这里重复判角色。
  */
 export const ADMIN_NAV: NavItem[] = [
-  { to: "/users", label: "用户管理", icon: UsersRound, badgeKey: "users" },
-  { to: "/audit", label: "审计日志", icon: ScrollText },
-  { to: "/logs", label: "服务端日志", icon: FileTerminal },
-  { to: "/alerts", label: "运维告警", icon: BellRing, badgeKey: "alerts" },
-  { to: "/backups", label: "备份与恢复", icon: DatabaseBackup },
-  { to: "/upstream", label: "上游状态", icon: RadioTower, operator: true, badgeKey: "upstream" },
-  { to: "/billing", label: "月度账单", icon: Receipt, operator: true },
-  { to: "/models", label: "模型列表", icon: Boxes, operator: true,
+  { to: "/users", labelKey: "nav.users", icon: UsersRound, badgeKey: "users" },
+  { to: "/audit", labelKey: "nav.audit", icon: ScrollText },
+  { to: "/logs", labelKey: "nav.logs", icon: FileTerminal },
+  { to: "/alerts", labelKey: "nav.alerts", icon: BellRing, badgeKey: "alerts" },
+  { to: "/backups", labelKey: "nav.backups", icon: DatabaseBackup },
+  { to: "/upstream", labelKey: "nav.upstream", icon: RadioTower, operator: true, badgeKey: "upstream" },
+  { to: "/billing", labelKey: "nav.billing", icon: Receipt, operator: true },
+  { to: "/models", labelKey: "nav.models", icon: Boxes, operator: true,
     badgeKey: "model_catalog_stale" },
-  { to: "/settings", label: "任务与配置", icon: SlidersHorizontal, badgeKey: "tasks" },
+  { to: "/settings", labelKey: "nav.settings", icon: SlidersHorizontal, badgeKey: "tasks" },
 ];
 
 /** 品牌标记：多路渠道管道汇聚进单一出口（Coding2API 的产品故事）。 */
@@ -97,6 +99,7 @@ function NavEntry({
   badges?: NavBadges;
   onNavigate?: () => void;
 }) {
+  const { t } = useI18n();
   const badge = item.badgeKey ? navBadgeView(item.badgeKey, badges) : null;
   return (
     <NavLink
@@ -115,7 +118,7 @@ function NavEntry({
       }
     >
       <item.icon className="size-4 shrink-0" />
-      <span className="truncate">{item.label}</span>
+      <span className="truncate">{t(item.labelKey)}</span>
       {badge && <NavBadge value={badge.value} tone={badge.tone} label={badge.label} />}
     </NavLink>
   );
@@ -150,18 +153,19 @@ export function SidebarNav({
   badges?: NavBadges;
   onNavigate?: () => void;
 }) {
+  const { t } = useI18n();
   const adminNav = ADMIN_NAV.filter(
     (item) => session.is_admin || (session.is_operator && item.operator),
   );
   return (
-    <nav className="flex flex-1 flex-col gap-0.5 overflow-y-auto px-2 py-2" aria-label="主导航">
-      <GroupLabel>控制台</GroupLabel>
+    <nav className="flex flex-1 flex-col gap-0.5 overflow-y-auto px-2 py-2" aria-label={t("nav.aria")}>
+      <GroupLabel>{t("nav.group.console")}</GroupLabel>
       {NAV.map((item) => (
         <NavEntry key={item.to} item={item} badges={badges} onNavigate={onNavigate} />
       ))}
       {adminNav.length > 0 && (
         <>
-          <GroupLabel>管理</GroupLabel>
+          <GroupLabel>{t("nav.group.admin")}</GroupLabel>
           {adminNav.map((item) => (
             <NavEntry key={item.to} item={item} badges={badges} onNavigate={onNavigate} />
           ))}

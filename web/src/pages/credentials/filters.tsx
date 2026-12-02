@@ -2,6 +2,7 @@ import { Search } from "lucide-react";
 import { DEFAULT_FILTERS, ANY } from "../../lib/credentialList";
 import type { CountedOption, CredentialFilters, GroupSort } from "../../lib/credentialList";
 import { Button, Input, Select } from "../../ui";
+import { useI18n } from "../../i18n";
 import { BATCH_BUTTONS, type BatchButton } from "./helpers";
 
 /** 筛选工具条：纯展示层收敛，不改后端排序（后端仍按 sort/order 给全量）。 */
@@ -28,6 +29,9 @@ export function CredentialFilterBar({
   onFiltersChange: (next: CredentialFilters) => void;
   onGroupSortChange: (next: GroupSort) => void;
 }) {
+  const { t, lang } = useI18n();
+  /** 计数括号按语言走：中文全角，英文半角。 */
+  const paren = (value: number) => (lang === "zh" ? `（${value}）` : ` (${value})`);
   return (
             <div className="flex flex-wrap items-center gap-2 pb-3" data-testid="credentials-toolbar">
               {/* 窄屏：搜索独占一行，三个下拉两列排满；宽屏三者回到同一行顺排
@@ -39,8 +43,8 @@ export function CredentialFilterBar({
                 <Input
                   value={filters.query}
                   data-testid="credential-search"
-                  aria-label="搜索凭证"
-                  placeholder="搜索昵称 / 渠道 / id"
+                  aria-label={t("filters.searchAria")}
+                  placeholder={t("filters.searchPlaceholder")}
                   className="h-8 w-full pl-7 text-xs sm:w-52"
                   onChange={(event) => onFiltersChange({ ...filters, query: event.target.value })}
                 />
@@ -49,28 +53,28 @@ export function CredentialFilterBar({
               <Select
                 value={filters.provider}
                 data-testid="credential-provider-filter"
-                aria-label="按渠道筛选"
+                aria-label={t("filters.providerAria")}
                 className="h-8 min-w-0 text-xs sm:w-40"
                 onChange={(event) => onFiltersChange({ ...filters, provider: event.target.value })}
               >
-                <option value={ANY}>全部渠道（{total}）</option>
+                <option value={ANY}>{t("filters.allProviders")}{paren(total)}</option>
                 {providerCounts.map((option) => (
                   <option key={option.value} value={option.value}>
-                    {option.label}（{option.count}）
+                    {option.label}{paren(option.count)}
                   </option>
                 ))}
               </Select>
               <Select
                 value={filters.state}
                 data-testid="credential-state-filter"
-                aria-label="按状态筛选"
+                aria-label={t("filters.statusAria")}
                 className="h-8 min-w-0 text-xs sm:w-40"
                 onChange={(event) => onFiltersChange({ ...filters, state: event.target.value })}
               >
-                <option value={ANY}>全部状态（{total}）</option>
+                <option value={ANY}>{t("filters.allStatus")}{paren(total)}</option>
                 {stateCounts.map((option) => (
                   <option key={option.value} value={option.value}>
-                    {option.label}（{option.count}）
+                    {option.label}{paren(option.count)}
                   </option>
                 ))}
               </Select>
@@ -80,14 +84,14 @@ export function CredentialFilterBar({
                 <Select
                   value={filters.tag}
                   data-testid="credential-tag-filter"
-                  aria-label="按标签筛选"
+                  aria-label={t("filters.tagAria")}
                   className="h-8 min-w-0 text-xs sm:w-40"
                   onChange={(event) => onFiltersChange({ ...filters, tag: event.target.value })}
                 >
-                  <option value={ANY}>全部标签（{total}）</option>
+                  <option value={ANY}>{t("filters.allTags")}{paren(total)}</option>
                   {tagCounts.map((option) => (
                     <option key={option.value} value={option.value}>
-                      {option.label}（{option.count}）
+                      {option.label}{paren(option.count)}
                     </option>
                   ))}
                 </Select>
@@ -98,12 +102,12 @@ export function CredentialFilterBar({
               <Select
                 value={groupSort}
                 data-testid="credential-group-sort"
-                aria-label="渠道分组排序"
+                aria-label={t("filters.groupSortAria")}
                 className="h-8 min-w-0 text-xs sm:w-40"
                 onChange={(event) => onGroupSortChange(event.target.value as GroupSort)}
               >
-                <option value="quota">额度从高到低</option>
-                <option value="provider">渠道顺序</option>
+                <option value="quota">{t("filters.sortQuota")}</option>
+                <option value="provider">{t("filters.sortProvider")}</option>
               </Select>
               </div>
               {filtering && (
@@ -112,7 +116,7 @@ export function CredentialFilterBar({
                     className="text-xs text-muted-foreground"
                     data-testid="credential-filter-count"
                   >
-                    筛选后 <strong className="tabular-nums text-foreground">{filteredCount}</strong>
+                    {t("filters.filterCount")} <strong className="tabular-nums text-foreground">{filteredCount}</strong>
                     {" / "}
                     {total}
                   </span>
@@ -122,7 +126,7 @@ export function CredentialFilterBar({
                     data-testid="credential-clear-filters"
                     onClick={() => onFiltersChange(DEFAULT_FILTERS)}
                   >
-                    清空
+                    {t("filters.clear")}
                   </Button>
                 </>
               )}
@@ -142,13 +146,14 @@ export function BatchActionBar({
   onRun: (button: BatchButton) => void;
   onClear: () => void;
 }) {
+  const { t, lang } = useI18n();
   return (
               <div
                 data-testid="credentials-batch-bar"
                 className="mb-3 flex flex-wrap items-center gap-2 rounded-md bg-muted/50 px-3 py-2"
               >
                 <span className="text-xs text-muted-foreground" data-testid="batch-selected-count">
-                  已选 <strong className="tabular-nums text-foreground">{selectedCount}</strong> 个
+                  {t("filters.selected")} <strong className="tabular-nums text-foreground">{selectedCount}</strong>{lang === "zh" ? " 个" : ""}
                 </span>
                 {BATCH_BUTTONS.map((button) => (
                   <Button

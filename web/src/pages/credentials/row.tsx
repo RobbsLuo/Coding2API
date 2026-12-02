@@ -34,6 +34,7 @@ import {
 import type { Credential } from "../../api/types";
 import { editMeta } from "../../api/credentials";
 import type { Ledger } from "../../lib/credentialList";
+import { useI18n } from "../../i18n";
 import { ColumnHint, LongTextTip } from "../../components/Tip";
 import { SortableHead } from "../../components/SortableHead";
 import {
@@ -73,6 +74,7 @@ export function ColumnHeaderRow({
   order: "asc" | "desc";
   toggle: (columnKey: string) => void;
 }) {
+  const { t } = useI18n();
   return (
     <TableRow
       data-testid={`column-header-${groupKey}`}
@@ -81,17 +83,17 @@ export function ColumnHeaderRow({
       {/* 选择列：列头留空（每行的 checkbox 由 Row 渲染，组头的全选在组标题行）。
           必须与 Row 的 checkbox 格一一对应，否则表格 auto 布局会整列错位。 */}
       {canWrite && <TableHead className="w-8" aria-hidden />}
-      <SortableHead label="凭证" columnKey="nickname" active={sort === "nickname"}
+      <SortableHead label={t("col.nickname")} columnKey="nickname" active={sort === "nickname"}
                     direction={order} onToggle={toggle} testId={`sort-${groupKey}-nickname`}
                     hint={<ColumnHint text="昵称；「已指定」＝调度器优先用该凭证（全局唯一）。渠道名与数量在分组标题行。" />} />
-      <SortableHead label="状态 / 健康度" columnKey="health" active={sort === "health"}
+      <SortableHead label={t("col.health")} columnKey="health" active={sort === "health"}
                     direction={order} onToggle={toggle} testId={`sort-${groupKey}-health`}
                     hint={<ColumnHint text="状态：可用/冷却中/已禁用/已暂停/额度耗尽。已暂停只摘对话流量，签到/刷新/探测照常；冷却中到期恢复。健康度四态：已知百分比/未探测/无探测/已耗尽——未探测＝探测失败或渠道未给额度（可重试）≠已耗尽；无探测＝免费层无额度接口。调度器优先百分比高者，打平比积分。" />} />
-      <SortableHead label="额度" columnKey="quota_remaining"
+      <SortableHead label={t("col.quota")} columnKey="quota_remaining"
                     active={sort === "quota_remaining"} direction={order}
                     onToggle={toggle} testId={`sort-${groupKey}-quota_remaining`}
                     hint={<ColumnHint text="剩余 / 总量。周期口径按渠道（CodeBuddy 本周期剩余、TRAE 账户剩余递减、CodeArts 积分余额、zen/kilo 免费层无额度接口）；悬浮额度看口径。下箭头展开本组的变动流水。" />} />
-      <SortableHead label="token 剩余" columnKey="token_expires_at"
+      <SortableHead label={t("col.token")} columnKey="token_expires_at"
                     active={sort === "token_expires_at"} direction={order}
                     onToggle={toggle} testId={`sort-${groupKey}-token_expires_at`}
                     hint={<ColumnHint text="access token 距到期还有多久，取自凭证本身（0 表示渠道未给到期信息，显示 —）。预刷新任务每小时检查，进入 24 小时窗口自动续期；「已过期」＝上游会拒绝，需重登。" />} />
@@ -100,7 +102,7 @@ export function ColumnHeaderRow({
           就会整列错位（操作列从 1207 跳到 926）。故不支持的渠道用一个空占位格顶住，
           而不是让操作列 colSpan 吃掉——占位格不参与内容定宽，列宽口径才不变。 */}
       {showGrowth ? (
-        <SortableHead label="成长中心" columnKey="growth_last_run_at"
+        <SortableHead label={t("col.growth")} columnKey="growth_last_run_at"
                       active={sort === "growth_last_run_at"} direction={order}
                       onToggle={toggle} testId={`sort-${groupKey}-growth_last_run_at`}
                       hint={<ColumnHint text="仅 CodeBuddy：最近一轮成长中心（旅行礼物/任务/连登兑换/盲盒）的领取结果与时间，由定时任务或手动执行写入。汇报较长时截断，悬浮看全文。" />} />
@@ -108,7 +110,7 @@ export function ColumnHeaderRow({
         <TableHead aria-hidden />
       )}
       {canWrite && (
-        <TableHead className="text-right"><span className="inline-flex items-center gap-1">操作<ColumnHint text="探测/签到：行内常驻。更多操作（⋯）：成长中心（仅 CodeBuddy）、活跃上报（CodeBuddy 与 CodeBuddy 国际）、指定、暂停/恢复、删除。变动流水在额度列下箭头。" /></span></TableHead>
+        <TableHead className="text-right"><span className="inline-flex items-center gap-1">{t("col.actions")}<ColumnHint text="探测/签到：行内常驻。更多操作（⋯）：成长中心（仅 CodeBuddy）、活跃上报（CodeBuddy 与 CodeBuddy 国际）、指定、暂停/恢复、删除。变动流水在额度列下箭头。" /></span></TableHead>
       )}
     </TableRow>
   );
@@ -148,6 +150,7 @@ export function Row({
   onConfirmDelete: (id: string | null) => void;
   actions: Actions;
 }) {
+  const { t } = useI18n();
   // 本行讲哪本账由渠道决定（`providerLedger`）：数值、口径说明、流水入口都按
   // 它取——两本账在上游是两套接口、量级差一个数量级，混在一行里会被读成
   // 同一本账的两次读数。CodeArts 的额度来自积分接口，其余渠道是套餐口径。
@@ -182,7 +185,7 @@ export function Row({
       {/* 选择格：与 ColumnHeaderRow 的空表头一一对应（列数恒定）。
           checkbox 只负责勾选，不触发任何行级动作——误点空白处不应产生副作用。 */}
       {canWrite && (
-        <TableCell label="选择" data-label-key="select" className="w-8">
+        <TableCell label={t("col.select")} data-label-key="select" className="w-8">
           <Checkbox
             checked={selected}
             disabled={busy}
@@ -192,7 +195,7 @@ export function Row({
           />
         </TableCell>
       )}
-      <TableCell label="凭证">
+      <TableCell label={t("col.nickname")}>
         {/* 渠道名不在这里重复：它已在组头（按渠道分组后，同一组内所有行的渠道名
             完全相同）。昵称单独占一行，「已指定」紧贴昵称。 */}
         <div className="flex min-w-0 items-center gap-2">
@@ -238,7 +241,7 @@ export function Row({
           )}
         </div>
       </TableCell>
-      <TableCell label="状态 / 健康度">
+      <TableCell label={t("col.health")}>
         {/* 状态 + 健康度合并成一列：两个 Badge 同行，附加说明换行小字 */}
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -264,7 +267,7 @@ export function Row({
           )}
         </div>
       </TableCell>
-      <TableCell label="额度" className="text-xs">
+      <TableCell label={t("col.quota")} className="text-xs">
         <div className="flex flex-wrap items-baseline gap-x-2">
           {/* 数字与流水入口同处一个 inline-flex：按钮跟数字做行内居中对齐，
               而不是与整行 baseline 对齐（图标按钮没有文字基线，会明显偏低）。 */}
@@ -324,11 +327,11 @@ export function Row({
           </div>
         )}
       </TableCell>
-      <TableCell label="token 剩余" className="text-xs">
+      <TableCell label={t("col.token")} className="text-xs">
         <TokenExpiry credential={credential} view={tokenExpiry} />
       </TableCell>
       {showGrowth && (
-        <TableCell label="成长中心" className="text-xs text-muted-foreground">
+        <TableCell label={t("col.growth")} className="text-xs text-muted-foreground">
           {credential.growth_last_result ? (
             // 汇报可能很长（多步领取串成一行）：限宽单行截断，hover 看全文
             <LongTextTip content={credential.growth_last_result}>
@@ -358,10 +361,10 @@ export function Row({
                   disabled={busy}
                   onClick={() => actions.remove(credential)}
                 >
-                  确认删除
+                  {t("row.confirmDelete")}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => onConfirmDelete(null)}>
-                  取消
+                  {t("common.cancel")}
                 </Button>
               </>
             ) : (
@@ -379,7 +382,7 @@ export function Row({
                       data-testid={`probe-${credential.id}`}
                       onClick={() => actions.probe(credential)}
                     >
-                      <RefreshCw className="size-3.5" /> 探测
+                      <RefreshCw className="size-3.5" /> {t("row.probe")}
                     </Button>
                     {supportsCheckin(credential.provider) && (
                       <Button
@@ -389,7 +392,7 @@ export function Row({
                         data-testid={`checkin-${credential.id}`}
                         onClick={() => actions.checkin(credential)}
                       >
-                        <CalendarCheck className="size-3.5" /> 签到
+                        <CalendarCheck className="size-3.5" /> {t("row.checkin")}
                       </Button>
                     )}
                   </>
