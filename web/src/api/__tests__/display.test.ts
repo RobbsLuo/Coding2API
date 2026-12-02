@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { makeCredential } from "@/test-utils";
 import {
@@ -31,6 +33,7 @@ import {
   probeFailureLabel,
   quotaSemantics,
   usageErrorLabel,
+  USAGE_ERROR_LABEL,
 } from "../display";
 
 describe("formatCredit", () => {
@@ -480,6 +483,31 @@ describe("display helpers", () => {
     expect(usageErrorLabel(undefined)).toBe("失败");
     // 后端新增枚举时前端不能显示空白：兜底文案带原值便于对照排查
     expect(usageErrorLabel("brand_new_reason")).toBe("失败（brand_new_reason）");
+  });
+
+  it("与后端 CONTROLLED_ERROR_TYPES 白名单双向同步", () => {
+    // 两份枚举靠注释手工同步（display.ts「来自后端 CONTROLLED_ERROR_TYPES」、
+    // collector.py「与 executor / api 层一一对应」）：后端多一类，归因面板退化成
+    // 「失败（xxx）」；前端多一类，说明后端白名单漏了它、该类型会被静默置 NULL。
+    // 从 cwd 逐级向上找仓库根（vitest 可能从 web/ 或仓库根启动，jsdom 下
+    // import.meta.url 不是 file://，不能用来定位文件）。
+    let root = process.cwd();
+    while (!existsSync(join(root, "src/stats/collector.py"))) {
+      const up = dirname(root);
+      if (up === root) throw new Error("未找到仓库根（src/stats/collector.py）");
+      root = up;
+    }
+    const source = readFileSync(join(root, "src/stats/collector.py"), "utf8");
+    const block = source.match(
+      /CONTROLLED_ERROR_TYPES = frozenset\(\{([\s\S]*?)\}\)/,
+    )?.[1];
+    expect(block, "CONTROLLED_ERROR_TYPES 定义未找到").toBeTruthy();
+    const backend = new Set(
+      [...(block as string).replace(/#.*$/gm, "").matchAll(/"([a-z_]+)"/g)].map(
+        (match) => match[1],
+      ),
+    );
+    expect([...backend].sort()).toEqual(Object.keys(USAGE_ERROR_LABEL).sort());
   });
 
   it("时间与数字格式化处理空值", () => {
