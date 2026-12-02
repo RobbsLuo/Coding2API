@@ -293,8 +293,10 @@ async def test_validate_login_skips_when_credential_data_unavailable(admin_clien
         services.credentials.credential_data = original
 
 
-def test_upstream_poll_reports_warning_when_gateway_rejects_new_key(admin_client):
-    """登录成功但网关 401：响应带 warning，且凭证被标记硬禁用。"""
+def test_upstream_poll_reports_warning_when_gateway_rejects_new_key(admin_client, caplog):
+    """登录先返回成功（校验 pending）；网关 401 的结论稍后落到凭证行与日志。"""
+    import time
+
     app, client = admin_client
     from src.provider.officeace import events as officeace_events
 
@@ -320,12 +322,105 @@ def test_upstream_poll_reports_warning_when_gateway_rejects_new_key(admin_client
 
     app.state.upstream_auth["officeace"] = _OAuth()
 
+    with caplog.at_level("WARNING"):
+        body = client.post("/api/auth/upstream/poll",
+                           json={"provider": "officeace", "state": "s1"}).json()
+        assert body["status"] == "success" and body["merged"] is False
+        assert body["validation"] == "pending" and "warning" not in body
+
+        # 校验在后台跑完：硬禁用 + 原因写回凭证行，日志可观察
+        row = {}
+        for _ in range(100):
+            row = {r["id"]: r for r in app.state.credentials.list_all()}[body["credential_id"]]
+            if row["disabled"]:
+                break
+            time.sleep(0.02)
+        assert row["disabled"] == 1 and "APIG.1009" in row["disabled_reason"]
+        assert any("登录后校验失败" in record.getMessage()
+                   for record in caplog.records)
+
+
+def test_upstream_poll_returns_immediately_when_validation_hangs(admin_client):
+    """上游 `list_models` 挂 30s：登录端点仍立刻返回成功（不再同步等校验）。"""
+    import time
+
+    app, client = admin_client
+
+    class _Provider:
+        id = "officeace"
+
+        async def list_models(self, _data):
+            await asyncio.sleep(30)
+
+        async def probe_quota(self, _data):
+            return Quota(remaining=1, total=1, probed_at=1)
+
+    app.state.services.registry["officeace"] = _Provider()
+
+    class _OAuth:
+        async def poll(self, _state, _username):
+            return AuthResult(credential_data=_officeace_data(), nickname="robbsluo")
+
+    app.state.upstream_auth["officeace"] = _OAuth()
+
+    started = time.monotonic()
     body = client.post("/api/auth/upstream/poll",
                        json={"provider": "officeace", "state": "s1"}).json()
+    assert time.monotonic() - started < 2
     assert body["status"] == "success" and body["merged"] is False
-    assert "APIG.1009" in body["warning"]
-    row = {r["id"]: r for r in app.state.credentials.list_all()}[body["credential_id"]]
-    assert row["disabled"] == 1 and row["disabled_reason"] == body["warning"]
+    assert body["validation"] == "pending"
+    assert any(row["id"] == body["credential_id"]
+               for row in app.state.credentials.list_all())
+
+
+async def test_validate_login_degrades_when_upstream_hangs(admin_client, monkeypatch,
+                                                           caplog):
+    """本层超时（默认 5s 上限）：超时按「校验未完成」降级，不阻断也不误禁用。"""
+    from src.api import credential_login
+
+    app, _ = admin_client
+    services = app.state.services
+    monkeypatch.setattr(credential_login, "LOGIN_VALIDATION_TIMEOUT_SECONDS", 0.05)
+
+    class _Hang:
+        id = "officeace"
+
+        async def list_models(self, _data):
+            await asyncio.sleep(5)
+
+        async def probe_quota(self, _data):
+            return Quota()
+
+    services.registry["officeace"] = _Hang()
+    cid = services.credentials.add(provider="officeace", credential_data=_officeace_data())
+
+    with caplog.at_level("WARNING"):
+        assert await credential_login.validate_login_credential(
+            services, cid, "officeace") == ""
+    row = {r["id"]: r for r in services.credentials.list_all()}[cid]
+    assert row["disabled"] == 0
+    assert any("校验未完成" in record.getMessage() for record in caplog.records)
+
+
+async def test_schedule_login_validation_queues_and_forgets(admin_client):
+    """排队接口：需校验的渠道入 `pending_probes`，跑完自行摘除；不需要的返回 False。"""
+    from src.api.credential_login import schedule_login_validation
+
+    app, _ = admin_client
+    services = app.state.services
+    services.registry["officeace"] = _officeace_provider()
+    pending: list = []
+
+    # 渠道不在 _CHAT_CREDENTIAL_PROBES → 不排队，响应里也就没有 validation
+    assert schedule_login_validation(services, "cred_x", "codearts", pending) is False
+    assert pending == []
+
+    cid = services.credentials.add(provider="officeace", credential_data=_officeace_data())
+    assert schedule_login_validation(services, cid, "officeace", pending) is True
+    assert len(pending) == 1
+    await asyncio.gather(*pending)
+    assert pending == []
+
 
 
 async def test_validate_login_skips_provider_without_list_models(admin_client):
