@@ -64,12 +64,14 @@ def main(argv: list[str] | None = None) -> int:
     database = Database(db_path)
     report = pending_hourly(database.connect())
     print(f"明细 {report['events']} 条，时间 {_span_text(report['events_span'])}")
-    print(f"汇总 {report['hourly']} 行，时间 {_span_text(report['hourly_span'])}")
-    gaps = report["missing"] + report["mismatched"]
+    print(f"汇总 {report['hourly']} 行 / 全维度 {report['hourly_dim']} 行，"
+          f"时间 {_span_text(report['hourly_span'])}")
+    gaps = report["missing"] + report["mismatched"] + report["dim_gaps"]
     if gaps == 0:
         print("小时汇总与明细一致，无需重算")
         return 0
-    print(f"待重算：缺汇总行 {report['missing']} 个分组键，数值不符 {report['mismatched']} 个")
+    print(f"待重算：缺汇总行 {report['missing']} 个分组键，"
+          f"数值不符 {report['mismatched']} 个，全维度缺口 {report['dim_gaps']} 行")
     for hour, username, provider, model, requests, missing in report["samples"]:
         kind = "缺汇总行" if missing else "数值不符"
         print(f"  {_stamp(hour)}  {username:<12} {provider:<12} {model:<24} "

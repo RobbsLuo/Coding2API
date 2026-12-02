@@ -114,9 +114,10 @@ class LimitsRepository:
 def day_usage(db, *, since: int) -> dict[str, Usage]:
     """按凭证聚合 `since`（含）以来的用量。
 
-    数据源是明细表（`usage_events`）而非小时汇总：小时汇总的主键里没有
-    credential_id，无法还原到凭证维度。代价是只覆盖明细保留期（90 天，
-    远大于一天）——对「当日」聚合没有影响。
+    数据源是明细表（`usage_events`）而非小时汇总：凭证级配额要**精确到秒**的
+    当日口径，而汇总表的 `hour_utc` 是整点桶，会把「since 之前那段同小时用量」
+    一起算进来。明细保留 90 天，对「当日」聚合绰绰有余——长期保留的需求由
+    `usage_hourly_dim` 承担（凭证统计页走那张表）。
 
     失败请求也计入（它们同样消耗上游 token/积分）；credit 为 NULL 的行按 0
     累加（不猜）。

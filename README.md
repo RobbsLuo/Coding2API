@@ -409,7 +409,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 - **限额护栏**（行内「设置限额」，四项独立，全空 = 不受限，判定在选号前）：保留积分（剩余 ≤ 值 → 整号停用，余额未知不猜）、每日 token 上限、每日积分上限、按模型 token 上限（`{模型: 上限}`，只停该模型）。当日 = 北京时间自然日。写入 `PUT /api/credentials/{id}/limits`（整体替换，即时生效，审计 `credential.limits`）。
 - **凭证级模型白名单**（同一对话框）：`allowed_models` = fnmatch glob、逗号分隔，`''` = 不限制，语法与 API Key 的模型白名单一致。**只作用于对话 / 推理选号**：不在列表里的模型不选这个号，但不硬禁用、不写冷却，换个模型立即可用；签到 / 刷新 / 探活 / 额度探测 / 模型列表等后台路径不受限。模型名无法判定（空 / `auto`）时放行，避免把池子摘空。
 - **账号级模型黑名单**（`blocked_models`，同语法同语义，与白名单取**交集**、黑名单优先）：某号被某模型封了（`11102` 负缓存 / `6004` 模型限流）时只摘掉那一个模型，不必整号停用。同样只影响选号、不硬禁用、不写冷却；模型名无法判定时**不摘号**（黑名单 fail open —— 摘错号会直接减少可用容量）。
-- **不可续期标注**：凭证行在剩余时间后追加「不可续期」——该凭证**没有刷新凭据**（手工粘贴的 bearer-only token），到期只能重新粘贴。判定在写入口按凭证结构派生（`refresh_token` / `wps_sid` / `access_token` 任一存在即算可续期），**只在有到期时间时**判定；读路径对老库行按需派生一次。与「刷新令牌已失效」（需重新登录，`disabled_reason`）是两回事：前者是结构性的、重试无意义。
+- **不可续期标注**：凭证行在剩余时间后追加「不可续期」——该凭证**没有刷新凭据**（手工粘贴的 bearer-only token），到期只能重新粘贴。判定在写入口按凭证结构派生（`refresh_token` / `wps_sid` / `access_token` 任一存在即算可续期），**只在有到期时间时**判定；读路径对老库行按需派生一次。与「刷新令牌已失效」（需重新登录，`disabled_reason`）是两回事：前者是结构性的、重试无意义。升级时自动回填老库 `refreshable`：对「token 两列已写、`refreshable` 未判定」的行按凭证结构解密判定一次，可续期的行保持未判定（下次启动重试解不开的行）。
 - **凭证批量导出** `POST /api/credentials/export`（`{ids: [...]}`，≤200 条）：输出 `{credentials: [...], failed: [...]}`，条目与「批量导入」同形，可原样回灌；逐条隔离（解密失败 / 不存在只进 `failed`，带受控原因），与单条 `/export` 同一脱敏（去 `web_cookie` / `password`）、同一 `credential.export` 审计、`no-store`。
 - **并发编辑冲突**：编辑端点带 `expected_updated_at`（列表每行已返回），不匹配回 `409 credential_conflict` 并附当前行快照；管理台提示「已被他人修改，请刷新」。版本号只在**人工编辑**时推进，后台轮询/冷却写入不推进，所以打开着的编辑页不会被自己刷成过期。
 - **在途上限** `MAX_INFLIGHT_PER_CREDENTIAL`（默认 0 = 不限，可热更）：同一凭证并发达到该值后不再参与选号；计数进程内，租约在请求结束时释放，另有 600s TTL 兜底。**兼作负载键**：插在「免费优先」之后、到期额度之前 → 并发自动摊到空闲号。
@@ -489,7 +489,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 
 四维 tabs（渠道 / 模型 / 用户 / 凭证）共用一表（渠道 / 请求 / Credit / 成本 / Token / 速度 / 平均延迟 / P95 延迟），端点 `GET /api/stats/by-provider|by-model|by-user|by-credential`。**延迟分位 P50 / P90 / P95 / P99**（默认 P95，nearest-rank）。用户 / 凭证维度仅 admin / operator。
 
-- **口径差异**：渠道 / 模型 / 用户读小时汇总（永久，近 5 分钟未计入）；凭证读明细表（仅 90 天）。
+- **口径差异**：渠道 / 模型 / 用户读 `usage_hourly`，凭证 / Key 读 `usage_hourly_dim`（两张汇总表均永久保留，近 5 分钟未计入）；只有逐请求明细、延迟分位、失败归因的「救回数」读明细表（90 天）。
 - **延迟**：只统计成功请求。平均 = `latency_sum ÷ 成功数`；分位从明细算（仅 90 天）。`ttfb_ms` 为 `NULL` 的两列各自独立排名。
 - **失败归因**（`GET /api/stats/errors`，operator+）：按 `(渠道, 模型, 错误类型)` 聚合 `ok=0`，返回失败次数 / **未救回数** / 最近失败时刻（`limit` ≤5000）。**落行口径**：硬失败（`credential_unavailable` / `account_restricted` / `invalid_request` / `model_capability`）每次尝试各一行；其余分类每次请求只落收尾一行。同用户同 `request_id` 另有成功行 = 已救回。特殊判据：凭证 401 落 `credential_unavailable`，**额度耗尽证据成立时**（officeace `401 APIG.1009`）改判 `CREDIT`（冷却到次日 04:00、不硬禁用）；`11140` → `account_restricted`（2h 账号级冷却；同渠道 10 分钟内**全部**凭证都中招才整渠道退避）；`11102` / `11158` → `model_not_found`（负缓存，不冷却账号）；`11115` → `context_overflow`、`001001020` → `model_capability`（不惩罚凭证）；`001001044` → `invalid_request`。一次凭证都没选中时明细落**候选渠道**。完整分类与冷却时长见 TECHNICAL.md §3.2。
 - **钻取**：点分组表任一行 → 明细按该行过滤，条件可叠加；`GET /api/stats/events` 接受 `provider` / `model` / `credential_id`（AND）+ `ok=0`。

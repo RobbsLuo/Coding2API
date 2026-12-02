@@ -918,3 +918,45 @@ def test_schema_v42_adds_refreshable_on_old_db(tmp_path):
     # 幂等
     apply_schema(db.connect())
     db.close()
+
+
+def test_schema_v45_creates_hourly_dim_on_old_db(tmp_path):
+    """v45：老库升级后建出 `usage_hourly_dim`，且维度列是 NOT NULL 哨兵。
+
+    三个维度列必须是 `NOT NULL DEFAULT ''`——可空主键会让 `ON CONFLICT` 失效
+    （SQLite 里 NULL ≠ NULL），增量累加退化成无限 INSERT。
+    """
+    from src.db.migrate import SCHEMA_VERSION
+
+    db = Database(tmp_path / "legacy.sqlite3")
+    conn = sqlite3.connect(db.path)
+    conn.execute("CREATE TABLE credentials (id TEXT PRIMARY KEY, provider TEXT NOT NULL,"
+                 " data_enc BLOB NOT NULL, created_at INTEGER NOT NULL)")
+    conn.commit()
+    conn.close()
+
+    apply_schema(db.connect())
+    columns = {row[1]: row for row in db.connect().execute(
+        "PRAGMA table_info(usage_hourly_dim)")}
+    assert columns, "usage_hourly_dim 未建立"
+    for name in ("credential_id", "api_key_id", "error_type"):
+        # notnull 在下标 3，dflt_value 在 4
+        assert columns[name][3] == 1, f"{name} 必须 NOT NULL"
+        assert columns[name][4] == "''", f"{name} 默认值必须是空串哨兵"
+    assert db.connect().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    # 同键 upsert 真的合并（真实跑一次累加，确认主键生效）
+    db.connect().execute(
+        "INSERT INTO usage_hourly_dim (hour_utc, username, provider, model, requests) "
+        "VALUES (1, 'u', 'trae', 'm', 1)")
+    db.connect().execute(
+        "INSERT INTO usage_hourly_dim (hour_utc, username, provider, model, requests) "
+        "VALUES (1, 'u', 'trae', 'm', 1) "
+        "ON CONFLICT(hour_utc, username, provider, model, credential_id, api_key_id,"
+        " error_type) DO UPDATE SET requests = requests + excluded.requests")
+    db.connect().commit()
+    total = db.connect().execute(
+        "SELECT COUNT(*) n, SUM(requests) s FROM usage_hourly_dim").fetchone()
+    assert tuple(total) == (1, 2)
+    # 幂等：再跑一次不报错
+    apply_schema(db.connect())
+    db.close()

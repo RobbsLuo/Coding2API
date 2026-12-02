@@ -196,6 +196,54 @@ CREATE TABLE IF NOT EXISTS usage_hourly (
     PRIMARY KEY (hour_utc, username, provider, model)
 );
 
+-- 全维度小时汇总（凭证 / Key / 错误类型维度）。与 `usage_hourly` 并存：
+-- 那张表服务总览/图表/账单按人（主键小、扫得快），这张表服务「明细被清理后
+-- 仍要能按凭证/按 Key 统计」的路径。
+--
+-- **为什么单独一张表而不是给 usage_hourly 加列**：多三个维度后主键变成 7 列，
+-- 总览的 `GROUP BY provider` 要扫的行数从「每小时几十行」涨到「每小时几百行」，
+-- 而总览是最高频的查询。分表让两边各自按自己的粒度走索引。
+--
+-- **三个新维度列是 `NOT NULL DEFAULT ''` 而非可空**：SQLite 的 `ON CONFLICT`
+-- 对主键里的 NULL 不生效（NULL ≠ NULL），增量累加会退化成无限 INSERT。哨兵值
+-- `''` 表示「无此维度」（未归属 Key / 无凭证的预热失败 / 成功行的无错误类型）。
+--
+-- 体积：实测 90 天全维度约 4600 行 / 1MB，比它替代的那部分明细扫描便宜两个
+-- 数量级。
+CREATE TABLE IF NOT EXISTS usage_hourly_dim (
+    hour_utc      INTEGER NOT NULL,
+    username      TEXT NOT NULL,
+    provider      TEXT NOT NULL,
+    model         TEXT NOT NULL,
+    -- 哨兵 ''：无凭证 / 未归属 Key / 成功行（error_type 为 NULL）
+    credential_id TEXT NOT NULL DEFAULT '',
+    api_key_id    TEXT NOT NULL DEFAULT '',
+    error_type    TEXT NOT NULL DEFAULT '',
+    requests      INTEGER NOT NULL DEFAULT 0,
+    ok_count      INTEGER NOT NULL DEFAULT 0,
+    input_tokens  INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_known  INTEGER NOT NULL DEFAULT 0,
+    cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+    credit_sum    REAL,
+    credit_known  INTEGER NOT NULL DEFAULT 0,
+    credit_estimated_known INTEGER NOT NULL DEFAULT 0,
+    cost_usd_sum  REAL,
+    cost_cny_sum  REAL,
+    cost_known    INTEGER NOT NULL DEFAULT 0,
+    -- 拿到 token 却定不了价的请求数（`cost_usd IS NULL AND (input_tokens IS NOT
+    -- NULL OR output_tokens IS NOT NULL)`）。Key 级成本配额要据此 fail closed：
+    -- 只比较已知成本会把无价请求当 0 元，配额永远不触发。
+    cost_unknown  INTEGER NOT NULL DEFAULT 0,
+    latency_sum   INTEGER NOT NULL DEFAULT 0,
+    ttfb_sum      INTEGER NOT NULL DEFAULT 0,
+    cache_hits    INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (hour_utc, username, provider, model,
+                 credential_id, api_key_id, error_type)
+);
+
 -- 成长中心运行记录（仅 CodeBuddy 有该活动）。
 -- 不建明细子表：一轮的 7 类领取合并成一行 report 文本（人话），
 -- 界面直接展示，也便于「今天这个号到底领到了什么」一句话回答。

@@ -436,9 +436,9 @@ ERR_THRESHOLD = 3
 
 ## 8. 数据库
 
-DDL 以 [src/db/schema.sql](src/db/schema.sql) 为准。`SCHEMA_VERSION = 44`（v33 `web_cookie_state`、v34 `routing_weight`、v35 `login_secret`、v36 `log_events`、v37 `credential_events`、v38 `access_freezes`、v39 `credentials.updated_at` + `credentials.allowed_models`、v40 `usage_hourly.cached_input_tokens`、v41 `credentials.blocked_models`、v42 `credentials.refreshable`、v43 `usage_events.cache_hit` + `usage_hourly.cache_hits`、v44 删冗余索引 `idx_usage_request`），17 张表：
+DDL 以 [src/db/schema.sql](src/db/schema.sql) 为准。`SCHEMA_VERSION = 45`（v33 `web_cookie_state`、v34 `routing_weight`、v35 `login_secret`、v36 `log_events`、v37 `credential_events`、v38 `access_freezes`、v39 `credentials.updated_at` + `credentials.allowed_models`、v40 `usage_hourly.cached_input_tokens`、v41 `credentials.blocked_models`、v42 `credentials.refreshable`、v43 `usage_events.cache_hit` + `usage_hourly.cache_hits`、v44 删冗余索引 `idx_usage_request`、v45 `usage_hourly_dim`），18 张表：
 
-`api_keys` / `credentials` / `credential_limits` / `users` / `audit_events` / `usage_events` / `usage_hourly` / `growth_events` / `checkin_events` / `credit_events` / `credential_model_cooldowns` / `credential_events` / `access_freezes` / `model_probes` / `runtime_settings` / `alert_events` / `log_events`。
+`api_keys` / `credentials` / `credential_limits` / `users` / `audit_events` / `usage_events` / `usage_hourly` / `usage_hourly_dim` / `growth_events` / `checkin_events` / `credit_events` / `credential_model_cooldowns` / `credential_events` / `access_freezes` / `model_probes` / `runtime_settings` / `alert_events` / `log_events`。
 
 ```sql
 PRAGMA journal_mode = WAL;
@@ -482,7 +482,8 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 
 ### 9.3 用量统计与成本
 
-- `overview` / `by_provider` / `by_model` / `by_user` / `timeline` / `model-timeline` 读 `usage_hourly`（永久），`events` 读明细（90 天）；凭证维度读明细表。
+- `overview` / `by_provider` / `by_model` / `by_user` / `timeline` / `model-timeline` 读 `usage_hourly`（永久），`by_credential` / `billing` 的按 Key 部分读 `usage_hourly_dim`（同样永久，多带凭证/Key/错误类型三个维度），`events` / 延迟分位 / 失败归因的救回数读明细（90 天）。
+- **两张汇总表的分工**：`usage_hourly` 主键 `(小时, 用户, 渠道, 模型)`，服务最高频的总览与图表（行少、扫得快）；`usage_hourly_dim` 多带 `credential_id` / `api_key_id` / `error_type`（90 天实测约 4600 行 / 0.7MB），服务明细被清理后仍需按凭证、按 Key 统计的路径。三个维度列用 `''` 哨兵而非 `NULL`——SQLite 主键里 NULL 不参与唯一性判定，`ON CONFLICT` 会失效导致无限 INSERT。两表由同一条明细在同一事务内增量写入，`rollup_hourly` 同时重算，总量必须逐列相等（`scripts/rollup_hourly.py` 的预览会比对）。
 - 双写：`record()` 写明细 + 增量累加当前小时；`rollup_hourly` 每 5 分钟只重算最近 `ROLLUP_OVERLAP_SECONDS`（2h，整点对齐）而非全量，幂等。
 - 成本 = 刊例价 × token（输入 − 命中 / 命中 / 输出三段），写入时按 `USD_CNY_RATE` 折 CNY，历史不重算；匹配不到不计（`cost_known=0`）。
 - 失败归因：`failures` 是尝试口径，`rescued` 为同用户同 `request_id` 另有成功行，`failures − rescued` 为未救回次数。`BLOCKED` → `model_not_found`；`CONTEXT` → `context_overflow`；`CAPABILITY` → `model_capability`；`NETWORK` → `network_error`；`SOFT` → `rate_limit`。

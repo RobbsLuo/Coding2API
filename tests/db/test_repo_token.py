@@ -265,12 +265,17 @@ class CountingCipher:
         return self._inner.decrypt(ciphertext)
 
 
-def _legacy_row(tmp_path, token):
-    """建库并造一行老库凭证：token 两列与 refreshable 全为 NULL。"""
+def _legacy_row(tmp_path, token, now=None):
+    """建库并造一行老库凭证：token 两列与 refreshable 全为 NULL。
+
+    `now` 由调用方给定：测试要用同一个时刻造 token 和断言列值，若这里再取一次
+    `time.time()`，跨秒（CI 上建库 + 加密可能跨 1 秒）就会让 `iat`/`exp` 与断言
+    差 1 秒而随机失败。
+    """
     db = Database(tmp_path / "t.sqlite3")
     apply_schema(db.connect())
     credentials = CredentialRepository(db, CountingCipher(CredentialCipher(SECRET)))
-    now = int(time.time())
+    now = int(time.time()) if now is None else now
     cid = credentials.add(provider="codebuddy", credential_data={"bearer_token": token},
                           now=now)
     db.connect().execute(
@@ -309,7 +314,7 @@ def test_legacy_token_facts_tolerates_bad_ciphertext():
 def test_legacy_row_read_is_read_only_and_derives_per_read(tmp_path):
     """老库行：读路径只派生展示值、**不写库**（不再有 UPDATE）。"""
     now = int(time.time())
-    credentials, db, cid, now = _legacy_row(tmp_path, _jwt(now + 5 * 86400, iat=now))
+    credentials, db, cid, now = _legacy_row(tmp_path, _jwt(now + 5 * 86400, iat=now), now=now)
     cols = ("token_expires_at", "token_issued_at", "refreshable", "updated_at",
             "enabled", "disabled", "pinned")
     before = _columns(db, cid, cols)
@@ -336,7 +341,7 @@ def test_legacy_row_read_is_read_only_and_derives_per_read(tmp_path):
 def test_backfill_token_columns_writes_once_and_is_idempotent(tmp_path):
     """一次性回填：写回三列、可重复执行、之后读路径零解密。"""
     now = int(time.time())
-    credentials, db, cid, now = _legacy_row(tmp_path, _jwt(now + 5 * 86400, iat=now))
+    credentials, db, cid, now = _legacy_row(tmp_path, _jwt(now + 5 * 86400, iat=now), now=now)
     cols = ("token_expires_at", "token_issued_at", "refreshable", "updated_at",
             "enabled", "disabled", "pinned")
     before = _columns(db, cid, cols)
@@ -379,7 +384,7 @@ def test_expiring_tokens_reads_legacy_row_without_writing(tmp_path):
     now = int(time.time())
     # 寿命 20 天、还剩 1 天：落进 3 天窗口，且不会被「寿命短于窗口」静音
     credentials, db, cid, now = _legacy_row(
-        tmp_path, _jwt(now + 86400, iat=now - 19 * 86400))
+        tmp_path, _jwt(now + 86400, iat=now - 19 * 86400), now=now)
     hits = credentials.expiring_tokens(within_seconds=3 * 86400, now=now)
     assert [item["id"] for item in hits] == [cid]
     assert _columns(db, cid, ("token_expires_at", "token_issued_at")) == {
@@ -396,7 +401,7 @@ def test_expiring_tokens_reads_legacy_row_without_writing(tmp_path):
 def test_backfill_skips_undecryptable_rows(tmp_path):
     """密文坏掉的行不回填半成品，留着下次启动重试；返回 0。"""
     now = int(time.time())
-    credentials, db, cid, now = _legacy_row(tmp_path, _jwt(now + 86400, iat=now))
+    credentials, db, cid, now = _legacy_row(tmp_path, _jwt(now + 86400, iat=now), now=now)
     db.connect().execute("UPDATE credentials SET data_enc = ? WHERE id = ?",
                          (b"not-a-fernet-token", cid))
     db.connect().commit()
@@ -409,7 +414,7 @@ def test_backfill_skips_undecryptable_rows(tmp_path):
 def test_read_path_survives_read_only_connection(tmp_path):
     """只读副本 / PRAGMA query_only：读接口字段完整、不因写而失败。"""
     now = int(time.time())
-    credentials, db, cid, now = _legacy_row(tmp_path, _jwt(now + 5 * 86400, iat=now))
+    credentials, db, cid, now = _legacy_row(tmp_path, _jwt(now + 5 * 86400, iat=now), now=now)
     db.close()
     ro = Database(tmp_path / "t.sqlite3", read_only=True)
     ro_credentials = CredentialRepository(ro, CountingCipher(CredentialCipher(SECRET)))
@@ -427,7 +432,7 @@ def test_read_path_survives_read_only_connection(tmp_path):
 def test_read_path_logs_and_degrades_when_cipher_raises(tmp_path):
     """派生抛非预期异常：只记 WARNING，GET 不会 500，字段退化成未知。"""
     now = int(time.time())
-    credentials, db, cid, now = _legacy_row(tmp_path, _jwt(now + 86400, iat=now))
+    credentials, db, cid, now = _legacy_row(tmp_path, _jwt(now + 86400, iat=now), now=now)
 
     class BombCipher:
         calls = 0
@@ -466,7 +471,7 @@ def test_known_expiry_row_never_decrypts_even_with_null_refreshable(tmp_path):
 def test_undecryptable_legacy_row_keeps_columns_untouched(tmp_path):
     """密文坏掉：展示值退化、列表不抛异常，且不回写半成品。"""
     now = int(time.time())
-    credentials, db, cid, now = _legacy_row(tmp_path, _jwt(now + 86400, iat=now))
+    credentials, db, cid, now = _legacy_row(tmp_path, _jwt(now + 86400, iat=now), now=now)
     db.connect().execute("UPDATE credentials SET data_enc = ? WHERE id = ?",
                          (b"not-a-fernet-token", cid))
     db.connect().commit()
@@ -478,4 +483,53 @@ def test_undecryptable_legacy_row_keeps_columns_untouched(tmp_path):
                               "refreshable")) == {"token_expires_at": None,
                                                   "token_issued_at": None,
                                                   "refreshable": None}
+    db.close()
+
+
+def test_backfill_refreshable_marks_legacy_rows_only(tmp_path):
+    """v42 老库回填：token 两列已写、refreshable 仍 NULL 的老行补回「不可续期」。
+
+    反向约束：有刷新凭据（可续期）的行同样是 NULL，不能被误标；已非 NULL 的
+    行不被改写；密文坏掉的行不写、留待重试；连续执行两次结果一致。
+    """
+    from src.db.migrate import backfill_refreshable
+
+    db = Database(tmp_path / "t.sqlite3")
+    apply_schema(db.connect())
+    cipher = CredentialCipher(SECRET)
+    credentials = CredentialRepository(db, cipher)
+    now = int(time.time())
+    legacy = credentials.add(
+        provider="codebuddy",
+        credential_data={"bearer_token": _jwt(now + 3600, iat=now)}, now=now)
+    renewable = credentials.add(
+        provider="codebuddy",
+        credential_data={"bearer_token": _jwt(now + 3600, iat=now),
+                         "refresh_token": "r"}, now=now)
+    decided = credentials.add(
+        provider="codebuddy",
+        credential_data={"bearer_token": _jwt(now + 3600, iat=now)}, now=now)
+    broken = credentials.add(provider="codebuddy",
+                             credential_data={"bearer_token": "t"}, now=now)
+    db.connect().execute("UPDATE credentials SET refreshable = NULL WHERE id = ?",
+                         (legacy,))
+    db.connect().execute("UPDATE credentials SET refreshable = 7 WHERE id = ?",
+                         (decided,))
+    # 坏密文那行也造出「token 已写回」的形态，才能落进回填范围
+    db.connect().execute(
+        "UPDATE credentials SET token_expires_at = ?, data_enc = ? WHERE id = ?",
+        (now + 3600, b"not-a-fernet-token", broken))
+    db.connect().commit()
+
+    backfill_refreshable(db.connect(), cipher)
+    assert _columns(db, legacy, ("refreshable",)) == {"refreshable": 1}
+    assert _columns(db, renewable, ("refreshable",)) == {"refreshable": None}
+    assert _columns(db, decided, ("refreshable",)) == {"refreshable": 7}
+    assert _columns(db, broken, ("refreshable",)) == {"refreshable": None}
+
+    # 幂等：再跑一次结果一致（已非 NULL 的行不进范围）
+    backfill_refreshable(db.connect(), cipher)
+    assert _columns(db, legacy, ("refreshable",)) == {"refreshable": 1}
+    assert _columns(db, renewable, ("refreshable",)) == {"refreshable": None}
+    assert _columns(db, decided, ("refreshable",)) == {"refreshable": 7}
     db.close()
