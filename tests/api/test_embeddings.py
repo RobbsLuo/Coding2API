@@ -174,21 +174,40 @@ def test_embeddings_rejects_uncovered_model(client):
     assert client.provider.calls == []
 
 
-def test_embeddings_unknown_model_is_400(client):
+def test_embeddings_unknown_model_is_404(client):
+    """不存在的渠道 → 404 `model_not_found`（与 `GET /v1/models/{id}` 同口径）。"""
     headers = _key(client.app)
     response = client.post("/v1/embeddings", headers=headers,
                            json=_body(model="emb@nope"))
-    assert response.status_code == 400
-    assert response.json()["error"]["code"] == "invalid_request"
+    assert response.status_code == 404, response.text
+    error = response.json()["error"]
+    assert error["code"] == "model_not_found" and error["status"] == 404
+    assert "emb@nope" in error["message"]
+    assert client.provider.calls == []
 
 
-def test_embeddings_upstream_rejection_maps_to_400(client):
-    """上游拒绝该模型（INVALID）→ 400，且不冷却凭证。"""
+def test_embeddings_model_absent_from_catalog_is_404(client):
+    """目录已就绪但没有任何渠道登记它 → 404（不白打一轮上游）。"""
+    headers = _key(client.app)
+    client.app.state.services.model_aliases["zen"] = {"emb": "emb"}
+    response = client.post("/v1/embeddings", headers=headers,
+                           json=_body(model="no-such-model"))
+    assert response.status_code == 404, response.text
+    assert response.json()["error"]["code"] == "model_not_found"
+    assert client.provider.calls == []
+
+
+def test_embeddings_upstream_rejection_maps_to_404(client):
+    """上游拒绝该模型（INVALID）→ 404 `model_not_found`，且不冷却凭证。"""
     headers = _key(client.app)
     client.provider.fail_with = RejectedModel("model not found")
     response = client.post("/v1/embeddings", headers=headers, json=_body())
-    assert response.status_code == 400, response.text
-    assert response.json()["error"]["code"] == "invalid_request"
+    assert response.status_code == 404, response.text
+    error = response.json()["error"]
+    assert error["code"] == "model_not_found" and error["status"] == 404
+    # 只给受控标识（异常类名），上游正文绝不回显
+    assert error["message"].startswith("model not found: emb")
+    assert "boom" not in error["message"]
     rows = _events(client.app)
     assert [row["error_type"] for row in rows] == ["invalid_request"]
 

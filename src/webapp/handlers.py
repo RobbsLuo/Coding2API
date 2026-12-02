@@ -24,7 +24,7 @@ from ..auth.rbac import (
 )
 from ..auth.throttle import ThrottledError
 from ..compat.openai.errors import error_payload
-from ..compat.openai.request import InvalidRequest
+from ..compat.openai.request import InvalidRequest, ModelNotFound
 from ..db.crypto import CredentialDecryptError
 from ..engine.executor import (
     NoHealthyCredential,
@@ -54,6 +54,16 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def _invalid(_request, error: InvalidRequest):
         return JSONResponse(status_code=400,
                             content=error_payload(str(error), "invalid_request", 400))
+
+    @app.exception_handler(ModelNotFound)
+    async def _model_not_found(_request, error: ModelNotFound):
+        """未知模型 → 404 `model_not_found`（与 `GET /v1/models/{id}` 同口径）。
+
+        `InvalidRequest` 的 400 是「请求本身不合规」，而模型不存在属于资源
+        不存在：RAG / SDK 客户端据此区分「换个模型名」与「改请求体」。
+        """
+        return JSONResponse(status_code=404,
+                            content=error_payload(str(error), "model_not_found", 404))
 
     @app.exception_handler(UnknownModelError)
     async def _unknown_model(_request, error: UnknownModelError):

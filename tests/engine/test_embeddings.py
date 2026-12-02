@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.compat.openai.request import InvalidRequest
+from src.compat.openai.request import InvalidRequest, ModelNotFound
 from src.db.conn import Database
 from src.db.crypto import CredentialCipher
 from src.db.migrate import apply_schema
@@ -126,11 +126,11 @@ async def test_create_embeddings_exhausted_rotation_raises_503(credentials):
     assert records[0]["error_type"] is not None
 
 
-async def test_create_embeddings_invalid_after_budget_raises_400(credentials):
-    """轮换预算耗尽时最后一类错误是 INVALID → 400（不是 503）。"""
+async def test_create_embeddings_invalid_after_budget_raises_404(credentials):
+    """轮换预算耗尽时最后一类错误是 INVALID → 404 `model_not_found`（不是 503）。"""
     credentials.add(provider="zen", credential_data={"api_key": "a"})
     executor = _executor(credentials, {"zen": EmbeddingProvider([Rejected()])})
-    with pytest.raises(InvalidRequest, match="not available on any configured upstream"):
+    with pytest.raises(ModelNotFound, match="model not found: emb"):
         await executor.create_embeddings(_request(model="emb"))
 
 
@@ -159,12 +159,12 @@ async def test_create_embeddings_without_selectable_credential_is_503(credential
     assert [row["ok"] for row in records] == [False]
 
 
-async def test_create_embeddings_rejected_with_no_rotation_budget_is_400(credentials):
-    """轮换预算只有 1：单次 INVALID 直接 400（不落到「无可用凭证」）。"""
+async def test_create_embeddings_rejected_with_no_rotation_budget_is_404(credentials):
+    """轮换预算只有 1：单次 INVALID 直接 404（不落到「无可用凭证」）。"""
     credentials.add(provider="zen", credential_data={"api_key": "a"})
     executor = _executor(credentials, {"zen": EmbeddingProvider([Rejected()])},
                          scheduler=Scheduler(max_rotate=1))
-    with pytest.raises(InvalidRequest, match="not available on any configured upstream"):
+    with pytest.raises(ModelNotFound, match="model not found: emb"):
         await executor.create_embeddings(_request(model="emb"))
 
 
@@ -192,3 +192,45 @@ async def test_create_embeddings_no_usage_keeps_tokens_null(credentials):
     assert await executor.create_embeddings(_request(model="emb")) == {"data": []}
     assert records[0]["input_tokens"] is None
     assert records[0]["output_tokens"] is None
+
+
+async def test_create_embeddings_unknown_provider_suffix_is_404(credentials):
+    """`emb@nope`（渠道不存在）→ 404：对调用方就是「没有这个模型」。"""
+    credentials.add(provider="zen", credential_data={"api_key": "a"})
+    executor = _executor(credentials, {"zen": EmbeddingProvider([OK])})
+    with pytest.raises(ModelNotFound, match="model not found: emb@nope"):
+        await executor.create_embeddings(_request(model="emb@nope"))
+
+
+async def test_create_embeddings_unknown_model_with_ready_catalog_is_404(credentials):
+    """目录已就绪但没登记该模型 → 404（不扇出到不认它的上游）。"""
+    credentials.add(provider="zen", credential_data={"api_key": "a"})
+    executor = _executor(credentials, {"zen": EmbeddingProvider([OK])},
+                         model_aliases={"zen": {"emb": "emb"}})
+    with pytest.raises(ModelNotFound, match="model not found: ghost"):
+        await executor.create_embeddings(_request(model="ghost"))
+
+
+async def test_create_embeddings_known_model_with_ready_catalog_passes(credentials):
+    """目录已就绪且登记了该模型 → 正常放行（不被「未知模型」误拦）。"""
+    credentials.add(provider="zen", credential_data={"api_key": "a"})
+    provider = EmbeddingProvider([OK])
+    executor = _executor(credentials, {"zen": provider},
+                         model_aliases={"zen": {"emb": "emb"}})
+    assert await executor.create_embeddings(_request(model="emb")) == OK
+    assert provider.calls == 1
+
+
+async def test_create_embeddings_capability_rejection_stays_400(credentials):
+    """能力类拒绝（CAPABILITY：模型存在但不会向量）仍是 400，不是 404。"""
+
+    class Unsupported(Exception):
+        def kind(self) -> ErrKind:
+            return ErrKind.CAPABILITY
+
+    credentials.add(provider="zen", credential_data={"api_key": "a"})
+    executor = _executor(credentials, {"zen": EmbeddingProvider([Unsupported()])})
+    with pytest.raises(InvalidRequest) as caught:
+        await executor.create_embeddings(_request(model="emb"))
+    assert not isinstance(caught.value, ModelNotFound)
+    assert "not available on any configured upstream" in str(caught.value)

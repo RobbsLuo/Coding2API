@@ -19,7 +19,7 @@ import httpx
 from starlette.requests import ClientDisconnect
 
 from ..compat.openai.errors import UpstreamStreamError, stream_error_frame
-from ..compat.openai.request import ChatRequest, InvalidRequest
+from ..compat.openai.request import ChatRequest, InvalidRequest, ModelNotFound
 from ..compat.openai.response import (
     StreamTranslator,
     aggregate,
@@ -2142,10 +2142,18 @@ class Executor:
 
         错误口径与 chat 一致：所有上游都拒绝该模型 → 400，候选全在冷却 → 503。
         """
-        target = self.resolve_target(request, provider_binding)
+        try:
+            target = self.resolve_target(request, provider_binding)
+        except UnknownModelError as error:
+            # `emb@nope` 这类「写了个不存在的渠道」：对调用方就是「没有这个
+            # 模型」，与 `GET /v1/models/{id}` 同口径回 404，而不是 400。
+            raise ModelNotFound(f"model not found: {request.model}") from error
         model = target.model
+        self._require_known_model(model)
         providers = self._embedding_providers(target)
         if not providers:
+            # 目录里认识这个模型，但没有任何候选渠道声明向量能力：是能力缺口，
+            # 不是「模型不存在」——两者对调用方是不同动作（换模型 / 换渠道）。
             raise InvalidRequest(
                 f"model {model!r} is not available for embeddings")
         # 收窄到向量能力集后再走既有选号：`_select` 的 `_registered` 会与已注册
@@ -2165,7 +2173,9 @@ class Executor:
                 picked = await self._pick(narrowed, tried)
                 if picked is None:
                     if last_kind in REJECT_KINDS:
-                        raise InvalidRequest(_reject_message(model, last_error))
+                        # 上游明确不认这个模型 → 404（与 `GET /v1/models/{id}`
+                        # 同口径）；能力类拒绝仍是 400（模型存在，只是不会向量）。
+                        raise self._reject_error(model, last_kind, last_error)
                     if not attributed:
                         self._deps.record(
                             username=username,
@@ -2202,8 +2212,7 @@ class Executor:
                         tried.update(row.credential_id
                                      for row in self._scope().all_rows([provider_id]))
                         if not self._deps.scheduler.should_rotate(attempts):
-                            raise InvalidRequest(
-                                _reject_message(model, error)) from error
+                            raise self._reject_error(model, kind, error) from error
                         continue
                     attributed = self._note_upstream_error(
                         credential_id, kind or ErrKind.OTHER, provider_id, model,
@@ -2239,6 +2248,31 @@ class Executor:
                     output_tokens=0 if prompt_tokens is not None else None,
                     latency_ms=_elapsed_ms(started))
                 return result
+
+    def _require_known_model(self, model: str) -> None:
+        """目录已就绪时，未登记在任何候选渠道上的模型 → 404 `model_not_found`。
+
+        与 `GET /v1/models/{id}` 同一判据（`match_entry` 的三种写法），否则同一个
+        模型在列表出口 404、在 embedding 出口 400，客户端没法统一处理。目录未就绪
+        （`model_aliases` 为空：冷启动窗口 / 全部渠道没凭证）时放行，交给上游裁决
+        —— 此时「不认识」只说明目录还没拉，不是模型不存在。
+        """
+        aliases = self._deps.model_aliases
+        if not aliases:
+            return
+        lower = model.lower()
+        if any(lower in table for table in aliases.values()):
+            return
+        raise ModelNotFound(f"model not found: {model}")
+
+    def _reject_error(self, model: str, kind: ErrKind | None,
+                      error: Exception | None) -> InvalidRequest:
+        """上游拒绝该模型时的对外异常：INVALID → 404，其余（能力类）→ 400。"""
+        if kind is not ErrKind.INVALID:
+            return InvalidRequest(_reject_message(model, error))
+        summary = _error_summary(error)
+        detail = f": {summary}" if summary else ""
+        return ModelNotFound(f"model not found: {model}{detail}")
 
     def _embedding_providers(self, target: ModelTarget) -> tuple[str, ...]:
         """当前可服务该模型向量的渠道（声明了 `create_embeddings` 的那些）。
