@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
+
+import pytest
 
 from src.db.conn import Database
 from src.db.crypto import CredentialCipher
@@ -303,53 +306,145 @@ def test_legacy_token_facts_tolerates_bad_ciphertext():
     assert counting.calls == 1
 
 
-def test_list_all_decrypts_legacy_row_once_then_writes_back(tmp_path):
-    """老库行只解一次密并回写三列；再次列表零解密、结果不变。"""
+def test_legacy_row_read_is_read_only_and_derives_per_read(tmp_path):
+    """老库行：读路径只派生展示值、**不写库**（不再有 UPDATE）。"""
     now = int(time.time())
     credentials, db, cid, now = _legacy_row(tmp_path, _jwt(now + 5 * 86400, iat=now))
     cols = ("token_expires_at", "token_issued_at", "refreshable", "updated_at",
             "enabled", "disabled", "pinned")
     before = _columns(db, cid, cols)
-    first = next(item for item in credentials.list_all(now=now) if item["id"] == cid)
-    assert credentials._cipher.calls == 1
-    assert (first["token_expires_at"], first["token_issued_at"]) == (
-        now + 5 * 86400, now)
-    # 回写只碰这三列：编辑版本号与运维状态一律不动
+    seen: list[str] = []
+    conn = db.connect()
+    conn.set_trace_callback(seen.append)
+    try:
+        first = next(item for item in credentials.list_all(now=now)
+                     if item["id"] == cid)
+        hits = credentials.expiring_tokens(within_seconds=86400, now=now)
+    finally:
+        conn.set_trace_callback(None)
+    assert (first["token_expires_at"], first["token_issued_at"],
+            first["refreshable"]) == (now + 5 * 86400, now, 1)
+    assert hits == []           # 寿命 5 天 > 1 天窗口，不报到期告警
+    # 一条 UPDATE 都没发：写锁竞争 / 只读库不会再让 GET 500
+    assert [sql for sql in seen if sql.strip().upper().startswith(("UPDATE", "INSERT"))] == []
+    # 列值原样（含版本号与运维状态）：读路径绝不推进 updated_at
+    assert _columns(db, cid, cols) == before
+    assert credentials._cipher.calls == 2      # 未回填 → 每次读各派生一次
+    db.close()
+
+
+def test_backfill_token_columns_writes_once_and_is_idempotent(tmp_path):
+    """一次性回填：写回三列、可重复执行、之后读路径零解密。"""
+    now = int(time.time())
+    credentials, db, cid, now = _legacy_row(tmp_path, _jwt(now + 5 * 86400, iat=now))
+    cols = ("token_expires_at", "token_issued_at", "refreshable", "updated_at",
+            "enabled", "disabled", "pinned")
+    before = _columns(db, cid, cols)
+    derived = next(item for item in credentials.list_all(now=now) if item["id"] == cid)
+    assert credentials.backfill_token_columns() == 1
+    # 只碰这三列：编辑版本号与运维状态一律不动
     assert _columns(db, cid, cols) == {**before, "token_expires_at": now + 5 * 86400,
                                        "token_issued_at": now, "refreshable": 1}
-    second = next(item for item in credentials.list_all(now=now) if item["id"] == cid)
-    assert credentials._cipher.calls == 1      # 已回写 → 不再解密
-    assert second == first
+    # 幂等：再跑一次没有待回填行
+    assert credentials.backfill_token_columns() == 0
+    calls = credentials._cipher.calls
+    again = next(item for item in credentials.list_all(now=now) if item["id"] == cid)
+    assert credentials._cipher.calls == calls   # 已回填 → 不再解密
+    assert (again["token_expires_at"], again["token_issued_at"],
+            again["refreshable"]) == (derived["token_expires_at"],
+                                      derived["token_issued_at"],
+                                      derived["refreshable"])
     db.close()
 
 
 def test_legacy_row_unknown_expiry_is_backfilled_as_zero(tmp_path):
-    """派生结果「未知」也回写 0：不能因为结果恰好是 0 就每次重解。"""
+    """派生结果「未知」也回填 0：不能因为结果恰好是 0 就每次重解。"""
     credentials, db, cid, now = _legacy_row(tmp_path, "plain-token")
     row = next(item for item in credentials.list_all(now=now) if item["id"] == cid)
     assert (row["token_expires_at"], row["token_issued_at"]) == (0, 0)
     assert row["refreshable"] is None
-    assert credentials._cipher.calls == 1
+    assert _columns(db, cid, ("token_expires_at", "token_issued_at")) == {
+        "token_expires_at": None, "token_issued_at": None}
+    assert credentials.backfill_token_columns() == 1
     assert _columns(db, cid, ("token_expires_at", "token_issued_at")) == {
         "token_expires_at": 0, "token_issued_at": 0}
     credentials.list_all(now=now)
-    assert credentials._cipher.calls == 1      # refreshable 仍是 NULL 也不重解
+    # 1 次读派生 + 1 次回填后，refreshable 仍是 NULL 也不再解密
+    assert credentials._cipher.calls == 2
     db.close()
 
 
-def test_expiring_tokens_shares_derivation_and_backfills(tmp_path):
-    """到期告警与列表同源：老库行同样只解一次密并回写。"""
+def test_expiring_tokens_reads_legacy_row_without_writing(tmp_path):
+    """到期告警与列表同源：老库行只派生、不回写，回填后结果逐条相等。"""
     now = int(time.time())
     # 寿命 20 天、还剩 1 天：落进 3 天窗口，且不会被「寿命短于窗口」静音
     credentials, db, cid, now = _legacy_row(
         tmp_path, _jwt(now + 86400, iat=now - 19 * 86400))
     hits = credentials.expiring_tokens(within_seconds=3 * 86400, now=now)
     assert [item["id"] for item in hits] == [cid]
-    assert credentials._cipher.calls == 1
+    assert _columns(db, cid, ("token_expires_at", "token_issued_at")) == {
+        "token_expires_at": None, "token_issued_at": None}
+    assert credentials.backfill_token_columns() == 1
     assert _columns(db, cid, ("token_expires_at", "token_issued_at")) == {
         "token_expires_at": now + 86400, "token_issued_at": now - 19 * 86400}
     assert credentials.expiring_tokens(within_seconds=3 * 86400, now=now) == hits
-    assert credentials._cipher.calls == 1
+    # 1 次读派生 + 1 次回填，第二遍读零解密
+    assert credentials._cipher.calls == 2
+    db.close()
+
+
+def test_backfill_skips_undecryptable_rows(tmp_path):
+    """密文坏掉的行不回填半成品，留着下次启动重试；返回 0。"""
+    now = int(time.time())
+    credentials, db, cid, now = _legacy_row(tmp_path, _jwt(now + 86400, iat=now))
+    db.connect().execute("UPDATE credentials SET data_enc = ? WHERE id = ?",
+                         (b"not-a-fernet-token", cid))
+    db.connect().commit()
+    assert credentials.backfill_token_columns() == 0
+    assert _columns(db, cid, ("token_expires_at", "token_issued_at")) == {
+        "token_expires_at": None, "token_issued_at": None}
+    db.close()
+
+
+def test_read_path_survives_read_only_connection(tmp_path):
+    """只读副本 / PRAGMA query_only：读接口字段完整、不因写而失败。"""
+    now = int(time.time())
+    credentials, db, cid, now = _legacy_row(tmp_path, _jwt(now + 5 * 86400, iat=now))
+    db.close()
+    ro = Database(tmp_path / "t.sqlite3", read_only=True)
+    ro_credentials = CredentialRepository(ro, CountingCipher(CredentialCipher(SECRET)))
+    row = next(item for item in ro_credentials.list_all(now=now) if item["id"] == cid)
+    assert (row["token_expires_at"], row["token_issued_at"], row["refreshable"]) == (
+        now + 5 * 86400, now, 1)
+    assert row["tags"] == [] and row["quota_expiry_ladder"] is None
+    assert ro_credentials.expiring_tokens(within_seconds=86400, now=now) == []
+    # 只读库上回填必须抛（证明读路径确实没依赖写），且读路径依旧可用
+    with pytest.raises(sqlite3.OperationalError):
+        ro_credentials.backfill_token_columns()
+    ro.close()
+
+
+def test_read_path_logs_and_degrades_when_cipher_raises(tmp_path):
+    """派生抛非预期异常：只记 WARNING，GET 不会 500，字段退化成未知。"""
+    now = int(time.time())
+    credentials, db, cid, now = _legacy_row(tmp_path, _jwt(now + 86400, iat=now))
+
+    class BombCipher:
+        calls = 0
+
+        def encrypt(self, plaintext: bytes) -> bytes:  # 由 add 调用 / 本用例不再调用
+            return b""
+
+        def decrypt(self, ciphertext: bytes) -> bytes:
+            self.calls += 1
+            raise RuntimeError("kdf 崩了")
+
+    credentials._cipher = BombCipher()
+    row = next(item for item in credentials.list_all(now=now) if item["id"] == cid)
+    assert (row["token_expires_at"], row["token_issued_at"], row["refreshable"]) == (
+        0, 0, None)
+    assert credentials.expiring_tokens(within_seconds=86400, now=now) == []
+    assert credentials._cipher.calls == 2
     db.close()
 
 
