@@ -316,3 +316,31 @@ def apply_schema(conn) -> None:
     # PRAGMA 不支持参数绑定，版本号来自本模块常量（非外部输入）
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
+
+
+def backfill_refreshable(conn, cipher) -> None:
+    """v42 老库 `refreshable` 回填（幂等，随启动执行一次）。
+
+    v42 只补列不判定，而派生触发器（`repo._resolve_token_facts`）只认
+    `token_expires_at IS NULL`：升级前就已写回 token 两列的行永远不会再被派生，
+    「不可续期」标记就此永久丢失，写路径也都与新列同时写、不会自我修复。
+
+    **必须解密才能判定**：有刷新凭据（可续期）与结构性不可续期在列上都表现为
+    NULL，纯 SQL 条件会把可续期的 OAuth 行全部误标成「不可续期」。所以只补
+    派生结果为 1 的行；可续期行保持 NULL（与新库写路径一致），解不开的行不写、
+    留待下次启动重试。`WHERE ... refreshable IS NULL` 自带条件，重复执行结果一致。
+    """
+    # 延迟导入：repo 依赖较重（调度 / 上游），而本模块被建用户脚本直接引用。
+    from .repo import _legacy_token_facts
+
+    rows = conn.execute(
+        "SELECT id, data_enc FROM credentials"
+        " WHERE token_expires_at > 0 AND refreshable IS NULL").fetchall()
+    for credential_id, data_enc in rows:
+        facts = _legacy_token_facts(data_enc, cipher)
+        if facts is None or facts[2] is None:
+            continue
+        conn.execute(
+            "UPDATE credentials SET refreshable = ?"
+            " WHERE id = ? AND refreshable IS NULL", (facts[2], credential_id))
+    conn.commit()
