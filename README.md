@@ -209,7 +209,7 @@ curl http://127.0.0.1:8000/v1/chat/completions \
 - **开通前提**：账号须先在 OfficeAce 客户端登录并兑换邀请码，否则登录「成功」但拿不到模型密钥 → 点名报「账号未开通 OfficeAce 服务」。
 - **两套凭据**：`Basic model_app_key:model_app_secret`（不过期，聊天转发）与临时 AK/SK + `security_token` + `project_id`（约 2 小时，积分查询 / 签到）。混用得 `APIG.0303 app not found`。临时凭据由预刷新续期；`refresh_token` 一次性轮换，绑 `client_id=pdp5_for_agentarts` + DPoP 私钥（与 CodeArts 票不通用）。
 - **重新登录合并**：同 `account_id` 就地更新并解除「需重新登录」，冷却保留，不新增重复账号。
-- **`APIG.1009` 重登救不回来**：模型网关回 `401 AppKey or AppSecret is invalid` 时，OAuth 登录链路里的 `client-permission-validate` 原样下发**同一对** `model_app_key/secret`（实测 2026-12-01 连登三次、每次拿回的都是库里那把已在网关 401 的 key）。故登录落库后会额外用只读 `list_models` 校验聊天凭据：仍被上游判 DEAD 就写回「重登无效、需到 OfficeAce 客户端『模型 → 接入模型』重新接入」，并把该原因回给前端（`warning`）。硬禁用原因也据此区分，不再一律 `session dead`。
+- **`APIG.1009` 重登救不回来**：模型网关回 `401 AppKey or AppSecret is invalid` 时，OAuth 登录链路里的 `client-permission-validate` 原样下发**同一对** `model_app_key/secret`（实测 2026-12-01 连登三次、每次拿回的都是库里那把已在网关 401 的 key）。故登录落库后会额外用只读 `list_models` 校验聊天凭据：仍被上游判 DEAD 就写回「重登无效、需到 OfficeAce 客户端『模型 → 接入模型』重新接入」（日志 `登录后校验失败` 可查）。**校验不在登录请求内等待**：`/upstream/poll`、`/upstream/complete` 先返回 `status=success` + 可选 `validation: pending`，校验转后台任务通道执行（`pending_probes`），上游慢/卡住不再让管理台按钮转圈；本层另有 5s 硬上限（`LOGIN_VALIDATION_TIMEOUT_SECONDS`），超时按「校验未完成」降级、凭证照常可用。硬禁用原因也据此区分，不再一律 `session dead`。
 - **三处协议特例**：限流走伪 200（`data:{"error":…}`，`81111/81114` 只冷却「该凭据 × 该模型」）；`81004` / `81009` 业务码先于状态码判定 → 模型级负缓存（成功即撤销）；`max_tokens` = 推理 + 正文总预算（`≥16` 自动加 1024 余量再夹到硬上限，`<16` 原样，未给不补）。
 - **积分即主账**：单位 `officeace_points`，每笔奖励独立到期不合并 → 「逐笔到期」。
 - **签到**：`POST /v1/subscription/bonus/claim`（写操作，body 必须 `{}` 且带 JSON `Content-Type`；上游当日幂等）。收获按剩余量增量算，封账到下个北京时间 0 点。
