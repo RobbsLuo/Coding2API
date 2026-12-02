@@ -140,6 +140,15 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
                "`对外名=模型@渠道;对外名2=模型`；列表与请求解析用同一份。"
                "与真实模型 id 或自动别名撞车视为配置错误，不静默覆盖。"
                "留空 = 不启用。", group="model_routing"),
+    HotSetting("model_tier_rules", str, "按请求特征分档选模型",
+               "按请求自身特征把廉价小请求摘到便宜模型上，避免一次会话里的"
+               "标题 / 摘要与主推理吃同一档额度。格式 `档位[:参数]=模型;…`\n"
+               "`background:512=小模型`：max_tokens ≤ 512 的请求；\n"
+               "`think=推理模型`：客户端显式要求思考的请求；\n"
+               "`long_context:64000=长上下文模型`：prompt 估算 token 达阈值的请求。\n"
+               "目标可写 `@渠道` 钉渠道；命中后照常走原选号流程。目标模型在本部署"
+               "无可用凭证时回落原模型并记 warning。留空 = 不分档（行为不变）。",
+               group="model_routing"),
     HotSetting("model_chat_min_intervals", str, "按模型最小间隔（秒）",
                "按 (渠道, 模型) 的事前节流：`渠道:模型=秒`，渠道可省（= 所有渠道），"
                "模型支持 glob，条目用 `;` 或 `,` 分隔（如 `codebuddy:glm-*=6`）。"
@@ -582,7 +591,22 @@ def _coerce(spec: HotSetting, raw: Any) -> Any:
     if spec.key in ("alert_webhook_url", "alert_feishu_webhook_url",
                     "alert_slack_webhook_url"):
         _validate_webhook_urls(value)
+    # 分档规则必须写入即可生效：读路径宽容，写入路径严格（坏段 / 未知档位 /
+    # 缺阈值的 background 一律拒）。否则「看起来配了、实际静默没生效」比拒绝
+    # 写入更难排查。
+    if spec.key == "model_tier_rules":
+        _validate_tier_rules(value)
     return value
+
+
+def _validate_tier_rules(raw: str) -> None:
+    """严格解析分档规则；非法转成 `InvalidSetting`（消息可直接回给用户）。"""
+    from .engine.model_tier import TierRuleError, parse_tier_rules
+
+    try:
+        parse_tier_rules(raw, strict=True)
+    except TierRuleError as error:
+        raise InvalidSetting(f"model_tier_rules 非法：{error}") from error
 
 
 # 告警 webhook 只允许 http/https：地址由 admin 配置（受信边界），但仍不能是
@@ -880,6 +904,10 @@ class RuntimeSettings:
     @property
     def model_aliases(self) -> str:
         return str(self.get("model_aliases"))
+
+    @property
+    def model_tier_rules(self) -> str:
+        return str(self.get("model_tier_rules"))
 
     @property
     def model_chat_min_intervals(self) -> str:

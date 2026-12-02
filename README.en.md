@@ -691,6 +691,7 @@ The authoritative list is `src/config.py`; every item is passed through `docker-
 | `SHORT_COOLDOWN_WAIT_SECONDS` | `60` (compose sets `0`) | Wait out short pool-wide cooldowns (≤ this value) then re-pick once; `0` = fail fast. Hot-reloadable; pair with `NONSTREAM_KEEPALIVE_SECONDS=15` for non-stream |
 | `NONSTREAM_KEEPALIVE_SECONDS` | `0` | Non-stream responses switch to chunked whitespace heartbeats after N seconds; `0` = off, only needed behind CDNs, 15 recommended. Hot-reloadable |
 | `MODEL_ALIASES` | `""` | Custom aliases; empty = disabled. Hot-reloadable |
+| `MODEL_TIER_RULES` | `""` | Route by request traits: `background:512=cheap-model;think=…;long_context:64000=…`; empty = disabled. Hot-reloadable |
 | `MAX_INFLIGHT_PER_CREDENTIAL` | `0` | Per-account in-flight cap; `0` = unlimited. 600s TTL fallback |
 | `METRICS_ENABLED` | `true` | Expose `/metrics`. Hot-reloadable |
 | `METRICS_TOKEN` | empty | When set, `/metrics` requires `Authorization: Bearer <token>`; empty = public. Startup-time |

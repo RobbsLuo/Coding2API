@@ -328,6 +328,7 @@ services:
       MODEL_FALLBACK_GROUPS: ${MODEL_FALLBACK_GROUPS:-}
       # 用户自定义模型别名：对外名=模型@渠道;...；留空关闭（列表与执行侧同一份）
       MODEL_ALIASES: ${MODEL_ALIASES:-}
+      MODEL_TIER_RULES: ${MODEL_TIER_RULES:-}
       # 按 (渠道, 模型) 的事前最小间隔：`渠道:模型=秒`（渠道可省=所有渠道，模型
       # 支持 glob，`;` 或 `,` 分隔）；留空关闭
       MODEL_CHAT_MIN_INTERVALS: ${MODEL_CHAT_MIN_INTERVALS:-}
