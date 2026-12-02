@@ -133,6 +133,7 @@ UNKNOWN = None; EXHAUSTED = -1   # 0-100 已知；None 未知；-1 已耗尽
 - 黑名单 `MODEL_BLOCKLIST`（fnmatch glob，只影响展示）：内部 / 代理模型、被取代的老模型、已下架免费池与小模型、测试号与日期快照代号；在售主力刻意不加。**渠道内部的可见性 / 身份门槛不走黑名单**（黑名单是全局且可热更的，会误伤别的渠道的同名模型）：TRAE 按上游 `is_invisible_to_user` 与 `display_contact_config.access.data.identity_list` 在 `fetch_models` 里过滤，本账号身份由 `TRAE_ACCOUNT_IDENTITIES` 配置（默认 `0` 免费档，留空 = 不过滤）。
 - 静态兜底要**申报来源**：TRAE / CodeBuddy 动态拉取失败时回退内置静态表并照常返回，服务层据此记失败 + `coding2api_model_list_degraded{provider}` + `/api/models/probes` 的 `degraded`，否则「渠道一直没拿到上游真值」只能靠翻日志发现。
 - 自定义别名 `MODEL_ALIASES`（热更）：`对外名=模型@渠道;对外名2=模型`；解析宽容，注入期判撞名 / 目标不存在 → 该段 ERROR 跳过；无别名链。
+- 按请求特征分档 `MODEL_TIER_RULES`（热更，`src/engine/model_tier.py`）：`档位[:参数]=模型`，档位 `background:max_tokens` / `think` / `long_context:min_prompt_tokens`。分档发生在 `Executor.resolve_target` 的扁平名解析**之前**，命中即换模型，随后 `_apply_binding` / fallback 链 / 选号（pin / 免费优先 / 在途最少 / 到期额度 / 健康度）全部照旧作用在新模型上；目标模型在本部署无可用凭证时回落原模型并记 warning——判据与选号同口径（无注册渠道 / 目录不认识该模型 / 凭证全被硬禁用、暂停或账号级模型白名单排除），拿「库里有行」当可用会让小请求 503 而不是回落。留空 = 不分档。写路径严格校验（`runtime_settings._validate_tier_rules`），读路径宽容。
 
 ### 3.7 Responses 出口（Codex CLI）
 

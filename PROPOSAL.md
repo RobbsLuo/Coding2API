@@ -11,7 +11,7 @@
 **非目标（硬边界）**：
 
 - 不做按 token 的计量计费——上游订阅制，成本不随 token 线性增长；Key / 用户级配额只是可选旁路治理，默认全关、判定异常放行，**不是安全边界**。
-- 不做通用 provider 网关——硬编码十渠道 + 一个可选的通用标准端点渠道 `generic`（部署者填 base_url）。
+- 不做通用 provider 网关——硬编码十渠道 + 一个可选的通用标准端点渠道 `generic`（部署者填 base_url）；窄的海外 / IDE 系渠道按 §8 的优先级**逐条显式接入**，不做「任意 provider」抽象，也不引入 gRPC / protobuf / 客户端侧车。
 - 不做**上游积分 → 货币**换算——各渠道积分互不通用，分开记流水；成本只按刊例价估算，USD 落库并按可配汇率另记 CNY 展示值。
 - 不做数据迁移、自更新、mTLS；不做管理台与端口的 IP 限制（交给反向代理）；不做全量请求审计。
 
@@ -151,3 +151,62 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 - **告警「多 IP 同 Key」**：不存 IP，故该规则未实现。
 - **CodeArts 签到之外的活动操作**：未接入。
 - **上游状态聚合**：只做解释不做决策，不进选号 / 熔断（不是缺陷，是边界）。
+
+## 8. 渠道面对比与候选接入（COD-31）
+
+> 结论：十渠道全是国产 CLI 订阅，同类的 one-api / new-api / claude-code-router 覆盖的是 **API-key 厂商**，LiteLLM 只有 `github_copilot` 一家订阅档。本仓在「国产 CLI 订阅」面领先，缺口集中在**海外 / IDE 系订阅**。首批只接两条——`qwen_code`（Qwen Code 免费 OAuth）与 `copilot`（GitHub Copilot）——**Cursor / Windsurf 明确不接**。本节只是结论与设计，本轮无代码。
+
+### 8.1 覆盖对照
+
+`✅` 已支持、`—` 无此渠道、`❓` 未取到对端目录（按 README 口径「未见」，待复核）。
+
+| 渠道 | 本仓 | one-api | new-api | LiteLLM | claude-code-router | 形态 |
+|---|---|---|---|---|---|---|
+| CodeBuddy 国内 / 国际 | ✅ | — | — | — | — | 私有信封 + 设备码 |
+| TRAE SOLO | ✅ | — | — | — | — | 私有 + 签到 |
+| OpenCode Zen | ✅ | — | — | — | — | OpenAI 兼容 + 门禁伪装 |
+| Kilo | ✅ | — | — | — | — | OpenAI 兼容 |
+| Qoder | ✅ | — | — | — | — | 私有 COSY 签名 |
+| CodeArts | ✅ | — | — | — | — | HMAC + DPoP |
+| OfficeAce | ✅ | — | — | — | — | OpenAI 兼容 + 双签名 |
+| 小浣熊 | ✅ | — | — | — | — | OpenAI 兼容 + 网页 JWT |
+| 灵犀 | ✅ | — | — | — | — | wps_sid cookie |
+| `generic`（标准 OpenAI 端点） | ✅ | ✅ `Custom` | ✅ `Custom` | ✅ `openai` / `custom` | ✅ `openai` / `custom` | OpenAI 兼容 |
+| **GitHub Copilot** | — | ❓ | — | ✅ `github_copilot` | ❓ | OpenAI 兼容 + 短期 Copilot token |
+| **Cursor** | — | ❓ | — | — | ❓ | 私有 Connect/gRPC + protobuf |
+| **Windsurf** | — | ❓ | — | — | ❓ | 私有 Connect + protobuf |
+| **Gemini CLI**（免费 OAuth 档） | — | — | — | — | ❓ | 私有 `cloudcode-pa` + 仅流式 |
+| **Kiro** | — | ❓ | — | — | ❓ | 私有 JSON 事件流 + 设备码 |
+| **Qwen Code**（免费 OAuth 档） | — | — | — | — | — | OpenAI 兼容 + 设备码 |
+| （锚点）Gemini / 通义 API key | ✅ 经 `generic` | ✅ | ✅ `Gemini` / `Ali` | ✅ `gemini` / `dashscope` | ✅ `gemini` / `dashscope` | OpenAI 或原生 REST |
+
+核对口径（2026-12-02）：LiteLLM 取 `model_prices_and_context_window.json` 里 `litellm_provider` 的全部取值（`github_copilot` 在列，无 cursor / windsurf / kiro，`gemini` / `vertex_ai` / `dashscope` 都是 API-key 计费口径，不是 CLI 免费档）；new-api 取 `constant/channel.go` 的 `ChannelType*` 常量（有 `Gemini` / `VertexAi` / `Ali` / `Codex`，无 Copilot / Cursor / Windsurf / Kiro）；one-api 与 claude-code-router 本轮未取到目录文件，记 `❓`。**六条候选里对端已支持的只有 `github_copilot`**——这也说明缺口不是本仓独有，而是「订阅制 CLI 渠道」整体没人接。
+
+### 8.2 候选渠道逐条
+
+| 渠道 | 协议形态 | 鉴权 | 浏览器 / 侧车 | 条款风险 | 实测 | 优先级 |
+|---|---|---|---|---|---|---|
+| GitHub Copilot | `api.githubcopilot.com` OpenAI 兼容（含 `/responses`），需 `Copilot-Integration-Id` + `Editor-Version` 伪装 | GitHub OAuth 设备码 → 短期 Copilot token（约 30min）需预刷新 | 均不需要 | 高：个人订阅不得转售 / 共享 | 未实测 | **P0** |
+| Qwen Code | `chat.qwen.ai/api/v2/chat/completions`，OpenAI 兼容 + 私有 session 头，仅流式 | 设备码 → access / refresh token | 均不需要 | 中：条款禁止自动化 / 共享，但生态成熟 | 未实测 | **P0** |
+| Gemini CLI | 免费档走 `cloudcode-pa.googleapis.com/v1internal:streamGenerateContent` 私有信封、仅流式；API key 档走 `generativelanguage` OpenAI 兼容 | Google OAuth（回环 callback）/ API key | 免费档需浏览器授权（本仓已有 `callback` 轨） | 高：免费额度仅限个人 CLI，多账号同 IP 易风控 | 未实测 | **P1** |
+| Kiro | `runtime.*.kiro.dev/generateAssistantResponse`，私有 JSON 事件流（CodeWhisperer 血统） | AWS Builder ID / GitHub / Google OAuth 设备码 + PKCE | 均不需要 | 高：AWS 条款禁止共享 / 转售 | 未实测 | **P1** |
+| Cursor | `api2.cursor.sh` Connect/gRPC + protobuf，请求带 `x-cursor-checksum` 类签名（随客户端版本变） | 网页会话 cookie（WorkosCursorSessionToken） | 必须浏览器 + 建议侧车 | 极高：明确禁止第三方客户端 | 未实测 · 无稳定协议 | **P2（不接）** |
+| Windsurf | `server.codeium.com` Connect + protobuf + 私有 checksum | 私有登录 RPC / Google OAuth 换短期 key | 需浏览器或私有 RPC + 侧车 | 极高：明确禁止第三方客户端 | 未实测 · 无稳定协议 | **P2（不接）** |
+
+判据：本仓解析边界是「HTTP + 文本信封（JSON / SSE）」，fixture 契约测试也只覆盖这一层。传输换 gRPC / protobuf、或签名算法随客户端版本漂移的渠道，接入成本不在协议适配而在**持续逆向**，故一律不进首批。
+
+### 8.3 首批接入范围（`qwen_code` + `copilot`，两条，下一轮实现）
+
+- **协议**：两家都是 OpenAI 兼容 HTTP + 设备码登录，吞掉现有 `provider/base.py` 的凭证生命周期 / `probe_quota` / 错误分类三类接口即可；**不需要侧车**，不新增二进制协议。
+- **登录轨**：设备码走现有 `poll` 轨；`copilot` 多一层「GitHub token → 短期 Copilot token」的定时预刷新，复用 `token_expiry.py` 的预刷新框架；同一 GitHub 账号重登按稳定身份就地合并。
+- **凭证面**：仍是 `APP_SECRET` 加密池。**账号由部署者自带登录**（免费档或自有订阅），不采购、不代持、不转售席位；凭证页标 ToS 灰区，与 `lingxi` / `tos.py` 同一套提示。
+- **不改**：调度、冷却、计费、凭证池语义、模型目录口径（渠道 id 与 `@渠道` 后缀按 `naming.py` 规则登记）。
+
+### 8.4 本轮明确不接
+
+| 渠道 / 档位 | 理由 |
+|---|---|
+| Cursor、Windsurf | 私有 protobuf + 版本相关请求签名，只有浏览器会话 cookie；接入等于长期跟版本逆向，且条款明文禁止第三方客户端 |
+| Kiro、Gemini CLI 免费 OAuth | 协议本身可做（设备码 / callback），但风控按账号 + IP，共享池等于批量封号；先等 P0 两条跑稳再评估 |
+| Copilot 企业版 / 微软 365 Copilot / 各 IDE 插件档 | 无个人 OAuth，需租户管理员同意 |
+| Gemini / 通义 / Kimi 等 **API-key** 档 | 不属于缺口：`generic`（含 `GENERIC_CHANNELS` 多实例）已覆盖 |
