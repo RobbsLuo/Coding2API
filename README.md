@@ -12,7 +12,7 @@
 
 ## 特性
 
-- **多协议出口**：`/v1/chat/completions`（流式 / 非流式）、`/v1/completions`（legacy 文本补全，内部转 chat）、`/v1/responses`（Codex CLI）、`/v1/messages`（Claude Code）、`/v1beta/models/{m}:generateContent`（Gemini SDK）、`/v1/models`、`/v1/user/balance`、内置检索 `/v1/tools/search` + `/v1/fetch`。
+- **多协议出口**：`/v1/chat/completions`（流式 / 非流式）、`/v1/completions`（legacy 文本补全，内部转 chat）、`/v1/responses`（Codex CLI）、`/v1/messages`（Claude Code）、`/v1beta/models/{m}:generateContent`（Gemini SDK）、`/v1/embeddings`（OpenAI Embeddings，非流式，RAG / 知识库客户端直接可用）、`/v1/models`、`/v1/user/balance`、内置检索 `/v1/tools/search` + `/v1/fetch`。
 - **统一调度**：扁平名按健康度选号，`模型@渠道` 强制。优先级：免费渠道 → 在途最少 → 到期额度 → 健康度 + 分级冷却 → 余额多者。凭证**权重**（`-1000..1000`）只在同一健康档内重排；目录里的 x0 会被最近 24h 实测扣费校准。模型级限流只避让该模型；多轮对话粘同一凭证，出错才轮换。
 - **到期额度优先**：主窗口（默认 36h）先烧将过期额度，打平再比 7 天窗口；单位统一积分。
 - **模型列表按凭证加载**：只列有可用凭证的渠道 → 无幽灵模型。目录落盘，重启即用。
@@ -135,13 +135,28 @@ curl http://127.0.0.1:8000/v1/chat/completions \
 
 `模型@渠道` 强制上游（`glm-5.2@trae`、`mimo-v2.5-free@zen`）；不写自动选。任意 OpenAI 兼容客户端直连（Base URL `http://127.0.0.1:8000/v1`）。「Playground」用登录会话测，无需 API Key。
 
+### 向量化（`POST /v1/embeddings`）
+
+```bash
+curl http://127.0.0.1:8000/v1/embeddings \
+  -H "Authorization: Bearer sk-你的key" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"text-embedding-3-small","input":["第一段","第二段"]}'
+```
+
+- `input` 收单个字符串或字符串数组（单字符串在入口归一成数组）；返回 `object=list` + `data[{index, embedding}]` + `usage.prompt_tokens`，与 OpenAI Embeddings 同形。
+- 透传 `encoding_format`（只支持 `float`）、`dimensions`、`user`；`stream=true` 与 `encoding_format=base64` → 400 `invalid_request`。
+- 鉴权、Key / 用户双层配额、限流、凭证池与健康度调度、`模型@渠道` 强制与 Key 的渠道绑定完全复用 chat 出口；一次调用在按人 / 渠道 / 模型统计里各计 1 次请求并累加 token 与刊例价成本，**不落库输入文本与向量**，不参与对话粘性与响应缓存。
+- 只有实现了上游向量接口的渠道（当前 Zen）参与路由；其他渠道的 embedding 模型不会被列出来，避免「列表里有、调用必 400」。Zen 的**匿名免费档**也不列 embedding（上游向量端点对匿名档回 401），需在凭证里填 `api_key` 走付费档。
+- **本轮明确不做** images / audio / rerank / video / realtime（见 PROPOSAL 非目标）。
+
 ### 模型名三字段
 
 1. **原代号**（`raw_id`）：渠道真发的 key，永不改动（Qoder `kmodel_latest` = TRAE `kimi-k3-1`；Kilo 可带 `kilo-auto/free`）。
 2. **归一键**：剥免费档标记（`-free` / `free` 路径段）与命名空间前缀（含小浣熊 `sn-`）→ slug 化。列表按它判同模型、合并；聚合身份键再**删掉多余的分隔符**（`-` / `_` / `.` / 空白）比较（`hy4flash` = `hy4-flash`、`kimi-k3-1-pro` = `kimi-k3.1-pro`），对外 id 仍保留原写法。
 3. **展示名**：可读文本（`LongCat 2.5 Preview`）；上游给就用，否则从原代号派生，品牌写法从官方。
 
-`GET /v1/models` 的 `id` 全是归一键；转发自动换回原代号，`by_provider.{渠道}.raw_id` 可见。**三种写法都能请求**（少写 / 多写 / 换分隔符也行，`hy4flash` ↔ `hy4-flash`、`kimi-k3-1-pro` ↔ `kimi-k3.1-pro`）；同渠道内归一键重复 → 退回原代号。上游按快照日挂 id 的渠道（CodeArts 的 `deepseek-v4.1-flash-1017`）在发现阶段就把展示名收敛到通用名，列表里只有 `deepseek-v4.1-flash` 一条，转发仍发上游那条 id。条目可选带 `cost {input, output, cache_read}`（USD / 百万 token）与 `reasoning_efforts`。上下文 / 输出上限同值双发：本仓字段 `max_input_tokens` / `max_output_tokens` + OpenRouter 风格别名 `context_length` / `max_completion_tokens`（源字段缺省时不发别名）。
+`GET /v1/models` 的 `id` 全是归一键；转发自动换回原代号，`by_provider.{渠道}.raw_id` 可见。**三种写法都能请求**（少写 / 多写 / 换分隔符也行，`hy4flash` ↔ `hy4-flash`、`kimi-k3-1-pro` ↔ `kimi-k3.1-pro`）；同渠道内归一键重复 → 退回原代号。上游按快照日挂 id 的渠道（CodeArts 的 `deepseek-v4.1-flash-1017`）在发现阶段就把展示名收敛到通用名，列表里只有 `deepseek-v4.1-flash` 一条，转发仍发上游那条 id。embedding 条目额外带 `type: "embedding"`（chat 条目不发该字段，历史形状逐字节不变），RAG 客户端可据此筛出向量模型。条目可选带 `cost {input, output, cache_read}`（USD / 百万 token）与 `reasoning_efforts`。上下文 / 输出上限同值双发：本仓字段 `max_input_tokens` / `max_output_tokens` + OpenRouter 风格别名 `context_length` / `max_completion_tokens`（源字段缺省时不发别名）。
 
 - **自定义别名**（`MODEL_ALIASES`，可热更）：`对外名=模型@渠道;对外名2=模型`，`@渠道` 可省。列表与请求解析共用一份，条目带 `custom_alias: true`；撞名 / 目标不存在 / 渠道不持有 → 该段 ERROR 跳过。无别名链。
 - **按请求特征分档选模型**（`MODEL_TIER_RULES`，可热更）：`档位[:参数]=模型;…`，档位 `background:512`（`max_tokens` ≤ 512 的标题 / 摘要类请求）、`think`（客户端显式要求思考）、`long_context:64000`（估算 prompt token 达阈值）。命中即把该请求解析到档位指定的模型（可带 `@渠道`），再照常走原选号流程——一次会话里的小请求不再与主推理吃同一档额度。目标模型在本部署无**可选**凭证（硬禁用 / 暂停 / 账号级模型白名单排除，与选号同口径）时回落原模型并记 warning；留空 = 不分档，行为与改动前逐请求一致。

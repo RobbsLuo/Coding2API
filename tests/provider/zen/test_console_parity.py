@@ -175,14 +175,15 @@ async def test_stream_chat_gate_403_retry_uses_fresh_session():
 
 
 async def test_fetch_models_filters_type_and_picks_zero_price():
-    """只有 chat 且免费（后缀或零价）的条目进列表；名称用上游 name。"""
+    """chat 与 embedding 免费条目进列表（带能力类型）；其余类型与付费条目不进。"""
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == EP_MODELS:
             return httpx.Response(200, json={"data": [
                 CHAT_FREE,                                   # 零价无后缀 → 保留
                 CHAT_PAID,                                   # 付费 → 剔除
-                DECISION_FREE,                               # 非 chat → 剔除
-                {"id": "emb-free", "type": "embedding"},      # 非 chat → 剔除
+                DECISION_FREE,                               # 无出口 → 剔除
+                {"id": "emb-free", "type": "embedding"},      # 匿名档无向量 → 剔除
+                {"id": "img-free", "type": "image"},          # images 本轮不做 → 剔除
                 {"id": "alpha-free", "name": "Alpha Free"},   # 后缀 → 保留
                 "junk",                                      # 非 dict 跳过
             ]})
@@ -191,6 +192,23 @@ async def test_fetch_models_filters_type_and_picks_zero_price():
     models = await _client(handler).fetch_models()
     assert [m.id for m in models] == ["big-pickle", "alpha-free"]
     assert [m.name for m in models] == ["Big Pickle", "Alpha Free"]
+    assert [m.model_type for m in models] == ["chat", "chat"]
+
+
+def test_model_type_only_recognizes_declared_embedding():
+    """`model_type` 只认上游声明的 embedding，其余（含未知类型）一律 chat。"""
+    from src.provider.zen.client import is_supported_model, model_type
+
+    assert model_type({"id": "e", "type": "EMBEDDING"}) == "embedding"
+    assert model_type({"id": "c", "type": "chat"}) == "chat"
+    assert model_type({"id": "x"}) == "chat"
+    assert model_type({"id": "i", "type": "image"}) == "chat"
+    assert is_supported_model({"id": "i", "type": "image"}) is False
+    assert is_supported_model({"id": "e", "type": "embedding"}) is True
+    # 匿名免费档不认向量端点，embedding 条目在该档下不注册（无幽灵模型）
+    assert is_supported_model({"id": "e", "type": "embedding"},
+                              embeddings=False) is False
+    assert is_supported_model({"id": "x"}, embeddings=False) is True
 
 
 # ------------------------------------------------------------- 401 两套语义

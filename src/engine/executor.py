@@ -2124,6 +2124,133 @@ class Executor:
             raise NoHealthyCredential(self._unavailable_text(chain[0], None))
         raise last_error
 
+    async def create_embeddings(self, request: ChatRequest, *,
+                                provider_binding: str | None = None,
+                                username: str = "unknown") -> dict[str, Any]:
+        """`POST /v1/embeddings` 的非流式执行（单一模型，不走回退链）。
+
+        与 `complete` 共用选号 / 冷却 / 轮换 / 统计（一次调用恰好一行），
+        区别只在出站调用与候选范围：
+
+        - 候选只含声明了 `create_embeddings` 的渠道（`_embedding_providers`）：
+          向量与对话是不同的上游接口，没实现它的渠道一律不当候选，避免「拿
+          chat 端点打 embedding 模型」白打一轮并误伤凭证健康度；
+        - 不参与对话粘性 / 精确响应缓存：embedding 请求不带会话，命中缓存会
+          凭空造出一次没发生的上游调用；
+        - 响应体原样返回（OpenAI 形状），用量取上游 `usage.prompt_tokens`，
+          据此算成本；不落库输入文本与向量。
+
+        错误口径与 chat 一致：所有上游都拒绝该模型 → 400，候选全在冷却 → 503。
+        """
+        target = self.resolve_target(request, provider_binding)
+        model = target.model
+        providers = self._embedding_providers(target)
+        if not providers:
+            raise InvalidRequest(
+                f"model {model!r} is not available for embeddings")
+        # 收窄到向量能力集后再走既有选号：`_select` 的 `_registered` 会与已注册
+        # 渠道取交，故等价于「在支持向量的渠道里选号」，冷却 / 限额 / 在途判定
+        # 全部复用，不另写一份。
+        narrowed = replace(target, providers=providers)
+        tried: set[str] = set()
+        attempts = 0
+        started = time.monotonic()
+        last_error: Exception | None = None
+        last_kind: ErrKind | None = None
+        attributed = False
+        last_provider = "-"
+        last_credential: str | None = None
+        with self._request_scope(model):
+            while True:
+                picked = await self._pick(narrowed, tried)
+                if picked is None:
+                    if last_kind in REJECT_KINDS:
+                        raise InvalidRequest(_reject_message(model, last_error))
+                    if not attributed:
+                        self._deps.record(
+                            username=username,
+                            provider=self._attribution_provider(target, last_provider),
+                            credential_id=last_credential, model=model, ok=False,
+                            error_type=_failure_type(last_kind, last_error),
+                            latency_ms=_elapsed_ms(started))
+                    raise NoHealthyCredential(
+                        self._unavailable_text(target, last_error),
+                        retry_after=self._recovery_seconds(target))
+                credential_id, credential_data = picked
+                provider_id = self._deps.credentials.provider_of(credential_id) or "-"
+                last_provider, last_credential = provider_id, credential_id
+                attempts += 1
+                # 引擎注入的「模型名 → 上游原 id」映射对 embedding 同样成立
+                upstream_model = self._upstream_model(provider_id, model)
+                payload = dict(request.raw)
+                payload["model"] = upstream_model
+                self._lease(credential_id)
+                try:
+                    result = await self._deps.providers[provider_id].create_embeddings(
+                        credential_data, payload, upstream_model)
+                except Exception as error:  # noqa: BLE001
+                    kind = _classify(error)
+                    logger.warning("上游 %s embedding 失败（凭证 %s，kind=%s）: %s",
+                                   provider_id, credential_id, kind,
+                                   _error_detail(error))
+                    last_error, last_kind = error, kind
+                    if kind in REJECT_KINDS:
+                        # 该上游不认这个模型：跳过**整个上游**（把所有凭证记进
+                        # tried），与 chat 路径的 `_skip_provider` 同口径。
+                        self._record_invalid(username, provider_id, credential_id,
+                                             model, started, error, kind)
+                        tried.update(row.credential_id
+                                     for row in self._scope().all_rows([provider_id]))
+                        if not self._deps.scheduler.should_rotate(attempts):
+                            raise InvalidRequest(
+                                _reject_message(model, error)) from error
+                        continue
+                    attributed = self._note_upstream_error(
+                        credential_id, kind or ErrKind.OTHER, provider_id, model,
+                        error, username=username, started=started) or attributed
+                    if not self._deps.scheduler.should_rotate(attempts):
+                        if not attributed:
+                            self._deps.record(
+                                username=username, provider=provider_id,
+                                credential_id=credential_id, model=model, ok=False,
+                                error_type=_failure_type(kind, error),
+                                latency_ms=_elapsed_ms(started))
+                        raise NoHealthyCredential(
+                            self._unavailable_text(target, error),
+                            retry_after=self._recovery_seconds(target)) from error
+                    continue
+                finally:
+                    self._release(credential_id)
+                self._deps.credentials.save_success(
+                    credential_id, model=self._model_scope(provider_id, model))
+                self._confirm_probe(credential_id)
+                usage = result.get("usage")
+                usage = usage if isinstance(usage, dict) else {}
+                prompt_tokens = usage.get("prompt_tokens")
+                prompt_tokens = (prompt_tokens
+                                 if isinstance(prompt_tokens, int)
+                                 and not isinstance(prompt_tokens, bool) else None)
+                self._deps.record(
+                    username=username, provider=provider_id,
+                    credential_id=credential_id, model=model, ok=True,
+                    input_tokens=prompt_tokens,
+                    # 向量化没有「输出 token」：`total_tokens` 与输入的差额也
+                    # 不能记成 completion（会污染对话统计的产出比），统一记 0。
+                    output_tokens=0 if prompt_tokens is not None else None,
+                    latency_ms=_elapsed_ms(started))
+                return result
+
+    def _embedding_providers(self, target: ModelTarget) -> tuple[str, ...]:
+        """当前可服务该模型向量的渠道（声明了 `create_embeddings` 的那些）。
+
+        能力探测用 `getattr`：本仓十二个渠道里只有 zen 有向量接口，把方法改成
+        `Provider` 协议的必选项就要给其余渠道补桩，而「补了但一调就 400」比
+        「没有这个能力」更难排查。
+        """
+        return tuple(pid for pid in target.providers
+                     if callable(getattr(self._deps.providers.get(pid),
+                                         "create_embeddings", None)))
+
     async def _complete_model(self, request: ChatRequest, target: ModelTarget,
                               username: str, *,
                               is_disconnected: Callable[[], Any] | None = None,
