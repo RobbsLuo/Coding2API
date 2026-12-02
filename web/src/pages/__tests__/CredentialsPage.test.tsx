@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setTrLang } from "@/i18n";
 import { CredentialsPage } from "../CredentialsPage";
 import {
   expandCredentialGroups, jsonResponse, makeCredential, renderPage, settle, userEvent,
@@ -31,6 +32,8 @@ async function openAddDialog() {
 // 手动恢复的话，后续 describe 的 useSearchParams 会拿到残缺的 URL 构造器。
 afterEach(() => {
   vi.unstubAllGlobals();
+  // 语言是 tr() 的模块级状态：用例改过就必须复位，否则污染后续用例
+  setTrLang("zh");
 });
 
 describe("CredentialsPage", () => {
@@ -923,6 +926,59 @@ describe("CredentialsPage", () => {
     await expandCredentialGroups();
     await userEvent.click(screen.getByTestId("checkin-cred_1"));
     expect(await screen.findByTestId("credentials-notice")).toHaveTextContent("签到成功");
+  });
+
+  it("英文模式下签到提示不出现中文（COD-43）", async () => {
+    // 后端英文模式下发英文 message；前端仍需保证「code=」这类本地拼接与
+    // 渠道硬编码中文被翻掉，页面提示整体无中文。
+    setTrLang("en");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/checkin")) {
+          return jsonResponse({ ok: false, credit: null, code: 429,
+                                message: "check-in failed: rate_limited",
+                                already_checked_in: false });
+        }
+        return jsonResponse(listBody([makeCredential({ id: "cred_1" })]));
+      }),
+    );
+
+    renderPage(<CredentialsPage />, ADMIN);
+    await settle();
+    await expandCredentialGroups();
+    await userEvent.click(screen.getByTestId("checkin-cred_1"));
+    const notice = await screen.findByTestId("credentials-notice");
+    expect(notice).toHaveTextContent("Check-in failed");
+    expect(notice.textContent ?? "").not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it("英文模式下「签到未成功 + code」的本地拼接也不留中文（COD-43）", async () => {
+    setTrLang("en");
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.includes("/checkin")) {
+            return jsonResponse({ ok: false, credit: null, code: 429,
+                                  message: "rate limited", already_checked_in: false });
+          }
+          return jsonResponse(listBody([makeCredential({ id: "cred_1" })]));
+        }),
+      );
+
+      renderPage(<CredentialsPage />, ADMIN);
+      await settle();
+      await expandCredentialGroups();
+      await userEvent.click(screen.getByTestId("checkin-cred_1"));
+      const notice = await screen.findByTestId("credentials-notice");
+      expect(notice).toHaveTextContent("Check-in failed (code=429)");
+      expect(notice.textContent ?? "").not.toMatch(/[\u4e00-\u9fff]/);
+    } finally {
+      setTrLang("zh");
+    }
   });
 
   it("签到未成功展示 code，且 code 为 null 时也能渲染", async () => {

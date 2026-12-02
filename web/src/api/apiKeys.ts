@@ -10,6 +10,7 @@
 import { ApiError } from "./client";
 import type { ApiKey } from "./types";
 import { isSessionExpiry, notifyUnauthorized } from "./unauthorized";
+import { acceptLanguageHeader } from "../i18n";
 
 /** 列表用量窗口：今日 / 近 7 天 / 近 30 天（含今天在内的自然日）。 */
 export type ApiKeyWindow = "today" | "7d" | "30d";
@@ -75,6 +76,8 @@ export async function requestApiKeyJson<T>(url: string, init: RequestInit = {}):
     headers: {
       // 写操作的自定义头：跨站表单无法携带（服务端 CSRF 的第二道防线）
       "X-Requested-With": "XMLHttpRequest",
+      // 提示文案随界面语言（COD-43）
+      "Accept-Language": acceptLanguageHeader(),
       ...(init.headers ?? {}),
     },
     credentials: "same-origin",

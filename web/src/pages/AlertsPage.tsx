@@ -1,6 +1,6 @@
 import { BellRing, CheckCheck } from "lucide-react";
 import { useState } from "react";
-import { ALERT_RULE_LABEL, alertMessage, alertScopeLabel, formatTime } from "../api/display";
+import { alertMessage, alertRuleLabel, alertScopeLabel, formatTime } from "../api/display";
 import { useAlerts, useResolveAlert } from "../api/hooks";
 import { useSessionContext } from "../Layout";
 import { useSort } from "../hooks/useSort";
@@ -131,7 +131,7 @@ export function AlertsPage() {
                       )}
                     </TableCell>
                     <TableCell label="规则" className="text-xs">
-                      {ALERT_RULE_LABEL[alert.rule] ?? alert.rule}
+                      {alertRuleLabel(alert.rule)}
                     </TableCell>
                     <TableCell label="对象" className="text-xs">
                       <span title={alert.scope}>{alertScopeLabel(alert)}</span>

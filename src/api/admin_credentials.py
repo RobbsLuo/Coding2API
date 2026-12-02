@@ -16,7 +16,7 @@ import math
 import time
 
 import httpx
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from ..audit.actions import (
@@ -49,6 +49,7 @@ from ..provider.tos import tos_for
 from ..request_context import credential_scope
 from ..sorting import sort_rows
 from ..tags import parse_tags
+from ..webapp.i18n import localize, localize_for, resolve_language
 from .deps import Services, csrf_protected, principal_from_request
 
 logger = logging.getLogger(__name__)
@@ -250,7 +251,8 @@ async def probe_credential_once(credentials, provider, data, credential_id: str)
 
 
 async def checkin_credential_once(credentials, provider, data, credential_id: str,
-                                  schedule_probe, checkin_events) -> dict:
+                                  schedule_probe, checkin_events,
+                                  language: str = "zh") -> dict:
     """签到一条凭证，返回对外响应体（单条与批量共用）。
 
     **上游失败是正常结果，不是异常**：账号被禁用 / 登录过期 / 限流都是上游
@@ -263,6 +265,10 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
     `checkin_events` 是签到审计日志仓储：成功/失败/已签都落一行（trigger=manual），
     逐次结果落库后，管理台「签到记录」才能回答「这个号上次签到是什么时候、
     领了多少、上游回了什么」。
+
+    `language` 决定**对外 message** 的语言（COD-43）：响应体是正常结果、不走全局
+    错误处理器，故本地化必须在这里做，单条与批量端点才口径一致。审计落库的
+    message 仍存中文原文——审计日志不随界面语言变。
     """
     try:
         with credential_scope(credential_id):
@@ -277,17 +283,21 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
             result=CheckinResult(ok=False, message=f"签到失败：{reason}"),
             trigger="manual")
         return {"ok": False, "credit": None, "code": None,
-                "message": f"签到失败：{reason}", "already_checked_in": False,
-                "status": None}
+                "message": localize(f"签到失败：{reason}", "checkin_failed", language),
+                "already_checked_in": False, "status": None}
     if result.ok:
         # 签到成功就会改变额度（领到积分 / 确认今日已发）：立刻重探测一次，
         # 套餐明细与额度合计不必等下一轮周期探测。`already_checked_in` 也照样
         # 重探——它同样意味着「上游那边有积分了」。
         schedule_probe(credential_id)
     checkin_events.record(credential_id=credential_id, result=result, trigger="manual")
+    # 成功/已签分支的错误码必须与失败分支区分（COD-43）：两者共用
+    # `checkin_failed` 时，词典里没有的新成功文案会落到 "check-in failed"，
+    # 把成功报成失败。
+    code = "checkin_succeeded" if result.ok else "checkin_failed"
     # already_checked_in 必须透传：前端靠它区分「刚签到」与「今天已签过」
     return {"ok": result.ok, "credit": result.credit, "code": result.code,
-            "message": result.message,
+            "message": localize(result.message, code, language),
             "already_checked_in": result.already_checked_in,
             # 渠道可选的活动状态（连续天数/今日积分）；无此能力的渠道为 None
             "status": result.status}
@@ -574,7 +584,7 @@ def create_router(services: Services) -> APIRouter:
         return {"ok": True}
 
     @router.put("/api/credentials/{credential_id}/limits")
-    async def set_credential_limits(credential_id: str, payload: dict,
+    async def set_credential_limits(credential_id: str, payload: dict, request: Request,
                                     _csrf: None = Depends(csrf_protected),
                                     principal=Depends(principal_from_request)):
         """设置/清除一条凭证的限额护栏 + 账号级模型白/黑名单（整体替换）。
@@ -626,8 +636,11 @@ def create_router(services: Services) -> APIRouter:
         if version is None:
             record = services.limits.get(credential_id)
             current = credentials.edit_snapshot(credential_id)
+            # 409 也是对外提示，同样得随 Accept-Language 切换（COD-43）。
             content = error_payload(
-                "凭证已被他人修改，请刷新后重试", "credential_conflict", 409)
+                localize_for(request.headers, "凭证已被他人修改，请刷新后重试",
+                             "credential_conflict"),
+                "credential_conflict", 409)
             content["current"] = {
                 "id": credential_id,
                 "updated_at": current.get("updated_at", 0),
@@ -841,17 +854,20 @@ def create_router(services: Services) -> APIRouter:
         return await probe_credential_once(credentials, provider, data, credential_id)
 
     @router.post("/api/credentials/{credential_id}/checkin")
-    async def checkin_credential(credential_id: str,
+    async def checkin_credential(credential_id: str, request: Request,
                                  _csrf: None = Depends(csrf_protected),
                                  principal=Depends(principal_from_request)):
         require_operator(principal)
         provider, data = provider_for(credential_id, "checkin")
-        return await checkin_credential_once(credentials, provider, data,
-                                             credential_id, schedule_probe,
-                                             services.checkin_events)
+        # 签到结果是**正常响应体**（不是异常），故不会走全局错误处理器：
+        # 语言交给 checkin_credential_once 就地判定（单条与批量同一口径，COD-43）。
+        return await checkin_credential_once(
+            credentials, provider, data, credential_id, schedule_probe,
+            services.checkin_events,
+            language=resolve_language(request.headers.get("accept-language")))
 
     @router.post("/api/credentials/batch")
-    async def batch_credentials(payload: dict,
+    async def batch_credentials(payload: dict, request: Request,
                                 _csrf: None = Depends(csrf_protected),
                                 principal=Depends(principal_from_request)):
         """批量运维：对多条凭证执行同一动作，返回逐条结果。
@@ -909,7 +925,7 @@ def create_router(services: Services) -> APIRouter:
                     provider, data = provider_for(credential_id, "checkin")
                     detail = await checkin_credential_once(
                         credentials, provider, data, credential_id, schedule_probe,
-                        services.checkin_events)
+                        services.checkin_events, language=language)
                     return {"id": credential_id, "ok": bool(detail["ok"]), "detail": detail}
             except InvalidRequest as error:
                 # 凭证不存在 / 渠道不支持该能力：可预期的逐条失败，原因直接可读
@@ -919,6 +935,8 @@ def create_router(services: Services) -> APIRouter:
                 logger.info("批量 %s 失败 %s: %s", action, credential_id, str(error)[:200])
                 return {"id": credential_id, "ok": False, "error": "action_failed"}
 
+        # 签到明细的 message 是受控提示：语言在这里定一次，逐条就地本地化（COD-43）
+        language = resolve_language(request.headers.get("accept-language"))
         results = await asyncio.gather(*(run_one(credential_id) for credential_id in ids))
         succeeded = sum(1 for result in results if result["ok"])
         # 审计只记一条汇总，不逐条落库：批量暂停 50 个号是一次操作、一个意图，
@@ -1126,7 +1144,7 @@ def create_router(services: Services) -> APIRouter:
                            "credit": step.credit} for step in result.steps]}
 
     @router.post("/api/credentials/{credential_id}/activity")
-    async def run_activity(credential_id: str,
+    async def run_activity(credential_id: str, request: Request,
                            _csrf: None = Depends(csrf_protected),
                            principal=Depends(principal_from_request)):
         """手动补发一条活跃上报：与定时任务同一条路径。
@@ -1149,7 +1167,12 @@ def create_router(services: Services) -> APIRouter:
                     steps=[GrowthStep("活跃上报", StepStatus.DONE, detail)]))
         logger.info("管理员 %s 手动活跃上报 %s（ok=%s）", principal.username,
                     credential_id, result.ok)
-        return {"ok": result.ok, "message": result.message}
+        # 结果是**正常响应体**（不是异常），本地化得在这里做（COD-43）。
+        # ok=True 时 message 是渠道拼的受控句子；ok=False 时是一句人话原因。
+        message = localize_for(
+            request.headers, result.message,
+            "activity_succeeded" if result.ok else "activity_failed")
+        return {"ok": result.ok, "message": message}
 
     @router.get("/api/credentials/{credential_id}/accounts")
     async def list_credential_accounts(credential_id: str, sort: str | None = None,

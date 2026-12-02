@@ -13,7 +13,7 @@ Python 3.12（`requires-python >=3.12`；Dockerfile 3.15-slim）+ FastAPI / Uvic
 | 路径 | 职责 |
 |---|---|
 | `src/main.py` `config.py` `runtime_settings.py` `version.py` | 组装 / lifespan / 路由；全部 env + `live()`；运行时配置覆盖层（DB > env + 白名单 + snapshot）；版本号（`pyproject.toml` 真源） |
-| `src/webapp/` | 请求体上限 ASGI（登录 8KB / 备份恢复 512MB / 其余 16MB）、Host 白名单 + CSP、请求 ID、logfmt 访问日志、日志环 + `redact_or_drop`、异常 → 稳定错误码、SPA catch-all（排除 `/api`、`/v1`） |
+| `src/webapp/` | 请求体上限 ASGI（登录 8KB / 备份恢复 512MB / 其余 16MB）、Host 白名单 + CSP、请求 ID、logfmt 访问日志、日志环 + `redact_or_drop`、异常 → 稳定错误码、错误/提示文案按 `Accept-Language` 中英切换（`webapp/i18n.py`，缺省中文，英文模式不下发 CJK，只翻译受控文案，上游正文与用户自定义名称保持原文）、SPA catch-all（排除 `/api`、`/v1`） |
 | `src/db/` `src/auth/` | DDL / 连接 / 迁移 / SQL / 限额 / 用量聚合 / Fernet / 备份；用户与引导 / 会话 HMAC / Key 摘要 / CSRF / 登录限流 / 三角色 / 白名单 |
 | `src/provider/` `src/provider/<渠道>/` | Provider 协议与中立类型、代理与出口粘性、模型名归一、OAuth pending、懒建连接池；各上游客户端 + SSE → Event + 凭证解析 + 签到 / 额度 / OAuth / 签名 |
 | `src/engine/` | 选号 + 冷却状态机 + pin、执行 / 收窄 / 轮换 / fallback、限额、在途租约、半开探测、会话粘性、续写、上下文压缩、粘性裁剪、tool 输出压缩、档位映射、前缀诊断、SSE 解析 |

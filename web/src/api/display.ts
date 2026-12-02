@@ -8,6 +8,7 @@
  */
 
 import type { AlertEvent, Credential, Health, ModelCooldown, ProbeFailureReason, UpstreamLevel } from "../api/types";
+import { getTrLang, tr } from "../i18n";
 import { providerLabel } from "./providers";
 
 export type HealthKind = "known" | "unknown" | "noprobe" | "exhausted";
@@ -32,12 +33,12 @@ export function hasQuotaProbe(provider: string): boolean {
 export function healthView(health: Health, provider?: string): HealthView {
   if (health === null || health === undefined) {
     if (provider !== undefined && !hasQuotaProbe(provider)) {
-      return { kind: "noprobe", percent: null, label: "无探测", tone: "muted" };
+      return { kind: "noprobe", percent: null, label: tr("无探测"), tone: "muted" };
     }
-    return { kind: "unknown", percent: null, label: "未探测", tone: "muted" };
+    return { kind: "unknown", percent: null, label: tr("未探测"), tone: "muted" };
   }
   if (health < 0) {
-    return { kind: "exhausted", percent: 0, label: "已耗尽", tone: "danger" };
+    return { kind: "exhausted", percent: 0, label: tr("已耗尽"), tone: "danger" };
   }
   const tone = health >= 50 ? "ok" : health > 0 ? "warn" : "danger";
   return { kind: "known", percent: health, label: `${health}%`, tone };
@@ -54,47 +55,54 @@ export function healthView(health: Health, provider?: string): HealthView {
  */
 export function quotaSemantics(credential: Credential): string {
   if (credential.provider === "zen" || credential.provider === "kilo") {
-    return "免费层（无额度接口）";
+    return tr("免费层（无额度接口）");
   }
   // TRAE 是单调递减的账户余额（上游无周期重置）
   if (credential.provider === "trae") {
-    return "账户剩余（单调递减）";
+    return tr("账户剩余（单调递减）");
   }
   // CodeArts 的额度就是积分（内置模型计费，上游数值本身即积分，不经折算）；
   // 积分包各自有到期日，用完不掉，到期即作废，故不说「本周期」。
   if (credential.provider === "codearts") {
     if (!credential.quota_cycle_end) {
-      return "积分余额（内置模型计费，按积分包到期日作废）";
+      return tr("积分余额（内置模型计费，按积分包到期日作废）");
     }
-    const date = new Date(credential.quota_cycle_end * 1000).toLocaleDateString("zh-CN");
-    return `积分余额（内置模型计费），最早 ${date} 到期`;
+    const date = quotaDate(credential.quota_cycle_end);
+    return tr("积分余额（内置模型计费），最早 {0} 到期", [date]);
   }
   // officeAce 的积分就是主账（新用户一次性 + 每日签到各发一笔），每笔有
   // 独立到期时间、不一并重置，故按「余额 + 逐笔到期」描述，不能说成本周期。
   if (credential.provider === "officeace") {
-    return "积分余额（逐笔到期，新用户与每日签到各自计时）";
+    return tr("积分余额（逐笔到期，新用户与每日签到各自计时）");
   }
   // Qoder：套餐内额度按周期重置，但签到/活动赠送的积分逐笔到期；网页 Cookie
   // 探测时 `quota_cycle_end` 是**最早一个包的到期日**，不是重置日，所以文案
   // 必须说「到期」而不是「重置」。
   if (credential.provider === "qoder") {
     if (!credential.quota_cycle_end) {
-      return "积分余额（签到/赠送逐笔到期）";
+      return tr("积分余额（签到/赠送逐笔到期）");
     }
-    const date = new Date(credential.quota_cycle_end * 1000).toLocaleDateString("zh-CN");
-    return `积分余额（签到/赠送逐笔到期），最早 ${date} 到期`;
+    const date = quotaDate(credential.quota_cycle_end);
+    return tr("积分余额（签到/赠送逐笔到期），最早 {0} 到期", [date]);
   }
   // CodeBuddy 随周期重置；未探测到重置时间时退化为本周期口径。
   if (!credential.quota_cycle_end) {
-    return "本周期剩余（未探测到重置时间）";
+    return tr("本周期剩余（未探测到重置时间）");
   }
-  const date = new Date(credential.quota_cycle_end * 1000).toLocaleDateString("zh-CN");
-  return `本周期剩余，${date} 重置`;
+  const date = quotaDate(credential.quota_cycle_end);
+  return tr("本周期剩余，{0} 重置", [date]);
+}
+
+/** 额度语义里嵌的日期：随界面语言换地区格式（英文界面不出现中文月份）。 */
+function quotaDate(epoch: number): string {
+  return new Date(epoch * 1000).toLocaleDateString(getTrLang() === "en" ? "en-US" : "zh-CN");
 }
 
 /**
  * 额度单位统一为「积分」：CodeArts 上游直接以积分计费，CodeBuddy / TRAE /
  * Qoder / officeAce 的额度也按积分口径展示，展示层不再需要按渠道换单位。
+ *
+ * 渲染点必须再过一遍 `tr(QUOTA_UNIT)`：常量本身是中文源串（词典的 msgid）。
  */
 export const QUOTA_UNIT = "积分";
 
@@ -314,10 +322,11 @@ export function taskReportLabel(report: Record<string, unknown> | null): string 
   const parts = Object.entries(report).map(
     ([key, value]) => `${TASK_REPORT_LABEL[key] ?? key} ${String(value)}`,
   );
-  return parts.length ? parts.join(" · ") : "无明细";
+  return parts.length ? parts.join(" · ") : tr("无明细");
 }
 
-/** 运维告警规则的展示名；未知规则回落到原始 key（后端加规则前端不炸）。 */
+/** 运维告警规则的展示名；未知规则回落到原始 key（后端加规则前端不炸）。
+ *  取值是中文源串，渲染点用 `alertRuleLabel` 过一遍 `tr`。 */
 export const ALERT_RULE_LABEL: Record<string, string> = {
   pool_empty: "凭证池耗尽",
   task_failed: "后台任务连续失败",
@@ -331,6 +340,12 @@ export const ALERT_RULE_LABEL: Record<string, string> = {
   off_hours: "非工作时段请求",
   budget: "当月成本预算",
 };
+
+/** 告警规则展示名（英文界面下取词典；未知规则保留原始 key，便于对照后端）。 */
+export function alertRuleLabel(rule: string): string {
+  const zh = ALERT_RULE_LABEL[rule];
+  return zh === undefined ? rule : tr(zh);
+}
 
 /** detail 是后端原样存储的 JSON 字符串；坏数据按空对象处理，别让一条脏记录崩整页。 */
 function alertDetail(detail: string): Record<string, unknown> {
@@ -744,7 +759,9 @@ export const PROBE_FAILURE_LABEL: Record<ProbeFailureReason, string> = {
 };
 
 export function probeFailureLabel(reason: ProbeFailureReason | undefined): string {
-  return reason ? (PROBE_FAILURE_LABEL[reason] ?? "未知错误") : "未知错误";
+  const zh = reason ? (PROBE_FAILURE_LABEL[reason] ?? "未知错误") : "未知错误";
+  // 探测失败原因会拼进提示（「探测失败：{0}」），英文界面下必须一并翻译（COD-43）
+  return tr(zh);
 }
 
 // ---------------------------------------------------------- 上游状态页

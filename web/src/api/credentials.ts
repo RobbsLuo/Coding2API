@@ -1,6 +1,7 @@
 import { ApiError } from "./client";
 import type { Credential, CredentialLimits } from "./types";
 import { isSessionExpiry, notifyUnauthorized } from "./unauthorized";
+import { acceptLanguageHeader } from "../i18n";
 
 /**
  * 凭证编辑的**乐观并发**（v39 / P2-19）与账号级模型白名单（P2-20）。
@@ -94,6 +95,8 @@ export async function saveCredentialLimits(
       headers: {
         // 与 `client.ts` 同一 CSRF 纵深：服务端要求写请求带自定义头
         "X-Requested-With": "XMLHttpRequest",
+        // 提示文案随界面语言（COD-43）
+        "Accept-Language": acceptLanguageHeader(),
         "Content-Type": "application/json",
       },
       body: JSON.stringify(input),

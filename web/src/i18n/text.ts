@@ -560,6 +560,24 @@ export const TEXT_EN: Record<string, string> = {
   "{0} 的激活链接": "Activation link for {0}",
   "{0} 的角色": "Role of {0}",
   "用量 · {0}": "Usage · {0}",
+  "请求超时（{0} 秒）": "Request timed out ({0}s)",
+  "服务端返回了非 JSON 响应（可能是反向代理错误页），请检查服务是否正常。":
+    "The server returned a non-JSON response (possibly a reverse proxy error page). "
+    + "Check that the service is healthy.",
+  "导出失败（HTTP {0}）": "Export failed (HTTP {0})",
+  "恢复失败（HTTP {0}）": "Restore failed (HTTP {0})",
+  "下载备份失败": "Failed to download the backup",
+  // 探测失败原因（PROBE_FAILURE_LABEL）：会拼进「探测失败：{0}」，英文下不能留中文
+  "未知错误": "Unknown error",
+  "凭证被渠道拒绝，需重新登录": "Credential rejected by the channel; log in again",
+  "渠道限流，稍后重试": "Channel rate limited; try again later",
+  "渠道服务异常，与凭证无关": "Channel service error, unrelated to the credential",
+  "渠道拒绝了这次请求": "The channel rejected this request",
+  "渠道响应格式与预期不符（疑似接口变更）":
+    "Channel response format mismatch (likely an API change)",
+  "渠道响应超时": "Channel response timed out",
+  "连不上渠道服务器，检查网络或代理":
+    "Cannot reach the channel server; check network or proxy",
   "探测成功：剩余 {0} / {1}": "Probe OK: {0} / {1} remaining",
   "探测失败：{0}（健康度保持为「未探测」）": "Probe failed: {0} (health stays “not probed”)",
   "签到成功，获得 {0} 积分": "Checked in, earned {0} credits",
@@ -567,6 +585,39 @@ export const TEXT_EN: Record<string, string> = {
   "今日签到（北京时间）：已签 {0} / {1}，失败 {2}，未签 {3}。失败原因见行内「签到记录」。": "Today's check-in (Beijing time): {0} / {1} done, {2} failed, {3} pending. See the inline “Check-in records” for failure reasons.",
   "今日签到（北京时间）：已签 {0} / {1}，未签 {2}（任务未轮到也算未签）。": "Today's check-in (Beijing time): {0} / {1} done, {2} pending (not yet run also counts as unchecked).",
   "命中 {0} · 输入 {1}": "Hit {0} · Input {1}",
+  // 健康度 / 额度语义 / 时间线 / 告警规则：表的取值是中文源串，渲染点再过一次 tr()
+  "未探测": "Not probed",
+  "无探测": "No probe",
+  "已耗尽": "Exhausted",
+  "积分": "credits",
+  "免费层（无额度接口）": "Free tier (no quota API)",
+  "账户剩余（单调递减）": "Account balance (monotonically decreasing)",
+  "积分余额（内置模型计费，按积分包到期日作废）":
+    "Credit balance (built-in models billed in credits; packs expire on their expiry date)",
+  "积分余额（内置模型计费），最早 {0} 到期":
+    "Credit balance (built-in models), earliest expiry {0}",
+  "积分余额（逐笔到期，新用户与每日签到各自计时）":
+    "Credit balance (grants expire individually; new-user and daily check-in credits run on their own clocks)",
+  "积分余额（签到/赠送逐笔到期）": "Credit balance (check-in/gift credits expire per grant)",
+  "积分余额（签到/赠送逐笔到期），最早 {0} 到期":
+    "Credit balance (check-in/gift credits expire per grant), earliest expiry {0}",
+  "本周期剩余（未探测到重置时间）": "Remaining this cycle (reset time not probed)",
+  "本周期剩余，{0} 重置": "Remaining this cycle, resets {0}",
+  "无明细": "No details",
+  "进入冷却": "Cooldown started",
+  "冷却结束": "Cooldown ended",
+  "硬禁用": "Hard disabled",
+  "人工恢复": "Manually revived",
+  "停用": "Disabled",
+  "凭证池耗尽": "Credential pool empty",
+  "后台任务连续失败": "Background task failing repeatedly",
+  "token 临近到期": "Token expiring soon",
+  "上游错误率骤升": "Upstream error rate spiked",
+  "渠道零成功": "Channel has zero successes",
+  "连续签到失败": "Check-in failing repeatedly",
+  "单 Key 用量暴涨": "Single API key usage surge",
+  "非工作时段请求": "Off-hours requests",
+  "当月成本预算": "Monthly cost budget",
 };
 
 /** 动态串（含插值）的短语级翻译：对最终渲染出的中文字符串做最长匹配替换。
@@ -666,6 +717,27 @@ const PHRASES: Array<[string, string]> = [
   ["（命中 ", " (hit "],
   [" · 未命中 ", " · miss "],
   ["签到未成功", "Check-in failed"],
+  ["签到未成功（code=", "Check-in failed (code="],
+  // 后端签到结果原文（英文模式已由后端按 Accept-Language 下发英文，
+  // 这里兜住渠道硬编码的中文，以及旧响应/词典缺项时的展示）
+  ["签到成功", "Checked in"],
+  ["今天已签到", "Already checked in today"],
+  ["已补确认签到", "Check-in confirmed"],
+  ["凭证缺少 token", "Credential is missing a token"],
+  ["凭证缺少 wps_sid", "Credential is missing wps_sid"],
+  ["官方签到活动已结束", "The check-in campaign has ended"],
+  ["官方签到活动未开放", "The check-in campaign is not open yet"],
+  ["当前不可领取", "Nothing to claim right now"],
+  ["当前账号不可签到", "This account cannot check in"],
+  ["上游任务中心里没有每日签到", "The upstream task center has no daily check-in"],
+  ["登录态已失效，请重新粘贴 Cookie", "Session expired, paste the cookie again"],
+  ["流水响应格式异常", "Unexpected credit-history response"],
+  ["签到响应格式异常", "Unexpected check-in response"],
+  ["签到确认失败，稍后重试", "Check-in confirmation failed, try again later"],
+  ["签到失败：", "Check-in failed: "],
+  ["签到失败（HTTP ", "Check-in failed (HTTP "],
+  ["流水查询失败（HTTP ", "Credit query failed (HTTP "],
+  ["领取被拒（", "Claim rejected ("],
   ["签到成功，获得 ", "Checked in, earned "],
   [" 积分", " credits"],
   ["（", " ("],

@@ -49,6 +49,7 @@ import type {
   UserRow,
 } from "./types";
 import { isSessionExpiry, notifyUnauthorized } from "./unauthorized";
+import { acceptLanguageHeader, tr } from "../i18n";
 
 export class ApiError extends Error {
   constructor(
@@ -135,6 +136,8 @@ async function request<T>(path: string, init: RequestInit = {},
         // CSRF 纵深（服务端要求写请求带自定义头，PROPOSAL §6）：
         // 浏览器跨站表单/简单请求无法携带自定义头
         "X-Requested-With": "XMLHttpRequest",
+        // 语言随界面切换：后端按 Accept-Language 返回对应语言的提示文案（COD-43）
+        "Accept-Language": acceptLanguageHeader(),
         ...(init.body ? { "Content-Type": "application/json" } : {}),
         ...init.headers,
       },
@@ -147,7 +150,7 @@ async function request<T>(path: string, init: RequestInit = {},
     // 超时归一为可展示的 ApiError；调用方主动取消（切页/翻页）原样上抛，
     // react-query 依赖它是 AbortError 来判定「取消」而非「失败」。
     if (guard.timedOut()) {
-      throw new ApiError(0, "timeout", `请求超时（${timeoutMs / 1000} 秒）`);
+      throw new ApiError(0, "timeout", tr("请求超时（{0} 秒）", [timeoutMs / 1000]));
     }
     throw error;
   } finally {
@@ -170,7 +173,7 @@ async function request<T>(path: string, init: RequestInit = {},
     throw new ApiError(
       response.status,
       "invalid_response",
-      "服务端返回了非 JSON 响应（可能是反向代理错误页），请检查服务是否正常。",
+      tr("服务端返回了非 JSON 响应（可能是反向代理错误页），请检查服务是否正常。"),
     );
   }
   return body as T;
@@ -245,9 +248,10 @@ export const api = {
   /** 账单导出：返回原始响应，页面自己落盘（CSV 有 BOM，JSONL 逐行）。 */
   billingExport: async (month: string, format: "csv" | "jsonl") => {
     const response = await fetch(
-      `/api/billing${query({ month, format })}`, { credentials: "same-origin" });
+      `/api/billing${query({ month, format })}`,
+      { credentials: "same-origin", headers: { "Accept-Language": acceptLanguageHeader() } });
     if (!response.ok) {
-      let message = `导出失败（HTTP ${response.status}）`;
+      let message = tr("导出失败（HTTP {0}）", [response.status]);
       try {
         const body = await response.json();
         if (body?.error?.message) message = body.error.message;
@@ -267,9 +271,9 @@ export const api = {
   exportCredential: async (id: string) => {
     const response = await fetch(
       `/api/credentials/${encodeURIComponent(id)}/export`,
-      { credentials: "same-origin" });
+      { credentials: "same-origin", headers: { "Accept-Language": acceptLanguageHeader() } });
     if (!response.ok) {
-      let message = `导出失败（HTTP ${response.status}）`;
+      let message = tr("导出失败（HTTP {0}）", [response.status]);
       try {
         const body = await response.json();
         if (body?.error?.message) message = body.error.message;
@@ -296,12 +300,14 @@ export const api = {
         credentials: "same-origin",
         headers: {
           "X-Requested-With": "XMLHttpRequest",
+          // 提示文案随界面语言（COD-43）
+          "Accept-Language": acceptLanguageHeader(),
           "Content-Type": "application/octet-stream",
         },
       },
     );
     if (!response.ok) {
-      let message = `恢复失败（HTTP ${response.status}）`;
+      let message = tr("恢复失败（HTTP {0}）", [response.status]);
       try {
         const body = await response.json();
         if (body?.error?.message) message = body.error.message;
@@ -317,8 +323,11 @@ export const api = {
   downloadBackup: async (name: string) => {
     const response = await fetch(`/api/backups/${encodeURIComponent(name)}`, {
       credentials: "same-origin",
+      headers: { "Accept-Language": acceptLanguageHeader() },
     });
-    if (!response.ok) throw new ApiError(response.status, "download_failed", "下载备份失败");
+    if (!response.ok) {
+      throw new ApiError(response.status, "download_failed", tr("下载备份失败"));
+    }
     return response.blob();
   },
   /** 批量导入：逐条校验，坏条目只进 failed、不连累其他条目。 */
@@ -515,11 +524,14 @@ export const api = {
   statsEventsCsv: async (username?: string, since?: number, until?: number,
                          filters?: StatsEventFilters): Promise<CsvExport> => {
     const path = `/api/stats/events${query({ username, since, until, ...filters, format: "csv" })}`;
-    const response = await fetch(path, { credentials: "same-origin" });
+    const response = await fetch(path, {
+      credentials: "same-origin",
+      headers: { "Accept-Language": acceptLanguageHeader() },
+    });
     if (!response.ok) {
       // 与 request() 同口径地还原错误体，页面才能弹一致的中文提示
       let code = "error";
-      let message = `导出失败（HTTP ${response.status}）`;
+      let message = tr("导出失败（HTTP {0}）", [response.status]);
       try {
         const body = await response.json();
         if (body?.error) {

@@ -17,6 +17,15 @@ afterEach(() => {
 });
 
 describe("fetchCredentialTimeline", () => {
+  it("请求带 Accept-Language：英文界面下发 en-US（COD-43）", async () => {
+    const spy = stubResponse(200, JSON.stringify(page));
+    localStorage.setItem("coding2api.lang", "en");
+    await fetchCredentialTimeline("cred_1");
+    const init = spy.mock.calls[0] as unknown as [string, RequestInit];
+    expect((init[1].headers as Record<string, string>)["Accept-Language"]).toBe("en-US");
+    localStorage.removeItem("coding2api.lang");
+  });
+
   it("正常响应解析为时间线分页", async () => {
     stubResponse(200, JSON.stringify(page));
     await expect(fetchCredentialTimeline("cred_1")).resolves.toEqual(page);

@@ -1,10 +1,17 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setTrLang } from "@/i18n";
 import { api, ApiError, BATCH_TIMEOUT_MS, REQUEST_TIMEOUT_MS } from "../client";
 import { setUnauthorizedHandler } from "../unauthorized";
+
+const CJK = /[\u4e00-\u9fff]/;
 
 describe("api client", () => {
   beforeEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  afterEach(() => {
+    setTrLang("zh");
   });
 
   it("解析错误响应为 ApiError 并保留 code", async () => {
@@ -30,6 +37,39 @@ describe("api client", () => {
     const error = await api.credentials().catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).code).toBe("unknown");
+  });
+
+  it("英文模式下客户端兜底文案不含中文（COD-43）", async () => {
+    setTrLang("en");
+    // 2xx 非 JSON（反代 HTML 错误页）
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>502</html>", { status: 200 })));
+    const invalid = await api.credentials().catch((caught: unknown) => caught);
+    expect((invalid as ApiError).code).toBe("invalid_response");
+    expect(CJK.test((invalid as ApiError).message)).toBe(false);
+
+    // 下载备份失败
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 500 })));
+    const download = await api.downloadBackup("x.bak").catch((caught: unknown) => caught);
+    expect((download as ApiError).code).toBe("download_failed");
+    expect(CJK.test((download as ApiError).message)).toBe(false);
+
+    // 导出失败（账单 / 凭证 / 明细三处同一兜底）
+    const exported = await api.billingExport("2026-01", "csv").catch((caught: unknown) => caught);
+    expect(CJK.test((exported as ApiError).message)).toBe(false);
+
+    // 单条凭证导出、备份恢复：同样的非 JSON 兜底（此前漏测）
+    const credentialExport = await api.exportCredential("c1").catch((caught: unknown) => caught);
+    expect(CJK.test((credentialExport as ApiError).message)).toBe(false);
+    const restored = await api.restoreBackup(new Blob(["x"]), "b.bak")
+      .catch((caught: unknown) => caught);
+    expect(CJK.test((restored as ApiError).message)).toBe(false);
+
+    // 时间线（独立 request 实现）2xx 非 JSON
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>x</html>", { status: 200 })));
+    const { fetchCredentialTimeline } = await import("../credentialTimeline");
+    const timeline = await fetchCredentialTimeline("c1").catch((caught: unknown) => caught);
+    expect((timeline as ApiError).code).toBe("invalid_response");
+    expect(CJK.test((timeline as ApiError).message)).toBe(false);
   });
 
   it("空响应体返回 null 而不抛解析错误", async () => {
@@ -204,6 +244,29 @@ describe("api client", () => {
     vi.useRealTimers();
   });
 
+  it("英文模式下超时提示同样不含中文（COD-43）", async () => {
+    setTrLang("en");
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          );
+        })),
+    );
+    const settled = api.credentials().then(
+      () => null,
+      (caught: unknown) => caught as ApiError,
+    );
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    const error = await settled as ApiError;
+    expect(error.code).toBe("timeout");
+    expect(error.message).toBe(`Request timed out (${REQUEST_TIMEOUT_MS / 1000}s)`);
+    vi.useRealTimers();
+  });
+
   it("调用方主动取消时原样上抛 AbortError（不被误判为超时）", async () => {    const controller = new AbortController();
     vi.stubGlobal(
       "fetch",
@@ -249,4 +312,22 @@ describe("api client", () => {
     expect(handler).not.toHaveBeenCalled();
     setUnauthorizedHandler(null);
   });
+  it("请求统一带 Accept-Language：随界面语言切换（COD-43）", async () => {
+    const seen: Array<Record<string, string>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        seen.push((init?.headers ?? {}) as Record<string, string>);
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+    localStorage.setItem("coding2api.lang", "en");
+    await api.session();
+    expect(seen[0]["Accept-Language"]).toBe("en-US");
+    localStorage.setItem("coding2api.lang", "zh");
+    await api.session();
+    expect(seen[1]["Accept-Language"]).toBe("zh-CN");
+    localStorage.removeItem("coding2api.lang");
+  });
+
 });

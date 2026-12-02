@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { adminKey } from "./hooks";
+import { acceptLanguageHeader } from "../i18n";
 
 /**
  * 失败归因（`GET /api/stats/errors`，operator+）。
@@ -49,7 +50,11 @@ async function fetchStatsErrors(
 ): Promise<StatsErrorsResponse> {
   const response = await fetch(
     `/api/stats/errors${queryString({ username, since, until, limit })}`,
-    { credentials: "same-origin" },
+    {
+      credentials: "same-origin",
+      // 提示文案随界面语言（COD-43）
+      headers: { "Accept-Language": acceptLanguageHeader() },
+    },
   );
   if (!response.ok) {
     throw new Error(`失败归因加载失败（HTTP ${response.status}）`);

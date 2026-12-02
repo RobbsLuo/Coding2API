@@ -11,6 +11,7 @@ import { useSessionContext } from "../Layout";
 import { usePlaygroundModels } from "../api/hooks";
 import { notifyUnauthorized } from "../api/unauthorized";
 import { errorText } from "../lib/errors";
+import { acceptLanguageHeader } from "../i18n";
 import { PageHeader } from "../components/PageHeader";
 import { ModelPicker, displayName, modelValue, pickDefaultModel } from "../components/ModelPicker";
 import { buildSamplingParams, effortOptions } from "../lib/playgroundParams";
@@ -143,6 +144,8 @@ export function PlaygroundPage() {
           "Content-Type": "application/json",
           // CSRF 纵深：写请求带自定义头（与 api/client.ts 一致）
           "X-Requested-With": "XMLHttpRequest",
+          // 提示文案随界面语言（COD-43）
+          "Accept-Language": acceptLanguageHeader(),
         },
         credentials: "same-origin",
         signal: controller.signal,

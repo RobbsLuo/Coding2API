@@ -1,5 +1,6 @@
 import type { ModelCatalogEntry, ModelCatalogResponse, ModelInfo } from "./types";
 import { ApiError } from "./client";
+import { acceptLanguageHeader } from "../i18n";
 
 /**
  * 模型面的**新增字段与端点**（批次 C）。
@@ -123,6 +124,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     ...init,
     headers: {
       "X-Requested-With": "XMLHttpRequest",
+      // 提示文案随界面语言：后端按 Accept-Language 返回对应语言（COD-43）
+      "Accept-Language": acceptLanguageHeader(),
       ...(init.body ? { "Content-Type": "application/json" } : {}),
       ...init.headers,
     },

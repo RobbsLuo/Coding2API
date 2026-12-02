@@ -34,7 +34,7 @@ import {
 import type { Credential } from "../../api/types";
 import { editMeta } from "../../api/credentials";
 import type { Ledger } from "../../lib/credentialList";
-import { useI18n } from "../../i18n";
+import { tr, useI18n } from "../../i18n";
 import { ColumnHint, LongTextTip } from "../../components/Tip";
 import { SortableHead } from "../../components/SortableHead";
 import {
@@ -159,7 +159,7 @@ export function Row({
   const total = credential.quota_total;
   // 到期积分：与额度同源（后端按凭证自己的阶梯算好）。
   const expiring = expiringQuotaLabel(
-    credential.quota_expiring_credits, expiryWindow, "primary", QUOTA_UNIT);
+    credential.quota_expiring_credits, expiryWindow, "primary", tr(QUOTA_UNIT));
   // 次窗口只在**比主窗口多**时才渲染：7 天窗口是 36h 的超集，两块数字相同
   // 说明没有「超出主窗口的部分」，再列一行只是把同一个数字说两遍。它的作用是
   // 解释「36h 内没有到期积分、但一周内会过期」的账号为何仍被优先选中。
@@ -168,7 +168,7 @@ export function Row({
         credential.quota_expiring_credits_secondary,
         expirySecondaryWindow,
         "secondary",
-        QUOTA_UNIT,
+        tr(QUOTA_UNIT),
       )
     : null;
   const health = healthView(credential.health, credential.provider);

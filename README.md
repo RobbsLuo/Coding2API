@@ -145,6 +145,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 ```
 
 - `input` 收单个字符串或字符串数组（单字符串在入口归一成数组）；返回 `object=list` + `data[{index, embedding}]` + `usage.prompt_tokens`，与 OpenAI Embeddings 同形。
+- **提示文案语言**：错误/提示响应按请求 `Accept-Language` 返回对应语言（`en*` 英文、缺省与 `zh*` 中文），错误码与 HTTP 状态码两种语言下完全一致；管理台前端自动带上当前界面语言。上游原始错误体与用户自定义名称（用户名/凭证名/模型名）不翻译。
 - 透传 `encoding_format`（只支持 `float`）、`dimensions`、`user`；`stream=true` 与 `encoding_format=base64` → 400 `invalid_request`。
 - 未知模型（写错的渠道 / 目录里没有它 / 上游明确说不认）→ 404 `model_not_found`，与 `GET /v1/models/{id}` 同口径；上游 429 / 5xx 与 chat 出口映射一致（429 限流、503 带 `Retry-After`），任何路径都不出现裸 500 栈。
 - 鉴权、Key / 用户双层配额、限流、凭证池与健康度调度、`模型@渠道` 强制与 Key 的渠道绑定完全复用 chat 出口；一次调用在按人 / 渠道 / 模型统计里各计 1 次请求并累加 token 与刊例价成本，**不落库输入文本与向量**，不参与对话粘性与响应缓存。
