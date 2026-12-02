@@ -24,6 +24,11 @@ export function detectLang(): Lang {
   return (navigator.language || "").toLowerCase().startsWith("en") ? "en" : "zh";
 }
 
+/** 当前界面语言对应的请求头值：后端据此返回对应语言的提示文案（COD-43）。 */
+export function acceptLanguageHeader(): string {
+  return detectLang() === "en" ? "en-US" : "zh-CN";
+}
+
 /** 写入语言偏好；存储不可用时只影响「下次刷新记住」，本次切换照常生效。 */
 export function saveLang(lang: Lang): void {
   try {

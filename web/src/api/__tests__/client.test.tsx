@@ -249,4 +249,22 @@ describe("api client", () => {
     expect(handler).not.toHaveBeenCalled();
     setUnauthorizedHandler(null);
   });
+  it("请求统一带 Accept-Language：随界面语言切换（COD-43）", async () => {
+    const seen: Array<Record<string, string>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        seen.push((init?.headers ?? {}) as Record<string, string>);
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+    localStorage.setItem("coding2api.lang", "en");
+    await api.session();
+    expect(seen[0]["Accept-Language"]).toBe("en-US");
+    localStorage.setItem("coding2api.lang", "zh");
+    await api.session();
+    expect(seen[1]["Accept-Language"]).toBe("zh-CN");
+    localStorage.removeItem("coding2api.lang");
+  });
+
 });

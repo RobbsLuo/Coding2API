@@ -49,6 +49,7 @@ import type {
   UserRow,
 } from "./types";
 import { isSessionExpiry, notifyUnauthorized } from "./unauthorized";
+import { acceptLanguageHeader } from "../i18n";
 
 export class ApiError extends Error {
   constructor(
@@ -135,6 +136,8 @@ async function request<T>(path: string, init: RequestInit = {},
         // CSRF 纵深（服务端要求写请求带自定义头，PROPOSAL §6）：
         // 浏览器跨站表单/简单请求无法携带自定义头
         "X-Requested-With": "XMLHttpRequest",
+        // 语言随界面切换：后端按 Accept-Language 返回对应语言的提示文案（COD-43）
+        "Accept-Language": acceptLanguageHeader(),
         ...(init.body ? { "Content-Type": "application/json" } : {}),
         ...init.headers,
       },

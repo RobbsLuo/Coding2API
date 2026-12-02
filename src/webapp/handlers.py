@@ -34,6 +34,7 @@ from ..engine.executor import (
 from ..engine.model_resolver import UnknownModelError
 from ..provider.base import UpstreamProtocolViolation
 from ..provider.proxy import EgressUnavailable
+from .i18n import localize, resolve_language
 
 logger = logging.getLogger(__name__)
 
@@ -44,46 +45,51 @@ UPSTREAM_ERROR_STATUS = 502
 def register_exception_handlers(app: FastAPI) -> None:
     """把全部异常处理器注册到 app（顺序无关，FastAPI 按类型匹配）。"""
 
+    def _localized(request, message: str, code: str, status: int):
+        """按请求语言本地化受控文案后构造错误体（COD-43）。"""
+        language = resolve_language(request.headers.get("accept-language"))
+        return error_payload(localize(message, code, language), code, status)
+
     @app.exception_handler(UnauthorizedError)
-    async def _unauthorized(_request, _error: UnauthorizedError):
+    async def _unauthorized(request, _error: UnauthorizedError):
         return JSONResponse(status_code=401,
-                            content=error_payload("invalid authentication credentials",
+                            content=_localized(request, "invalid authentication credentials",
                                                   "invalid_api_key", 401))
 
     @app.exception_handler(InvalidRequest)
-    async def _invalid(_request, error: InvalidRequest):
+    async def _invalid(request, error: InvalidRequest):
         return JSONResponse(status_code=400,
-                            content=error_payload(str(error), "invalid_request", 400))
+                            content=_localized(request, str(error), "invalid_request", 400))
 
     @app.exception_handler(ModelNotFound)
-    async def _model_not_found(_request, error: ModelNotFound):
+    async def _model_not_found(request, error: ModelNotFound):
         """未知模型 → 404 `model_not_found`（与 `GET /v1/models/{id}` 同口径）。
 
         `InvalidRequest` 的 400 是「请求本身不合规」，而模型不存在属于资源
         不存在：RAG / SDK 客户端据此区分「换个模型名」与「改请求体」。
         """
         return JSONResponse(status_code=404,
-                            content=error_payload(str(error), "model_not_found", 404))
+                            content=_localized(request, str(error), "model_not_found", 404))
 
     @app.exception_handler(UnknownModelError)
-    async def _unknown_model(_request, error: UnknownModelError):
+    async def _unknown_model(request, error: UnknownModelError):
         return JSONResponse(status_code=400,
-                            content=error_payload(str(error), "invalid_request", 400))
+                            content=_localized(request, str(error), "invalid_request", 400))
 
     @app.exception_handler(UpstreamProtocolViolation)
-    async def _bad_credential(_request, error: UpstreamProtocolViolation):
+    async def _bad_credential(request, error: UpstreamProtocolViolation):
         # 用受控文案，绝不回显 str(error)：异常文本可能带上游原文或内部端点 URL
         return JSONResponse(status_code=400,
-                            content=error_payload(error.public_message,
+                            content=_localized(request, error.public_message,
                                                   "invalid_credential", 400))
 
     @app.exception_handler(NoHealthyCredential)
-    async def _no_health(_request, error: NoHealthyCredential):
+    async def _no_health(request, error: NoHealthyCredential):
         # str(error) 由 executor 用受控文案构造（_unavailable_message /
         # _model_cooled_message），只带最后一次错误的受控标识，不含上游正文。
         response = JSONResponse(
             status_code=503,
-            content=error_payload(str(error), "no_healthy_credential", 503))
+            content=_localized(request, str(error), "no_healthy_credential", 503))
         # 池内还有会自行恢复的候选时给出最早恢复秒数：缺这个头，OpenAI SDK /
         # Claude Code 会立即重试，把一次限流放大成请求风暴。
         if getattr(error, "retry_after", None) is not None:
@@ -91,19 +97,19 @@ def register_exception_handlers(app: FastAPI) -> None:
         return response
 
     @app.exception_handler(ServicePaused)
-    async def _paused(_request, error: ServicePaused):
+    async def _paused(request, error: ServicePaused):
         """kill switch：503 + 受控文案。原因只进日志（见 deps._ensure_not_paused），
         不回显——运维备注可能含事故编号或内部链接。"""
         return JSONResponse(status_code=503,
-                            content=error_payload(str(error), "service_paused", 503))
+                            content=_localized(request, str(error), "service_paused", 503))
 
     @app.exception_handler(NoProviderForModel)
-    async def _no_provider(_request, error: NoProviderForModel):
+    async def _no_provider(request, error: NoProviderForModel):
         return JSONResponse(status_code=400,
-                            content=error_payload(str(error), "invalid_request", 400))
+                            content=_localized(request, str(error), "invalid_request", 400))
 
     @app.exception_handler(ProviderAccessFrozen)
-    async def _access_frozen(_request, error: ProviderAccessFrozen):
+    async def _access_frozen(request, error: ProviderAccessFrozen):
         """内容拒绝累计达阈值：403 + `provider_access_frozen`。
 
         冻结是 `(发起者, 渠道)` 级：同渠道的其他用户/凭证不受影响；解冻是
@@ -111,52 +117,52 @@ def register_exception_handlers(app: FastAPI) -> None:
         """
         return JSONResponse(
             status_code=403,
-            content=error_payload(str(error), "provider_access_frozen", 403))
+            content=_localized(request, str(error), "provider_access_frozen", 403))
 
     @app.exception_handler(ForbiddenError)
-    async def _forbidden(_request, error: ForbiddenError):
+    async def _forbidden(request, error: ForbiddenError):
         # 沿用异常自带文案：除了 rbac 的 "admin only"，/v1 出口还会因 API Key
         # 的 IP 白名单拒绝请求，统一回 "admin only" 会误导调用方。
         return JSONResponse(status_code=403,
-                            content=error_payload(str(error) or "admin only",
+                            content=_localized(request, str(error) or "admin only",
                                                   "forbidden", 403))
 
     @app.exception_handler(LastAdminError)
-    async def _last_admin(_request, error: LastAdminError):
+    async def _last_admin(request, error: LastAdminError):
         """防锁死：不能移除最后一个活跃 admin（400 而非 403，「请求本身非法」）。"""
         return JSONResponse(status_code=400,
-                            content=error_payload(str(error), "last_admin", 400))
+                            content=_localized(request, str(error), "last_admin", 400))
 
     @app.exception_handler(SelfTargetError)
-    async def _self_target(_request, error: SelfTargetError):
+    async def _self_target(request, error: SelfTargetError):
         """防自锁：不能对自己降级/禁用。"""
         return JSONResponse(status_code=400,
-                            content=error_payload(str(error), "self_target", 400))
+                            content=_localized(request, str(error), "self_target", 400))
 
     @app.exception_handler(PasswordChangeRequiredError)
-    async def _password_change_required(_request, _error: PasswordChangeRequiredError):
+    async def _password_change_required(request, _error: PasswordChangeRequiredError):
         """首登未改密：前端据此弹不可关闭的改密对话框。"""
         return JSONResponse(status_code=403,
-                            content=error_payload("password change required",
+                            content=_localized(request, "password change required",
                                                   "password_change_required", 403))
 
     @app.exception_handler(CsrfRejectedError)
-    async def _csrf_rejected(_request, _error: CsrfRejectedError):
+    async def _csrf_rejected(request, _error: CsrfRejectedError):
         return JSONResponse(status_code=403,
-                            content=error_payload("cross-origin write rejected",
+                            content=_localized(request, "cross-origin write rejected",
                                                   "forbidden", 403))
 
     @app.exception_handler(CredentialDecryptError)
-    async def _decrypt_failed(_request, _error: CredentialDecryptError):
+    async def _decrypt_failed(request, _error: CredentialDecryptError):
         """APP_SECRET 变更或密文损坏：必须给出可行动提示，而不是 500。"""
         logger.error("凭证解密失败：APP_SECRET 是否被更换过？")
         return JSONResponse(status_code=500,
-                            content=error_payload(
+                            content=_localized(request,
                                 "credential decryption failed; APP_SECRET may have changed",
                                 "credential_decrypt_failed", 500))
 
     @app.exception_handler(httpx.TransportError)
-    async def _transport_error(_request, error: httpx.TransportError):
+    async def _transport_error(request, error: httpx.TransportError):
         """上游连接/超时失败：502 而不是 500（调用方可重试）。
 
         httpx 的 TimeoutException/ConnectError 在引擎里不被 _classify 认识
@@ -165,11 +171,11 @@ def register_exception_handlers(app: FastAPI) -> None:
         logger.warning("上游传输层失败: %s: %s", type(error).__name__, error)
         return JSONResponse(
             status_code=UPSTREAM_ERROR_STATUS,
-            content=error_payload("upstream transport failed",
+            content=_localized(request, "upstream transport failed",
                                   "upstream_unavailable", UPSTREAM_ERROR_STATUS))
 
     @app.exception_handler(EgressUnavailable)
-    async def _egress_unavailable(_request, error: EgressUnavailable):
+    async def _egress_unavailable(request, error: EgressUnavailable):
         """出口代理熔断：503 + `egress_unavailable` + `Retry-After`。
 
         必须在 `httpx.TransportError` 的 502 兜底之前被 MRO 命中（继承链是
@@ -180,13 +186,13 @@ def register_exception_handlers(app: FastAPI) -> None:
         """
         response = JSONResponse(
             status_code=503,
-            content=error_payload("upstream egress proxy unavailable",
+            content=_localized(request, "upstream egress proxy unavailable",
                                   "egress_unavailable", 503))
         response.headers["Retry-After"] = str(error.retry_after)
         return response
 
     @app.exception_handler(ClientDisconnect)
-    async def _client_disconnected(_request, _error: ClientDisconnect):
+    async def _client_disconnected(request, _error: ClientDisconnect):
         """读请求体时客户端已断开：不是服务端错误，499 收尾。
 
         以前 `request.body()` 抛 `ClientDisconnect` 会一路冒泡到
@@ -196,13 +202,13 @@ def register_exception_handlers(app: FastAPI) -> None:
         access log 的状态码记对。
         """
         return JSONResponse(status_code=499,
-                            content=error_payload("client disconnected",
+                            content=_localized(request, "client disconnected",
                                                   "client_disconnected", 499))
 
     @app.exception_handler(ThrottledError)
-    async def _throttled(_request, _error: ThrottledError):
+    async def _throttled(request, _error: ThrottledError):
         response = JSONResponse(status_code=429,
-                                content=error_payload(
+                                content=_localized(request,
                                     "too many login attempts, slow down",
                                     "rate_limited", 429))
         # OpenAI 客户端按 Retry-After 退避；缺失会立即重试加剧限流
