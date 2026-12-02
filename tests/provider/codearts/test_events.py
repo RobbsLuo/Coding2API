@@ -237,6 +237,45 @@ def test_events_param_invalid_is_not_plan():
     assert classify("insufficient balance") is ErrKind.PLAN
 
 
+def test_events_model_forbidden_is_model_scoped_not_plan():
+    """`TM.000010051 无权调用该模型` 必须是 (账号,模型) 负缓存，不是 PLAN。
+
+    错误码 `TM.000010051` 的子串里含 `1005`，此前走裸子串 `"1005" in text`
+    被判成「权益耗尽」→ **12h 账号级冷却**。2026-12-02 实测三条 codearts
+    凭证同时命中：账号额度 600/600 全满，`glm-5.3-flash` /
+    `kimi-k3.1-pro` 都能正常出字，却因一个模型被整条账号冻结 12 小时。
+
+    该码的真实语义是「上游不认这个 model id 字符串」：同一账号发快照日 id
+    `deepseek-v4.1-flash-1017` 全通、发裸名 `deepseek-v4.1-flash` 全拒
+    （生产链路经别名表已自动映射，探针直连才会踩到）。
+
+    判 BLOCKED 才是正确作用域（`MODEL_SCOPED_KINDS`）：只挡这一格模型，
+    同账号其它模型照常可用；同时真 PLAN 不受影响。
+    """
+    classify = codearts_events.classify_error_code
+    forbidden = "TM.000010051 您当前无权调用该模型，请联系企业管理员开通。"
+    assert classify(forbidden) is ErrKind.BLOCKED
+    assert classify("TM.000010051") is ErrKind.BLOCKED
+    assert classify("no right to call this model") is ErrKind.BLOCKED
+    # 防回归：同一串数字不含点分前缀时不再被当成额度耗尽
+    assert classify("000010051") is ErrKind.OTHER
+    # 防回归：真额度码的各种形态必须仍然判 PLAN（上游形态无一手证据，不能收紧）
+    assert classify("ChatAgent.00001005") is ErrKind.PLAN
+    assert classify("00001005") is ErrKind.PLAN
+    assert classify("TM.00001005") is ErrKind.PLAN
+    # 真 PLan 判据保持
+    assert classify("1005") is ErrKind.PLAN
+
+
+def test_events_model_forbidden_status_path_is_blocked():
+    """HTTP 路径同口径：无模型权限 → BLOCKED（不是 400 → INVALID 也不是 PLAN）。"""
+    body = ('{"error_code":"TM.000010051",'
+            '"error_msg":"您当前无权调用该模型，请联系企业管理员开通。"}').encode()
+    assert codearts_events.classify_status(400, body) is ErrKind.BLOCKED
+    # 真业务码 1005 走 status 路径仍判 PLAN
+    assert codearts_events.classify_status(200, b'{"code":1005}') is ErrKind.PLAN
+
+
 def test_events_role_invalid_is_request_side_not_other():
     """`InferHub.001001044.400 Message role cannot empty` → INVALID，不是 OTHER。
 

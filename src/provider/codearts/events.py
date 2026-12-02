@@ -110,6 +110,30 @@ DONE_TEXT = "[DONE]"
 # benefit not found` 均来自逆向记录 §7 实测原文；后者是上游「权益未领取」
 # 文案（福利链路已下线，仍保留：命中即模型确实拿不到，值得负缓存）。
 _MODEL_ABSENT_MARKERS = ("002002009", "not registered", "4004.200", "benefit not found")
+# 该账号对该模型**没有调用权限**（企业侧未开通 / 权限被收回）→ 与
+# `_MODEL_ABSENT_MARKERS` 同处置：(账号, 模型) 负缓存，换号重试无意义。
+#
+# 实测原文 `TM.000010051 您当前无权调用该模型，请联系企业管理员开通。`
+# （2026-12-02 三条 codearts 凭证在 `deepseek-v4.1-flash` 上同时命中）。
+#
+# 必须排在下面的 `"1005" in text` **之前**：`TM.000010051` 的子串里含 `1005`，
+# 原来会被判成「权益耗尽」→ **12h 账号级冷却**。实测后果最刺眼的一例是
+# 账号额度 600/600 全满、`glm-5.3-flash` / `kimi-k3.1-pro` 实测都能正常出字，
+# 却因为一个模型的无权限被整条账号冻结 12 小时（连能用的模型一起封死）。
+# 判 BLOCKED（MODEL_SCOPED_KINDS）才是正确作用域：只挡 (账号, 模型) 这一格。
+_MODEL_FORBIDDEN_MARKERS = ("TM.000010051", "无权调用该模型",
+                            "no right to call", "no permission to call")
+# 「权益/额度耗尽」的业务码判据：仍按子串命中 `1005`（上游真实形态未取得
+# 一手证据，`ChatAgent.00001005` 一类**不能漏**），只把已实测确认属于其它语义
+# 的两类点分码排除在外：
+#   - `TM.000010051` 无模型权限（见 `_MODEL_FORBIDDEN_MARKERS`，本就前置返回）
+#   - `InferHub.001001005` 参数无效（见 `_PARAM_INVALID_MARKERS`，本就前置返回）
+# 这里再排一次是**兜底**：上面任一 marker 若因上游改文案而未命中，也不该让
+# 请求侧 / 权限侧的错误退化成 12h 账号级冷却。
+# 用 `\b1005\b` 全局收紧是错的：`00001005` 里 `1005` 前后都不是词边界，
+# 会把真额度耗尽判丢（2026-12-02 核对发现，已回退该写法）。
+_QUOTA_FALSE_POSITIVE_MARKERS = ("000010051", "001001005")
+_QUOTA_CODE_RE = re.compile(r"1005")
 # 并发会话打满：上游点名「在途满了」（`TM.00001041`、并发），排空即恢复，
 # 走 CONCURRENCY 的 60s 首枪冷却，不套 MODEL 的翻倍退避（一次打满锁 10min 太久）。
 _CONCURRENCY_MARKERS = ("00001041", "并发")
@@ -376,6 +400,11 @@ def classify_error_code(code: str | None) -> ErrKind:
         return ErrKind.OTHER
     if any(marker in text for marker in _MODEL_ABSENT_MARKERS):
         return ErrKind.BLOCKED
+    if any(marker.lower() in text for marker in _MODEL_FORBIDDEN_MARKERS):
+        # 「无权调用该模型」= 该账号对这个模型没有权限，换号无意义，但账号
+        # 本身（额度、其它模型）完全正常。必须判 BLOCKED（(账号,模型) 负缓存），
+        # 绝不能落到下面的额度判据变成 12h 账号级冷却（见 marker 注释）。
+        return ErrKind.BLOCKED
     if any(marker in text for marker in _CONCURRENCY_MARKERS):
         return ErrKind.CONCURRENCY
     if any(marker in text for marker in _MODEL_THROTTLE_MARKERS):
@@ -395,7 +424,9 @@ def classify_error_code(code: str | None) -> ErrKind:
         # 消息角色不合法（001001044）：见 _ROLE_INVALID_MARKERS 注释。请求侧
         # 问题，判 INVALID 跳过上游；判 OTHER 会累计成整渠道 10min 冷却。
         return ErrKind.INVALID
-    if "1005" in text or "quota" in text or "insufficient" in text:
+    if (_QUOTA_CODE_RE.search(text)
+            and not any(m in text for m in _QUOTA_FALSE_POSITIVE_MARKERS)) \
+            or "quota" in text or "insufficient" in text:
         return ErrKind.PLAN
     if "apig.0301" in text or "decrypt token" in text:
         return ErrKind.DEAD
@@ -431,6 +462,11 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
         return ErrKind.CREDIT
     if 1005 in codes:
         return ErrKind.PLAN
+    if any(m.lower() in lowered for m in _MODEL_FORBIDDEN_MARKERS):
+        # 与流内 `classify_error_code` 同判据：无模型权限 → (账号,模型) 负缓存。
+        # 必须排在下面的 `400 → INVALID` 之前：INVALID 会让每个号各撞一次，
+        # 而这里换号同样无用，但作用域只该是这一格模型，不是整条账号。
+        return ErrKind.BLOCKED
     if any(m in lowered for m in _MODEL_CAPABILITY_MARKERS):
         # 与流内 `classify_error_code` 同判据：模型能力不匹配（带图请求打到
         # 非多模态模型）换号无用，跳过整个上游；统计记 `model_capability`。

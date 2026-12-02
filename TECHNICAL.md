@@ -288,6 +288,7 @@ class Provider(Protocol):
 - 签到三端点挂 snap 引擎根、不带 `snap-manager`：`GET {snap}/v1/ops/delivery?channel=IDE` → `POST /v1/ops/claim` → `POST /v1/ops/confirm`；按 `type=="USER_LOGIN"` 挑活动，`campaignId` 取当轮（上游改过 1→34）；`ELIGIBLE` claim+confirm、`CLAIMED` 只补 confirm、`CONFIRMED`/`CONSUMED` 已签；claim 时积分即到账。
 - 额度＝积分：`usageTotalPackageCredit` 直接进 `quota_remaining`/`quota_total`，分项走 `quota_packages`；`end_date` 只作展示、**不进到期阶梯**；逐笔到期走网页 Cookie `ops/credit/overview` + `campaign/{id}`，`expireAt <= now` 判死，Cookie 失效回退 7 天窗口。
 - 并发：每账号每约 60s 最多 3 会话，超出 `400 TM.00001041`；`CODEARTS_MAX_CONCURRENCY`（默认 3）+ `CODEARTS_REQUEST_WINDOW_SECONDS`（默认 60，0 关闭）；名额归还需显式 `aclose`。`CODEARTS_ALLOWED_ENDPOINTS` 含 snap、STS、门户；`CODEARTS_CHAT_MIN_INTERVAL`（默认 5s）独立 pacer。
+- **错误码作用域**：`TM.000010051`（`您当前无权调用该模型`）→ `BLOCKED`，**(账号, 模型) 负缓存**。**真实语义是「上游不认这个 model id 字符串」**，不是账号没权限：2026-12-02 实测同一账号发快照日 id `deepseek-v4.1-flash-1017` 三条全通、发裸名 `deepseek-v4.1-flash` 三条全拒。生产链路经 `_DISPLAY_NAME_ALIASES` 已把对外名映射回 `-1017`，用户正常调用不会踩到；但探针 / 直连指定未登记变体时会命中。此前该码因子串含 `1005` 被判成「权益耗尽」→ 12h 账号级冷却，会把额度满、其它模型可用的账号整条冻结。判据修正为**排除式**：额度耗尽仍按子串命中 `1005`（上游真实形态无一手证据，`ChatAgent.00001005` 一类不能漏），只把已实测属于其它语义的 `000010051`（无权限）/ `001001005`（参数错）排除——这两者本就各有前置 marker，排除只是兜底。**不要**改成 `\b1005\b` 之类的边界收紧：`00001005` 前后无词边界，会漏判真额度耗尽。
 
 ### 5.5 CodeBuddy 国际（`codebuddy_intl`）
 
