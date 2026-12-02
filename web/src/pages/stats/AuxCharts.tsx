@@ -2,7 +2,6 @@
  * 辅助图区：延迟分位图（延迟类指标才有）+ 按模型趋势（自 `pages/StatsPage.tsx` 原样搬出）。
  */
 import { cn } from "cn";
-import { trText } from "../../i18n";
 import { tr } from "../../i18n";
 import { Empty, Panel } from "../../ui";
 import { LatencyChart } from "../../components/LatencyChart";
@@ -56,7 +55,7 @@ export function AuxCharts(props: AuxChartsProps) {
         <Panel title={tr("按模型趋势")} action={
           modelTimeline?.models.length ? (
             <span className="text-xs text-muted-foreground">
-{trText("请求量 Top ")}{Math.min(3, modelTimeline.models.length)}{trText(" 模型")}
+{tr("请求量 Top ")}{Math.min(3, modelTimeline.models.length)}{tr(" 模型")}
             </span>
           ) : undefined
         }>

@@ -5,7 +5,6 @@
  * 样子（列宽、空值色、合并列规则都不会走偏）。
  */
 import { cn } from "cn";
-import { trText } from "../../i18n";
 import { tr } from "../../i18n";
 import { TableCell } from "../../ui";
 import { Tip } from "../../components/Tip";
@@ -42,7 +41,7 @@ export function timeCell(row: UsageEventRow) {
   const [date, clock] = formatTimeParts(row.ts);
   return (
     <TableCell label={tr("时间")} className="whitespace-nowrap tabular-nums leading-tight"
-               title={row.request_id ? trText(`请求 ID：${row.request_id}`) : undefined}>
+               title={row.request_id ? tr("请求 ID：{0}", [row.request_id]) : undefined}>
       {/* 两行包进同一个块：卡片模式里 td 是 flex 且 space-between，两块子元素会被
           拉到卡片两端（时刻靠左、日期靠右），读起来像两个字段。 */}
       <span className="block">
@@ -146,8 +145,8 @@ export function tokenCell(row: UsageEventRow) {
     : formatCompact(row.cached_tokens);
   return (
     <Tip content={
-      trText(`输入 ${formatCompact(row.input_tokens)} · 输出 ${formatCompact(row.output_tokens)}`)
-      + trText(` · 命中 ${hitText} · 命中率 ${rate}${cacheNote}`)
+      tr("输入 {0} · 输出 {1}", [formatCompact(row.input_tokens), formatCompact(row.output_tokens)])
+      + tr(" · 命中 {0} · 命中率 {1}{2}", [hitText, rate, cacheNote])
     }>
       <span className="tabular-nums">
         {formatCompact(row.input_tokens)} / {formatCompact(row.output_tokens)}
@@ -160,7 +159,7 @@ export function tokenCell(row: UsageEventRow) {
 /** 延迟合并列：默认「耗时 / 首字」，悬停补字段名（两个都是 ms/s 的数字，靠提示消歧）。 */
 export function latencyCell(row: UsageEventRow) {
   return (
-    <Tip content={trText(`耗时 ${formatLatency(row.latency_ms)} · 首字延迟 ${formatLatency(row.ttfb_ms)}`)}>
+    <Tip content={tr("耗时 {0} · 首字延迟 {1}", [formatLatency(row.latency_ms), formatLatency(row.ttfb_ms)])}>
       <span className="tabular-nums">
         {formatLatency(row.latency_ms)}
         <span className="text-muted-foreground"> / {formatLatency(row.ttfb_ms)}</span>
@@ -206,7 +205,7 @@ export function eventRowCells(row: UsageEventRow, showUser: boolean) {
       </TableCell>
       <TableCell label={tr("成本")}
                  className={cn("text-right tabular-nums", dashTone(row.cost_cny == null))}
-                 title={row.cost_usd == null ? undefined : trText(`美元 ${formatMoney(row.cost_usd, "USD")}`)}>
+                 title={row.cost_usd == null ? undefined : tr("美元 {0}", [formatMoney(row.cost_usd, "USD")])}>
         {formatMoney(row.cost_cny, "CNY")}
       </TableCell>
       <TableCell label={tr("延迟")}
@@ -228,7 +227,7 @@ export function eventSpeedCell(row: UsageEventRow) {
   return (
     <Tip content={row.tps === null
       ? tr("该请求的生成窗口不可测（无首字数据 / 没有输出 token / 生成窗口短于 200ms 或快得不合物理），不计算速度")
-      : trText(`正文 ${formatSpeed(row.tps_visible)} · 总产出（含思考）${formatSpeed(row.tps)}`)}>
+      : tr("正文 {0} · 总产出（含思考）{1}", [formatSpeed(row.tps_visible), formatSpeed(row.tps)])}>
       {/* 单位交给列头（tok/s），行内只留数字：10 列的表里每行重复单位要多占 45px */}
       <span className="tabular-nums">{formatSpeedPair(row.tps_visible, row.tps, false, false)}</span>
     </Tip>

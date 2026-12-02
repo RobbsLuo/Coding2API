@@ -1,5 +1,4 @@
 import { Gauge, KeyRound, Pencil, Plus, Share2, X } from "lucide-react";
-import { trText } from "../i18n";
 import { tr } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -299,7 +298,7 @@ export function ApiKeysPage() {
               data-testid="open-create-key-dialog"
               onClick={() => setCreateOpen(true)}
             >
-              <Plus className="size-4" />{trText("创建 API Key")}
+              <Plus className="size-4" />{tr("创建 API Key")}
             </Button>
           </div>
         }
@@ -346,7 +345,7 @@ export function ApiKeysPage() {
                 <TableHead>{tr("来源 IP")}</TableHead>
                 <TableHead>{tr("模型白名单")}</TableHead>
                 <TableHead>{tr("配额")}</TableHead>
-                <TableHead>{trText("用量 · ")}{USAGE_WINDOW_LABELS[usageWindow]}</TableHead>
+                <TableHead>{tr("用量 · ")}{USAGE_WINDOW_LABELS[usageWindow]}</TableHead>
                 <SortableHead label={tr("创建时间")} columnKey="created_at" active={sort === "created_at"}
                               direction={order} onToggle={toggleSort} testId="sort-created_at" />
                 <TableHead className="text-right">{tr("操作")}</TableHead>
@@ -544,7 +543,7 @@ export function ApiKeysPage() {
             <div className="mb-4 flex items-center justify-between">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
                 <Gauge className="size-4 text-muted-foreground" />
-{trText("设置配额 · ")}{editingQuota.name || editingQuota.preview}
+{tr("设置配额 · ")}{editingQuota.name || editingQuota.preview}
               </h2>
               <Button
                 size="icon"
@@ -600,7 +599,7 @@ export function ApiKeysPage() {
             <div className="mb-4 flex items-center justify-between">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
                 <Pencil className="size-4 text-muted-foreground" />
-{trText("编辑 · ")}{editingKey.name || editingKey.preview}
+{tr("编辑 · ")}{editingKey.name || editingKey.preview}
               </h2>
               <Button
                 size="icon"
@@ -727,7 +726,7 @@ export function ApiKeysPage() {
             </div>
             <div className="space-y-3">
               <p className="text-xs text-muted-foreground">
-{trText("本列表只保留脱敏预览（")}{importing.preview}{trText("），服务端不再存明文，故需")}
+{tr("本列表只保留脱敏预览（")}{importing.preview}{tr("），服务端不再存明文，故需")}
                 {tr("粘贴创建时保存的完整 Key 才能生成导入深链（CC Switch v4.0.10+）。")}
               </p>
               <Field label="API Key" htmlFor="ccswitch-row-key-input" hint={tr("仅本次导入的内存中使用，关闭即清除，不落库、不上传。")}>

@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { trText } from "../i18n";
 import { tr } from "../i18n";
 import { Download, Receipt } from "lucide-react";
 import { api } from "../api/client";
@@ -83,9 +82,9 @@ export function BillingPage() {
       anchor.click();
       anchor.remove();
       URL.revokeObjectURL(url);
-      setNotice(trText(`已导出 ${month} 的 ${format.toUpperCase()} 账单。`));
+      setNotice(tr("已导出 {0} 的 {1} 账单。", [month, format.toUpperCase()]));
     } catch (caught) {
-      setNotice(caught instanceof Error ? trText(`导出失败：${caught.message}`) : tr("导出失败。"));
+      setNotice(caught instanceof Error ? tr("导出失败：{0}", [caught.message]) : tr("导出失败。"));
     } finally {
       setExporting(null);
     }
@@ -116,7 +115,7 @@ export function BillingPage() {
               disabled={exporting !== null}
               onClick={() => void exportFile("csv")}
             >
-              <Download className="size-3.5" />{trText("导出 CSV")}
+              <Download className="size-3.5" />{tr("导出 CSV")}
             </Button>
             <Button
               size="sm"
@@ -125,7 +124,7 @@ export function BillingPage() {
               disabled={exporting !== null}
               onClick={() => void exportFile("jsonl")}
             >
-              <Download className="size-3.5" />{trText("导出 JSONL")}
+              <Download className="size-3.5" />{tr("导出 JSONL")}
             </Button>
           </div>
         }
@@ -152,7 +151,7 @@ export function BillingPage() {
             <Metric
               label={tr("成本（人民币）")}
               value={formatMoney(totals?.cost_cny)}
-              hint={trText(`美元 ${formatMoney(totals?.cost_usd, "USD")}`)}
+              hint={tr("美元 {0}", [formatMoney(totals?.cost_usd, "USD")])}
             />
             <Metric label={tr("成功率")} value={percent(totals?.success_rate)} />
           </div>

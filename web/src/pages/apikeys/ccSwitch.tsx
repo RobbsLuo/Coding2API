@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { trText } from "../../i18n";
 import { tr } from "../../i18n";
 import { usePlaygroundModels } from "../../api/hooks";
 import { buildSections, displayName, modelValue } from "../../components/ModelPicker";
@@ -91,7 +90,7 @@ export function CcSwitchImportButtons({
                 href={buildCcSwitchLink(target, { origin, apiKey, model })}
                 data-testid={`${testidPrefix}-${target.app}`}
               >
-{trText("导入到 ")}{target.label}
+{tr("导入到 ")}{target.label}
               </a>
             </RawButton>
           ) : (
@@ -102,7 +101,7 @@ export function CcSwitchImportButtons({
               disabled
               data-testid={`${testidPrefix}-${target.app}`}
             >
-{trText("导入到 ")}{target.label}
+{tr("导入到 ")}{target.label}
             </Button>
           ),
         )}

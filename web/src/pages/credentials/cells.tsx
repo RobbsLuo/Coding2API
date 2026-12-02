@@ -1,5 +1,4 @@
 import { TriangleAlert } from "lucide-react";
-import { trText } from "../../i18n";
 import { tr } from "../../i18n";
 import {
   activeModelCooldowns,
@@ -49,7 +48,7 @@ export function PackageLadder({ credential }: { credential: Credential }) {
           <div className="mb-1.5 flex items-baseline justify-between gap-3 border-b border-border pb-1.5">
             <span className="text-xs font-semibold text-foreground">{tr("额度包明细")}</span>
             <span className="rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
-{packages.length}{trText(" 个 · 按到期先后")}
+{packages.length}{tr(" 个 · 按到期先后")}
             </span>
           </div>
           <ul className="divide-y divide-border/60">
@@ -60,22 +59,22 @@ export function PackageLadder({ credential }: { credential: Credential }) {
                 className="py-1 text-xs"
               >
                 {item.name ? <span className="font-medium text-foreground">{item.name}：</span> : ""}
-                <span className="tabular-nums">{trText("剩 ")}{formatNumber(item.total - item.used)} / {formatNumber(item.total)}</span>
+                <span className="tabular-nums">{tr("剩 ")}{formatNumber(item.total - item.used)} / {formatNumber(item.total)}</span>
                 {item.used > 0 && (
-                  <span className="text-muted-foreground">{trText("（已用 ")}{formatNumber(item.used)}）</span>
+                  <span className="text-muted-foreground">{tr("（已用 ")}{formatNumber(item.used)}）</span>
                 )}
-                <span className="text-muted-foreground"> · {packageExpiry(item.end)} {trText("到期")}</span>
+                <span className="text-muted-foreground"> · {packageExpiry(item.end)} {tr("到期")}</span>
                 {item.usable === false && (
                   // 小浣熊的充值池被冻结：额度在，但用不了。与「已用完」分开标
                   <span className="text-destructive" data-testid={`package-frozen-${credential.id}`}>
-{" "}{trText("· 已冻结")}
+{" "}{tr("· 已冻结")}
                   </span>
                 )}
                 {(item.expiring ?? 0) > 0 && (
                   // 福利积分按批次到账：同一个「套餐到期日」下仍有更早作废的部分，
                   // 这个数字是上游唯一给出的「最近要过期多少」。
                   <span className="text-destructive" data-testid={`package-expiring-${credential.id}`}>
-{" "}{trText("· 7 天内到期 ")}{formatNumber(item.expiring ?? 0)}
+{" "}{tr("· 7 天内到期 ")}{formatNumber(item.expiring ?? 0)}
                   </span>
                 )}
               </li>
@@ -90,7 +89,7 @@ export function PackageLadder({ credential }: { credential: Credential }) {
         className="h-auto cursor-help px-0 text-left text-xs decoration-dotted underline-offset-2"
         data-testid={`packages-toggle-${credential.id}`}
       >
-{trText("套餐 ")}{packages.length}{trText(" 个")}
+{tr("套餐 ")}{packages.length}{tr(" 个")}
       </Button>
     </LongTextTip>
       )}
@@ -121,9 +120,9 @@ export function ModelCooldownList({ credential, now }: { credential: Credential;
         <div className="space-y-0.5" data-testid={`model-cooldowns-${credential.id}`}>
           {items.map((item) => (
             <div key={item.model}>
-{trText("模型 ")}{item.model}：{modelCooldownLabel(item)}，
-{formatDuration(Math.round(item.cooling_until - now))}{trText("后重试")}
-              {item.hits > 1 && trText(`（连续 ${item.hits} 次）`)}
+{tr("模型 ")}{item.model}：{modelCooldownLabel(item)}，
+{formatDuration(Math.round(item.cooling_until - now))}{tr("后重试")}
+              {item.hits > 1 && tr("（连续 {0} 次）", [item.hits])}
             </div>
           ))}
         </div>
@@ -132,7 +131,7 @@ export function ModelCooldownList({ credential, now }: { credential: Credential;
       <span
         className="inline-flex cursor-help items-center text-warn"
         data-testid={`model-cooldown-icon-${credential.id}`}
-        aria-label={trText(`模型避让 ${items.length} 个`)}
+        aria-label={tr("模型避让 {0} 个", [items.length])}
       >
         <TriangleAlert className="size-3.5" />
       </span>

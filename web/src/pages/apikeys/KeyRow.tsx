@@ -1,5 +1,4 @@
 import { Gauge, Pencil, Share2, Trash2 } from "lucide-react";
-import { trText } from "../../i18n";
 import { tr } from "../../i18n";
 import { type ApiKeyWindow, USAGE_WINDOW_LABELS } from "../../api/apiKeys";
 import { formatTime } from "../../api/display";
@@ -66,7 +65,7 @@ export function KeyRow({
       <TableCell label={tr("配额")} className="text-xs" data-testid={`key-quota-${item.id}`}>
         {quotaSummary(quotaOf(item))}
       </TableCell>
-      <TableCell label={trText(`用量 · ${USAGE_WINDOW_LABELS[window]}`)} className="text-xs"
+      <TableCell label={tr("用量 · {0}", [USAGE_WINDOW_LABELS[window]])} className="text-xs"
                  data-testid={`key-usage-${item.id}`}>
         {usageLabel(usageOf(item), window)}
       </TableCell>

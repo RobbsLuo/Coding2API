@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { trText } from "../i18n";
 import { tr } from "../i18n";
 import { Check, Copy, KeyRound, Plus, RefreshCw, SlidersHorizontal, UserRoundCheck, UserRoundX, X } from "lucide-react";
 import { api, ApiError } from "../api/client";
@@ -53,9 +52,9 @@ function TokenCard({
     setCopyFailed(!ok);
   };
   return (
-    <Panel title={trText(`${issued.username} 的激活链接`)}>
+    <Panel title={tr("{0} 的激活链接", [issued.username])}>
       <Notice tone="warn">
-{trText("此链接只显示这一次，请立即复制并通过可信渠道转交本人；有效期至")}{" "}
+{tr("此链接只显示这一次，请立即复制并通过可信渠道转交本人；有效期至")}{" "}
         {formatTime(issued.expires_at)}。
       </Notice>
       <div className="mt-3 flex items-center gap-2">
@@ -268,7 +267,7 @@ export function UsersPage() {
               setCreateOpen(true);
             }}
           >
-            <Plus className="size-4" />{trText("新建用户")}
+            <Plus className="size-4" />{tr("新建用户")}
           </Button>
         }
       >
@@ -319,7 +318,7 @@ export function UsersPage() {
                     <Select
                       value={user.role}
                       disabled={busy === user.username}
-                      aria-label={trText(`${user.username} 的角色`)}
+                      aria-label={tr("{0} 的角色", [user.username])}
                       data-testid={`role-${user.username}`}
                       onChange={(event) => void changeRole(user, event.target.value as Role)}
                     >
@@ -421,8 +420,8 @@ export function UsersPage() {
       </Panel>
 
       <Notice tone="muted">
-{trText("角色：")}{ROLE_LABELS.admin}{trText(" 可管理用户与配置；")}{ROLE_LABELS.operator}{" "}
-{trText("可增删凭证；")}{ROLE_LABELS.viewer}{trText(" 只读。禁用、改角色与重置密码会立即令其所有会话失效。")}
+{tr("角色：")}{ROLE_LABELS.admin}{tr(" 可管理用户与配置；")}{ROLE_LABELS.operator}{" "}
+{tr("可增删凭证；")}{ROLE_LABELS.viewer}{tr(" 只读。禁用、改角色与重置密码会立即令其所有会话失效。")}
       </Notice>
 
       {policyUser && (
@@ -442,7 +441,7 @@ export function UsersPage() {
             <div className="mb-4 flex items-center justify-between">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
                 <SlidersHorizontal className="size-4 text-muted-foreground" />
-{policyUser.username}{trText(" 的策略")}
+{policyUser.username}{tr(" 的策略")}
               </h2>
               <Button
                 size="icon"

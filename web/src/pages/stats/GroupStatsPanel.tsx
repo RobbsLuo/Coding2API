@@ -6,7 +6,6 @@
  */
 import { Empty, Footnote, Panel, Table, TableBody, TableCell, TableHeader,
   TableRow, Tabs } from "../../ui";
-import { trText } from "../../i18n";
 import { tr } from "../../i18n";
 import { Tip } from "../../components/Tip";
 import { ProviderIcon } from "../../components/ProviderIcon";
@@ -112,12 +111,12 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
               <SortMenuHead label={tr("平均延迟")} options={[...GROUP_AVG_LATENCY_COLUMNS]}
                             activeKey={groupSort.sort} direction={groupSort.order}
                             onToggle={groupSort.toggle} testId="group-sort-avg-latency" />
-              <SortMenuHead label={trText(`${percentile.toUpperCase()} 延迟`)}
+              <SortMenuHead label={tr("{0} 延迟", [percentile.toUpperCase()])}
                             options={[
                               { key: `${percentile}_latency_ms`,
-                                label: trText(`${percentile.toUpperCase()} 耗时`) },
+                                label: tr("{0} 耗时", [percentile.toUpperCase()]) },
                               { key: `${percentile}_ttfb_ms`,
-                                label: trText(`${percentile.toUpperCase()} 首字`) },
+                                label: tr("{0} 首字", [percentile.toUpperCase()]) },
                             ]}
                             activeKey={groupSort.sort} direction={groupSort.order}
                             onToggle={groupSort.toggle}
@@ -161,7 +160,7 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
                         className="cursor-pointer"
                         tabIndex={0}
                         role="button"
-                        aria-label={trText(`查看 ${keyValue} 的请求明细`)}
+                        aria-label={tr("查看 {0} 的请求明细", [keyValue])}
                         onClick={() => onDrill(next)}
                         onKeyDown={(event) => {
                           if (event.key === "Enter" || event.key === " ") {
@@ -192,8 +191,8 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
                 {/* 请求合并列：默认「请求数 · 成功率」，悬停补成功数。
                     成功率 = 成功 ÷ 请求，请求数为 0 时给 —（不渲染 0% 冒充数据）。 */}
                 <TableCell label={tr("请求")} className="text-right">
-                  <Tip content={trText(`请求 ${formatNumber(row.requests)}`)
-                    + trText(` · 成功 ${formatNumber(row.ok_count)}`)
+                  <Tip content={tr("请求 {0}", [formatNumber(row.requests)])
+                    + tr(" · 成功 {0}", [formatNumber(row.ok_count)])
                     + ` · ${tr("成功率")} ${row.requests > 0
                       ? `${((row.ok_count / row.requests) * 100).toFixed(1)}%`
                       : "—"}`}>
@@ -211,15 +210,15 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
                   {formatCredit(row.credit, row.credit_estimated)}
                 </TableCell>
                 <TableCell label={tr("成本")} className="text-right tabular-nums"
-                           title={trText(`美元 ${formatMoney(row.cost_usd, "USD")}`)}>
+                           title={tr("美元 {0}", [formatMoney(row.cost_usd, "USD")])}>
                   {formatMoney(row.cost_cny, "CNY")}
                 </TableCell>
                 <TableCell label="Token" className="text-right"
                            data-testid="group-token">
                   <Tip content={
-                    trText(`输入 ${formatCompact(row.input_tokens)}`)
-                    + trText(` · 输出 ${formatCompact(row.output_tokens)}`)
-                    + trText(` · 命中 ${cacheHitText}`)
+                    tr("输入 {0}", [formatCompact(row.input_tokens)])
+                    + tr(" · 输出 {0}", [formatCompact(row.output_tokens)])
+                    + tr(" · 命中 {0}", [cacheHitText])
                     + (row.cached_tokens === null
                       ? (row.cache_rate_assumed !== null
                         && row.cache_rate_assumed !== undefined
@@ -242,16 +241,16 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
                            data-testid="group-tps">
                   <Tip content={row.tps === null && row.tps_visible === null
                     ? tr("该组没有产出了 token 的成功请求，或生成窗口不可测，不计算速度")
-                    : trText(`正文 ${formatSpeed(row.tps_visible, row.tps_estimated)}`)
-                      + trText(` · 总产出（含思考）${formatSpeed(row.tps, row.tps_estimated)}`)}>
+                    : tr("正文 {0}", [formatSpeed(row.tps_visible, row.tps_estimated)])
+                      + tr(" · 总产出（含思考）{0}", [formatSpeed(row.tps, row.tps_estimated)])}>
                     <span>{formatSpeedPair(row.tps_visible, row.tps, row.tps_estimated)}</span>
                   </Tip>
                 </TableCell>
                 {/* 延迟两列：均值与分位都只算成功请求；无成功请求显示 — */}
                 <TableCell label={tr("平均延迟")} className="text-right"
                            data-testid="group-avg-latency">
-                  <Tip content={trText(`平均耗时 ${formatLatency(row.avg_latency_ms)}`)
-                    + trText(` · 平均首字 ${formatLatency(row.avg_ttfb_ms)}`)}>
+                  <Tip content={tr("平均耗时 {0}", [formatLatency(row.avg_latency_ms)])
+                    + tr(" · 平均首字 {0}", [formatLatency(row.avg_ttfb_ms)])}>
                     <span className="tabular-nums">
                       {formatLatency(row.avg_latency_ms)}
                       <span className="text-muted-foreground" data-testid="group-avg-ttfb">
@@ -260,11 +259,11 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
                     </span>
                   </Tip>
                 </TableCell>
-                <TableCell label={trText(`${percentile.toUpperCase()} 延迟`)} className="text-right"
+                <TableCell label={tr("{0} 延迟", [percentile.toUpperCase()])} className="text-right"
                            data-testid={`group-${percentile}-latency`}>
-                  <Tip content={trText(`${percentile.toUpperCase()} 耗时 `)
+                  <Tip content={tr("{0} 耗时 ", [percentile.toUpperCase()])
                     + `${formatLatency(row[`${percentile}_latency_ms`])}`
-                    + trText(` · ${percentile.toUpperCase()} 首字 `)
+                    + tr(" · {0} 首字 ", [percentile.toUpperCase()])
                     + `${formatLatency(row[`${percentile}_ttfb_ms`])}`}>
                     <span className="tabular-nums">
                       {formatLatency(row[`${percentile}_latency_ms`])}
@@ -286,7 +285,7 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
           {groupKey === "credential_id"
             ? tr("凭证分组取自逐请求明细（仅保留 45 天），无凭证的预热失败等请求不计入。")
             : tr("各维度数据源为小时汇总（永久保留），最近 5 分钟内的请求可能尚未计入。")}
-{" "}{trText("点任意一行可钻取到下方「请求明细」。")}
+{" "}{tr("点任意一行可钻取到下方「请求明细」。")}
         </p>
         {/* 延迟列的两套口径必须写明：均值永久、分位只覆盖 45 天，
             混在同一行里不说明会被读成「同一个范围」。 */}

@@ -6,7 +6,6 @@
  */
 import { Button, Checkbox, Empty, Footnote, Label, Notice, Panel, Table, TableBody,
   TableHead, TableHeader, TableRow } from "../../ui";
-import { trText } from "../../i18n";
 import { tr } from "../../i18n";
 import { Pagination } from "../../components/Pagination";
 import { SortableHead } from "../../components/SortableHead";
@@ -110,7 +109,7 @@ export function EventsPanel(props: EventsPanelProps) {
                 ? tr("实时连接已断开（可能订阅数已满或会话过期），请刷新重试。")
                 : liveRows.length === 0
                   ? tr("已连接，等待新的请求…")
-                  : trText(`已收到 ${liveRows.length} 条（最多保留 ${LIVE_MAX_ROWS} 条）`)}
+                  : tr("已收到 {0} 条（最多保留 {1} 条）", [liveRows.length, LIVE_MAX_ROWS])}
             </span>
             <span className="ml-auto">{tr("仅推送本页当前筛选范围内的新请求")}</span>
           </div>

@@ -5,7 +5,6 @@
  */
 import { Footnote, Notice, Panel, Table, TableBody, TableCell, TableHead,
   TableHeader, TableRow } from "../../ui";
-import { trText } from "../../i18n";
 import { tr } from "../../i18n";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { formatNumber, formatTime, usageErrorLabel } from "../../api/display";
@@ -67,7 +66,7 @@ export function FailurePanel(props: FailurePanelProps) {
                     className="cursor-pointer"
                     tabIndex={0}
                     role="button"
-                    aria-label={trText(`查看 ${row.provider} / ${row.model} 的失败明细`)}
+                    aria-label={tr("查看 {0} / {1} 的失败明细", [row.provider, row.model])}
                     onClick={() => onDrill({ provider: row.provider, model: row.model,
                                                 ok: 0 })}
                     onKeyDown={(event) => {

@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { trText } from "../i18n";
 import { tr } from "../i18n";
 import { FileTerminal, Pause, Play, Trash2 } from "lucide-react";
 import { ApiError } from "../api/client";
@@ -347,7 +346,7 @@ export function LogsPage() {
                       <button
                         type="button"
                         className="ml-2 shrink-0 rounded px-1 text-muted-foreground/80 underline-offset-2 hover:text-foreground hover:underline"
-                        title={trText(`只看这条请求的全部日志（request_id=${line.request_id}）`)}
+                        title={tr("只看这条请求的全部日志（request_id={0}）", [line.request_id])}
                         data-testid="log-request-id"
                         onClick={() => setKeyword(line.request_id ?? "")}
                       >

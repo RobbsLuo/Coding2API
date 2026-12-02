@@ -37,6 +37,7 @@ describe("就地文案翻译（源串即 msgid）", () => {
   // 回归：tr() 的 msgid 只要缺英文译文，英文界面就会露出中文。
   // 直接扫源码里的 tr("…") 字面量（而不是渲染结果），漏译一处就红。
   it("源码里每个 tr() 的 msgid 都有英文译文", () => {
+    setTrLang("en");
     const sources = import.meta.glob("../../**/*.{ts,tsx}", {
       query: "?raw",
       import: "default",
@@ -54,7 +55,45 @@ describe("就地文案翻译（源串即 msgid）", () => {
       for (const m of code.matchAll(/\btr\(\s*(["'])((?:[^"'\\]|\\.)*)\1/g)) {
         // 源码里的转义（如 \" ）要先还原成运行时字符串，才能和词条表对齐
         const msgid = m[2].replace(/\\(["'`\\])/g, "$1");
-        if (!(msgid in TEXT_EN)) missing.push(`${file}: ${msgid}`);
+        if (!(msgid in TEXT_EN)) {
+          missing.push(`${file}: ${msgid}`);
+          continue;
+        }
+        // 有译文也可能仍是中文（漏译成原串），英文渲染必须无中日韩字符
+        if (CJK.test(tr(msgid))) missing.push(`${file}: 译后仍是中文 ${msgid}`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  // 回归：上面那条只查 tr("…") 字面量，但 trText(`…${x}…`) 的模板实参同样会渲染到界面。
+  // 这里把模板里的插值换成 {0} 后，既要求有英文译文，也要求译文在英文下不再含中文。
+  it("源码里每个 trText() 的模板串都有英文译文且译后无中文", () => {
+    const sources = import.meta.glob("../../**/*.{ts,tsx}", {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    }) as Record<string, string>;
+    setTrLang("en");
+    const missing: string[] = [];
+    for (const [file, src] of Object.entries(sources)) {
+      if (file.includes("__tests__") || file.includes(".test.")) continue;
+      const code = src
+        .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
+        .split("\n")
+        .filter((line) => !/^\s*(\/\/|\*)/.test(line))
+        .join("\n");
+      for (const m of code.matchAll(/\btrText\(\s*`((?:[^`\\]|\\.)*)`\s*\)/g)) {
+        // 插值表达式可能是任意代码，统一折成 {0} 与词条表对齐
+        const msgid = m[1].replace(/\$\{[^}]*\}/g, "{0}").replace(/\\(["'`\\])/g, "$1");
+        // 整个模板都是插值（如 `${a}${b}`）时没有可翻译的字面量，跳过
+        if (!CJK.test(msgid)) continue;
+        if (!(msgid in TEXT_EN)) {
+          missing.push(`${file}: ${msgid}`);
+          continue;
+        }
+        // 有译文也可能仍是中文（漏译成原串），英文渲染必须无中日韩字符
+        if (CJK.test(tr(msgid))) missing.push(`${file}: 译后仍是中文 ${msgid}`);
       }
     }
     expect(missing).toEqual([]);

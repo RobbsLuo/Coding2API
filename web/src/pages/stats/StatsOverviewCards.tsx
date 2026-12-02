@@ -12,7 +12,6 @@
  * 与搬出前同址同式，不跨组件传中间值。
  */
 import { ToggleLeft, ToggleRight } from "lucide-react";
-import { trText } from "../../i18n";
 import { tr } from "../../i18n";
 import { Metric, Notice } from "../../ui";
 import {
@@ -107,9 +106,9 @@ export function StatsOverviewCards({
     && stats?.input_tokens !== undefined
     && cachedInput < stats.input_tokens;
   const tokenHint =
-    trText(`输入 ${formatCompact(stats?.input_tokens)}（命中 ${hitText} · 未命中 ${missText}）`)
-    + trText(` · 输出 ${formatCompact(stats?.output_tokens)} · 推理 ${formatCompact(stats?.reasoning_tokens)}`)
-    + trText(` · 缓存命中率 ${cacheRateText}`)
+    tr("输入 {0}（命中 {1} · 未命中 {2}）", [formatCompact(stats?.input_tokens), hitText, missText])
+    + tr(" · 输出 {0} · 推理 {1}", [formatCompact(stats?.output_tokens), formatCompact(stats?.reasoning_tokens)])
+    + tr(" · 缓存命中率 {0}", [cacheRateText])
     + (cacheReported && partialCache ? tr("（按已上报请求计算）") : "");
   const cacheNotice = stats === undefined
     ? null
@@ -144,7 +143,7 @@ export function StatsOverviewCards({
           <Metric
             label={tr("请求数")}
             value={formatNumber(stats?.requests)}
-            hint={trText(`成功 ${formatNumber(stats?.ok_count)} · 成功率 ${rateText}`)}
+            hint={tr("成功 {0} · 成功率 {1}", [formatNumber(stats?.ok_count), rateText])}
             className="rounded-none bg-panel shadow-none ring-0"
           />
           <Metric
@@ -156,13 +155,13 @@ export function StatsOverviewCards({
           <Metric
             label={tr("成本（估算）")}
             value={formatMoney(stats?.cost_cny, "CNY")}
-            hint={trText(`美元 ${formatMoney(stats?.cost_usd, "USD")} · 按 OpenRouter 刊例价折算`)}
+            hint={tr("美元 {0} · 按 OpenRouter 刊例价折算", [formatMoney(stats?.cost_usd, "USD")])}
             className="rounded-none bg-panel shadow-none ring-0"
           />
           <Metric
             label={tr("平均耗时")}
             value={formatLatency(stats?.avg_latency_ms)}
-            hint={trText(`首字延迟 ${formatLatency(stats?.avg_ttfb_ms)}`)}
+            hint={tr("首字延迟 {0}", [formatLatency(stats?.avg_ttfb_ms)])}
             className="rounded-none bg-panel shadow-none ring-0"
           />
         </div>
@@ -177,7 +176,7 @@ export function StatsOverviewCards({
             hint={
               stats?.tps === null
                 ? tr("该范围内没有可用的生成时间样本")
-                : trText(`总产出（含思考）${formatSpeed(stats?.tps, stats?.tps_estimated)}`)
+                : tr("总产出（含思考）{0}", [formatSpeed(stats?.tps, stats?.tps_estimated)])
             }
           />
           <StatCell
@@ -186,7 +185,7 @@ export function StatsOverviewCards({
             value={cacheRateText}
             hint={
               <>
-{trText("命中 ")}{hitText}{trText(" · 未命中 ")}{missText}
+{tr("命中 ")}{hitText}{tr(" · 未命中 ")}{missText}
                 {cacheNotice && (
                   <span className="mt-0.5 block" data-testid="stat-cache-note">
                     {cacheNotice}
@@ -211,21 +210,21 @@ export function StatsOverviewCards({
               <StatCell
                 label={tr("压缩触发次数")}
                 value={formatNumber(counters?.triggers)}
-                hint={trText(`tool 输出 ${formatNumber(counters?.tool_triggers)} · 上下文裁剪 ${formatNumber(counters?.context_trims)}`)}
+                hint={tr("tool 输出 {0} · 上下文裁剪 {1}", [formatNumber(counters?.tool_triggers), formatNumber(counters?.context_trims)])}
               />
               <StatCell
                 label={tr("省下 token（估算）")}
                 value={formatCompact(counters?.tokens_saved)}
                 hint={
                   <>
-{trText("字符 ")}{formatCompact(counters?.chars_saved)}{trText(" · 按 0.25 token/字符下界估算")}
+{tr("字符 ")}{formatCompact(counters?.chars_saved)}{tr(" · 按 0.25 token/字符下界估算")}
                   </>
                 }
               />
               <StatCell
                 label={tr("同期缓存命中率")}
                 value={compression.hitRate}
-                hint={trText(`命中 ${formatCompact(stats?.cached_tokens ?? null)} · 输入 ${formatCompact(stats?.input_tokens)}`)}
+                hint={tr("命中 {0} · 输入 {1}", [formatCompact(stats?.cached_tokens ?? null), formatCompact(stats?.input_tokens)])}
               />
               <StatCell
                 label={tr("原地不变")}

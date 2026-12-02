@@ -124,11 +124,11 @@ export function buildActions(deps: ActionsDeps): Actions {
           // 失败原因用可操作的中文说明，不直接把后端枚举或异常类名丢给用户。
           if (result.probed) {
             showNotice(
-              trText(`探测成功：剩余 ${formatNumber(result.remaining)} / ${formatNumber(result.total)}`),
+              tr("探测成功：剩余 {0} / {1}", [formatNumber(result.remaining), formatNumber(result.total)]),
             );
           } else {
             showNotice(
-              trText(`探测失败：${probeFailureLabel(result.reason)}（健康度保持为「未探测」）`),
+              tr("探测失败：{0}（健康度保持为「未探测」）", [probeFailureLabel(result.reason)]),
             );
           }
           await refresh();
@@ -145,7 +145,7 @@ export function buildActions(deps: ActionsDeps): Actions {
           const result = await api.checkinCredential(credential.id);
           // 渠道可选回填的活动状态：连续天数/今日积分（TRAE 为 null，拼接自动跳过）
           const streak = result.status?.streak_days ?? null;
-          const tail = streak === null ? "" : trText(`（连续 ${streak} 天）`);
+          const tail = streak === null ? "" : tr("（连续 {0} 天）", [streak]);
           if (result.ok && result.already_checked_in) {
             // 渠道把「已签到」返回成 HTTP 400 + code=10001，这不是错误
             showNotice(trText(`${result.message || tr("今天已签到，请明天再来")}${tail}`));
@@ -153,7 +153,7 @@ export function buildActions(deps: ActionsDeps): Actions {
             showNotice(
               (result.credit === null
                 ? tr("签到成功")
-                : trText(`签到成功，获得 ${formatNumber(result.credit)} 积分`)) + tail,
+                : tr("签到成功，获得 {0} 积分", [formatNumber(result.credit)])) + tail,
             );
           } else {
             showNotice(
@@ -227,7 +227,7 @@ export function buildActions(deps: ActionsDeps): Actions {
           const result = await api.reportActivity(credential.id);
           showNotice(result.ok
             ? tr("活跃上报成功（已补发一条对话事件）")
-            : trText(`活跃上报失败：${result.message || tr("未知原因")}`));
+            : tr("活跃上报失败：{0}", [result.message || tr("未知原因")]));
           await refresh();
         } catch (caught) {
           showError(errorText(caught, tr("活跃上报失败")));

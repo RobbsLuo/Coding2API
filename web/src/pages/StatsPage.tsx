@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import { trText } from "../i18n";
 import { tr } from "../i18n";
 import { BarChart3 } from "lucide-react";
 import { useSessionContext } from "../Layout";
@@ -197,10 +196,10 @@ export function StatsPage() {
   };
 
   const drillLabels: string[] = [];
-  if (drill.username) drillLabels.push(trText(`用户：${drill.username}`));
-  if (drill.provider) drillLabels.push(trText(`渠道：${providerLabel(drill.provider)}`));
-  if (drill.model) drillLabels.push(trText(`模型：${drill.model}`));
-  if (drill.credential_id) drillLabels.push(trText(`凭证：${drill.credential_id.slice(0, 12)}`));
+  if (drill.username) drillLabels.push(tr("用户：{0}", [drill.username]));
+  if (drill.provider) drillLabels.push(tr("渠道：{0}", [providerLabel(drill.provider)]));
+  if (drill.model) drillLabels.push(tr("模型：{0}", [drill.model]));
+  if (drill.credential_id) drillLabels.push(tr("凭证：{0}", [drill.credential_id.slice(0, 12)]));
   if (drill.ok !== undefined) drillLabels.push(drill.ok === 0 ? tr("只看失败") : tr("只看成功"));
 
   const exportCsv = async () => {
@@ -221,10 +220,10 @@ export function StatsPage() {
       anchor.remove();
       URL.revokeObjectURL(url);
       setExportNotice(truncated
-        ? trText(`已导出 ${rowCount} 条，达到上限被截断；请缩小时间范围或加筛选后重试。`)
-        : trText(`已导出 ${rowCount} 条明细。`));
+        ? tr("已导出 {0} 条，达到上限被截断；请缩小时间范围或加筛选后重试。", [rowCount])
+        : tr("已导出 {0} 条明细。", [rowCount]));
     } catch (error) {
-      setExportNotice(error instanceof Error ? trText(`导出失败：${error.message}`) : tr("导出失败。"));
+      setExportNotice(error instanceof Error ? tr("导出失败：{0}", [error.message]) : tr("导出失败。"));
     } finally {
       setExporting(false);
     }
