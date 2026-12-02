@@ -58,7 +58,7 @@ def test_group_methods_reject_non_whitelisted_key(stats):
     from src.stats.query import _percentile_join
 
     _collector, query = stats
-    for method in (query._group_hourly, query._group_events, _percentile_join):
+    for method in (query._group_hourly, _percentile_join):
         with pytest.raises(ValueError, match="非法分组键"):
             method("1=1; DROP TABLE usage_events")
 
@@ -1499,3 +1499,76 @@ def test_assumed_rate_in_overview_groups_and_events(repo):
     # 分页（offset）路径同样带该字段
     offset_page = query.events(sort="latency", order="asc")["events"]
     assert all("cache_rate_assumed" in row for row in offset_page)
+
+
+# ------------------------------------------- 全维度汇总（按凭证 / 按 Key，v45）
+
+def test_by_credential_survives_detail_purge(stats):
+    """明细被清理后，按凭证统计仍完整——这是全维度汇总表存在的理由。
+
+    旧实现读 `usage_events`，`purge_expired` 一跑，凭证页 90 天前的数据就没了。
+    """
+    collector, query = stats
+    now = int(time.time())
+    collector.record(username="u", provider="trae", model="m", ok=True,
+                     credential_id="c1", input_tokens=10, now=now)
+    # 模拟「明细已过保留期」：只删明细，汇总表不动
+    query._db.connect().execute("DELETE FROM usage_events")
+    query._db.connect().commit()
+    rows = query.by_credential()
+    assert len(rows) == 1
+    assert rows[0]["credential_id"] == "c1"
+    assert rows[0]["requests"] == 1
+    assert rows[0]["input_tokens"] == 10
+
+
+def test_billing_keys_survive_detail_purge(stats):
+    """按 Key 的月度账单同样读汇总表，不再随 90 天明细清理而凭空少掉。"""
+    from src.request_context import set_api_key_id
+
+    collector, query = stats
+    now = int(time.time())
+    set_api_key_id("k1")
+    try:
+        collector.record(username="u", provider="trae", model="m", ok=True,
+                         credential_id="c1", now=now)
+    finally:
+        set_api_key_id(None)
+    query._db.connect().execute("DELETE FROM usage_events")
+    query._db.connect().commit()
+    billing = query.billing(start=now - 3600, end=now + 3600)
+    assert [row["api_key_id"] for row in billing["keys"]] == ["k1"]
+    assert billing["keys"][0]["requests"] == 1
+
+
+def test_by_credential_excludes_rows_without_credential(stats):
+    """无凭证的失败（选号阶段失败）不归属任何凭证，不应出现在凭证列表里。"""
+    collector, query = stats
+    now = int(time.time())
+    collector.record(username="u", provider="trae", model="m", ok=False,
+                     error_type="no_healthy_credential", now=now)
+    collector.record(username="u", provider="trae", model="m", ok=True,
+                     credential_id="c1", now=now)
+    rows = query.by_credential()
+    assert [row["credential_id"] for row in rows] == ["c1"]
+
+
+def test_group_hourly_rejects_unknown_table(stats):
+    """汇总表名是 SQL 拼接位：白名单外必须显式报错。"""
+    import pytest as _pytest
+
+    _collector, query = stats
+    with _pytest.raises(ValueError, match="非法汇总表"):
+        query._group_hourly("provider", table="usage_events; DROP TABLE users")
+
+
+def test_attach_credential_names_skips_rows_without_ids(stats):
+    """防御：分组行全都没有 credential_id 时直接返回，不拼 `IN ()`。
+
+    生产路径上 `by_credential` 已用哨兵过滤掉无凭证行，所以这里直接调私有方法
+    守住这条分支——拼出空 IN 会是 SQL 语法错误。
+    """
+    _collector, query = stats
+    rows = [{"credential_id": "", "requests": 1}]
+    assert query._attach_credential_names(rows) == rows
+    assert query._attach_credential_names([]) == []

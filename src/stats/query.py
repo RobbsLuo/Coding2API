@@ -244,7 +244,7 @@ EVENT_SORT_COLUMNS: dict[str, str] = {
 }
 
 
-# 分组键白名单：`_group_hourly` / `_group_events` 把 key 直接拼进 SQL（列名无法
+# 分组键白名单：`_group_hourly` 把 key 直接拼进 SQL（列名无法
 # 参数绑定），调用点全是本模块内的字面量。留一份显式白名单并在入口断言，未来
 # 若有人把外部输入当 key 传进来，会当场炸而不是拼出注入语句。
 _GROUP_KEYS = frozenset({"provider", "model", "username", "credential_id",
@@ -788,12 +788,34 @@ class StatsQuery:
     def _group_hourly(self, key: str, *, username: str | None = None,
                       since: int | None = None, until: int | None = None,
                       sort: str | None = None,
-                      order: str | None = None) -> list[dict[str, Any]]:
-        """在小时汇总上按 `key` 列聚合（渠道 / 模型 / 用户三个维度共用）。"""
+                      order: str | None = None,
+                      table: str = "usage_hourly") -> list[dict[str, Any]]:
+        """在小时汇总上按 `key` 列聚合（渠道 / 模型 / 用户 / 凭证 / Key 共用）。
+
+        `table`：凭证与 Key 维度读 `usage_hourly_dim`（多带那三个维度列），
+        其余读 `usage_hourly`。两张表的聚合列与口径完全一致，只有分组维度的
+        可用性不同——这是把它们做成两张表而不是一张宽表的原因（见 schema.sql）。
+
+        `usage_hourly_dim` 的维度列用 `''` 作哨兵（SQLite 主键里 NULL 不参与
+        唯一性判定），分组时要排除哨兵行：它们表示「无此维度」，不该出现在
+        「按凭证 / 按 Key」的列表里。
+
+        凭证维度额外带出 `provider`（`MAX(provider)`）：同一凭证跨渠道时取字典序
+        最大的那个，仅用于画 icon，不参与统计口径。凭证被硬删除后调用方仍能据此
+        回退显示原渠道（见 `_attach_credential_names`）。
+        """
         if key not in _GROUP_KEYS:
             raise ValueError(f"非法分组键: {key!r}")
+        if table not in ("usage_hourly", "usage_hourly_dim"):
+            raise ValueError(f"非法汇总表: {table!r}")
+        # 窗口直接对 `hour_utc` 比较（与既有 by_provider/by_model/by_user 一致）：
+        # 汇总的桶起点 ≤ 实际 ts，故 `since` 落在小时中间时该桶整桶计入——这是
+        # 从小时汇总读数的固有粒度代价，不做额外对齐（对齐会改变既有分组口径）。
         where, params = self._where(username=username, since=since, since_col="hour_utc",
                                     until=until, until_col="hour_utc")
+        if table == "usage_hourly_dim" and key in ("credential_id", "api_key_id"):
+            sentinel = f"{key} != ''"
+            where = f"{where} AND {sentinel}" if where else f"WHERE {sentinel}"
         # 分位值另起一条明细过滤：同一作用域与时间窗，但取值列用 `ts`（明细表），
         # 与主查询的 `hour_utc`（小时表）区分——否则时间窗对不上，分位会算错范围
         pct_where, pct_params = self._where(username=username, since=since, until=until,
@@ -801,6 +823,8 @@ class StatsQuery:
         # 分位子查询的 WHERE 由 _where 生成（无条件时是空串），这里补 AND 接后续条件
         pct_clause = f"AND {pct_where[6:]}" if pct_where else ""
         join, join_params = _percentile_join(key, where=pct_clause, params=pct_params)
+        provider_expr = ("MAX(provider) AS provider" if key == "credential_id"
+                         else "NULL AS provider")
         rows = self._db.connect().execute(
             f"""
             SELECT {key} AS group_key, COALESCE(SUM(requests), 0) AS requests,
@@ -818,14 +842,16 @@ class StatsQuery:
                    SUM(cost_known) AS cost_known,
                    COALESCE(SUM(latency_sum), 0) AS latency_sum,
                    COALESCE(SUM(ttfb_sum), 0) AS ttfb_sum,
+                   {provider_expr},
                    {_percentile_columns()},
                    {_speed_columns()}
-            FROM usage_hourly
+            FROM {table}
             {join}
             {where} GROUP BY {key} ORDER BY {_group_order(sort, order)}
             """, [*join_params, *params]).fetchall()
         return self._annotate_assumed(
-            [self._group_row(row, key) for row in rows])
+            [self._group_row(row, key, ("provider",) if key == "credential_id" else ())
+             for row in rows])
 
     def _annotate_assumed(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """给分组行补 `cache_rate_assumed`：未上报缓存且有假定命中率的渠道。
@@ -837,72 +863,6 @@ class StatsQuery:
             row["cache_rate_assumed"] = self._assumed_cache_rate(
                 row.get("provider"), row["cached_tokens"])
         return rows
-
-    def _group_events(self, key: str, *, username: str | None = None,
-                      since: int | None = None, until: int | None = None,
-                      sort: str | None = None,
-                      order: str | None = None, include_credential_name: bool = False,
-                      ) -> list[dict[str, Any]]:
-        """在明细上按 `key` 列聚合。
-
-        仅凭证维度需要：小时汇总的主键里没有 credential_id，无法还原。代价是
-        数据源只保留 90 天（选「全部」时凭证分组比其它维度少），且无凭证的
-        预热失败等请求被排除（它们没有可归属的凭证）。
-
-        `include_credential_name`：随行下发凭证昵称与渠道，前端据此在凭证名前
-        画渠道 icon 并与请求明细显示同一个名字。昵称取自**全局共享池**（常含
-        邮箱/手机），只对 admin/operator 返回（与 `events()` 的 约束一致）。
-        """
-        if key not in _GROUP_KEYS:
-            raise ValueError(f"非法分组键: {key!r}")
-        where, params = self._where(username=username, since=since, since_col="ts",
-                                    until=until, until_col="ts", alias="e.")
-        # 分组键为空的行（无凭证的预热失败等）没有可归属对象，不参与分组；
-        # _where 无条件时返回空串，这里补 WHERE 关键词
-        clause = f"{where} AND e.{key} IS NOT NULL" if where else f"WHERE e.{key} IS NOT NULL"
-        # 分位子查询：与主查询同表同过滤（明细路径两条路都读 usage_events），
-        # 内部别名用 e2 避免与主查询的 e 相撞
-        pct_where, pct_params = self._where(username=username, since=since, until=until,
-                                            alias="e2.")
-        pct_clause = f"AND {pct_where[6:]}" if pct_where else ""
-        join, join_params = _percentile_join(key, where=pct_clause, params=pct_params,
-                                             suffix="e2", outer="e.")
-        # 渠道优先取凭证当前所属渠道；凭证已被硬删除则回退该组明细里的渠道。
-        # 同组跨渠道（凭证改过 provider）时 MAX 取字典序最大的那个，仅用于画
-        # icon，不参与统计口径。
-        name_expr = "NULLIF(c.nickname, '')" if include_credential_name else "NULL"
-        rows = self._db.connect().execute(
-            f"""
-            SELECT e.{key} AS group_key, COUNT(*) AS requests,
-                   SUM(e.ok) AS ok_count,
-                   COALESCE(SUM(e.input_tokens), 0) AS input_tokens,
-                   COALESCE(SUM(e.output_tokens), 0) AS output_tokens,
-                   SUM(e.cached_tokens) AS cached_tokens,
-                   SUM(CASE WHEN e.cached_tokens IS NULL THEN 0 ELSE 1 END) AS cached_known,
-                   COALESCE(SUM(CASE WHEN e.cached_tokens IS NOT NULL
-                                     THEN e.input_tokens ELSE 0 END), 0) AS cached_input_tokens,
-                   COALESCE(SUM(e.credit), 0) AS credit_sum,
-                   SUM(CASE WHEN e.credit IS NULL THEN 0 ELSE 1 END) AS credit_known,
-                   SUM(CASE WHEN e.credit_estimated = 1 AND e.credit IS NOT NULL
-                            THEN 1 ELSE 0 END) AS credit_estimated_known,
-                   COALESCE(SUM(e.cost_usd), 0) AS cost_usd_sum,
-                   COALESCE(SUM(e.cost_cny), 0) AS cost_cny_sum,
-                   SUM(CASE WHEN e.cost_usd IS NULL THEN 0 ELSE 1 END) AS cost_known,
-                   COALESCE(SUM(CASE WHEN e.ok = 1 THEN e.latency_ms END), 0) AS latency_sum,
-                   COALESCE(SUM(CASE WHEN e.ok = 1 THEN e.ttfb_ms END), 0) AS ttfb_sum,
-                   COALESCE(c.provider, MAX(e.provider)) AS provider,
-                   {name_expr} AS credential_name,
-                   {_percentile_columns()},
-                   {_speed_columns()}
-            FROM usage_events e
-            LEFT JOIN credentials c ON c.id = e.credential_id
-            {join}
-            {clause}
-            GROUP BY e.{key} ORDER BY {_group_order(sort, order)}
-            """, [*join_params, *params]).fetchall()
-        return self._annotate_assumed(
-            [self._group_row(row, key, ("provider", "credential_name"))
-             for row in rows])
 
     def by_provider(self, *, username: str | None = None,
                     since: int | None = None, until: int | None = None,
@@ -931,14 +891,15 @@ class StatsQuery:
     def billing(self, *, start: int, end: int) -> dict[str, Any]:
         """月度账单：按人 + 按 Key 两套聚合 + 总计（时间窗 `[start, end)`）。
 
-        - 按人读小时汇总（永久保留，与统计页同源）；
-        - 按 Key 只能读明细（小时汇总主键没有 api_key_id，明细保留 90 天——
-          跨月账单超过 90 天前会变空，这是保留策略的直接后果，不是查询 bug）；
-          行里补 `key_name`（api_keys.name，空串保持空串）与本 Key 的归属用户，
-          便于对账时不需要再查出 Key 是谁的。
+        两套都读小时汇总（永久保留）：按人读 `usage_hourly`，按 Key 读
+        `usage_hourly_dim`（多带 `api_key_id` 维度）。**跨月账单不再受明细保留期
+        影响**——这是全维度汇总表存在的理由（此前超过 90 天的月份会变空）。
+        行里补 `key_name`（api_keys.name，空串保持空串）与本 Key 的归属用户，
+        便于对账时不需要再查出 Key 是谁的。
         """
         users = self._group_hourly("username", since=start, until=end)
-        keys = self._group_events("api_key_id", since=start, until=end)
+        keys = self._group_hourly("api_key_id", since=start, until=end,
+                                  table="usage_hourly_dim")
         ownership = {
             row["id"]: (row["username"], row["name"])
             for row in self._db.connect().execute(
@@ -966,14 +927,41 @@ class StatsQuery:
                       sort: str | None = None,
                       order: str | None = None,
                       include_credential_name: bool = False) -> list[dict[str, Any]]:
-        """按凭证聚合（读明细表：小时汇总主键里没有 credential_id）。
+        """按凭证聚合（读 `usage_hourly_dim`：多带 credential_id 维度）。
 
         行里带 `provider`（画渠道 icon）与 `credential_name`（与请求明细同口径
         显示凭证名；未授权/无昵称/凭证已删除时为 None，前端回退显示 ID 前 12 位）。
         """
-        return self._group_events("credential_id", username=username, since=since,
+        rows = self._group_hourly("credential_id", username=username, since=since,
                                   until=until, sort=sort, order=order,
-                                  include_credential_name=include_credential_name)
+                                  table="usage_hourly_dim")
+        for row in rows:
+            row["credential_name"] = None
+        return self._attach_credential_names(rows) if include_credential_name else rows
+
+    def _attach_credential_names(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """给按凭证分组的行补 `credential_name`（`provider` 已由 SQL 带出）。
+
+        昵称取自**全局共享池**（常含邮箱/手机），只对 admin/operator 返回——与
+        `events()` 的约束一致，调用方负责把关（`include_credential_name`）。
+        凭证已被硬删除时昵称为 None，前端回退显示 ID 前 12 位；`provider` 保留
+        明细里记录的渠道（SQL 的 `MAX(provider)`），图标仍能正确显示。
+        """
+        if not rows:
+            return rows
+        ids = [row["credential_id"] for row in rows if row.get("credential_id")]
+        if not ids:
+            return rows
+        placeholders = ",".join("?" * len(ids))
+        nicknames = {
+            row["id"]: row["nickname"]
+            for row in self._db.connect().execute(
+                f"SELECT id, nickname FROM credentials WHERE id IN ({placeholders})",
+                ids).fetchall()
+        }
+        for row in rows:
+            row["credential_name"] = nicknames.get(row.get("credential_id")) or None
+        return rows
 
     def timeline(self, *, username: str | None = None,
                  since: int | None = None, until: int | None = None,
@@ -1198,9 +1186,16 @@ class StatsQuery:
                now: int | None = None) -> list[dict[str, Any]]:
         """失败归因：按 `(provider, model, error_type)` 分组计数 + 最近失败时刻。
 
-        数据源是**明细表**（`usage_hourly` 没有 `error_type` 维度），故只覆盖明细
-        保留期（90 天）；调用方必须给窗口，未给 `since` 时默认「最近 24 小时」，
-        避免一次扫全表。
+        数据源是**明细表**（`usage_hourly_dim` 虽然有 `error_type` 维度，但小时
+        桶粒度撑不起这个端点的契约——见下）。故只覆盖明细保留期（90 天）；
+        调用方必须给窗口，未给 `since` 时默认「最近 24 小时」，避免一次扫全表。
+
+        **为什么不能改读汇总表**：本端点的窗口是**秒级半开区间**
+        （`since`/`until` 由前端自定义范围直接传入），而 `hour_utc` 是整点桶
+        起点。要覆盖窗口只能把两端对齐到小时边界，于是「`until` 那一刻之后
+        同小时内的失败」也会被算进来——实测这个端点有两个用例正是靠秒级精度
+        成立（半开区间右端点、默认 24h 窗口边界）。宁可保留 90 天限制，也不能
+        让失败归因多算。
 
         `error_type` 为 NULL 的历史行（老库 / 未上报）单独成组：它们也是失败，
         藏起来会让「失败总数」对不上明细——前端把它显示成「失败」。
@@ -1239,8 +1234,7 @@ class StatsQuery:
         不该走的路径（`admin_stats` 缺省 24h）。**改了会净变慢，故不改**；
         真正的收益来自让探测变成覆盖索引扫描：加
         `(request_id, username, ok)` 覆盖索引后同一查询在 46k 失败场景由
-        117 ms 降到 79 ms（约 1.5x）。索引变更属于 `schema.sql` / `migrate.py`
-        所有权（P2-15/P2-16 明确禁止本改动触碰），已上报主控。
+        117 ms 降到 79 ms（约 1.5x）。
 
         `now` 可注入（测试确定性）：只在 `since` 缺省时用于推算默认窗口。
         """

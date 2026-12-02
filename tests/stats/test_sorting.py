@@ -120,8 +120,8 @@ def test_group_stats_default_is_requests_desc():
     db.close()
 
 
-def test_group_events_default_desc_and_offset_path():
-    """凭证分组（走明细表）也按请求数降序）。"""
+def test_credential_group_default_desc_and_offset_path():
+    """凭证分组（走全维度汇总）也按请求数降序。"""
     db = Database(":memory:")
     apply_schema(db.connect())
     collector, query = StatsCollector(db), StatsQuery(db)

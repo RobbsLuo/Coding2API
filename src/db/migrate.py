@@ -131,7 +131,13 @@ SCHEMA_NAME = "schema.sql"
 # 点查 request_id 时 SQLite 直接用后者），保留只是白占约 12MB/30 万行——
 # `usage_events` 是明细表里最大的一张，索引字节比表本身还多。老库在
 # `_MIGRATION_INDEX_DROPS` 里 DROP，新库本就不建。
-SCHEMA_VERSION = 44
+# 45：新增 `usage_hourly_dim`（全维度小时汇总：多带 credential_id / api_key_id /
+# error_type）。新增表只需进 schema.sql（CREATE TABLE IF NOT EXISTS 对老库
+# 同样生效），无需迁移动作；老库升级后表为空，由首次 `rollup_hourly` 从仍在
+# 保留期内的明细回填（见 `scripts/rollup_hourly.py`）。这张表让「按凭证统计 /
+# 按 Key 账单与配额 / 失败归因」不再依赖 90 天明细，是后续缩短明细保留期的
+# 前置条件。
+SCHEMA_VERSION = 45
 
 # (表, 列定义)：历史库升级时逐条补列
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (

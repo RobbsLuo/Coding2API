@@ -372,3 +372,96 @@ def test_window_cost_sums_known_hours(stats):
     assert known in (0, 1)          # 价表未装配时 cost 为 NULL → known=0
     # 窗口外（未来）→ 全 0，不是 None
     assert collector.window_cost(since=int(time.time()) + 3600) == (0.0, 0, 0)
+
+
+# ---------------------------------------------------- 全维度汇总（v45）
+
+def test_hourly_dim_incremental_write_splits_by_dimensions(stats):
+    """全维度汇总按凭证/Key/错误类型分桶；成功行与失败行不混桶。
+
+    维度列用哨兵 `''`（SQLite 主键里 NULL 不参与唯一性判定，用 NULL 会让
+    `ON CONFLICT` 失效、退化成无限 INSERT）。
+    """
+    collector, query = stats
+    now = int(time.time())
+    collector.record(username="u", provider="trae", model="m", ok=True,
+                     credential_id="c1", now=now)
+    collector.record(username="u", provider="trae", model="m", ok=False,
+                     credential_id="c1", error_type="rate_limit", now=now)
+    collector.record(username="u", provider="trae", model="m", ok=False,
+                     credential_id="c1", error_type="rate_limit", now=now)
+    rows = query._db.connect().execute(
+        "SELECT credential_id, api_key_id, error_type, requests, ok_count "
+        "FROM usage_hourly_dim ORDER BY error_type").fetchall()
+    assert [tuple(row) for row in rows] == [
+        # 成功行：error_type 是哨兵 ''
+        ("c1", "", "", 1, 1),
+        ("c1", "", "rate_limit", 2, 0),
+    ]
+
+
+def test_hourly_dim_uses_sentinel_for_missing_dimensions(stats):
+    """无凭证/无 Key 的行落哨兵 `''`，而不是 NULL——否则累加会失控。"""
+    collector, query = stats
+    now = int(time.time())
+    for _ in range(5):
+        collector.record(username="u", provider="trae", model="m", ok=True, now=now)
+    rows = query._db.connect().execute(
+        "SELECT COUNT(*) n, SUM(requests) total FROM usage_hourly_dim").fetchone()
+    # 5 次同键请求必须合成 **1 行**，不是 5 行
+    assert rows["n"] == 1
+    assert rows["total"] == 5
+
+
+def test_hourly_dim_rollup_matches_incremental(stats):
+    """全量重算与增量写入给出同一结果（两条路径不能漂移）。"""
+    collector, query = stats
+    now = int(time.time())
+    collector.record(username="u", provider="trae", model="m", ok=True,
+                     credential_id="c1", input_tokens=100, now=now)
+    collector.record(username="u", provider="trae", model="m", ok=False,
+                     credential_id="c1", error_type="network_error", now=now)
+    before = [tuple(row) for row in query._db.connect().execute(
+        "SELECT credential_id, error_type, requests, ok_count, input_tokens "
+        "FROM usage_hourly_dim ORDER BY error_type")]
+    collector.rollup_hourly()
+    after = [tuple(row) for row in query._db.connect().execute(
+        "SELECT credential_id, error_type, requests, ok_count, input_tokens "
+        "FROM usage_hourly_dim ORDER BY error_type")]
+    assert before == after
+
+
+def test_hourly_dim_tracks_cost_unknown(tmp_path):
+    """`cost_unknown` 只数「拿到用量却定不了价」的行。
+
+    零 token 的失败行（选号阶段就失败）成本按构造为 0，不能算进 cost_unknown，
+    否则一条失败就会让 Key 成本配额整天 fail closed。
+    """
+    from src.db.conn import Database
+    from src.db.migrate import apply_schema
+    from src.stats.collector import StatsCollector
+    from src.stats.query import StatsQuery
+
+    db = Database(tmp_path / "dim.sqlite3")
+    apply_schema(db.connect())
+    # 只给 glm-5.2 定价：m 这个模型匹配不到价 → cost_usd 为 None
+    prices = {"glm-5.2": (1.0, 2.0, 0.1)}
+    collector = StatsCollector(db, prices=lambda: prices, usd_cny_rate=lambda: 6.7)
+    query = StatsQuery(db)
+    now = int(time.time())
+    # 有 token 但 model 无价 → 算无价
+    collector.record(username="u", provider="trae", model="m", ok=True,
+                     input_tokens=10, output_tokens=5, now=now)
+    # 有 token 且有价 → 不算
+    collector.record(username="u", provider="trae", model="glm-5.2", ok=True,
+                     input_tokens=10, output_tokens=5, now=now)
+    # 无 token 的失败行 → 不算
+    collector.record(username="u", provider="trae", model="m", ok=False,
+                     error_type="no_healthy_credential", now=now)
+    row = query._db.connect().execute(
+        "SELECT SUM(requests) requests, SUM(cost_known) known, "
+        "SUM(cost_unknown) unknown FROM usage_hourly_dim").fetchone()
+    assert row["requests"] == 3
+    assert row["known"] == 1
+    assert row["unknown"] == 1
+    db.close()
