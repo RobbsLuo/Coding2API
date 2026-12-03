@@ -6,7 +6,7 @@
  * （`rescued`），但只覆盖 45 天；趋势读小时桶，窗口长，**不含逐行救援判定**
  * （小时桶没有 request_id），故只有失败数、没有「未救回」。
  */
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Footnote, Notice, Panel } from "../../ui";
 import { tr } from "../../i18n";
 import { formatNumber, formatTime, usageErrorLabel } from "../../api/display";
@@ -28,8 +28,13 @@ interface ErrorTrendPanelProps {
 
 export function ErrorTrendPanel({ username }: ErrorTrendPanelProps) {
   const [days, setDays] = useState<number | null>(7);
-  // `since=0` 才是真正的「全部」：缺省会被后端当成「最近 7 天」
-  const since = days === null ? 0 : Math.floor(Date.now() / 1000) - days * DAY_SECONDS;
+  // `since=0` 才是真正的「全部」：缺省会被后端当成「最近 7 天」。
+  // 必须锚定到 days：每次渲染都重算 Date.now() 会让 since 漂移，queryKey
+  // 抖动重复请求（与 StatsPage.tsx 的时间范围 since 同一处理）。
+  const since = useMemo(
+    () => (days === null ? 0 : Math.floor(Date.now() / 1000) - days * DAY_SECONDS),
+    [days],
+  );
   const trend = useStatsErrorTrend(username, since);
   const data = trend.data;
   const points = data?.points ?? [];
@@ -63,7 +68,7 @@ export function ErrorTrendPanel({ username }: ErrorTrendPanelProps) {
           当成「受损请求数」（趋势没有逐行救援判定，减不出未救回）。 */}
       <div data-testid="error-trend-notice">
         <Notice tone="muted">
-        {tr("聚合口径，不含逐行救援判定：来自小时汇总（永久保留），只有失败行数，没有「未救回」；逐行救援判定与钻取见上方「失败归因」（仅明细保留期内）。")}
+        {tr("聚合口径，不含逐行救援判定：来自小时汇总（永久保留），只有失败行数，没有「未救回」；逐行救援判定与钻取见下方「失败归因」（仅明细保留期内）。")}
         </Notice>
       </div>
 

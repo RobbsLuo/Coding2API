@@ -301,8 +301,8 @@ export const TEXT_EN: Record<string, string> = {
   "近 7 天": "Last 7 days",
   "近 30 天": "Last 30 days",
   "近 90 天": "Last 90 days",
-  "聚合口径，不含逐行救援判定：来自小时汇总（永久保留），只有失败行数，没有「未救回」；逐行救援判定与钻取见上方「失败归因」（仅明细保留期内）。":
-    "Aggregate view, no per-row rescue verdict: built from hourly aggregates (kept forever), so it only has failure counts and no \u201cunrecovered\u201d column; per-row rescue verdicts and drill-down live in the \u201cFailure attribution\u201d above (within the details retention window only).",
+  "聚合口径，不含逐行救援判定：来自小时汇总（永久保留），只有失败行数，没有「未救回」；逐行救援判定与钻取见下方「失败归因」（仅明细保留期内）。":
+    "Aggregate view, no per-row rescue verdict: built from hourly aggregates (kept forever), so it only has failure counts and no \u201cunrecovered\u201d column; per-row rescue verdicts and drill-down live in the \u201cFailure attribution\u201d below (within the details retention window only).",
   "失败趋势加载失败，请刷新重试；若刚升级服务，请确认后端已重启加载新端点。":
     "Failed to load the failure trend. Refresh to retry; if you just upgraded, make sure the backend restarted to load the new endpoint.",
   "该时间窗内没有失败请求": "No failed requests in this window",

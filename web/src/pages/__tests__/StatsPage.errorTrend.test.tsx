@@ -114,6 +114,25 @@ describe("StatsPage 失败趋势", () => {
     });
   });
 
+  it("since 锚定：重渲染 / 切窗口只发一次请求（queryKey 不抽风）", async () => {
+    const spy = mockFetch(statsRoutes());
+    renderPage(<StatsPage />, ADMIN);
+    await settle();
+    await trendReady();
+
+    const trendCalls = () => spy.mock.calls
+      .map(([url]) => String(url))
+      .filter((url) => url.includes("/api/stats/error-trend"));
+    expect(trendCalls()).toHaveLength(1);
+
+    // 切到 30 天再切回 7 天：同一个 days 必须复用同一个 queryKey（同 URL）
+    await userEvent.selectOptions(screen.getByTestId("error-trend-window"), "30");
+    await waitFor(() => expect(trendCalls()).toHaveLength(2));
+    await userEvent.selectOptions(screen.getByTestId("error-trend-window"), "7");
+    await waitFor(() => expect(trendCalls()).toHaveLength(3));
+    expect(trendCalls()[0]).toBe(trendCalls()[2]);
+  });
+
   it("viewer 也能看（沿用统计只读权限），空窗口显示空态", async () => {
     mockFetch(statsRoutes({ points: [], error_types: [], failures: 0,
                             since: 0, until: 0, truncated: true }));
