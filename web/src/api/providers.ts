@@ -24,8 +24,8 @@ export const PROVIDER_LABEL: Record<BuiltinProvider, string> = {
   officeace: "OfficeAce",
   raccoon: tr("小浣熊"),
   lingxi: tr("灵犀"),
-  copilot: tr("GitHub Copilot"),
-  qwen_code: tr("Qwen Code"),
+  copilot: "GitHub Copilot",
+  qwen_code: "Qwen Code",
 };
 
 /** 模型下拉里的渠道缩写（如 `CB x0.29`）。 */
