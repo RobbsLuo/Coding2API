@@ -28,6 +28,7 @@ import type {
   ProviderStats,
   Role,
   SessionInfo,
+  StatsMeta,
   StatsMetric,
   StatsOverview,
   TimelinePoint,
@@ -481,6 +482,13 @@ export const api = {
   // 在长参数列表里错位。
   statsOverview: (username?: string, since?: number, until?: number) =>
     request<StatsOverview>(`/api/stats/overview${query({ username, since, until })}`),
+  /**
+   * 统计口径元数据：当前生效的明细保留期（天）。
+   *
+   * 界面上的「明细保留 N 天」必须与实际裁剪周期同源（后端每次现读运行时配置，
+   * 管理台热更 `retention_days` 后立即生效），不要在前端写死天数。
+   */
+  statsMeta: () => request<StatsMeta>("/api/stats/meta"),
   statsByProvider: (username?: string, since?: number, until?: number,
                     sort?: string, order?: string) =>
     request<{ providers: ProviderStats[] }>(
@@ -504,7 +512,7 @@ export const api = {
                        metric?: StatsMetric) =>
     request<ModelTimelineResponse>(
       `/api/stats/model-timeline${query({ username, since, until, metric })}`),
-  /** 延迟分位时序（P50 中位数 + P95 上界）：读明细表，仅覆盖 45 天。 */
+  /** 延迟分位时序（P50 中位数 + P95 上界）：读明细表，仅覆盖保留期。 */
   statsPercentileTimeline: (username?: string, since?: number, until?: number,
                             metric?: "latency" | "ttfb") =>
     request<PercentileTimelineResponse>(

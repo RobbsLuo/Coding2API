@@ -77,9 +77,10 @@ const GROUP_SORT: StatsSortState = {
   toggle: () => {},
 };
 
+/** 分组面板会读 `/api/stats/meta`（保留期文案），必须带 QueryClientProvider。 */
 function renderGroups(rows: GroupRow[]) {
   const group = GROUP_DIMENSIONS[0];
-  return render(
+  return renderStandalone(
     <GroupStatsPanel
       groupDimension={group.value}
       groupDimensions={GROUP_DIMENSIONS}

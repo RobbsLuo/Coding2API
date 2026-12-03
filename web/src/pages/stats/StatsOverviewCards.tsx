@@ -26,6 +26,7 @@ import {
 } from "../../api/display";
 import type { StatsOverview } from "../../api/types";
 import { useCompressionFeed } from "./compression";
+import { retentionTr, useRetentionDays } from "./retention";
 
 interface StatsOverviewCardsProps {
   overviewFailed: boolean;
@@ -72,6 +73,10 @@ export function StatsOverviewCards({
   until,
   rangeReady = true,
 }: StatsOverviewCardsProps) {
+  // 压缩计数的保留期同样读后端实时值（管理台可热更），不写死天数。
+  // 口径文案只在 operator 的压缩卡里出现，且非法自定义范围时整块暂停取数，
+  // 所以这里按同一条件 gate，避免白拉一次元数据。
+  const retentionDays = useRetentionDays(isOperator && rangeReady);
   const rate =
     stats?.success_rate === null || stats?.success_rate === undefined
       ? null
@@ -258,7 +263,10 @@ export function StatsOverviewCards({
             )}
             <span>
               {tr("判断口径：省下的 token 要大于命中率下降造成的未命中 token 才值得开；")}
-              {tr("命中率异常时先看「上下文裁剪」次数。计数按小时分桶、保留 45 天，「全部」为终身累计。")}
+              {retentionTr(
+                "命中率异常时先看「上下文裁剪」次数。计数按小时分桶、保留 {0} 天，「全部」为终身累计。",
+                retentionDays,
+                "命中率异常时先看「上下文裁剪」次数。计数按小时分桶、保留期见管理台配置，「全部」为终身累计。")}
             </span>
           </div>
         )}

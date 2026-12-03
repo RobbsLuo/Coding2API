@@ -1,9 +1,9 @@
 /**
  * 失败趋势卡片（viewer+）：读小时汇总（永久保留），因此能回看远超明细保留期
- * （45 天）的失败走向。
+ * （保留期读 `/api/stats/meta` 的实时值）的失败走向。
  *
  * 与「失败归因」卡片的区别必须显式写在界面上：归因读逐请求明细，能判换号救回
- * （`rescued`），但只覆盖 45 天；趋势读小时桶，窗口长，**不含逐行救援判定**
+ * （`rescued`），但只覆盖保留期；趋势读小时桶，窗口长，**不含逐行救援判定**
  * （小时桶没有 request_id），故只有失败数、没有「未救回」。
  */
 import { useMemo, useState } from "react";
@@ -11,6 +11,7 @@ import { Footnote, Notice, Panel } from "../../ui";
 import { tr } from "../../i18n";
 import { formatNumber, formatTime, usageErrorLabel } from "../../api/display";
 import { useStatsErrorTrend } from "../../api/statsErrors";
+import { retentionTr, useRetentionDays } from "./retention";
 
 /** 时间窗预设（天）；`null` = 全部（后端按小时汇总上限截断并回传实际区间）。 */
 const WINDOWS: ReadonlyArray<{ days: number | null; label: string }> = [
@@ -36,6 +37,7 @@ export function ErrorTrendPanel({ username }: ErrorTrendPanelProps) {
     [days],
   );
   const trend = useStatsErrorTrend(username, since);
+  const retentionDays = useRetentionDays();
   const data = trend.data;
   const points = data?.points ?? [];
   const legend = data?.error_types ?? [];
@@ -120,7 +122,10 @@ export function ErrorTrendPanel({ username }: ErrorTrendPanelProps) {
 
       {status === "loading" ? null : (
       <Footnote summary={tr("口径说明（失败趋势）")} testId="error-trend-footnote">
-        {tr("数据源是小时汇总，永久保留，故可回看超过明细保留期（45 天）的失败趋势；")}
+        {retentionTr(
+          "数据源是小时汇总，永久保留，故可回看超过明细保留期（{0} 天）的失败趋势；",
+          retentionDays,
+          "数据源是小时汇总，永久保留，故可回看超过明细保留期的失败趋势；")}
         {tr("小时桶没有 request_id，无法判定换号是否救回，因此这里只有失败行数。")}
         {data?.truncated
           ? tr("时间窗超出汇总上限，已截断到 {0} 至 {1}。",

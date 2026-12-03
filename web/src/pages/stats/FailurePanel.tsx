@@ -11,6 +11,7 @@ import { formatNumber, formatTime, usageErrorLabel } from "../../api/display";
 import { providerLabel } from "../../api/providers";
 import type { StatsDrill } from "../../api/types";
 import type { StatsErrorRow } from "../../api/statsErrors";
+import { retentionTr, useRetentionDays } from "./retention";
 
 interface FailurePanelProps {
   isOperator: boolean;
@@ -21,6 +22,8 @@ interface FailurePanelProps {
 
 export function FailurePanel(props: FailurePanelProps) {
   const { isOperator, isError, errorRows, onDrill } = props;
+  // 明细保留期读后端实时值（管理台可热更），不在文案里写死天数
+  const retentionDays = useRetentionDays();
   // 计数条按本批最大值归一（相对长度才有意义）；全 0 时给 1 避免除零
   const maxFailures = Math.max(1, ...errorRows.map((row) => row.failures));
   const barWidth = (failures: number) => Math.round((failures / maxFailures) * 100);
@@ -37,7 +40,9 @@ export function FailurePanel(props: FailurePanelProps) {
       {isOperator && (isError || errorRows.length > 0) && (
         <Panel data-testid="error-panel" title={tr("失败归因")} action={
           <span className="text-xs text-muted-foreground">
-            {tr("按渠道 / 模型 / 错误类型分组 · 取自逐请求明细（仅 45 天）")}
+            {retentionTr("按渠道 / 模型 / 错误类型分组 · 取自逐请求明细（仅 {0} 天）",
+                              retentionDays,
+                              "按渠道 / 模型 / 错误类型分组 · 取自逐请求明细（保留期见管理台配置）")}
           </span>
         }>
           {isError ? (

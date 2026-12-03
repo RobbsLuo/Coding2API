@@ -142,6 +142,17 @@ def create_router(services: Services) -> APIRouter:
         return stats_query.overview(username=_scope(principal, username), since=since,
                                     until=until)
 
+    @router.get("/api/stats/meta")
+    async def stats_meta(principal=Depends(principal_from_request)):
+        """统计口径元数据：当前生效的明细保留期（天）。
+
+        界面上的「明细保留 N 天」必须与实际裁剪周期同源：`StatsQuery.retention_days`
+        读的是运行时覆盖层（管理台热更 `retention_days` 后不重启即变），与
+        `RetentionTask` 共用同一个配置项。故这里**不落库、不加缓存**，每次现取。
+        保留 `principal` 依赖只是沿用统计端点的登录态要求（viewer 也看得到自己的口径）。
+        """
+        return {"retention_days": stats_query.retention_days}
+
     @router.get("/api/stats/by-provider")
     async def stats_by_provider(principal=Depends(principal_from_request),
                                 username: str | None = None, since: int | None = None,

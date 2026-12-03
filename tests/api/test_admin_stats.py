@@ -104,3 +104,26 @@ def test_stats_endpoints_accept_custom_window(admin_client):
     assert response.status_code == 200
     assert response.headers["x-export-row-count"] == "1"
 
+
+def test_stats_meta_follows_runtime_retention(admin_client):
+    """`/api/stats/meta` 下发**当前生效**的明细保留期：热更后不重启即变。
+
+    界面上的「明细保留 N 天」与清理任务共用这一个配置项，所以这里断言的是
+    「同一进程内改运行时覆盖层 → 下一次请求就返回新值」，不落库、不加缓存。
+    """
+    app, client = admin_client
+    default_days = app.state.settings.retention_days
+    assert client.get("/api/stats/meta").json() == {"retention_days": default_days}
+
+    app.state.runtime_settings.set("retention_days", 30)
+    try:
+        assert client.get("/api/stats/meta").json() == {"retention_days": 30}
+    finally:
+        app.state.runtime_settings.reset("retention_days")
+    assert client.get("/api/stats/meta").json() == {"retention_days": default_days}
+
+
+def test_stats_meta_requires_session(admin_client):
+    _app, client = admin_client
+    client.cookies.clear()
+    assert client.get("/api/stats/meta").status_code == 401
