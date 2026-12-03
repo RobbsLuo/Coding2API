@@ -87,6 +87,16 @@ CHANNEL_TOS: dict[str, TosRisk] = {
         "标准 OpenAI 兼容端点，端点由部署者自行配置（官方 API 或自建网关），"
         "凭证是本部署自己持有的 API key",
         basis="运营判断"),
+    "copilot": TosRisk(
+        "gray",
+        "复用 GitHub Copilot 个人订阅：GitHub token 换短期 Copilot token 后调"
+        "官方补全网关，并伪装 VS Code 插件头；条款明确禁止转售与共享订阅席位",
+        basis="PROPOSAL §8.2 / 运营判断"),
+    "qwen_code": TosRisk(
+        "gray",
+        "Qwen Code 免费 OAuth 档：设备码换 token 后直调 chat.qwen.ai 私有会话"
+        "接口；条款禁止自动化与共享，风控按账号 + IP",
+        basis="PROPOSAL §8.2 / 运营判断"),
     "lingxi": TosRisk(
         "gray",
         "复用 WPS 灵犀桌面/网页登录态（wps_sid Cookie）调 agent-runtime 私有"

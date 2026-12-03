@@ -19,7 +19,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 KNOWN_PROVIDERS = ("codebuddy", "codebuddy_intl", "trae", "zen", "kilo", "qoder",
-                   "codearts", "officeace", "raccoon", "lingxi", "generic")
+                   "codearts", "officeace", "raccoon", "lingxi", "copilot",
+                   "qwen_code", "generic")
 
 
 @dataclass(frozen=True, slots=True)

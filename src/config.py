@@ -193,6 +193,20 @@ class Settings(BaseSettings):
     lingxi_allowed_endpoints: str = (
         "https://lingxi.wps.cn,https://lingxi.kdocs.cn"
     )
+    # GitHub Copilot：聊天走 api.githubcopilot.com，换短期 token / 读额度走
+    # api.github.com。两个主机都进白名单（防把 GitHub token 发往未授权主机）。
+    copilot_api_endpoint: str = "https://api.githubcopilot.com"
+    copilot_github_endpoint: str = "https://api.github.com"
+    copilot_allowed_endpoints: str = (
+        "https://api.githubcopilot.com,https://api.github.com"
+    )
+    # 设备码登录用的 GitHub OAuth App client id（默认官方 VS Code 扩展的公开
+    # 值；部署者可用自己注册的 App 覆盖，设备码流程里它不是机密）。
+    copilot_github_client_id: str = "Iv1.b507a08c87ecfe98"
+    # Qwen Code（阿里，免费 OAuth 档）：聊天 / 刷新 / 额度都在 chat.qwen.ai；
+    # 白名单只为防误配（上游登录会下发 resource_url，默认同域）。
+    qwen_code_api_endpoint: str = "https://chat.qwen.ai"
+    qwen_code_allowed_endpoints: str = "https://chat.qwen.ai"
     # Qoder（阿里，COSY 私有协议）：真实账号渠道，端点白名单防止误把带 COSY
     # 签名的请求发往未授权主机。默认取国内版；国际版改这两个值并把国际版域名
     # 一并加入白名单。推理走 gateway.*，额度/登录走 openapi.*。
@@ -440,6 +454,10 @@ class Settings(BaseSettings):
     # 小浣熊每账号并发上限：实测 5 并发放行、第 6 个 429。取 2 留余量，避免
     # 与用户其它客户端抢同一账号的并发额度。0 关闭上限。
     raccoon_max_concurrency: int = 2
+    # Copilot / Qwen Code 聊天最小间隔：真实订阅渠道，默认 0（不节流）。
+    # 前者按订阅席位、后者按账号 + IP 风控；各自独立节流器，与其余渠道互不排队。
+    copilot_chat_min_interval: float = 0
+    qwen_code_chat_min_interval: float = 0
     # Qoder 聊天最小间隔：真实账号渠道，上游有账号级频率风控，默认 5s
     # （对齐 CodeBuddy）。与 CB/TRAE/zen/kilo 各自独立，互不排队。
     qoder_chat_min_interval: float = 5
@@ -804,6 +822,16 @@ class Settings(BaseSettings):
                      for e in self.lingxi_allowed_endpoints.split(",") if e.strip())
 
     @cached_property
+    def copilot_allowed(self) -> tuple[str, ...]:
+        return tuple(e.strip().rstrip("/")
+                     for e in self.copilot_allowed_endpoints.split(",") if e.strip())
+
+    @cached_property
+    def qwen_code_allowed(self) -> tuple[str, ...]:
+        return tuple(e.strip().rstrip("/")
+                     for e in self.qwen_code_allowed_endpoints.split(",") if e.strip())
+
+    @cached_property
     def qoder_allowed(self) -> tuple[str, ...]:
         return tuple(e.strip().rstrip("/") for e in self.qoder_allowed_endpoints.split(",")
                      if e.strip())
@@ -945,6 +973,16 @@ def validate_raccoon_endpoint_allowed(endpoint: str, settings: Settings) -> bool
 def validate_lingxi_endpoint_allowed(endpoint: str, settings: Settings) -> bool:
     """灵犀端点白名单校验（防把 WPS 登录态 cookie 发往未授权主机）。"""
     return endpoint.strip().rstrip("/") in settings.lingxi_allowed
+
+
+def validate_copilot_endpoint_allowed(endpoint: str, settings: Settings) -> bool:
+    """Copilot 端点白名单校验（防把 GitHub token 发往未授权主机）。"""
+    return endpoint.strip().rstrip("/") in settings.copilot_allowed
+
+
+def validate_qwen_code_endpoint_allowed(endpoint: str, settings: Settings) -> bool:
+    """Qwen Code 端点白名单校验（防把 token 发往未授权主机）。"""
+    return endpoint.strip().rstrip("/") in settings.qwen_code_allowed
 
 
 def validate_qoder_endpoint_allowed(endpoint: str, settings: Settings) -> bool:

@@ -44,8 +44,8 @@ describe("渠道展示元数据", () => {
   it("每个已知渠道都有标签、缩写与专属配色（三者对齐）", () => {
     const providers = Object.keys(PROVIDER_LABEL);
     expect(providers.sort()).toEqual([
-      "codearts", "codebuddy", "codebuddy_intl", "kilo", "lingxi", "officeace",
-      "qoder", "raccoon", "trae", "zen",
+      "codearts", "codebuddy", "codebuddy_intl", "copilot", "kilo", "lingxi",
+      "officeace", "qoder", "qwen_code", "raccoon", "trae", "zen",
     ]);
     for (const provider of providers) {
       expect(PROVIDER_ABBR[provider as keyof typeof PROVIDER_ABBR]).toBeTruthy();

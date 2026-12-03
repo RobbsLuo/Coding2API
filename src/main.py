@@ -73,12 +73,14 @@ from .config import (
     trusted_proxies_problem,
     validate_codearts_endpoint_allowed,
     validate_codebuddy_intl_endpoint_allowed,
+    validate_copilot_endpoint_allowed,
     validate_endpoint_allowed,
     validate_generic_endpoint_allowed,
     validate_kilo_endpoint_allowed,
     validate_lingxi_endpoint_allowed,
     validate_officeace_endpoint_allowed,
     validate_qoder_endpoint_allowed,
+    validate_qwen_code_endpoint_allowed,
     validate_raccoon_endpoint_allowed,
     validate_zen_endpoint_allowed,
 )
@@ -132,6 +134,9 @@ from .provider.codebuddy.model_access_store import (
     cache_path as model_access_cache_path,
 )
 from .provider.codebuddy.oauth import CodeBuddyOAuth
+from .provider.copilot import CopilotProvider
+from .provider.copilot.client import CopilotClient
+from .provider.copilot.oauth import DEFAULT_CLIENT_ID, CopilotOAuth
 from .provider.generic.client import GenericClient, GenericProvider, split_models
 from .provider.kilo.client import KiloClient, KiloProvider
 from .provider.lingxi import LingxiProvider
@@ -150,6 +155,9 @@ from .provider.qoder import QoderProvider
 from .provider.qoder.auth import QoderOAuth
 from .provider.qoder.client import QoderClient
 from .provider.qoder.events import detect_realm_from_domain
+from .provider.qwen_code import QwenCodeProvider
+from .provider.qwen_code.client import QwenClient
+from .provider.qwen_code.oauth import QwenCodeOAuth
 from .provider.raccoon.client import RaccoonClient, RaccoonProvider
 from .provider.trae.client import TraeClient, TraeProvider
 from .provider.zen.client import ZenClient, ZenProvider
@@ -325,6 +333,30 @@ def _lingxi_endpoint(config: Settings) -> str:
                              validator=validate_lingxi_endpoint_allowed,
                              env_name="LINGXI_API_ENDPOINT",
                              allowed_name="LINGXI_ALLOWED_ENDPOINTS",
+                             strip_slash=True)
+
+
+def _copilot_endpoints(config: Settings) -> tuple[str, str]:
+    """解析 Copilot 的 (聊天主机, GitHub API 主机)，两者都强制白名单校验。"""
+    host = _resolve_endpoint(config, attr="copilot_api_endpoint",
+                             validator=validate_copilot_endpoint_allowed,
+                             env_name="COPILOT_API_ENDPOINT",
+                             allowed_name="COPILOT_ALLOWED_ENDPOINTS",
+                             strip_slash=True)
+    github = _resolve_endpoint(config, attr="copilot_github_endpoint",
+                               validator=validate_copilot_endpoint_allowed,
+                               env_name="COPILOT_GITHUB_ENDPOINT",
+                               allowed_name="COPILOT_ALLOWED_ENDPOINTS",
+                               strip_slash=True)
+    return host, github
+
+
+def _qwen_code_endpoint(config: Settings) -> str:
+    """解析 Qwen Code 端点并强制白名单校验（防把 token 发往未授权主机）。"""
+    return _resolve_endpoint(config, attr="qwen_code_api_endpoint",
+                             validator=validate_qwen_code_endpoint_allowed,
+                             env_name="QWEN_CODE_API_ENDPOINT",
+                             allowed_name="QWEN_CODE_ALLOWED_ENDPOINTS",
                              strip_slash=True)
 
 
@@ -568,6 +600,14 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     lingxi_pacer = Pacer(lambda: runtime.lingxi_chat_min_interval,
                          lambda: runtime.lingxi_chat_min_interval,
                          allow_concurrent=True)
+    # Copilot / Qwen Code 各独立一个 pacer：前者按订阅席位、后者按账号 + IP
+    # 风控，与其余渠道互不排队（共享只会让一条渠道的间隔拖住另一条）。
+    copilot_pacer = Pacer(lambda: runtime.copilot_chat_min_interval,
+                          lambda: runtime.copilot_chat_min_interval,
+                          allow_concurrent=True)
+    qwen_code_pacer = Pacer(lambda: runtime.qwen_code_chat_min_interval,
+                            lambda: runtime.qwen_code_chat_min_interval,
+                            allow_concurrent=True)
     # Qoder / CodeArts 是真实账号渠道，上游按账号频控；各自独立 pacer，
     # 与其余渠道互不排队（同渠道同凭证共桶、桶内允许并发）。
     qoder_pacer = Pacer(lambda: runtime.qoder_chat_min_interval,
@@ -658,6 +698,15 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
             client=KiloClient(host=_kilo_endpoint(config),
                               proxy=proxies.get("kilo")),
             pacer=kilo_pacer),
+        "copilot": CopilotProvider(
+            client=CopilotClient(host=_copilot_endpoints(config)[0],
+                                 github_host=_copilot_endpoints(config)[1],
+                                 proxy=proxies.get("copilot")),
+            pacer=copilot_pacer),
+        "qwen_code": QwenCodeProvider(
+            client=QwenClient(host=_qwen_code_endpoint(config),
+                              proxy=proxies.get("qwen_code")),
+            pacer=qwen_code_pacer),
         "qoder": QoderProvider(
             client=QoderClient(host=_qoder_host(config),
                                gateway=_qoder_gateway(config),
@@ -1321,6 +1370,18 @@ def _upstream_auth(registry: dict, settings: Settings,
         endpoint = getattr(getattr(provider, "client", None), "endpoint", None)
         if endpoint is not None:
             flows[channel] = CodeBuddyOAuth(endpoint, proxy=proxies.get(channel))
+    copilot = registry.get("copilot")
+    copilot_client = getattr(copilot, "client", None)
+    if copilot_client is not None:
+        flows["copilot"] = CopilotOAuth(
+            client_id=getattr(settings, "copilot_github_client_id", "")
+            or DEFAULT_CLIENT_ID,
+            token_client=copilot_client, proxy=proxies.get("copilot"))
+    qwen_code = registry.get("qwen_code")
+    qwen_host = getattr(getattr(qwen_code, "client", None), "host", None)
+    if qwen_host is not None:
+        flows["qwen_code"] = QwenCodeOAuth(host=qwen_host,
+                                           proxy=proxies.get("qwen_code"))
     qoder = registry.get("qoder")
     host = getattr(getattr(qoder, "client", None), "host", None)
     if host is not None:

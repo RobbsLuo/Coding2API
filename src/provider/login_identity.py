@@ -99,6 +99,48 @@ def lingxi_login_identities(credential_data: dict[str, Any]) -> IdentitySet:
     return frozenset(alias for alias in aliases if alias)
 
 
+def _token_hash_identity(raw: dict[str, Any], keys: tuple[str, ...],
+                         prefix: str) -> str:
+    """token 哈希身份：`<prefix>-<sha256 前 16 位>`（与各渠道 identity 同口径）。
+
+    刻意不 import 子包（门面反向 import 本模块，会成环），故在这里复制同一段
+    纯函数；两处改口径必须同步（有测试钉住）。**不落 token 原文**。
+    """
+    for key in keys:
+        value = _text(raw, key)
+        if value:
+            return f"{prefix}-{hashlib.sha256(value.encode('utf-8')).hexdigest()[:16]}"
+    return ""
+
+
+def copilot_login_identity(credential_data: dict[str, Any]) -> str:
+    """Copilot 首选身份：GitHub 用户名；缺则 GitHub token 哈希。"""
+    return (_text(credential_data, "username", "login")
+            or _token_hash_identity(credential_data, ("github_token", "token"), "gh"))
+
+
+def copilot_login_identities(credential_data: dict[str, Any]) -> IdentitySet:
+    """Copilot 全部别名：用户名与 token 哈希（老行只有 token 时靠它合并）。"""
+    aliases = {_text(credential_data, "username", "login"),
+               _token_hash_identity(credential_data, ("github_token", "token"), "gh")}
+    return frozenset(alias for alias in aliases if alias)
+
+
+def qwen_code_login_identity(credential_data: dict[str, Any]) -> str:
+    """Qwen Code 首选身份：账号（邮箱）；缺则 refresh/access token 哈希。"""
+    return (_text(credential_data, "account", "email", "username")
+            or _token_hash_identity(
+                credential_data, ("refresh_token", "access_token"), "qw"))
+
+
+def qwen_code_login_identities(credential_data: dict[str, Any]) -> IdentitySet:
+    """Qwen Code 全部别名：账号与 token 哈希（老行只有 token 时靠它合并）。"""
+    aliases = {_text(credential_data, "account", "email", "username"),
+               _token_hash_identity(
+                   credential_data, ("refresh_token", "access_token"), "qw")}
+    return frozenset(alias for alias in aliases if alias)
+
+
 def raccoon_login_identity(credential_data: dict[str, Any]) -> str:
     """小浣熊首选身份：JWT `sub` 解出的 `uid`（同一账号的会话会轮换）。"""
     return _text(credential_data, "uid", "user_id")
@@ -114,6 +156,10 @@ def raccoon_login_identities(credential_data: dict[str, Any]) -> IdentitySet:
 
 #: 首选身份（展示 / 门面转发用）；只有声明了身份的渠道才参与重新登录合并。
 LOGIN_IDENTITIES: dict[str, Callable[[dict[str, Any]], str]] = {
+    # copilot / qwen_code 的身份就是各自 `credential.identity()`：GitHub 用户名 /
+    # 账号邮箱，缺省回落 token 哈希。刻意不 import 子包（门面反向 import 本模块）。
+    "copilot": copilot_login_identity,
+    "qwen_code": qwen_code_login_identity,
     "codearts": codearts_login_identity,
     "officeace": officeace_login_identity,
     "lingxi": lingxi_login_identity,
@@ -122,6 +168,8 @@ LOGIN_IDENTITIES: dict[str, Callable[[dict[str, Any]], str]] = {
 
 #: 别名集合（合并匹配用）：与 `LOGIN_IDENTITIES` 必须覆盖同一批渠道。
 LOGIN_IDENTITY_SETS: dict[str, Callable[[dict[str, Any]], IdentitySet]] = {
+    "copilot": copilot_login_identities,
+    "qwen_code": qwen_code_login_identities,
     "codearts": codearts_login_identities,
     "officeace": officeace_login_identities,
     "lingxi": lingxi_login_identities,
