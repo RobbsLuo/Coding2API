@@ -264,6 +264,41 @@ curl http://127.0.0.1:8000/v1/embeddings \
 - **`PermissionDenied`（`403` / `403000001` / 文案「无权限」）→ `RESTRICTED`，不是瞬时**：这是**账号对话通路权限被收回**，与限流/凭证失效都不同——cookie 完全有效（账号面 `profile` / `balance` / `tasks` / `plans` 全 200、额度也在），只有对话面被拒。处置是账号级长冷却（6h 起、按命中翻倍、封顶 3 天），当前请求不再换号，管理台标「上游拒绝该账号的对话通路（换号/重贴无效）」。2026-12-01 实测三个账号 × 四条通路（agent-runtime HTTP / `cowork_web` WS / `cowork_client` WS / `ai-gateway`）× 10 个 `X-Client-Type` 枚举值**全部命中**，故 `magpie-wps-lingxi` 那条「403 回落 `cowork_web`」在本渠道**不成立**。判据见 `provider/lingxi/events.py` 的 `_PERMISSION_DENIED`。
 - **ToS 灰区**：复用登录态并伪装桌面客户端（`X-Client-Type: lingxi_claw` + `x-kso-app-name/app-version/device-id`），见 `provider/tos.py`。
 
+### GitHub Copilot（`copilot`）
+
+GitHub Copilot 个人订阅（PROPOSAL §8.3 首批）。**两层凭证**：用户持长期 GitHub
+token（`gho_…`），上游只认约 30 分钟的**短期 Copilot token**——后者由
+`provider/copilot/client.exchange` 现换现用，聊天回 401 且尚未吐帧时强制重换一次，
+预刷新任务按 `expires_at - 5min` 提前换。落库只有 GitHub token，故凭证能自愈。
+
+- **登录**：GitHub OAuth 设备码（`poll` 轨，`app.state.upstream_auth["copilot"]`）。
+  手工导入贴 `{"github_token": "gho_…"}` 也可（没有 GitHub token 时短期票过期只能重登）。
+- **端点**：聊天 `api.githubcopilot.com`（带 `Copilot-Integration-Id` +
+  `Editor-Version` 伪装），换票 / 额度 `api.github.com`；两者都在
+  `COPILOT_ALLOWED_ENDPOINTS` 白名单里。
+- **额度**：`copilot_internal/user` 的 `quota_snapshots.premium_interactions`
+  （剩余 / 权益条数），无该快照判「未知」而非「耗尽」。
+- **错误分类**：401/403 → `DEAD`（换票即恢复）；402 → `CREDIT`；400/404/422 →
+  `INVALID`；429 → `SOFT`；5xx → `OTHER`。不新增冷却逻辑。
+- **ToS 灰区**：个人订阅条款禁止转售 / 共享席位，见 `provider/tos.py`。
+
+### Qwen Code（`qwen_code`）
+
+Qwen Code 免费 OAuth 档（PROPOSAL §8.3 首批）。标准 OpenAI SSE
+（`/api/v2/chat/completions`）+ 设备码登录，无私有签名、无设备指纹。
+
+- **登录**：设备码 `poll` 轨（`app.state.upstream_auth["qwen_code"]`）；手工导入贴
+  `{"access_token": "…"}`。
+- **刷新**：标准 `grant_type=refresh_token`，**refresh_token 一次性轮转** → 整份
+  写回；上游点名 `invalid_grant` 等废票标记时抛 `UpstreamReloginRequired`，由刷新
+  任务标成「需重新登录」，不反复重试。
+- **网关地址**：凭证里的 `resource_url` 优先（上游换集群不必改部署配置），缺失回落
+  `chat.qwen.ai`。
+- **额度**：`/api/v2/me` 的 `quota`；无该字段判「未知」（免费档照样能聊天）。
+- **错误分类**：401/403 → `DEAD`；402 → `CREDIT`；400/404/422 → `INVALID`；
+  429 → `SOFT`；5xx → `OTHER`。
+- **ToS 灰区**：条款禁止自动化与共享，风控按账号 + IP，见 `provider/tos.py`。
+
 ### 通用上游（`generic`，可选）
 
 接**标准 OpenAI 兼容端点**（Command Code、Kimi Code、MiniMax、智谱免费档、自建 vLLM / LiteLLM 等）：无逆向、无私有协议，端点自填，凭证是本部署持有的真实 key。
@@ -704,6 +739,14 @@ python3 scripts/restore_db.py data/backups/coding2api-20261014-030000.sqlite3 --
 | `LINGXI_API_ENDPOINT` | `https://lingxi.wps.cn` | 灵犀上游地址 |
 | `LINGXI_ALLOWED_ENDPOINTS` | `https://lingxi.wps.cn,https://lingxi.kdocs.cn` | 灵犀白名单（对话面按两域顺序回落） |
 | `LINGXI_CHAT_MIN_INTERVAL` | `0` | 灵犀聊天最小间隔；可热更 |
+| `COPILOT_API_ENDPOINT` | `https://api.githubcopilot.com` | Copilot 聊天地址 |
+| `COPILOT_GITHUB_ENDPOINT` | `https://api.github.com` | 换短期 token / 读额度地址 |
+| `COPILOT_ALLOWED_ENDPOINTS` | `https://api.githubcopilot.com,https://api.github.com` | Copilot 白名单 |
+| `COPILOT_GITHUB_CLIENT_ID` | `Iv1.b507a08c87ecfe98` | 设备码登录的 OAuth App client id（官方 VS Code 扩展公开值，可换成自注册的） |
+| `COPILOT_CHAT_MIN_INTERVAL` | `0` | Copilot 聊天最小间隔；可热更 |
+| `QWEN_CODE_API_ENDPOINT` | `https://chat.qwen.ai` | Qwen Code 上游地址 |
+| `QWEN_CODE_ALLOWED_ENDPOINTS` | `https://chat.qwen.ai` | Qwen Code 白名单 |
+| `QWEN_CODE_CHAT_MIN_INTERVAL` | `0` | Qwen Code 聊天最小间隔；可热更 |
 | `QODER_CHAT_MIN_INTERVAL` | `5` | Qoder 节流；可热更 |
 | `CODEARTS_CHAT_MIN_INTERVAL` | `5` | CodeArts 节流；可热更 |
 | `CODEARTS_MAX_CONCURRENCY` | `3` | CodeArts 每账号在途并发上限；`0` 关闭；可热更 |

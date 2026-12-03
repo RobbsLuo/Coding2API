@@ -24,6 +24,8 @@ export const PROVIDER_LABEL: Record<BuiltinProvider, string> = {
   officeace: "OfficeAce",
   raccoon: tr("小浣熊"),
   lingxi: tr("灵犀"),
+  copilot: "GitHub Copilot",
+  qwen_code: "Qwen Code",
 };
 
 /** 模型下拉里的渠道缩写（如 `CB x0.29`）。 */
@@ -38,6 +40,8 @@ export const PROVIDER_ABBR: Record<BuiltinProvider, string> = {
   officeace: "OA",
   raccoon: "RC",
   lingxi: "LX",
+  copilot: "GH",
+  qwen_code: "QW",
 };
 
 /**
@@ -57,6 +61,8 @@ export const PROVIDER_CHART_COLOR: Record<BuiltinProvider, string> = {
   officeace: "var(--chart-8)",
   raccoon: "var(--chart-9)",
   lingxi: "var(--chart-10)",
+  copilot: "var(--chart-11)",
+  qwen_code: "var(--chart-12)",
 };
 
 /** 未知渠道（老数据/未来渠道）的兜底色。 */
@@ -81,6 +87,8 @@ export const PROVIDER_ORDER: BuiltinProvider[] = [
   "officeace",
   "raccoon",
   "lingxi",
+  "copilot",
+  "qwen_code",
 ];
 
 /**

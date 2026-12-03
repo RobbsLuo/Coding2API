@@ -196,7 +196,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 
 判据：本仓解析边界是「HTTP + 文本信封（JSON / SSE）」，fixture 契约测试也只覆盖这一层。传输换 gRPC / protobuf、或签名算法随客户端版本漂移的渠道，接入成本不在协议适配而在**持续逆向**，故一律不进首批。
 
-### 8.3 首批接入范围（`qwen_code` + `copilot`，两条，下一轮实现）
+### 8.3 首批接入范围（`qwen_code` + `copilot`，两条，已实现）
 
 - **协议**：两家都是 OpenAI 兼容 HTTP + 设备码登录，吞掉现有 `provider/base.py` 的凭证生命周期 / `probe_quota` / 错误分类三类接口即可；**不需要侧车**，不新增二进制协议。
 - **登录轨**：设备码走现有 `poll` 轨；`copilot` 多一层「GitHub token → 短期 Copilot token」的定时预刷新，复用 `token_expiry.py` 的预刷新框架；同一 GitHub 账号重登按稳定身份就地合并。

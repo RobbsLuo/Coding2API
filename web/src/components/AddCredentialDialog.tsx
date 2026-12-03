@@ -30,6 +30,8 @@ const LOGIN_PROVIDERS: BuiltinProvider[] = [
   "qoder",
   "codearts",
   "officeace",
+  "copilot",
+  "qwen_code",
 ];
 
 /** 上次成功导入的渠道：重复加号时不用每次重新选。 */
@@ -65,6 +67,8 @@ const IMPORT_TEMPLATES: Partial<Record<Provider, string>> = {
     '{\n  "model_app_key": "",\n  "model_app_secret": "",\n  "model_base_url": "https://modelgw-xxxx.officeace.cn-southwest-2.huaweicloud-agentarts.com"\n}',
   raccoon: '{\n  "access_token": ""\n}',
   lingxi: '{\n  "cookie": "wps_sid=…; uid=…"\n}',
+  copilot: '{\n  "github_token": "gho_…"\n}',
+  qwen_code: '{\n  "access_token": ""\n}',
 };
 
 type TabValue = "login" | "import";

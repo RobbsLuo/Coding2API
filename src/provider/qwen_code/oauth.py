@@ -1,0 +1,163 @@
+"""Qwen Code 登录轨：设备码轮询（`poll` 轨）。
+
+流程（与 Qwen Code CLI 同口径）：
+
+1. `POST {host}/api/v2/oauth/device/code` → `device_code` / `user_code` /
+   `verification_uri` / `interval`；`AuthSession` 只暴露本地 reservation，
+   `device_code` 留在服务端 pending 载荷里；
+2. 前端轮询：`POST {host}/api/v2/oauth/token`（`grant_type=
+   urn:ietf:params:oauth:grant-type:device_code`），
+   `authorization_pending` / `slow_down` = **还在等**；
+   `expired_token` / `access_denied` = 登录结束（显式报错，不让前端一直转圈）；
+3. 拿到 token 对后把 `expires_in` 现算成 `expires_at` 一并落库（不猜 TTL）。
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+
+from ..auth_state import AuthStateStore
+from ..base import AuthFlow, AuthResult, AuthSession, UpstreamProtocolViolation
+from ..credential_fields import text_field
+from ..proxy import build_client
+from .client import DEFAULT_HOST, EP_ME, EP_TOKEN
+from .credential import QwenCredential
+
+EP_DEVICE_CODE = "/api/v2/oauth/device/code"
+#: 本地 pending 会话 TTL（上游 device_code 通常 10~15 分钟有效）
+AUTH_STATE_TTL_SECONDS = 900
+#: 设备码流程的 grant_type（RFC 8628）
+DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+#: `slow_down` 要求的最长退避（秒）
+MAX_INTERVAL = 30
+#: 「还在等用户授权」的错误码（RFC 8628）：不是失败，继续轮询
+PENDING_ERRORS = ("authorization_pending", "slow_down")
+
+
+@dataclass(slots=True)
+class _Pending:
+    """一条 pending 登录的渠道私有载荷。"""
+
+    device_code: str
+    interval: int
+
+
+class QwenCodeOAuth:
+    """设备码登录轨（`AuthFlow.POLL`）。"""
+
+    def __init__(self, *, host: str = DEFAULT_HOST,
+                 client: httpx.AsyncClient | None = None,
+                 store: AuthStateStore | None = None,
+                 proxy: str | None = None) -> None:
+        self.host = host.rstrip("/")
+        self.store: AuthStateStore = store if store is not None else AuthStateStore(
+            AUTH_STATE_TTL_SECONDS)
+        self._client = client
+        self._proxy = proxy
+
+    @property
+    def _http(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = build_client(timeout=httpx.Timeout(30.0), proxy=self._proxy)
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+
+    async def start(self, username: str) -> AuthSession:
+        """申请设备码并登记 pending；校验通过前不让前端导航。"""
+        response = await self._http.post(
+            f"{self.host}{EP_DEVICE_CODE}",
+            json={"client_id": "qwen-code", "scope": "openid profile"},
+            headers={"Content-Type": "application/json", "Accept": "application/json"})
+        if response.status_code != 200:
+            raise UpstreamProtocolViolation("Qwen device code request rejected")
+        body = response.json()
+        if not isinstance(body, dict):
+            raise UpstreamProtocolViolation("Qwen device code response is not an object")
+        device_code = text_field(body, "device_code")
+        user_code = text_field(body, "user_code")
+        verification_uri = text_field(body, "verification_uri")
+        if not device_code or not user_code or not verification_uri:
+            raise UpstreamProtocolViolation("Qwen device code response incomplete")
+        raw_interval = body.get("interval")
+        interval = (raw_interval if isinstance(raw_interval, int)
+                    and not isinstance(raw_interval, bool) and raw_interval > 0 else 5)
+        reservation = self.store.begin(
+            username, _Pending(device_code=device_code, interval=interval))
+        auth_url = f"{verification_uri}?{urlencode({'user_code': user_code})}"
+        return AuthSession(flow=AuthFlow.POLL, state=reservation, auth_url=auth_url,
+                           interval=interval, callback_url=None)
+
+    async def poll(self, auth_state: str, username: str) -> AuthResult | None:
+        """返回 None 表示仍在等授权；成功后 state 被消费。"""
+        payload = self.store.payload(auth_state, username)
+        if payload is None:
+            raise UpstreamProtocolViolation("unknown or consumed auth state")
+        response = await self._http.post(
+            f"{self.host}{EP_TOKEN}",
+            json={"grant_type": DEVICE_GRANT, "device_code": payload.device_code,
+                  "client_id": "qwen-code"},
+            headers={"Content-Type": "application/json", "Accept": "application/json"})
+        if response.status_code >= 500:
+            # 上游 5xx 是链路瞬态，不是登录失败：保持 pending 让前端下一轮再试
+            return None
+        body = response.json()
+        if not isinstance(body, dict):
+            raise UpstreamProtocolViolation("Qwen token response is not an object")
+        error = text_field(body, "error")
+        if error in PENDING_ERRORS:
+            payload.interval = min(payload.interval + 5, MAX_INTERVAL)
+            return None
+        if error:
+            self.store.cancel(auth_state, username)
+            raise UpstreamProtocolViolation(f"Qwen device login ended: {error}")
+        access_token = text_field(body, "access_token")
+        if not access_token:
+            return None                          # 用户还没完成授权
+        credential = _credential_from_token(body, access_token)
+        if not credential.account:
+            credential.account = await self._probe_account(credential)
+        if not self.store.consume(auth_state, username):
+            raise UpstreamProtocolViolation("auth state was consumed concurrently")
+        return AuthResult(credential_data=credential.to_dict(),
+                          nickname=credential.account or "Qwen Code")
+
+    async def _probe_account(self, credential: QwenCredential) -> str:
+        """尽力补账号标识（合并键与昵称）：读不到不算登录失败。"""
+        try:
+            response = await self._http.get(
+                f"{credential.resource_url or self.host}{EP_ME}",
+                headers={"Authorization": f"Bearer {credential.access_token}",
+                         "Accept": "application/json"})
+        except httpx.TransportError:
+            return ""
+        if response.status_code != 200:
+            return ""
+        body = response.json()
+        return text_field(body, "email", "username", "account") if isinstance(
+            body, dict) else ""
+
+
+def _credential_from_token(body: dict[str, Any], access_token: str) -> QwenCredential:
+    """设备码换回的 token 响应 → 凭证（`expires_in` 现算 `expires_at`）。"""
+    expires_in = body.get("expires_in")
+    expires_at = (int(time.time()) + expires_in
+                  if isinstance(expires_in, int) and not isinstance(expires_in, bool)
+                  and expires_in > 0 else 0)
+    return QwenCredential(
+        access_token=access_token,
+        refresh_token=text_field(body, "refresh_token"),
+        expires_at=expires_at,
+        resource_url=text_field(body, "resource_url").rstrip("/"),
+        account=text_field(body, "account", "email", "username"),
+    )
+
+
+__all__ = ["AUTH_STATE_TTL_SECONDS", "DEVICE_GRANT", "QwenCodeOAuth"]

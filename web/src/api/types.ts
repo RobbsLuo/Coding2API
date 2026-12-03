@@ -24,7 +24,9 @@ export type BuiltinProvider =
   | "codearts"
   | "officeace"
   | "raccoon"
-  | "lingxi";
+  | "lingxi"
+  | "copilot"
+  | "qwen_code";
 import { tr } from "../i18n";
 
 export type Provider = BuiltinProvider | (string & {});
