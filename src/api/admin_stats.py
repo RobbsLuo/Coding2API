@@ -18,7 +18,7 @@ from ..compat.openai.request import InvalidRequest
 from ..stats.csv import CSV_BOM, EXPORT_HEADERS, csv_line, event_cells
 from ..stats.live import LiveEventHub, Subscription, TooManySubscribers
 from ..stats.query import ERROR_MAX_GROUPS, EXPORT_MAX_ROWS, METRIC_KINDS
-from .deps import Services, principal_from_request, request_ip
+from .deps import Services, csrf_protected, principal_from_request, request_ip
 
 # 心跳间隔：代理/浏览器对「长时间没数据」的连接会主动断（nginx 默认 60s）。
 # 15s 一条注释帧，既保活又不至于把流量抬起来。
@@ -245,6 +245,47 @@ def create_router(services: Services) -> APIRouter:
         return stats_query.error_trend(
             username=_scope(principal, username), provider=provider, model=model,
             since=since, until=until)
+
+    @router.get("/api/stats/hourly-backfill")
+    async def stats_hourly_backfill_status(principal=Depends(principal_from_request)):
+        """`usage_hourly_dim` 的回填状态（operator+）：是否还缺、是否在跑、提示是否已关。
+
+        存在的理由：v45 只建表不迁移历史，而周期 rollup 只重算最近 2 小时，
+        升级前的历史小时不会自己进新表——「按凭证统计 / 按 Key 账单」的历史
+        部分会整段为空。这个端点让管理台能如实告知「还在回填 / 还缺 / 已就绪」，
+        而不是让运维对着一张空表猜。启动时会自动回填一次（见 `stats.rollup`），
+        这里只是**观测 + 手动兜底**。
+        """
+        require_operator(principal)
+        return services.hourly_backfill.status()
+
+    @router.post("/api/stats/hourly-backfill")
+    async def stats_hourly_backfill_run(
+            _csrf: None = Depends(csrf_protected),
+            principal=Depends(principal_from_request)):
+        """立即跑一次全量历史回填（operator+，幂等，可重复调用）。
+
+        同步执行：`rollup_hourly` 是整表 GROUP BY，几十万行明细在秒级；同步返回
+        才能让调用方拿到「这次重算了多少行」。已在跑（启动自动回填）时返回
+        `skipped='running'` 而不是排队——重复点击不该叠出第二个全量重算。
+        """
+        require_operator(principal)
+        result = await asyncio.to_thread(
+            services.hourly_backfill.run, actor=principal.username)
+        # 重算完成后提示不再需要（哪怕 skipped，状态已刷新过一次）
+        return {**services.hourly_backfill.status(), **result}
+
+    @router.post("/api/stats/hourly-backfill/dismiss")
+    async def stats_hourly_backfill_dismiss(
+            _csrf: None = Depends(csrf_protected),
+            principal=Depends(principal_from_request)):
+        """关掉管理台的「历史汇总未回填」提示（operator+，进程内易失）。
+
+        只影响提示，不影响判定与显式重算：真的还缺历史就仍能从工具区手动重算。
+        """
+        require_operator(principal)
+        services.hourly_backfill.dismiss()
+        return services.hourly_backfill.status()
 
     @router.get("/api/stats/events")
     async def stats_events(request: Request,

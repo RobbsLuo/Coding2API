@@ -39,6 +39,9 @@ ACTION_API_KEY_CREATE = "api_key.create"
 ACTION_API_KEY_UPDATE = "api_key.update"
 ACTION_API_KEY_DELETE = "api_key.delete"
 ACTION_DATA_EXPORT = "data.export"
+# v45 老库升级后 usage_hourly_dim 的一次性回填（启动自动一次 / 管理台显式重算）：
+# 它决定「按凭证统计 / 按 Key 账单」的历史可见性，属于数据修复，必须留痕。
+ACTION_STATS_HOURLY_BACKFILL = "stats.hourly_backfill"
 ACTION_ALERT_RESOLVE = "alert.resolve"
 ACTION_MODEL_PROBE = "model.probe"
 ACTION_MODEL_PROBE_MANUAL = "model.probe_manual"
@@ -65,6 +68,7 @@ ACTIONS: tuple[str, ...] = (
     ACTION_API_KEY_QUOTA,
     ACTION_API_KEY_CREATE, ACTION_API_KEY_UPDATE, ACTION_API_KEY_DELETE,
     ACTION_DATA_EXPORT,
+    ACTION_STATS_HOURLY_BACKFILL,
     ACTION_ALERT_RESOLVE,
     ACTION_MODEL_PROBE, ACTION_MODEL_PROBE_MANUAL,
     ACTION_SETTINGS_UPDATE,
@@ -104,6 +108,7 @@ ACTION_LABELS: dict[str, str] = {
     ACTION_API_KEY_UPDATE: "编辑 API Key",
     ACTION_API_KEY_DELETE: "删除 API Key",
     ACTION_DATA_EXPORT: "导出数据",
+    ACTION_STATS_HOURLY_BACKFILL: "重算小时汇总",
     ACTION_ALERT_RESOLVE: "标记告警恢复",
     ACTION_MODEL_PROBE: "探活模型",
     ACTION_MODEL_PROBE_MANUAL: "接管模型探活",

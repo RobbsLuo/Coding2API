@@ -68,6 +68,7 @@ const FILES = [
   "pages/stats/EventsPanel.tsx",
   "pages/stats/FailurePanel.tsx",
   "pages/stats/GroupStatsPanel.tsx",
+  "pages/stats/HourlyBackfillPanel.tsx",
   "pages/stats/PrivacyNotice.tsx",
   "pages/stats/StatsFilters.tsx",
   "pages/stats/StatsOverviewCards.tsx",

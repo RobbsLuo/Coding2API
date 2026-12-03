@@ -515,7 +515,10 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 - **列合并**：Token、延迟、速度、渠道 / 凭证各并一列，悬停展开；合并列头可下拉选子列排序（`sort=cache_rate` / `tps_visible` / `tps` / `provider` / `credential`）。
 - **导出 CSV**：`GET /api/stats/events?format=csv`，UTF-8 BOM、`\r\n`、ISO 8601 UTC；`= + - @` 开头加前导单引号防公式注入。单次 ≤10000 行，超出截断 + `X-Export-Truncated: 1`。
 - **实时流**：`GET /api/stats/events/stream`（SSE）推刚落库的请求，前端留最近 50 条。广播 payload 不含凭证昵称（admin / operator 由服务端补）；每订阅者有界 200 条，并发上限 8（超出 429），15s 注释帧保活。
-- **历史重算**：`python3 scripts/rollup_hourly.py --apply`（默认预览、写库前备份、幂等）。
+- **历史重算**（升级到 v45 及以后**必做**，或确认自动回填已跑完）：`python3 scripts/rollup_hourly.py --apply`（默认预览、写库前备份、幂等）。
+  - **v45 起自动回填**：首次启动时会检测「`usage_hourly_dim` 为空且明细有数据」并自动跑一次全量 rollup（后台执行、不阻塞启动、幂等），升级前仍在明细保留期内的历史会自己进表，无需人工命令。回填完成后条件不再成立，后续启动不会重复全量扫描。
+  - 管理台「用量统计」页工具区在检测到未回填时给出提示与「历史重算」按钮（operator+，重算写审计 `stats.hourly_backfill`），提示可关闭。
+  - **无法恢复的部分**：早于明细保留期（`RETENTION_DAYS`，默认 45 天）的历史既无明细也无汇总，不伪造数据；回填只覆盖仍有明细的区间，这也是升级后应尽快重启一次的原因。
 
 ### 列表排序与分页
 

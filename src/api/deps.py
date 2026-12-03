@@ -94,6 +94,9 @@ class Services:
     registry: dict[str, Any]
     users: Any                                  # DbUserStore
     stats_query: StatsQuery
+    # v45 老库 `usage_hourly_dim` 回填：判定 / 执行 / 状态（启动任务与管理台
+    # 「历史重算」入口共用同一实例，同一把锁）。
+    hourly_backfill: Any
     login_throttle: LoginThrottle
     # 逐请求事件广播（SSE 实时流）：`GET /api/stats/events/stream` 订阅它，
     # `StatsCollector.record` 落库后 publish。进程内、单进程部署。

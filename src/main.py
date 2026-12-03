@@ -157,6 +157,7 @@ from .runtime_settings import load_runtime_settings
 from .stats.collector import StatsCollector
 from .stats.live import LiveEventHub
 from .stats.query import StatsQuery
+from .stats.rollup import HourlyDimBackfill
 from .tasks.backup import BackupTask
 from .tasks.cache_ratio import CacheRatioTask
 from .tasks.model_probe import ModelProbeTask
@@ -480,6 +481,30 @@ async def _backfill_credential_tokens(credentials, audit) -> None:
                                  detail=detail))
     except Exception as error:  # noqa: BLE001 - 审计失败不回滚已完成的回填
         logger.warning("回填凭证 token 列审计写入失败: %s", error)
+
+
+async def _backfill_hourly_dim(backfill: HourlyDimBackfill) -> None:
+    """启动后一次性回填老库缺失的 `usage_hourly_dim`（幂等，见 `stats.rollup`）。
+
+    v45 只建表不迁移历史，而周期 rollup 只重算最近 2 小时：升级前的历史小时
+    永远不会自己进新表，按凭证统计 / 按 Key 账单的历史部分整段为空，且一旦
+    明细过保留期就永久缺失。这里在**判定成立时**自动跑一次全量 rollup：
+
+    - 放后台（`to_thread`）：全量 GROUP BY 是 CPU/IO 密集，不能占事件循环，
+      也不能让启动等它（uvicorn 还没 accept 就被健康探针判死）；
+    - 判定写在 `HourlyDimBackfill.pending()`（表空 + 明细非空），回填后表里
+      就有行，下次启动直接跳过，不会每次全量扫；
+    - 失败只记 WARNING：统计接口照常返回现有数据，管理台有「历史重算」入口
+      兜底，下次启动自动重试。
+    """
+    try:
+        result = await asyncio.to_thread(backfill.run, actor="system")
+    except Exception as error:  # noqa: BLE001 - 回填失败不阻断启动
+        logger.warning("启动回填小时汇总（usage_hourly_dim）失败，管理台可手动重算: %s",
+                       error)
+        return
+    if result["skipped"] is None:
+        logger.info("已回填小时汇总（usage_hourly_dim）: %s 行", result["rows"])
 
 
 def _restore_model_list(services) -> None:
@@ -1025,6 +1050,9 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
         # 老库 token 列回填：一次性、幂等，放后台（读路径已不再写库）。
         app_.state.token_backfill_task = asyncio.create_task(
             _backfill_credential_tokens(credentials, audit))
+        # v45 老库小时汇总回填：一次性、幂等（条件不成立时立刻返回），放后台。
+        app_.state.hourly_backfill_task = asyncio.create_task(
+            _backfill_hourly_dim(app_.state.hourly_backfill))
         # 让预热任务先跑一步：失败时日志立即落盘（成功与否都不阻塞下面 yield）。
         await asyncio.sleep(0)
         try:
@@ -1063,6 +1091,13 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                 backfill_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await backfill_task
+            # 小时汇总回填同为预热类后台任务：不取消会把写事务带出事件循环
+            # （关库后写会报错）。
+            hourly_backfill_task = getattr(app_.state, "hourly_backfill_task", None)
+            if hourly_backfill_task is not None and not hourly_backfill_task.done():
+                hourly_backfill_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await hourly_backfill_task
             # stale-while-revalidate 的后台刷新任务：不取消会把 in-flight 的
             # 上游请求（zen 探活可占十几秒）带出事件循环，关闭变慢且报错。
             for task in list(services_.model_refresh_tasks):
@@ -1134,6 +1169,10 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
         retention_days=lambda: runtime.retention_days)
     # SSE 实时流的订阅中心（与 StatsCollector 的 on_record 同源）
     app.state.live_events = live_events
+    # v45 老库回填：判定 / 执行 / 状态都在这一个实例上，启动任务与管理台入口
+    # 共用它（同一把锁 → 「正在跑」对两边都可见，不会叠两轮全量重算）。
+    app.state.hourly_backfill = HourlyDimBackfill(
+        db, audit, retention_days=lambda: runtime.retention_days)
     app.state.log_buffer = log_buffer
     app.state.upstream_auth = _upstream_auth(registry, config,
                                              provider_catalog)
@@ -1180,6 +1219,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
         key_usage=key_usage,
         user_quota=user_quota,
         stats_query=app.state.stats_query,
+        hourly_backfill=app.state.hourly_backfill,
         login_throttle=app.state.login_throttle,
         live_events=live_events,
         log_buffer=log_buffer,
