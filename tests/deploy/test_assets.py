@@ -624,6 +624,21 @@ def test_launchd_probe_dir_follows_dotenv_data_dir(tmp_path):
     assert str(tmp_path / "proj" / "data") not in args
 
 
+def test_launchd_probe_dir_uses_last_dotenv_data_dir(tmp_path):
+    """`.env` 里有多行 DATA_DIR 时取最后一行（服务端 python-dotenv 后行覆盖前行）。
+
+    取第一行会让探测目录与服务真实写入目录脱节，同上一个用例一样是 fail-open。
+    """
+    (tmp_path / "proj" / "customdata").mkdir(parents=True)
+    (tmp_path / "proj" / "stale").mkdir(parents=True)
+    _, args = _probed_dir(
+        tmp_path, data_dir=None,
+        env_file="DATA_DIR=./stale\nDATA_DIR=./customdata\n",
+    )
+    assert str(tmp_path / "proj" / "customdata") in args
+    assert str(tmp_path / "proj" / "stale") not in args
+
+
 def test_launchd_probe_dir_prefers_explicit_env_over_dotenv(tmp_path):
     """显式 DATA_DIR 与 .env 一致时以显式值为准（同一目录，不报冲突）。"""
     (tmp_path / "proj" / "x").mkdir(parents=True)
@@ -656,6 +671,18 @@ def test_launchd_install_refuses_when_data_dir_conflicts_with_dotenv(tmp_path):
     assert result.returncode != 0
     assert "DATA_DIR 不一致" in result.stderr
     assert str(tmp_path / "x") in result.stderr
+    assert str(tmp_path / "proj" / "customdata") in result.stderr
+    assert not plist.exists(), "冲突时不得安装 plist"
+
+
+def test_launchd_install_refuses_when_explicit_conflicts_with_last_dotenv_line(tmp_path):
+    """冲突判定也按 .env 的最后一行 DATA_DIR（与探测同一口径）。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "other"\nexit 0',
+        data_dir=str(tmp_path / "x"),
+        env_file="DATA_DIR=./x\nDATA_DIR=./customdata\n")
+    assert result.returncode != 0
+    assert "DATA_DIR 不一致" in result.stderr
     assert str(tmp_path / "proj" / "customdata") in result.stderr
     assert not plist.exists(), "冲突时不得安装 plist"
 

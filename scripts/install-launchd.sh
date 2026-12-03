@@ -56,8 +56,11 @@ _dw_abs() {
 }
 
 # 项目根 .env 里的 DATA_DIR（去成对引号）；没声明就输出空。
+# 多行 DATA_DIR 取**最后一行**：服务端 pydantic-settings 走 python-dotenv，
+# 后出现的键覆盖前面的。取第一行会让探测目录与服务真实写入目录再次脱节
+# （fail-open 重生），所以必须与 dotenv 同口径。
 _dw_from_dotenv() {
-    local line val
+    local line val found=""
     [[ -f "$ROOT/.env" ]] || return 0
     while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line%$'\r'}"
@@ -69,9 +72,9 @@ _dw_from_dotenv() {
             \"*\") val="${val#\"}"; val="${val%\"}" ;;
             \'*\') val="${val#\'}"; val="${val%\'}" ;;
         esac
-        printf '%s' "$val"
-        return 0
+        found="$val"
     done < "$ROOT/.env"
+    printf '%s' "$found"
 }
 
 # 模板 plist 的 EnvironmentVariables 里的 DATA_DIR；没有该键 = 未声明，输出空。
