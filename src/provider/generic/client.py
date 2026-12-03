@@ -25,7 +25,7 @@ import copy
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 
@@ -309,6 +309,10 @@ class GenericProvider:
     # （`groq` / `nvidia` …）。它同时是统计键、`@后缀` 与节流桶前缀，所以
     # 必须是构造参数——写死成类属性会让多个实例在报表里合并成一格。
     id: str = "generic"
+
+    # 可选能力标记：标准 OpenAI 端点自带 `/embeddings`，`create_embeddings`
+    # 直接透传（含多实例）。路由只看这个标记（见 `base.supports_embeddings`）。
+    supports_embeddings: ClassVar[bool] = True
 
     def import_credential(self, raw: dict) -> dict:
         """导入：接受 `{"api_key": "sk-…"}` / `{"token": …}` / 裸字符串。

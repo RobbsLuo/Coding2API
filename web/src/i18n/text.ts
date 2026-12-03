@@ -80,6 +80,36 @@ export function auditActionMsgid(code: string): string | undefined {
 }
 
 export const TEXT_EN: Record<string, string> = {
+  // ===== 后端下发的任务 / 分组名（TASK_SPECS、TASK_GROUPS、GATEWAY_GROUPS）=====
+  // 这些名字由后端下发且是中文；英文界面按中文源串查表，查不到就原样透传。
+  "账号维护": "Accounts",
+  "模型与渠道": "Models & channels",
+  "运维与数据": "Ops & data",
+  "额度探测": "Quota probe",
+  "token 预刷新": "Token refresh",
+  "每日签到": "Daily check-in",
+  "成长中心": "Growth center",
+  "活跃上报": "Activity report",
+  "明细清理": "Event cleanup",
+  "渠道模型列表刷新": "Channel model refresh",
+  "模型可用性探活": "Model availability probe",
+  "模型目录刷新（OpenRouter）": "Model catalog refresh (OpenRouter)",
+  "模型目录刷新": "Model catalog refresh",
+  "数据库备份": "Database backup",
+  "上游状态页": "Upstream status",
+  "OTLP 指标导出": "OTLP metrics export",
+  "缓存命中率校准": "Cache hit ratio calibration",
+  "模型与回退": "Model & fallback",
+  "上下文压缩": "Context compression",
+  "流式与思考": "Streaming & thinking",
+  "网关与计费": "Gateway & billing",
+  "选号与会话": "Routing & sessions",
+  "出站隐私": "Outbound privacy",
+  "聊天节流": "Chat throttling",
+  "CodeArts 节流": "CodeArts throttling",
+  "后台任务节流": "Task pacing",
+  "可观测性": "Observability",
+
   // ===== 通用词 =====
   "取消": "Cancel",
   "保存": "Save",
@@ -353,6 +383,7 @@ export const TEXT_EN: Record<string, string> = {
   "近 90 天": "Last 90 days",
   "聚合口径，不含逐行救援判定：来自小时汇总（永久保留），只有失败行数，没有「未救回」；逐行救援判定与钻取见下方「失败归因」（仅明细保留期内）。":
     "Aggregate view, no per-row rescue verdict: built from hourly aggregates (kept forever), so it only has failure counts and no \u201cunrecovered\u201d column; per-row rescue verdicts and drill-down live in the \u201cFailure attribution\u201d below (within the details retention window only).",
+  "失败趋势加载失败（HTTP {0}）": "Failed to load the failure trend (HTTP {0})",
   "失败趋势加载失败，请刷新重试；若刚升级服务，请确认后端已重启加载新端点。":
     "Failed to load the failure trend. Refresh to retry; if you just upgraded, make sure the backend restarted to load the new endpoint.",
   "该时间窗内没有失败请求": "No failed requests in this window",
@@ -406,8 +437,8 @@ export const TEXT_EN: Record<string, string> = {
   "换一个月，或确认明细是否已过保留期。": "Try another month, or check whether details have passed the retention period.",
   "按 API Key": "By API Key",
   "该月没有带 Key 的请求": "No requests with a Key this month",
-  "明细只保留 45 天；更早的月份按 Key 聚合为空，按人汇总仍来自小时表。":
-    "Details are kept 45 days only; older months aggregate to empty by Key, while the per-user summary still comes from the hourly table.",
+  "按 Key 聚合来自全维度小时汇总（永久保留），仅老库未回填的月份为空。":
+    "Key aggregates come from the full-dimension hourly rollup (kept forever); only months not backfilled in an old database are empty.",
   "账单加载失败": "Failed to load the bill",
   "已导出 {0} 的 {1} 账单。": "Exported the {1} bill for {0}.",
   "导出失败：{0}": "Export failed: {0}",
@@ -1278,8 +1309,6 @@ export const TEXT_EN: Record<string, string> = {
   "运行中…": "Running…",
   "运行时配置加载失败": "Failed to load runtime settings",
   "近": "Last ",
-  "近 30 天": "Last 30 days",
-  "近 7 天": "Last 7 days",
   "近期事故": "Recent incidents",
   "返回": "Back",
   "还没有备份": "No backups yet",

@@ -41,7 +41,7 @@ import string
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 
@@ -1093,6 +1093,11 @@ class ZenProvider:
     pacer: Any | None = None
 
     id: str = "zen"
+
+    # 可选能力标记：本仓唯一真的实现了上游向量端点的渠道之一
+    # （`create_embeddings` 把 `POST {base}/embeddings` 原样透传）。
+    # 路由只看这个标记，不看方法存不存在（见 `base.supports_embeddings`）。
+    supports_embeddings: ClassVar[bool] = True
 
     def import_credential(self, raw: dict) -> dict:
         """导入：`{"api_key": "sk-…"}` / `{"apiKey": …}` / 裸字符串 → 落 Key。
