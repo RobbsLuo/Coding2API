@@ -5,8 +5,10 @@ import { acceptLanguageHeader, tr } from "../i18n";
 /**
  * 失败归因（`GET /api/stats/errors`，operator+）。
  *
- * 数据源是逐请求明细（`usage_hourly` 没有 `error_type` 维度），故只覆盖明细
- * 保留期（45 天）；后端默认窗口 24 小时。这里单独成文件而不是塞进 `client.ts`：
+ * 数据源是逐请求明细：全维度汇总 `usage_hourly_dim` 虽带 `error_type`，但小时桶
+ * 撑不起本端点秒级窗口的契约（理由见 `src/stats/query.py` 中 `errors()` 的
+ * docstring），故只覆盖明细保留期（默认 45 天，可热更）；后端默认窗口 24 小时。
+ * 这里单独成文件而不是塞进 `client.ts`：
  * 统计页的这批新接口与既有请求函数没有共用逻辑，独立文件让改动面最小。
  */
 export interface StatsErrorRow {
@@ -84,7 +86,7 @@ export function useStatsErrors(
  * 失败趋势（`GET /api/stats/error-trend`，viewer+）。
  *
  * 数据源是小时汇总（`usage_hourly_dim`，**永久保留**），因此能回看远超明细
- * 保留期（45 天）的失败趋势；代价是**不含逐行救援判定**（小时桶没有
+ * 保留期（默认 45 天，可热更）的失败趋势；代价是**不含逐行救援判定**（小时桶没有
  * request_id，无法关联成功行），故响应里没有 `rescued`。
  */
 export interface StatsErrorTrendBucket {
