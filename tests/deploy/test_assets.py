@@ -639,6 +639,34 @@ def test_launchd_probe_dir_uses_last_dotenv_data_dir(tmp_path):
     assert str(tmp_path / "proj" / "stale") not in args
 
 
+def test_launchd_probe_dir_strips_unquoted_inline_comment(tmp_path):
+    """`.env` 未加引号的行内注释必须剥掉（与 python-dotenv 同口径）。
+
+    不剥会把 `./customdata # 说明` 整段当路径，探测目录与服务脱节 → fail-open 重生。
+    """
+    (tmp_path / "proj" / "customdata").mkdir(parents=True)
+    _, args = _probed_dir(
+        tmp_path, data_dir=None,
+        env_file="DATA_DIR=./customdata   # 说明文字\n",
+    )
+    assert str(tmp_path / "proj" / "customdata") in args
+
+
+def test_launchd_probe_dir_keeps_hash_inside_unquoted_value(tmp_path):
+    """`#` 前没空白时 dotenv 不剥注释，脚本也不能剥（`./da#ta` 是合法目录名）。"""
+    (tmp_path / "proj" / "da#ta").mkdir(parents=True)
+    _, args = _probed_dir(tmp_path, data_dir=None, env_file="DATA_DIR=./da#ta\n")
+    assert str(tmp_path / "proj" / "da#ta") in args
+
+
+def test_launchd_probe_dir_normalizes_dot_segments(tmp_path):
+    """`DATA_DIR=.` 归一化到项目根，不能变成 `$ROOT/.`（与服务端落盘目录脱节）。"""
+    _, args = _probed_dir(tmp_path, data_dir=None, env_file="DATA_DIR=.\n")
+    assert str(tmp_path / "proj") in args
+    assert all(not a.endswith("/.") for a in args), f"路径里残留了 `.`：{args}"
+    assert str(tmp_path / "proj" / "data") not in args
+
+
 def test_launchd_probe_dir_prefers_explicit_env_over_dotenv(tmp_path):
     """显式 DATA_DIR 与 .env 一致时以显式值为准（同一目录，不报冲突）。"""
     (tmp_path / "proj" / "x").mkdir(parents=True)

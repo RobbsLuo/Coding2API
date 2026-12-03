@@ -46,13 +46,18 @@ fi
 # 而探测原先只看环境变量、缺省即 $ROOT/data。用户改了 .env 的 DATA_DIR 后，
 # pgrep/lsof 查的仍是 $ROOT/data，真实写者查不到 → 又变成静默放行。所以先解析出唯一目录，
 # 优先级：显式环境/命令行 DATA_DIR > plist EnvironmentVariables 的 DATA_DIR >
-# 项目根 .env > 默认 $ROOT/data。.env 逐行读、只认 DATA_DIR 一行并去掉成对引号
-# ——不 source 整个文件，避免执行 .env 里的任意命令。
+# 项目根 .env > 默认 $ROOT/data。.env 逐行读、只认 DATA_DIR 一行，去掉成对引号
+# 与未加引号的行内注释（与 python-dotenv 同口径）——不 source 整个文件，
+# 避免执行 .env 里的任意命令。
 _dw_abs() {
     local p="$1"
+    # `.` / `./` / `a/./b` 都归一化掉：路径比较是**字符串**比较，`$ROOT/.`
+    # 与 `$ROOT` 不相等会让「同一目录」被误判成冲突（或反之漏判冲突）。
     while [[ "$p" == ./* ]]; do p="${p#./}"; done
+    while [[ "$p" == */./* ]]; do p="${p//\/.\//\/}"; done
     while [[ "$p" == */ && "$p" != / ]]; do p="${p%/}"; done
-    if [[ "$p" == /* ]]; then printf '%s' "$p"; else printf '%s' "$ROOT/$p"; fi
+    [[ "$p" == "." || "$p" == "./" ]] && p=""
+    if [[ "$p" == /* ]]; then printf '%s' "$p"; elif [[ -z "$p" ]]; then printf '%s' "$ROOT"; else printf '%s' "$ROOT/$p"; fi
 }
 
 # 项目根 .env 里的 DATA_DIR（去成对引号）；没声明就输出空。
@@ -67,6 +72,10 @@ _dw_from_dotenv() {
         [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?DATA_DIR[[:space:]]*=(.*)$ ]] || continue
         val="${BASH_REMATCH[2]}"
         val="${val#"${val%%[![:space:]]*}"}"
+        val="${val%"${val##*[![:space:]]}"}"
+        # 未加引号的行内注释：dotenv 只在 `#` 前有空白时剥注释（`./da#ta` 保留），
+        # 不剥就会把 `./customdata # 说明` 整段当路径，探测目录再次与服务脱节。
+        val="${val%%[[:space:]]#*}"
         val="${val%"${val##*[![:space:]]}"}"
         case "$val" in
             \"*\") val="${val#\"}"; val="${val%\"}" ;;
