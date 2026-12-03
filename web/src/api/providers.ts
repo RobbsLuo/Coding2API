@@ -12,18 +12,21 @@ import { tr } from "../i18n";
  * 变化，靠下面的 `providerLabel` / `providerAbbr` 等取值函数回落成原始 id，
  * 而不是在这里穷举。故类型是 `Record<BuiltinProvider, string>`，读的时候
  * 一律走取值函数。
+ *
+ * 表里的中文值**必须是 getter**：模块级 `tr()` 会把加载瞬间的语言冻住，
+ * 切英文后渠道名仍显示中文（COD-66）。
  */
 export const PROVIDER_LABEL: Record<BuiltinProvider, string> = {
   codebuddy: "CodeBuddy",
-  codebuddy_intl: tr("CodeBuddy 国际"),
+  get codebuddy_intl() { return tr("CodeBuddy 国际"); },
   trae: "TRAE",
   zen: "OpenCode Zen",
   kilo: "Kilo",
   qoder: "Qoder",
   codearts: "CodeArts",
   officeace: "OfficeAce",
-  raccoon: tr("小浣熊"),
-  lingxi: tr("灵犀"),
+  get raccoon() { return tr("小浣熊"); },
+  get lingxi() { return tr("灵犀"); },
   copilot: "GitHub Copilot",
   qwen_code: "Qwen Code",
 };

@@ -8,24 +8,31 @@ import { tr } from "../i18n";
 
 const STORAGE_PREFIX = "coding2api.onboarding.v1";
 
+/**
+ * 首次使用向导的三步。`title` / `description` / `action` 必须是 getter：
+ * 模块级 `tr()` 会把加载瞬间的语言冻住，切英文后向导仍显示中文（COD-66）。
+ */
 const STEPS = [
   {
-    title: tr("添加第一个上游账号"),
-    description:
-      tr("凭证管理页支持粘贴 Bearer / Cookie / 登录态等渠道凭据；没有可用账号时网关无法转发请求。"),
-    action: tr("去添加凭证"),
+    get title() { return tr("添加第一个上游账号"); },
+    get description() {
+      return tr("凭证管理页支持粘贴 Bearer / Cookie / 登录态等渠道凭据；没有可用账号时网关无法转发请求。");
+    },
+    get action() { return tr("去添加凭证"); },
   },
   {
-    title: tr("创建 API Key"),
-    description:
-      tr("给外部客户端（ChatGPT Next Web、LobeChat、Cursor 等）发放 Key。Key 只在创建时完整显示一次。"),
-    action: tr("去创建 Key"),
+    get title() { return tr("创建 API Key"); },
+    get description() {
+      return tr("给外部客户端（ChatGPT Next Web、LobeChat、Cursor 等）发放 Key。Key 只在创建时完整显示一次。");
+    },
+    get action() { return tr("去创建 Key"); },
   },
   {
-    title: tr("调用一次，验证链路"),
-    description:
-      tr("用任意 OpenAI 兼容客户端指向本站 /v1；下面的 curl 可直接验证。"),
-    action: tr("完成"),
+    get title() { return tr("调用一次，验证链路"); },
+    get description() {
+      return tr("用任意 OpenAI 兼容客户端指向本站 /v1；下面的 curl 可直接验证。");
+    },
+    get action() { return tr("完成"); },
   },
 ] as const;
 
