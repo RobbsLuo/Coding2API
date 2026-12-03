@@ -410,8 +410,8 @@ export const TEXT_EN: Record<string, string> = {
     "(a request failing multiple times counts multiple times; a separate successful row for the same request counts as rescued). Click any row to drill into the “Request details” below (failures only).",
   "口径说明（数据源 · 延迟 · 速度）": "Definitions (data source · latency · speed)",
   "口径说明（速度的分子与分母）": "Definitions (speed numerator and denominator)",
-  "凭证分组取自逐请求明细（仅保留 45 天），无凭证的预热失败等请求不计入。":
-    "Credential grouping comes from per-request details (45 days only); requests without a credential, such as warm-up failures, are excluded.",
+  "凭证分组取自全维度小时汇总（永久保留，整点桶粒度），无凭证的预热失败等请求不计入。":
+    "Credential grouping comes from the full-dimension hourly aggregates (kept forever, hourly buckets); requests without a credential, such as warm-up failures, are excluded.",
   "各维度数据源为小时汇总（永久保留），最近 5 分钟内的请求可能尚未计入。":
     "Each dimension uses hourly aggregates (kept forever); requests from the last 5 minutes may not be counted yet.",
   "点任意一行可钻取到下方「请求明细」。": "Click any row to drill into the “Request details” below.",
