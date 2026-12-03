@@ -437,8 +437,8 @@ export const TEXT_EN: Record<string, string> = {
   "换一个月，或确认明细是否已过保留期。": "Try another month, or check whether details have passed the retention period.",
   "按 API Key": "By API Key",
   "该月没有带 Key 的请求": "No requests with a Key this month",
-  "明细只保留 45 天；更早的月份按 Key 聚合为空，按人汇总仍来自小时表。":
-    "Details are kept 45 days only; older months aggregate to empty by Key, while the per-user summary still comes from the hourly table.",
+  "按 Key 聚合来自全维度小时汇总（永久保留），仅老库未回填的月份为空。":
+    "Key aggregates come from the full-dimension hourly rollup (kept forever); only months not backfilled in an old database are empty.",
   "账单加载失败": "Failed to load the bill",
   "已导出 {0} 的 {1} 账单。": "Exported the {1} bill for {0}.",
   "导出失败：{0}": "Export failed: {0}",

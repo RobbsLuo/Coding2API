@@ -188,7 +188,7 @@ export function BillingPage() {
           <Panel title={tr("按 API Key")} data-testid="billing-keys">
             {report.keys.length === 0 ? (
               <EmptyState title={tr("该月没有带 Key 的请求")}
-                description={tr("明细只保留 45 天；更早的月份按 Key 聚合为空，按人汇总仍来自小时表。")} />
+                description={tr("按 Key 聚合来自全维度小时汇总（永久保留），仅老库未回填的月份为空。")} />
             ) : (
               <Table cards>
                 <TableHeader>
