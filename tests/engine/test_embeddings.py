@@ -40,6 +40,8 @@ class EmbeddingProvider:
     """向量替身：脚本里每项是异常类或响应 dict（越界重复最后一项）。"""
 
     id = "zen"
+    # 可选能力标记：路由只看它（不看 `create_embeddings` 存不存在）。
+    supports_embeddings = True
 
     def __init__(self, script) -> None:
         self.script = script
@@ -58,10 +60,15 @@ class EmbeddingProvider:
 
 
 class ChatOnlyProvider:
+    """聊天替身 + **有桩但未声明**向量能力：证明路由不看方法存在性。"""
+
     id = "trae"
 
     async def stream_chat(self, *_args, **_kwargs):
         yield None
+
+    async def create_embeddings(self, *_args, **_kwargs):
+        raise AssertionError("should never be called")
 
 
 OK = {"object": "list", "data": [], "usage": {"prompt_tokens": 0}}

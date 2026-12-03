@@ -336,10 +336,11 @@ def test_launchd_install_script_renders_placeholder():
 INSTALL_LAUNCHD = ROOT / "scripts" / "install-launchd.sh"
 # 安装脚本用到的外部命令：假 docker 用例要精确控制 PATH（CI 的 /usr/bin 有真
 # docker），所以只把必要工具链软链进沙箱 bin，其余一概不可见。
-_INSTALL_TOOLS = ("grep", "sed", "mkdir", "dirname", "id", "sleep")
+_INSTALL_TOOLS = ("grep", "sed", "awk", "mkdir", "dirname", "id", "sleep")
 
 
-def _run_install_launchd(tmp_path, *, docker=None, env_extra=None, extra_stubs=None):
+def _run_install_launchd(tmp_path, *, docker=None, env_extra=None, extra_stubs=None,
+                         env_file=None, data_dir="__default__", plist_env_dir=None):
     """在沙箱里真跑安装脚本，返回 (CompletedProcess, 目标 plist 路径)。
 
     `docker=None` 表示 PATH 里没有 docker（模拟未安装）；`docker` 是替身脚本文本。
@@ -354,6 +355,22 @@ def _run_install_launchd(tmp_path, *, docker=None, env_extra=None, extra_stubs=N
     (proj / "deploy").mkdir()
     shutil.copytree(ROOT / "deploy" / "launchd", proj / "deploy" / "launchd")
     shutil.copy2(INSTALL_LAUNCHD, proj / "scripts" / "install-launchd.sh")
+    if env_file is not None:
+        (proj / ".env").write_text(env_file, encoding="utf-8")
+    if plist_env_dir is not None:
+        # 往模板的 EnvironmentVariables 字典里插一个 DATA_DIR，模拟部署方在 plist 里写死。
+        plist = proj / "deploy" / "launchd" / "com.coding2api.plist"
+        text = plist.read_text(encoding="utf-8")
+        anchor = "    <key>EnvironmentVariables</key>\n    <dict>\n"
+        assert anchor in text, "模板结构变了，测试需同步"
+        plist.write_text(
+            text.replace(
+                anchor,
+                anchor + "        <key>DATA_DIR</key>\n"
+                         f"        <string>{plist_env_dir}</string>\n",
+            ),
+            encoding="utf-8",
+        )
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -379,12 +396,13 @@ def _run_install_launchd(tmp_path, *, docker=None, env_extra=None, extra_stubs=N
 
     home = tmp_path / "home"
     home.mkdir()
-    env = {
-        "HOME": str(home),
-        "PATH": str(bin_dir),
-        "DATA_DIR": str(tmp_path / "data"),
-        **(env_extra or {}),
-    }
+    env = {"HOME": str(home), "PATH": str(bin_dir), **(env_extra or {})}
+    # 默认显式传 DATA_DIR（多数用例只关心「探测到哪」）；None = 不设（模拟普通用户，
+    # 让脚本去读 .env / plist / 默认值）。
+    if data_dir == "__default__":
+        env["DATA_DIR"] = str(tmp_path / "data")
+    elif data_dir is not None:
+        env["DATA_DIR"] = data_dir
     result = subprocess.run(
         ["/bin/bash", str(proj / "scripts" / "install-launchd.sh")],
         capture_output=True, text=True, env=env,
@@ -586,6 +604,134 @@ def test_launchd_install_refuses_when_host_process_holds_data_dir_fd(tmp_path):
     assert "宿主进程" in result.stderr
     assert "lsof" in result.stderr
     assert not plist.exists()
+
+
+def _probed_dir(tmp_path, **kwargs):
+    """真跑脚本，用 lsof 替身把「被探测的目录」写进文件，返回 (结果, 探测到的目录)。"""
+    probe = tmp_path / "probed.txt"
+    kwargs.setdefault("docker", 'echo "other"\nexit 0')
+    kwargs.setdefault("extra_stubs", {"lsof": f'echo "$@" > {probe}\nexit 1'})
+    result, plist = _run_install_launchd(tmp_path, **kwargs)
+    assert result.returncode == 0, result.stderr
+    return result, probe.read_text(encoding="utf-8").split()
+
+
+def test_launchd_probe_dir_follows_dotenv_data_dir(tmp_path):
+    """`.env` 改了 DATA_DIR 时探测必须跟着走，否则双写防护 fail-open（COD-58）。"""
+    (tmp_path / "proj" / "customdata").mkdir(parents=True, exist_ok=True)
+    _, args = _probed_dir(tmp_path, data_dir=None, env_file="DATA_DIR=./customdata\n")
+    assert str(tmp_path / "proj" / "customdata") in args
+    assert str(tmp_path / "proj" / "data") not in args
+
+
+def test_launchd_probe_dir_uses_last_dotenv_data_dir(tmp_path):
+    """`.env` 里有多行 DATA_DIR 时取最后一行（服务端 python-dotenv 后行覆盖前行）。
+
+    取第一行会让探测目录与服务真实写入目录脱节，同上一个用例一样是 fail-open。
+    """
+    (tmp_path / "proj" / "customdata").mkdir(parents=True)
+    (tmp_path / "proj" / "stale").mkdir(parents=True)
+    _, args = _probed_dir(
+        tmp_path, data_dir=None,
+        env_file="DATA_DIR=./stale\nDATA_DIR=./customdata\n",
+    )
+    assert str(tmp_path / "proj" / "customdata") in args
+    assert str(tmp_path / "proj" / "stale") not in args
+
+
+def test_launchd_probe_dir_strips_unquoted_inline_comment(tmp_path):
+    """`.env` 未加引号的行内注释必须剥掉（与 python-dotenv 同口径）。
+
+    不剥会把 `./customdata # 说明` 整段当路径，探测目录与服务脱节 → fail-open 重生。
+    """
+    (tmp_path / "proj" / "customdata").mkdir(parents=True)
+    _, args = _probed_dir(
+        tmp_path, data_dir=None,
+        env_file="DATA_DIR=./customdata   # 说明文字\n",
+    )
+    assert str(tmp_path / "proj" / "customdata") in args
+
+
+def test_launchd_probe_dir_keeps_hash_inside_unquoted_value(tmp_path):
+    """`#` 前没空白时 dotenv 不剥注释，脚本也不能剥（`./da#ta` 是合法目录名）。"""
+    (tmp_path / "proj" / "da#ta").mkdir(parents=True)
+    _, args = _probed_dir(tmp_path, data_dir=None, env_file="DATA_DIR=./da#ta\n")
+    assert str(tmp_path / "proj" / "da#ta") in args
+
+
+def test_launchd_probe_dir_normalizes_dot_segments(tmp_path):
+    """`DATA_DIR=.` 归一化到项目根，不能变成 `$ROOT/.`（与服务端落盘目录脱节）。"""
+    _, args = _probed_dir(tmp_path, data_dir=None, env_file="DATA_DIR=.\n")
+    assert str(tmp_path / "proj") in args
+    assert all(not a.endswith("/.") for a in args), f"路径里残留了 `.`：{args}"
+    assert str(tmp_path / "proj" / "data") not in args
+
+
+def test_launchd_probe_dir_prefers_explicit_env_over_dotenv(tmp_path):
+    """显式 DATA_DIR 与 .env 一致时以显式值为准（同一目录，不报冲突）。"""
+    (tmp_path / "proj" / "x").mkdir(parents=True)
+    _, args = _probed_dir(
+        tmp_path, data_dir=str(tmp_path / "proj" / "x"),
+        env_file="DATA_DIR=./x\n",
+    )
+    assert str(tmp_path / "proj" / "x") in args
+
+
+def test_launchd_probe_dir_falls_back_to_plist_env(tmp_path):
+    """没有 .env / 显式值时读 plist 的 EnvironmentVariables。"""
+    (tmp_path / "proj" / "plistdata").mkdir(parents=True)
+    _, args = _probed_dir(tmp_path, data_dir=None, plist_env_dir="./plistdata")
+    assert str(tmp_path / "proj" / "plistdata") in args
+
+
+def test_launchd_probe_dir_defaults_to_project_data(tmp_path):
+    """三处都没声明才回落到 $ROOT/data。"""
+    (tmp_path / "proj" / "data").mkdir(parents=True)
+    _, args = _probed_dir(tmp_path, data_dir=None)
+    assert str(tmp_path / "proj" / "data") in args
+
+
+def test_launchd_install_refuses_when_data_dir_conflicts_with_dotenv(tmp_path):
+    """显式 DATA_DIR 与 .env 不一致：报错退出（同时带两个路径），不落盘 plist。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "other"\nexit 0',
+        data_dir=str(tmp_path / "x"), env_file="DATA_DIR=./customdata\n")
+    assert result.returncode != 0
+    assert "DATA_DIR 不一致" in result.stderr
+    assert str(tmp_path / "x") in result.stderr
+    assert str(tmp_path / "proj" / "customdata") in result.stderr
+    assert not plist.exists(), "冲突时不得安装 plist"
+
+
+def test_launchd_install_refuses_when_explicit_conflicts_with_last_dotenv_line(tmp_path):
+    """冲突判定也按 .env 的最后一行 DATA_DIR（与探测同一口径）。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "other"\nexit 0',
+        data_dir=str(tmp_path / "x"),
+        env_file="DATA_DIR=./x\nDATA_DIR=./customdata\n")
+    assert result.returncode != 0
+    assert "DATA_DIR 不一致" in result.stderr
+    assert str(tmp_path / "proj" / "customdata") in result.stderr
+    assert not plist.exists(), "冲突时不得安装 plist"
+
+
+def test_launchd_install_refuses_when_plist_conflicts_with_dotenv(tmp_path):
+    """plist 声明的 DATA_DIR 与 .env 不一致同样拒装，不静默取其一。"""
+    result, plist = _run_install_launchd(
+        tmp_path, docker='echo "other"\nexit 0',
+        data_dir=None, env_file="DATA_DIR=./customdata\n",
+        plist_env_dir="./plistdata")
+    assert result.returncode != 0
+    assert "DATA_DIR 不一致" in result.stderr
+    assert not plist.exists()
+
+
+def test_launchd_guard_shares_one_resolved_data_dir():
+    """两处探测（pgrep / lsof）必须共用已解析目录，不再有内联默认值。"""
+    body = INSTALL_LAUNCHD.read_text(encoding="utf-8")
+    assert "${DATA_DIR:-$ROOT/data}" not in body, "硬编码默认值会让探测与实际写入目录脱节"
+    assert body.count('"$DATA_DIR_CHECKED"') >= 2, "pgrep 与 lsof 必须引用同一变量"
+    assert ".env" in body, "必须读项目根 .env 的 DATA_DIR"
 
 
 def test_launchd_install_fails_closed_when_no_host_probe_tool(tmp_path):

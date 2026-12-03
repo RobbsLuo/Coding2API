@@ -43,7 +43,8 @@ def test_stats_endpoints_scope_by_principal(admin_client):
          "p95_latency_ms": None, "p95_ttfb_ms": None,
          "p99_latency_ms": None, "p99_ttfb_ms": None},
     ]
-    # 凭证分组读明细：本用例两条记录都没带 credential_id，故为空
+    # 凭证分组读全维度小时汇总（`usage_hourly_dim`）：本用例两条记录都没带
+    # credential_id（哨兵 ''），故为空
     assert client.get("/api/stats/by-credential").json() == {"credentials": []}
     timeline = client.get("/api/stats/timeline").json()
     assert timeline["points"]

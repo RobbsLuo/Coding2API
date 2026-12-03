@@ -27,7 +27,8 @@ VERSION = 1
 #: 小时桶的秒数；键与 `usage_hourly.hour_utc` 同一口径（整点起点）。
 HOUR_SECONDS = 3600
 #: 小时桶保留天数的默认值：与 `Settings.retention_days` 一致。
-#: 生产装配把运行时生效值传进来（`CompressStats.load(..., retention_days=...)`），
+#: 生产装配把运行时生效值传进来（`CompressStats.load(..., retention_days=...)`；
+#: 也接受零参取值器，此处只取一次用于读盘裁剪），
 #: 这里只是纯内存实例（测试 / 单次装配）的默认。
 RETENTION_DAYS = 45
 #: 桶/终身累计里被落盘的字段（`tokens_saved` 是派生值，不存）。

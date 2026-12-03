@@ -42,13 +42,30 @@ describe("BillingPage", () => {
     expect(screen.getByTestId("billing-totals")).toHaveTextContent("91.7%");
   });
 
-  it("空数据时给出保留期说明（天数读 /api/stats/meta）", async () => {
-    // 保留期文案不写死：mock 未给 meta 字段 → 退化为中性表述，绝不回退到 45
+  it("空数据时说明按 Key 聚合来自永久小时汇总", async () => {
     mockFetch({ ...REPORT, users: [], keys: [] });
     renderPage(<BillingPage />);
     expect(await screen.findByText("该月没有请求记录")).toBeInTheDocument();
-    expect(await screen.findByText(/明细按管理台配置的保留期保留/)).toBeInTheDocument();
+    expect(screen.getByText(/按 Key 聚合来自全维度小时汇总（永久保留）/))
+      .toBeInTheDocument();
+    // 旧口径（明细 45 天导致更早月份按 Key 为空）已不成立，不得回潮
     expect(screen.queryByText(/明细只保留 45 天/)).not.toBeInTheDocument();
+  });
+
+  it("历史月份存在 Key 行时正常渲染，不显示空态文案", async () => {
+    mockFetch({
+      ...REPORT,
+      month: "2025-01",
+      keys: [
+        { ...REPORT.keys[0], api_key_id: "key_history0001", key_name: "legacy" },
+      ],
+    });
+    renderPage(<BillingPage />);
+    const keysPanel = await screen.findByTestId("billing-keys");
+    expect(keysPanel).toHaveTextContent("legacy");
+    expect(keysPanel).toHaveTextContent("alice");
+    expect(screen.queryByText("该月没有带 Key 的请求")).not.toBeInTheDocument();
+    expect(screen.queryByText(/仅老库未回填的月份为空/)).not.toBeInTheDocument();
   });
 
   it("接口失败展示错误提示", async () => {

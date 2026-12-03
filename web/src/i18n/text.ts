@@ -80,6 +80,51 @@ export function auditActionMsgid(code: string): string | undefined {
 }
 
 export const TEXT_EN: Record<string, string> = {
+  // ===== 保留期文案（天数由 GET /api/stats/meta 下发；msgid 带 {0}，先查表后插值）=====
+  "保留 {0} 天":
+    "kept {0} days",
+  "按管理台配置的保留期":
+    "as configured in the admin console",
+  "共 {0} 条 · ":
+    "{0} total · ",
+  "取自逐请求明细（仅 {0} 天），只统计成功请求":
+    "From per-request details ({0} days only), successful requests only",
+  "取自逐请求明细（保留期见管理台配置），只统计成功请求":
+    "From per-request details (retention as configured in the admin console), successful requests only",
+  "凭证分组取自逐请求明细（仅保留 {0} 天），无凭证的预热失败等请求不计入。":
+    "Credential grouping comes from per-request details ({0} days only); requests without a credential, such as warm-up failures, are excluded.",
+  "不保存提示词与回答 · 明细保留 {0} 天 · 成本为刊例价估算":
+    "Prompts and answers are not stored · details kept {0} days · cost is estimated from list prices",
+  "不保存提示词与回答 · 明细按管理台配置的保留期保留 · 成本为刊例价估算":
+    "Prompts and answers are not stored · details are kept for the retention period configured in the admin console · cost is estimated from list prices",
+  "隐私：不保存提示词、回答、请求头、Token、工具参数与原始错误体；逐请求明细保留 {0} 天，小时汇总永久保留；按 API Key 归属用户统计。":
+    "Privacy: prompts, answers, request headers, tokens, tool arguments and raw error bodies are not stored; per-request details are kept {0} days and hourly aggregates forever; usage is attributed to the user owning the API key.",
+  "隐私：不保存提示词、回答、请求头、Token、工具参数与原始错误体；逐请求明细按管理台配置的保留期保留，小时汇总永久保留；按 API Key 归属用户统计。":
+    "Privacy: prompts, answers, request headers, tokens, tool arguments and raw error bodies are not stored; per-request details are kept for the retention period configured in the admin console and hourly aggregates forever; usage is attributed to the user owning the API key.",
+  "明细只保留 {0} 天；更早的月份按 Key 聚合为空，按人汇总仍来自小时表。":
+    "Details are kept {0} days only; older months aggregate to empty by Key, while the per-user summary still comes from the hourly table.",
+  "明细按管理台配置的保留期保留；更早的月份按 Key 聚合为空，按人汇总仍来自小时表。":
+    "Details are kept for the retention period configured in the admin console; older months aggregate to empty by Key, while the per-user summary still comes from the hourly table.",
+  "命中率异常时先看「上下文裁剪」次数。计数按小时分桶、保留 {0} 天，「全部」为终身累计。":
+    "When the hit rate looks off, check the “context trimming” count first. Counts are bucketed hourly and kept {0} days; “all” is the lifetime total.",
+  "命中率异常时先看「上下文裁剪」次数。计数按小时分桶、保留期见管理台配置，「全部」为终身累计。":
+    "When the hit rate looks off, check the “context trimming” count first. Counts are bucketed hourly and kept for the retention period configured in the admin console; “all” is the lifetime total.",
+  "数据源是小时汇总，永久保留，故可回看超过明细保留期（{0} 天）的失败趋势；":
+    "The source is hourly aggregates, kept forever, so the failure trend can reach further back than the details retention period ({0} days);",
+  "数据源是小时汇总，永久保留，故可回看超过明细保留期的失败趋势；":
+    "The source is hourly aggregates, kept forever, so the failure trend can reach further back than the details retention period;",
+  "按渠道 / 模型 / 错误类型分组 · 取自逐请求明细（仅 {0} 天）":
+    "Grouped by channel / model / error type · from per-request details ({0} days only)",
+  "按渠道 / 模型 / 错误类型分组 · 取自逐请求明细（保留期见管理台配置）":
+    "Grouped by channel / model / error type · from per-request details (retention as configured in the admin console)",
+  "只覆盖最近 {0} 天。速度列两个分子分母相同（生成时间总和，不是逐条平均），正文":
+    "covers the last {0} days only. The speed column uses the same numerator and denominator (total generation time, not a per-row average); the headline",
+  "只覆盖明细保留期（见管理台配置）。速度列两个分子分母相同（生成时间总和，不是逐条平均），正文":
+    "covers the details retention period only (as configured in the admin console). The speed column uses the same numerator and denominator (total generation time, not a per-row average); the headline",
+  "分母含首字等待，前置 ≈），同样取自逐请求明细（仅 {0} 天）。":
+    "so the denominator includes the TTFT wait and a ≈ is prefixed), also from per-request details ({0} days only).",
+  "分母含首字等待，前置 ≈），同样取自逐请求明细（保留期见管理台配置）。":
+    "so the denominator includes the TTFT wait and a ≈ is prefixed), also from per-request details (retention as configured in the admin console).",
   // ===== 后端下发的任务 / 分组名（TASK_SPECS、TASK_GROUPS、GATEWAY_GROUPS）=====
   // 这些名字由后端下发且是中文；英文界面按中文源串查表，查不到就原样透传。
   "账号维护": "Accounts",
@@ -355,16 +400,9 @@ export const TEXT_EN: Record<string, string> = {
     "Compression didn't trigger in the selected window and there's no compressible tool output or trimmed history; the “Cache hit rate” above is the current cost.",
   "判断口径：省下的 token 要大于命中率下降造成的未命中 token 才值得开；":
     "Rule of thumb: only worth enabling if saved tokens exceed the extra misses from a lower hit rate;",
-  "命中率异常时先看「上下文裁剪」次数。计数按小时分桶、保留 {0} 天，「全部」为终身累计。":
-    "when the hit rate looks off, check the “Context trims” count first. Counters are hourly, kept {0} days; “All” is lifetime.",
-  "命中率异常时先看「上下文裁剪」次数。计数按小时分桶、保留期见管理台配置，「全部」为终身累计。":
-    "when the hit rate looks off, check the “Context trims” count first. Counters are hourly and kept for the retention period configured in the admin console; “All” is lifetime.",
 
   // ===== 统计页 - 明细 / 归因 =====
   "请求明细": "Request details",
-  "共 {0} 条 · ": "{0} total · ",
-  "保留 {0} 天": "kept {0} days",
-  "按管理台配置的保留期": "for the retention period configured in the admin console",
   "导出 CSV": "Export CSV",
   "钻取过滤": "Drill-down filter",
   "清除": "Clear",
@@ -378,10 +416,6 @@ export const TEXT_EN: Record<string, string> = {
     "Failed to load request details. Refresh to retry; if you just upgraded, make sure the backend restarted to load the new endpoint.",
   "该范围内没有请求明细": "No request details in this range",
   "失败归因": "Failure attribution",
-  "按渠道 / 模型 / 错误类型分组 · 取自逐请求明细（仅 {0} 天）":
-    "Grouped by channel / model / error type · from per-request details ({0} days only)",
-  "按渠道 / 模型 / 错误类型分组 · 取自逐请求明细（保留期见管理台配置）":
-    "Grouped by channel / model / error type · from per-request details (retention as configured in the admin console)",
   "失败趋势（小时汇总）": "Failure trend (hourly aggregates)",
   "正在载入失败趋势…": "Loading the failure trend…",
   "时间窗": "Time window",
@@ -397,10 +431,6 @@ export const TEXT_EN: Record<string, string> = {
   "该时间窗内没有失败请求": "No failed requests in this window",
   "失败合计 {0}": "{0} failures in total",
   "口径说明（失败趋势）": "Definitions (failure trend)",
-  "数据源是小时汇总，永久保留，故可回看超过明细保留期（{0} 天）的失败趋势；":
-    "The source is hourly aggregates, which are kept forever, so the failure trend reaches further back than the details retention window ({0} days);",
-  "数据源是小时汇总，永久保留，故可回看超过明细保留期的失败趋势；":
-    "The source is hourly aggregates, which are kept forever, so the failure trend reaches further back than the details retention window;",
   "小时桶没有 request_id，无法判定换号是否救回，因此这里只有失败行数。":
     "hourly buckets have no request_id, so whether an account switch rescued the request cannot be determined; only failure counts are available here.",
   "时间窗超出汇总上限，已截断到 {0} 至 {1}。":
@@ -418,10 +448,8 @@ export const TEXT_EN: Record<string, string> = {
     "(a request failing multiple times counts multiple times; a separate successful row for the same request counts as rescued). Click any row to drill into the “Request details” below (failures only).",
   "口径说明（数据源 · 延迟 · 速度）": "Definitions (data source · latency · speed)",
   "口径说明（速度的分子与分母）": "Definitions (speed numerator and denominator)",
-  "凭证分组取自逐请求明细（仅保留 {0} 天），无凭证的预热失败等请求不计入。":
-    "Credential grouping comes from per-request details ({0} days only); requests without a credential, such as warm-up failures, are excluded.",
-  "凭证分组取自逐请求明细（保留期见管理台配置），无凭证的预热失败等请求不计入。":
-    "Credential grouping comes from per-request details (retention as configured in the admin console); requests without a credential, such as warm-up failures, are excluded.",
+  "凭证分组取自全维度小时汇总（永久保留，整点桶粒度），无凭证的预热失败等请求不计入。":
+    "Credential grouping comes from the full-dimension hourly aggregates (kept forever, hourly buckets); requests without a credential, such as warm-up failures, are excluded.",
   "各维度数据源为小时汇总（永久保留），最近 5 分钟内的请求可能尚未计入。":
     "Each dimension uses hourly aggregates (kept forever); requests from the last 5 minutes may not be counted yet.",
   "点任意一行可钻取到下方「请求明细」。": "Click any row to drill into the “Request details” below.",
@@ -447,10 +475,8 @@ export const TEXT_EN: Record<string, string> = {
   "换一个月，或确认明细是否已过保留期。": "Try another month, or check whether details have passed the retention period.",
   "按 API Key": "By API Key",
   "该月没有带 Key 的请求": "No requests with a Key this month",
-  "明细只保留 {0} 天；更早的月份按 Key 聚合为空，按人汇总仍来自小时表。":
-    "Details are kept {0} days only; older months aggregate to empty by Key, while the per-user summary still comes from the hourly table.",
-  "明细按管理台配置的保留期保留；更早的月份按 Key 聚合为空，按人汇总仍来自小时表。":
-    "Details are kept for the retention period configured in the admin console; older months aggregate to empty by Key, while the per-user summary still comes from the hourly table.",
+  "按 Key 聚合来自全维度小时汇总（永久保留），仅老库未回填的月份为空。":
+    "Key aggregates come from the full-dimension hourly rollup (kept forever); only months not backfilled in an old database are empty.",
   "账单加载失败": "Failed to load the bill",
   "已导出 {0} 的 {1} 账单。": "Exported the {1} bill for {0}.",
   "导出失败：{0}": "Export failed: {0}",
@@ -568,27 +594,15 @@ export const TEXT_EN: Record<string, string> = {
   "窗口缺省为最近 24 小时（与上方时间范围一致时按所选范围统计）；": "The window defaults to the last 24 hours (when it matches the range above, that range is used);",
   "分组统计": "Group stats",
   "延迟分位": "Latency percentiles",
-  "取自逐请求明细（仅 {0} 天），只统计成功请求": "From per-request details ({0} days only), successful requests only",
-  "取自逐请求明细（保留期见管理台配置），只统计成功请求":
-    "From per-request details (retention as configured in the admin console), successful requests only",
   "该范围内没有请求": "No requests in this range",
   "（上游未上报，按校准命中率推算 ≈）": " (not reported by the upstream, estimated from the calibrated hit rate ≈)",
   "（上游未上报缓存字段）": " (the upstream did not report cache fields)",
   " · 命中率按已上报请求计算": " · hit rate over reporting requests",
-  "只覆盖最近 {0} 天。速度列两个分子分母相同（生成时间总和，不是逐条平均），正文": "covers the last {0} days only. The speed column uses the same numerator and denominator (total generation time, not a per-row average); the headline",
-  "只覆盖管理台配置的保留期。速度列两个分子分母相同（生成时间总和，不是逐条平均），正文": "covers the retention period configured in the admin console. The speed column uses the same numerator and denominator (total generation time, not a per-row average); the headline",
   "token（output − reasoning）贴近屏幕上看到的刷新速度，总产出 token（含思考）": "token count (output − reasoning) matches the refresh speed seen on screen, while total output tokens (including reasoning)",
   "含思考成批吐出的部分；成功请求只要有产出就计入（不设输出量下限），并剔除生成": "include reasoning flushed in batches; successful requests count whenever they produced output (no output floor), and samples with a generation",
   "窗口 &lt;200ms 或单条 &gt;1000 tok/s 的样本——那是上游把内容攒成一批吐出、生成": "window &lt;200ms or &gt;1000 tok/s are dropped — the upstream buffered the content and flushed it at once, so the generation",
   "时长根本不可测，不是「很快」。无首字数据时按端到端耗时估算（同样不设输出门槛，": "time is not measurable rather than “fast”. Without TTFT data it is estimated from end-to-end latency (again with no output floor,",
-  "分母含首字等待，前置 ≈），同样取自逐请求明细（仅 {0} 天）。": "so the denominator includes the TTFT wait and a ≈ is prefixed), also from per-request details ({0} days only).",
-  "分母含首字等待，前置 ≈），同样取自逐请求明细（保留期见管理台配置）。": "so the denominator includes the TTFT wait and a ≈ is prefixed), also from per-request details (retention as configured in the admin console).",
   "隐私与统计口径": "Privacy & measurement",
-  "不保存提示词与回答 · 明细保留 {0} 天 · 成本为刊例价估算": "Prompts and answers are not stored · details kept {0} days · cost is estimated from list prices",
-  "不保存提示词与回答 · 明细按管理台配置的保留期保留 · 成本为刊例价估算":
-    "Prompts and answers are not stored · details are kept for the retention period configured in the admin console · cost is estimated from list prices",
-  "隐私：不保存提示词、回答、请求头、Token、工具参数与原始错误体；逐请求明细保留 {0} 天，小时汇总永久保留；按 API Key 归属用户统计。": "Privacy: prompts, answers, request headers, tokens, tool arguments and raw error bodies are not stored; per-request details are kept {0} days and hourly aggregates forever; usage is attributed to the user owning the API key.",
-  "隐私：不保存提示词、回答、请求头、Token、工具参数与原始错误体；逐请求明细按管理台配置的保留期保留，小时汇总永久保留；按 API Key 归属用户统计。": "Privacy: prompts, answers, request headers, tokens, tool arguments and raw error bodies are not stored; per-request details are kept for the retention period configured in the admin console and hourly aggregates forever; usage is attributed to the user owning the API key.",
   "成本为估算：按 OpenRouter 的模型刊例价（USD / 百万 token）与本服务写入时生效的美元汇率折算，展示人民币、括号内为美元；不是上游真实扣费，未匹配到定价的模型不计入（显示 —）。汇率可在「任务与配置」页热更，仅影响之后写入的请求，历史成本不重算。": "Cost is an estimate: OpenRouter list prices (USD per million tokens) converted at the USD rate in effect when this service wrote the row, shown in CNY with USD in parentheses. It is not the upstream's actual charge; models without pricing are excluded (shown as —). The rate can be hot-updated on the Tasks & config page and only affects requests written afterwards; past costs are not recalculated.",
   "（按已上报请求计算）": " (over reporting requests)",
   "命中率按已上报请求计算": "Hit rate over reporting requests",

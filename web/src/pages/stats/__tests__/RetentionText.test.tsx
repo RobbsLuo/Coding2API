@@ -132,25 +132,31 @@ describe("保留期文案读后端实时值", () => {
     await waitFor(() => expect(privacySummary()).toHaveTextContent("按管理台配置的保留期保留"));
   });
 
-  it("账单页：meta 返回 30 时说明写 30 天", async () => {
+  // COD-60 之后按 Key 聚合改读永久小时汇总，账单页不再有「只保留 N 天」的承诺；
+  // 这条只守「账单页不因 meta 出现任何天数文案」，避免旧口径回潮。
+  it("账单页：空 Key 表说明读永久小时汇总，不含天数", async () => {
     mockFetch({
       "/api/billing": BILLING_REPORT,
       "/api/stats/meta": { retention_days: 30 },
     });
     renderPage(<BillingPage />, ADMIN);
-    expect(await screen.findByTestId("billing-keys")).toHaveTextContent("明细只保留 30 天");
+    const keys = await screen.findByTestId("billing-keys");
+    expect(keys).toHaveTextContent("全维度小时汇总（永久保留）");
+    expect(keys).not.toHaveTextContent("45 天");
+    expect(keys.textContent).not.toMatch(/\d+ 天/);
   });
 
-  it("账单页：meta 5xx 时退化为中性文案", async () => {
+  it("账单页（英文）：空 Key 表说明为英文，不出中文", async () => {
     mockFetch({
       "/api/billing": BILLING_REPORT,
-      "/api/stats/meta": () => jsonResponse({ error: { code: "boom", message: "坏了" } }, 500),
+      "/api/stats/meta": { retention_days: 30 },
     });
-    renderPage(<BillingPage />, ADMIN);
+    renderEn(<BillingPage />);
     const keys = await screen.findByTestId("billing-keys");
-    await waitFor(() => expect(keys).toHaveTextContent("按管理台配置的保留期保留"));
-    expect(keys).not.toHaveTextContent("45 天");
+    await waitFor(() => expect(keys).toHaveTextContent("full-dimension hourly rollup"));
+    expect(keys.textContent).not.toMatch(CJK);
   });
+
   it("统计页（英文）：meta 返回 30 时保留期文案说 30 days，不出中文", async () => {
     mockFetch({ ...STATS_ROUTES, "/api/stats/meta": { retention_days: 30 } });
     renderEn(<StatsPage />);
@@ -173,14 +179,4 @@ describe("保留期文案读后端实时值", () => {
     expect(summary.textContent).not.toMatch(CJK);
   });
 
-  it("账单页（英文）：meta 返回 30 时说 30 days", async () => {
-    mockFetch({
-      "/api/billing": BILLING_REPORT,
-      "/api/stats/meta": { retention_days: 30 },
-    });
-    renderEn(<BillingPage />);
-    const keys = await screen.findByTestId("billing-keys");
-    await waitFor(() => expect(keys).toHaveTextContent("Details are kept 30 days only"));
-    expect(keys.textContent).not.toMatch(CJK);
-  });
 });

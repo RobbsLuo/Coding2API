@@ -4,7 +4,6 @@ import { Download, Receipt } from "lucide-react";
 import { api } from "../api/client";
 import { formatCompact, formatMoney, formatNumber } from "../api/display";
 import type { BillingReport, BillingRow } from "../api/types";
-import { retentionTr, useRetentionDays } from "./stats/retention";
 import { PageHeader } from "../components/PageHeader";
 import { PageSkeleton } from "../components/PageSkeleton";
 import {
@@ -49,8 +48,6 @@ export function BillingPage() {
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState<"csv" | "jsonl" | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  // 明细保留期由后端下发（管理台可热更），不在文案里写死天数
-  const retentionDays = useRetentionDays();
 
   useEffect(() => {
     let cancelled = false;
@@ -191,10 +188,7 @@ export function BillingPage() {
           <Panel title={tr("按 API Key")} data-testid="billing-keys">
             {report.keys.length === 0 ? (
               <EmptyState title={tr("该月没有带 Key 的请求")}
-                description={retentionTr(
-                  "明细只保留 {0} 天；更早的月份按 Key 聚合为空，按人汇总仍来自小时表。",
-                  retentionDays,
-                  "明细按管理台配置的保留期保留；更早的月份按 Key 聚合为空，按人汇总仍来自小时表。")} />
+                description={tr("按 Key 聚合来自全维度小时汇总（永久保留），仅老库未回填的月份为空。")} />
             ) : (
               <Table cards>
                 <TableHeader>

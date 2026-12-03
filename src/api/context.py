@@ -24,6 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..config import live
 from ..engine.compress import compress_messages, estimate_messages
 from ..engine.prefix_debug import PrefixDebugTracker
 from ..engine.sticky_trim import StickyTrimmer, conversation_key
@@ -78,8 +79,9 @@ class CompressStats:
     buckets: dict[int, dict[str, int]] = field(default_factory=dict)
     #: 时钟可注入：测试按整点定位桶，不必 sleep。
     clock: Callable[[], float] = time.time
-    #: 小时桶保留天数：生产装配传运行时生效值（与明细保留期同一配置）。
-    retention_days: int = RETENTION_DAYS
+    #: 小时桶保留天数：零参取值器，裁剪时现读（生产装配传运行时热更值，
+    #: 与 `StatsQuery`/`RetentionTask` 同一口径；测试仍可传标量整数）。
+    retention_days: Callable[[], int] = field(default=lambda: RETENTION_DAYS)
     #: 上次裁剪到的小时（同一小时内不重复扫描；不参与比较/展示）。
     _pruned_hour: int | None = field(default=None, repr=False, compare=False)
     #: 落盘快照路径；None = 纯内存（测试与单次装配默认）。
@@ -91,15 +93,21 @@ class CompressStats:
     #: 是否有未落盘的变化：关机补写与失败重试都靠它。
     _dirty: bool = field(default=False, repr=False, compare=False)
 
+    def __post_init__(self) -> None:
+        """把保留期统一成零参取值器：标量入参也包装成「恒返回它」。"""
+        self.retention_days = live(self.retention_days)
+
     @classmethod
     def load(cls, path: str, *,
              clock: Callable[[], float] = time.time,
-             retention_days: int = RETENTION_DAYS) -> CompressStats:
+             retention_days: int | Callable[[], int] = RETENTION_DAYS
+             ) -> CompressStats:
         """从落盘快照恢复小时桶与终身累计；缺失/损坏时回到全新计数器。"""
+        days = live(retention_days)
         buckets, lifetime = load_buckets(path, now=clock(),
-                                        retention_days=retention_days)
+                                        retention_days=int(days()))
         stats = cls(clock=clock, persist_path=path,
-                    retention_days=retention_days, **lifetime)
+                    retention_days=days, **lifetime)
         stats.buckets = buckets
         return stats
 
@@ -138,7 +146,9 @@ class CompressStats:
             # 只在跨小时时扫一次：一条长会话里压缩是逐轮调用的常态，
             # 每次请求都遍历全部桶是纯浪费。
             self._pruned_hour = hour
-            cutoff = hour - self.retention_days * 24 * HOUR_SECONDS
+            # 现读而非在 load 期缓存：管理台热更保留期后，下一次跨小时
+            # 裁剪即按新值丢桶，不必重启。
+            cutoff = hour - int(self.retention_days()) * 24 * HOUR_SECONDS
             for key in [key for key in self.buckets if key < cutoff]:
                 del self.buckets[key]
         self._dirty = True
