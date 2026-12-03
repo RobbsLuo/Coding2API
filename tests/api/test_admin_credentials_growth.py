@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import httpx
 
 from src.config import Settings
@@ -108,11 +110,15 @@ def test_growth_history_limit_and_empty(tmp_path):
                                               credential_data={"bearer_token": "t"})
     with client:
         assert client.get(f"/api/credentials/{credential_id}/growth").json() == {"events": []}
+    # 时间戳必须贴近现在：`RetentionTask` 按保留期清理成长记录，而 `with client`
+    # 每次都重入 lifespan（首轮 retention 立即执行）。用 1000 这类「早已过期」
+    # 的时间戳造数据，会随机被清理掉（全量跑时红、单跑时绿）。
+    base = int(time.time())
     for index in range(3):
         app.state.growth_events.record(
             credential_id=credential_id,
             result=GrowthResult(ok=True, report=f"第 {index} 轮"),
-            now=1000 + index)
+            now=base + index)
     with client:
         events = client.get(f"/api/credentials/{credential_id}/growth?limit=2").json()["events"]
     assert [event["report"] for event in events] == ["第 2 轮", "第 1 轮"]

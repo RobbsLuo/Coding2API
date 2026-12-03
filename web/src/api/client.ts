@@ -37,6 +37,7 @@ import type {
   PercentileTimelineResponse,
   NavBadges,
   StatsEventsResponse,
+  StatsHourlyBackfillStatus,
   StatsEventFilters,
   CsvExport,
   SettingsResponse,
@@ -520,6 +521,17 @@ export const api = {
    * 写请求要求，GET 不受影响）。`username` 是作用域收窄，其余是明细过滤。 */
   statsEventsStreamUrl: (username?: string, filters?: StatsEventFilters) =>
     `/api/stats/events/stream${query({ username, ...filters })}`,
+  /** 老库小时汇总（`usage_hourly_dim`）回填状态：还缺 / 在跑 / 提示是否已关。 */
+  statsHourlyBackfillStatus: () =>
+    request<StatsHourlyBackfillStatus>("/api/stats/hourly-backfill"),
+  /** 立即跑一次全量历史回填（幂等，可重复调用；已在跑时回 skipped='running'）。 */
+  statsHourlyBackfillRun: () =>
+    request<StatsHourlyBackfillStatus & { skipped: string | null; rows: number }>(
+      "/api/stats/hourly-backfill", { method: "POST" }),
+  /** 关掉「历史汇总未回填」提示（只影响提示，不影响判定与手动重算）。 */
+  statsHourlyBackfillDismiss: () =>
+    request<StatsHourlyBackfillStatus>("/api/stats/hourly-backfill/dismiss",
+                                        { method: "POST" }),
   /** 明细 CSV 导出：返回文件内容与截断标记（响应头），由页面触发下载。 */
   statsEventsCsv: async (username?: string, since?: number, until?: number,
                          filters?: StatsEventFilters): Promise<CsvExport> => {

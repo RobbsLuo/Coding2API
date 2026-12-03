@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 from ..config import live
 from ..stats.collector import StatsCollector
+from ..stats.rollup import ROLLUP_BACKFILL_LOCK
 
 # 周期 rollup 只重算最近窗口（秒）。
 #
@@ -87,7 +88,11 @@ class RetentionTask:
 
     def run_once(self, *, now: int | None = None) -> dict[str, int]:
         """同步执行一轮（CPU/IO 密集，调用方负责放到线程池，见）。"""
-        rolled = self._collector.rollup_hourly(since=self.rollup_since(now))
+        # 与老库历史回填串行：两边都在重算两张汇总表，并发只会在 SQLite 写锁
+        # 上排队（还可能撞 busy_timeout），串行更可预测，也不会出现「汇总表被
+        # 周期窗口的行覆盖掉历史回填结果」这种半新半旧的中途态。
+        with ROLLUP_BACKFILL_LOCK:
+            rolled = self._collector.rollup_hourly(since=self.rollup_since(now))
         # now 同样传播给清理：调用方注入 now（测试/手动触发）时清理必须跟随，
         # 否则这里会用真实时间删掉测试里的早期明细——测试输出依赖系统时钟。
         # 每轮现读一次：8 类数据共用同一个值（见类 docstring）。

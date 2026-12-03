@@ -508,7 +508,10 @@ Four tabs (channel / model / user / credential) sharing one table (channel / req
 - **Merged columns**: tokens, latency, speed, channel / credential are each one column, expandable on hover; the merged header offers a sub-column sort (`sort=cache_rate` / `tps_visible` / `tps` / `provider` / `credential`).
 - **CSV export**: `GET /api/stats/events?format=csv`, UTF-8 BOM, `\r\n`, ISO 8601 UTC; cells starting with `= + - @` get a leading quote to prevent formula injection. Up to 10000 rows, truncation sets `X-Export-Truncated: 1`.
 - **Live stream**: `GET /api/stats/events/stream` (SSE) pushes newly persisted requests, the UI keeps the last 50. Payloads omit credential nicknames (the server adds them for admin / operator); each subscriber has a 200-event buffer, concurrency capped at 8 (429 beyond), 15s comment keep-alive.
-- **Recompute history**: `python3 scripts/rollup_hourly.py --apply` (preview by default, backs up before writing, idempotent).
+- **Recompute history** (**required** when upgrading to v45 or later, or verify the automatic backfill already ran): `python3 scripts/rollup_hourly.py --apply` (preview by default, backs up before writing, idempotent).
+  - **Automatic backfill since v45**: on startup the service detects "`usage_hourly_dim` empty while `usage_events` has rows" and runs one full rollup in the background (non-blocking, idempotent), so pre-upgrade history still inside the detail retention window lands in the table without any manual command. Once it finishes the condition no longer holds, so later startups skip the full scan.
+  - The stats page shows a notice plus a "Recompute history" button when data is missing (operator+, the recompute writes the `stats.hourly_backfill` audit entry); the notice can be dismissed.
+  - **What cannot be recovered**: history older than the detail retention window (`RETENTION_DAYS`, 45 days by default) has neither details nor rollups, so nothing is fabricated — the backfill only covers ranges that still have details, which is why upgrading should be followed by a restart soon after.
 
 ### Sorting and pagination
 

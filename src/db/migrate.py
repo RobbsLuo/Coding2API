@@ -133,8 +133,11 @@ SCHEMA_NAME = "schema.sql"
 # `_MIGRATION_INDEX_DROPS` 里 DROP，新库本就不建。
 # 45：新增 `usage_hourly_dim`（全维度小时汇总：多带 credential_id / api_key_id /
 # error_type）。新增表只需进 schema.sql（CREATE TABLE IF NOT EXISTS 对老库
-# 同样生效），无需迁移动作；老库升级后表为空，由首次 `rollup_hourly` 从仍在
-# 保留期内的明细回填（见 `scripts/rollup_hourly.py`）。这张表让「按凭证统计 /
+# 同样生效），无需迁移动作（迁移里不做大事务，避免长事务锁库）。老库升级后表
+# 为空的历史回填**不在这里**：启动时由 `stats.rollup.HourlyDimBackfill` 判定
+# 「表空 + 明细有行」后自动跑一次全量 rollup（后台、幂等，见 `main.lifespan`），
+# 管理台「用量统计」页另有显式「历史重算」入口；只回填仍在保留期内的明细。
+# 这张表让「按凭证统计 /
 # 按 Key 账单与配额 / 失败归因」不再依赖明细保留期，是后续缩短明细保留期的
 # 前置条件。
 SCHEMA_VERSION = 45
