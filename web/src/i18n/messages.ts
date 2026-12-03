@@ -120,7 +120,13 @@ export const ZH = {
   "credentialDialog.finishLogin": "完成登录",
   "credentialDialog.cancel": "取消",
   "credentialDialog.loginHint":
-    "CodeBuddy：设备码轮询，自动检测完成。|TRAE：浏览器回调，授权后直接落库；期间勿关闭对话框。|Qoder：设备码登录。|CodeArts：OAuth2 授权码；把打不开的 127.0.0.1 回调链接粘回本对话框。|OfficeAce：云端承接回调，多账号用「换账号」。",
+    "CodeBuddy：设备码轮询，自动检测完成。|TRAE：浏览器回调，授权后直接落库；期间勿关闭对话框。|Qoder：设备码登录。|CodeArts：OAuth2 授权码；把打不开的 127.0.0.1 回调链接粘回本对话框。|OfficeAce：云端承接回调，多账号用「换账号」。|GitHub Copilot / Qwen Code：设备码登录，把下面显示的码填进 GitHub / Qwen 授权页。",
+  "credentialDialog.deviceCodeLabel": "在授权页输入这个设备码：",
+  "credentialDialog.deviceCodeHint":
+    "已在新标签页打开授权页。若未自动填入，请把上面的码手动粘进页面并确认授权，本对话框会自动检测完成。",
+  "credentialDialog.copyCode": "复制",
+  "credentialDialog.codeCopied": "已复制",
+  "credentialDialog.codeCopyFailed": "复制失败，请手动选中复制",
   "credentialDialog.xhxPlaceholder": "粘贴 xhx_token 的值（或整段 cookie）",
   "credentialDialog.addXhx": "添加小浣熊",
   "credentialDialog.lingxiPlaceholder": "粘贴 Cookie 或 wps_sid 的值",
@@ -397,7 +403,13 @@ export const EN: Record<MessageKey, string> = {
   "credentialDialog.finishLogin": "Finish sign-in",
   "credentialDialog.cancel": "Cancel",
   "credentialDialog.loginHint":
-    "CodeBuddy: device-code polling, completes automatically.|TRAE: browser callback, stored as soon as you authorize; keep this dialog open.|Qoder: device-code sign-in.|CodeArts: OAuth2 authorization code; paste the unreachable 127.0.0.1 callback link back here.|OfficeAce: callback handled in the cloud; use \"Switch account\" for multiple accounts.",
+    "CodeBuddy: device-code polling, completes automatically.|TRAE: browser callback, stored as soon as you authorize; keep this dialog open.|Qoder: device-code sign-in.|CodeArts: OAuth2 authorization code; paste the unreachable 127.0.0.1 callback link back here.|OfficeAce: callback handled in the cloud; use \"Switch account\" for multiple accounts.|GitHub Copilot / Qwen Code: device-code sign-in; enter the code shown below on the GitHub / Qwen authorization page.",
+  "credentialDialog.deviceCodeLabel": "Enter this device code on the authorization page:",
+  "credentialDialog.deviceCodeHint":
+    "The authorization page opened in a new tab. If the code was not filled in automatically, paste it there manually and approve; this dialog detects completion automatically.",
+  "credentialDialog.copyCode": "Copy",
+  "credentialDialog.codeCopied": "Copied",
+  "credentialDialog.codeCopyFailed": "Copy failed; please select and copy manually",
   "credentialDialog.xhxPlaceholder": "Paste the xhx_token value (or the whole cookie)",
   "credentialDialog.addXhx": "Add Raccoon",
   "credentialDialog.lingxiPlaceholder": "Paste the cookie or the wps_sid value",

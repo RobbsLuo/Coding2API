@@ -304,6 +304,31 @@ def test_upstream_auth_start_forwards_force_login_when_supported(admin_client):
         oauth.start = original  # type: ignore[method-assign]
 
 
+def test_upstream_auth_start_returns_device_user_code(admin_client):
+    """设备码轨道（GitHub Copilot / Qwen）要把 user_code 透给前端。
+
+    上游授权页不认 `?user_code=` 预填时，界面只能靠这个字段把码摆给用户，
+    否则用户对着空白输入框无从下手。
+    """
+    from src.provider.base import AuthFlow, AuthSession
+
+    app, client = admin_client
+    oauth = app.state.upstream_auth["codebuddy"]
+
+    async def with_code(username: str, *, force_login: bool = False) -> AuthSession:
+        return AuthSession(flow=AuthFlow.POLL, state="s3", auth_url="https://a",
+                           user_code="ABCD-1234")
+
+    original = oauth.start
+    try:
+        oauth.start = with_code  # type: ignore[method-assign]
+        body = client.post("/api/auth/upstream/start",
+                           json={"provider": "codebuddy"}).json()
+        assert body["user_code"] == "ABCD-1234"
+    finally:
+        oauth.start = original  # type: ignore[method-assign]
+
+
 def test_upstream_auth_cancel_endpoint(admin_client):
     app, client = admin_client
     oauth = app.state.upstream_auth["codebuddy"]

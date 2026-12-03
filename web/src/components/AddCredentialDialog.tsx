@@ -15,6 +15,7 @@ import {
 import { openInviteLink } from "../lib/inviteLinks";
 import { safeHttpUrl } from "../lib/safeUrl";
 import { errorText } from "../lib/errors";
+import { copyText } from "../lib/clipboard";
 import { Button, Field, Input, Notice, Select, Tabs, Textarea } from "../ui";
 
 /**
@@ -150,6 +151,10 @@ export function AddCredentialDialog({
   const [busy, setBusy] = useState(false);
   // 进行中的登录：state 用于 cancel 精确取消那一次流程，timer 用于卸载时清轮询
   const [loginProviders, setLoginProviders] = useState<Provider[]>([]);
+  // 设备码轨道（GitHub Copilot / Qwen Code）的 user_code：上游授权页不一定
+  // 支持 ?user_code= 预填，必须把码显式摆给用户，否则只能对着输入框猜。
+  const [loginCodes, setLoginCodes] = useState<Partial<Record<Provider, string>>>({});
+  const [copiedCode, setCopiedCode] = useState<Provider | null>(null);
   const loginStatesRef = useRef<Partial<Record<Provider, string>>>({});
   const loginTimersRef = useRef<Partial<Record<Provider, number>>>({});
   // CodeArts paste 轨道：授权后把浏览器地址栏里打不开的 127.0.0.1 回调链接粘回来
@@ -226,6 +231,12 @@ export function AddCredentialDialog({
     window.clearInterval(loginTimersRef.current[provider]);
     delete loginTimersRef.current[provider];
     setLoginProviders((previous) => previous.filter((item) => item !== provider));
+    setLoginCodes((previous) => {
+      const next = { ...previous };
+      delete next[provider];
+      return next;
+    });
+    setCopiedCode((previous) => (previous === provider ? null : previous));
   };
 
   const startLogin = async (provider: Provider, forceLogin = false) => {
@@ -243,6 +254,9 @@ export function AddCredentialDialog({
     try {
       const started = await api.upstreamStart(provider, forceLogin);
       loginStatesRef.current[provider] = started.state;
+      if (started.user_code) {
+        setLoginCodes((previous) => ({ ...previous, [provider]: started.user_code as string }));
+      }
       if (!started.auth_url) {
         popup?.close();                        // 上游没给授权地址：关掉空白占位窗
       } else {
@@ -348,6 +362,11 @@ export function AddCredentialDialog({
       if (state) await api.upstreamCancel(provider, state).catch(() => undefined);
     } finally {
       setLoginProviders((previous) => previous.filter((item) => item !== provider));
+      setLoginCodes((previous) => {
+        const next = { ...previous };
+        delete next[provider];
+        return next;
+      });
       onNotice(t("credentialDialog.loginCancelled"));
     }
   };
@@ -458,19 +477,57 @@ export function AddCredentialDialog({
               {LOGIN_PROVIDERS.map((item) => {
                 const pending = loginProviders.includes(item);
                 return pending ? (
-                  <div key={item} className="col-span-2 flex items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-1.5">
-                    <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
-                      <span className="size-1.5 animate-pulse rounded-full bg-primary" aria-hidden />
-                      {providerLabel(item)} {t("credentialDialog.loggingIn")}
-                    </span>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      data-testid={`cancel-login-${item}`}
-                      onClick={() => void cancelLogin(item)}
-                    >
-                      {t("credentialDialog.cancelLogin")}
-                    </Button>
+                  <div key={item} className="col-span-2 space-y-2 rounded-lg bg-muted/60 px-3 py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                        <span className="size-1.5 animate-pulse rounded-full bg-primary" aria-hidden />
+                        {providerLabel(item)} {t("credentialDialog.loggingIn")}
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        data-testid={`cancel-login-${item}`}
+                        onClick={() => void cancelLogin(item)}
+                      >
+                        {t("credentialDialog.cancelLogin")}
+                      </Button>
+                    </div>
+                    {/* 设备码：GitHub 授权页不认 ?user_code= 预填，必须把码摆出来 */}
+                    {loginCodes[item] && (
+                      <div className="space-y-1.5" data-testid={`login-code-${item}`}>
+                        <div className="text-xs text-muted-foreground">
+                          {t("credentialDialog.deviceCodeLabel")}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <code
+                            className="flex-1 rounded-md border border-input bg-background px-3 py-1.5 font-mono text-sm tracking-widest select-all"
+                            data-testid={`login-code-value-${item}`}
+                          >
+                            {loginCodes[item]}
+                          </code>
+                          <Button
+                            size="sm"
+                            variant="default"
+                            className="shrink-0"
+                            data-testid={`copy-login-code-${item}`}
+                            onClick={async () => {
+                              const ok = await copyText(loginCodes[item] as string);
+                              setCopiedCode(ok ? item : null);
+                              onNotice(ok
+                                ? t("credentialDialog.codeCopied")
+                                : t("credentialDialog.codeCopyFailed"));
+                            }}
+                          >
+                            {copiedCode === item
+                              ? t("credentialDialog.codeCopied")
+                              : t("credentialDialog.copyCode")}
+                          </Button>
+                        </div>
+                        <div className="text-xs leading-relaxed text-muted-foreground">
+                          {t("credentialDialog.deviceCodeHint")}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div key={item} className="flex items-center gap-1">

@@ -103,7 +103,7 @@ class CopilotOAuth:
         # 带上 user_code 的完整授权页：用户点开就能直接输码，不必自己抄
         auth_url = f"{verification_uri}?{urlencode({'user_code': user_code})}"
         return AuthSession(flow=AuthFlow.POLL, state=reservation, auth_url=auth_url,
-                           interval=interval, callback_url=None)
+                           interval=interval, callback_url=None, user_code=user_code)
 
     async def poll(self, auth_state: str, username: str) -> AuthResult | None:
         """返回 None 表示仍在等授权；成功后 state 被消费。"""

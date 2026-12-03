@@ -35,6 +35,7 @@ async def test_start_registers_pending_and_hides_device_code():
     session = await _oauth(handler).start("admin")
     assert session.flow is AuthFlow.POLL
     assert session.auth_url == "https://chat.qwen.ai/device?user_code=WXYZ-9876"
+    assert session.user_code == "WXYZ-9876"
     assert session.interval == 5
     assert session.state != "dc"
 

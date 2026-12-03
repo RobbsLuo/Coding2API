@@ -602,6 +602,9 @@ export interface UpstreamAuthStart {
   /** 回调轨道的落点（后端 PUBLIC_BASE_URL + /authorize）；poll 轨道为 null。
    * 透出到界面是为了让「回调地址指错主机」这类静默失败可见。 */
   callback_url?: string | null;
+  /** 设备码轨道（GitHub Copilot / Qwen Code）的用户码：上游授权页不一定
+   * 预填，界面必须显式展示。 */
+  user_code?: string | null;
 }
 
 export interface UpstreamAuthPoll {

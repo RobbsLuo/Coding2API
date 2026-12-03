@@ -93,7 +93,7 @@ class QwenCodeOAuth:
             username, _Pending(device_code=device_code, interval=interval))
         auth_url = f"{verification_uri}?{urlencode({'user_code': user_code})}"
         return AuthSession(flow=AuthFlow.POLL, state=reservation, auth_url=auth_url,
-                           interval=interval, callback_url=None)
+                           interval=interval, callback_url=None, user_code=user_code)
 
     async def poll(self, auth_state: str, username: str) -> AuthResult | None:
         """返回 None 表示仍在等授权；成功后 state 被消费。"""

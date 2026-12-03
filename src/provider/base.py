@@ -992,6 +992,9 @@ class AuthSession:
     auth_url: str | None = None
     interval: int | None = None
     callback_url: str | None = None
+    #: 设备码轨道的用户码（GitHub / Qwen）：上游授权页不一定会从 URL 预填，
+    #: 前端必须把码显式展示给用户，否则只能对着空白输入框猜。
+    user_code: str | None = None
 
 
 @dataclass(slots=True)

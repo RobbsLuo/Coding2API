@@ -377,7 +377,10 @@ def create_router(services: Services) -> APIRouter:
             pending[principal.username] = (time.monotonic(), session.state)
             # 回调轨道没有本地轮询：登录结果由 /authorize 落库后由前端查凭证列表
         return {"flow": session.flow, "state": session.state, "auth_url": session.auth_url,
-                "interval": session.interval, "callback_url": session.callback_url}
+                "interval": session.interval, "callback_url": session.callback_url,
+                # 设备码轨道（GitHub / Qwen）的码要显式给前端：上游授权页不一定
+                # 支持 ?user_code= 预填，用户需要看到码才能输入。
+                "user_code": session.user_code}
 
     @router.post("/api/auth/upstream/poll")
     async def upstream_auth_poll(request: Request, payload: dict,

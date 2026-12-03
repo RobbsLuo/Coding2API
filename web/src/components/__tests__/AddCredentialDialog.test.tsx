@@ -315,6 +315,30 @@ it("记住上次成功导入的渠道", async () => {
     expect(props.onError).toHaveBeenCalledWith("授权地址无效，已中止登录。");
   });
 
+  it("设备码登录把 user_code 摆给用户并可复制", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/upstream/start")) {
+        return jsonResponse({ flow: "poll", state: "s", auth_url: "https://github.com/login/device",
+                              interval: 30, user_code: "ABCD-1234" });
+      }
+      return jsonResponse({ credentials: [], viewer: "root", is_admin: true });
+    }));
+    vi.stubGlobal("open", () => ({ closed: false, close: vi.fn(), opener: {}, location: { href: "" } }));
+    const writeText = vi.fn(async () => undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    const props = renderDialog();
+    await userEvent.click(screen.getByTestId("start-login-copilot"));
+
+    const code = await screen.findByTestId("login-code-value-copilot");
+    expect(code).toHaveTextContent("ABCD-1234");
+    // 授权页仍按原逻辑打开，用户只需把码填进去
+    await userEvent.click(screen.getByTestId("copy-login-code-copilot"));
+    expect(writeText).toHaveBeenCalledWith("ABCD-1234");
+    expect(await screen.findByText("已复制")).toBeInTheDocument();
+    expect(props.onNotice).toHaveBeenCalledWith("已复制");
+  });
+
   it("Esc 关闭对话框（无登录进行中时）", async () => {
     const props = renderDialog();
     expect(screen.getByTestId("add-credential-dialog")).toBeInTheDocument();

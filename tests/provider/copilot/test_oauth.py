@@ -41,6 +41,7 @@ async def test_start_registers_pending_and_hides_device_code():
     session = await _oauth(handler).start("admin")
     assert session.flow is AuthFlow.POLL
     assert session.auth_url == "https://github.com/login/device?user_code=ABCD-1234"
+    assert session.user_code == "ABCD-1234"
     assert session.interval == 5
     assert session.callback_url is None
     # 本地 reservation 不是上游 device_code
