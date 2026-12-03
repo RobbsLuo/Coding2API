@@ -431,6 +431,75 @@ def test_hourly_dim_rollup_matches_incremental(stats):
     assert before == after
 
 
+def test_hourly_columns_constants_match_schema_and_diff_by_four(stats):
+    """两张表的列清单只差 4 列，且常量与真表结构逐列同名同序。
+
+    列名只在 `src/stats/collector.py` 的模块常量里定义一次（`_HOURLY_COLUMNS` /
+    `_HOURLY_DIM_COLUMNS`）；这条用例把常量钉在 schema 上——从常量里删一列或改
+    一列，它立刻失败。
+    """
+    from src.stats.collector import _HOURLY_COLUMNS, _HOURLY_DIM_COLUMNS
+
+    _collector, query = stats
+    conn = query._db.connect()
+
+    def columns_of(table):
+        return tuple(row["name"] for row in conn.execute(f"PRAGMA table_info({table})"))
+
+    assert columns_of("usage_hourly") == _HOURLY_COLUMNS
+    assert columns_of("usage_hourly_dim") == _HOURLY_DIM_COLUMNS
+    # 差异恰好是 3 个维度列 + cost_unknown
+    assert set(_HOURLY_DIM_COLUMNS) - set(_HOURLY_COLUMNS) == {
+        "credential_id", "api_key_id", "error_type", "cost_unknown"}
+    assert set(_HOURLY_COLUMNS) <= set(_HOURLY_DIM_COLUMNS)
+
+
+def test_hourly_dim_equals_hourly_on_shared_columns(stats):
+    """同小时同明细：两张汇总表在共有列上逐列相等（增量与 rollup 两条路径都要成立）。
+
+    全维度表按凭证/Key/错误类型分桶，把差异列按小时/人/渠道/模型再求和就应与
+    汇总表逐列相等——这条断言兜住「有人改其中一张表的列或聚合表达式」。
+    """
+    from src.stats.collector import _HOURLY_COLUMNS
+
+    collector, query = stats
+    now = int(time.time())
+    collector.record(username="u", provider="trae", model="deepseek-v4.1-flash", ok=True,
+                     credential_id="c1", input_tokens=120,
+                     output_tokens=30, cached_tokens=20, credit=0.5,
+                     credit_estimated=True, latency_ms=90, ttfb_ms=12,
+                     cache_hit=True, now=now)
+    collector.record(username="u", provider="trae", model="deepseek-v4.1-flash", ok=False,
+                     credential_id="c2", error_type="rate_limit",
+                     latency_ms=800, now=now)
+
+    keys = ", ".join(_HOURLY_COLUMNS[:4])
+    sums = ", ".join(f"SUM({column})" for column in _HOURLY_COLUMNS[4:])
+    hourly_sql = f"SELECT {', '.join(_HOURLY_COLUMNS)} FROM usage_hourly"
+    dim_sql = f"SELECT {keys}, {sums} FROM usage_hourly_dim GROUP BY {keys}"
+
+    def rows():
+        conn = query._db.connect()
+        return ([tuple(row) for row in conn.execute(hourly_sql)],
+                [tuple(row) for row in conn.execute(dim_sql)])
+
+    incremental = rows()
+    assert incremental[0] == incremental[1] and len(incremental[0]) == 1
+    # 逐列相等不是「都为空」：requests / ok_count 必须真的是 2 / 1
+    assert incremental[0][0][4:6] == (2, 1)
+    collector.rollup_hourly()
+    assert rows() == incremental
+
+
+def test_hourly_upsert_rejects_unknown_table(stats):
+    """拼 SQL 的 helper 只认常量白名单里的两张表，其它表名直接拒绝。"""
+    from src.stats.collector import _hourly_upsert_row
+
+    _collector, query = stats
+    with pytest.raises(ValueError, match="未知的小时汇总表"):
+        _hourly_upsert_row(query._db.connect(), "usage_events", {})
+
+
 def test_hourly_dim_tracks_cost_unknown(tmp_path):
     """`cost_unknown` 只数「拿到用量却定不了价」的行。
 
