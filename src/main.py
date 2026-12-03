@@ -782,9 +782,11 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     # （统计页要「省下的 token」与「同期命中率」并排读）。启动从
     # `DATA_DIR/compress_buckets.json` 读回小时桶，重启不再清空窗口差异；
     # 挂到 app.state 是为了测试可以注入独立实例，不影响进程级单例。
+    # 保留期传零参 lambda 现读运行态覆盖层：管理台改 retention_days 后，
+    # 下一次跨小时裁剪即按新值丢桶（与 StatsQuery/RetentionTask 同口径）。
     compress_stats = CompressStats.load(
         compress_buckets_path(config.data_dir),
-        retention_days=runtime.retention_days)
+        retention_days=lambda: runtime.retention_days)
     executor = Executor(ExecutorDeps(providers=registry, credentials=credentials,
                                      scheduler=Scheduler(
                                          expiry_window=lambda: runtime.quota_expiry_window_seconds,

@@ -864,3 +864,23 @@ def test_compress_stats_retention_days_is_configurable():
     tight.buckets = {first_hour: dict.fromkeys(("triggers",), 1)}
     tight._bump(triggers=1)
     assert first_hour not in tight.buckets
+
+
+def test_compress_stats_retention_days_follows_hot_reload():
+    """保留期现读热更值：管理台改完不必重启，下一次跨小时裁剪即按新值丢桶。"""
+    from src.api.context import CompressStats
+
+    now = {"t": 1_700_000_000.0}
+    days = {"v": 90}
+    stats = CompressStats(clock=lambda: now["t"], retention_days=lambda: days["v"])
+    stats._bump(triggers=1)
+    first_hour = int(now["t"] // 3600) * 3600
+
+    now["t"] += 60 * 86400
+    stats._bump(triggers=1)                # 跨小时触发裁剪；60 天 < 90 天
+    assert first_hour in stats.buckets
+
+    days["v"] = 45                         # 热更（45 天 ≤ 60 天）：无需重启
+    now["t"] += 3600
+    stats._bump(triggers=1)
+    assert first_hour not in stats.buckets
