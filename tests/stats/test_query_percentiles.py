@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 
-from src.stats.query import PERCENTILES
+from src.stats.query import ERROR_TREND_MAX_HOURS, ERROR_TREND_WINDOW_SECONDS, PERCENTILES
 
 
 def _record_latencies(collector, values, *, provider="trae", model="m", username="u",
@@ -396,3 +396,108 @@ def test_errors_rescued_sees_success_before_window_start(stats):
         set_request_id(None)
     rows = query.errors(since=base, until=base + 10, now=base)
     assert rows[0]["failures"] == 1 and rows[0]["rescued"] == 1
+
+
+# ===== 失败趋势（小时汇总聚合，无逐行救援判定）=====
+
+def _seed_hourly_failures(collector, *, now: int):
+    """两小时三组失败 + 一小时成功（成功不计入趋势）。"""
+    for offset in range(3):
+        collector.record(username="u", provider="trae", model="glm", ok=False,
+                         error_type="rate_limit", now=now + offset)
+    collector.record(username="u", provider="trae", model="glm", ok=False,
+                     error_type="upstream_error", now=now + 10)
+    collector.record(username="v", provider="codebuddy", model="kimi", ok=False,
+                     error_type="rate_limit", now=now + 3600)
+    collector.record(username="u", provider="trae", model="glm", ok=True, now=now + 20)
+
+
+def test_error_trend_groups_by_hour_and_error_type(stats):
+    """按小时桶 + error_type 分组；成功行不进趋势，也没有 rescued 字段。"""
+    collector, query = stats
+    now = 1_700_000_000
+    _seed_hourly_failures(collector, now=now)
+    trend = query.error_trend(since=now - 60, now=now + 7200)
+    hour = (now // 3600) * 3600
+    assert trend["points"] == [
+        {"hour": hour, "failures": 4, "error_types": [
+            {"error_type": "rate_limit", "failures": 3},
+            {"error_type": "upstream_error", "failures": 1}]},
+        {"hour": hour + 3600, "failures": 1, "error_types": [
+            {"error_type": "rate_limit", "failures": 1}]},
+    ]
+    assert trend["failures"] == 5
+    assert trend["error_types"] == [{"error_type": "rate_limit", "failures": 4},
+                                    {"error_type": "upstream_error", "failures": 1}]
+    assert all("rescued" not in item for point in trend["points"]
+               for item in point["error_types"])
+    assert trend["truncated"] is False
+
+
+def test_error_trend_reaches_beyond_detail_retention(stats):
+    """小时汇总永久保留：60 天前的失败仍能被趋势查到（明细早已清理）。"""
+    collector, query = stats
+    now = 1_700_000_000
+    old = now - 60 * 86400
+    collector.record(username="u", provider="trae", model="glm", ok=False,
+                     error_type="rate_limit", now=old)
+    # 按明细保留期清理后：明细归因查不到它，趋势（小时汇总）照样查得到
+    collector.purge_expired(45, now=now)
+    assert query.errors(since=old - 60, until=old + 60, now=now) == []
+    trend = query.error_trend(since=old - 60, until=old + 60, now=now)
+    assert trend["failures"] == 1
+    assert trend["points"][0]["error_types"] == [
+        {"error_type": "rate_limit", "failures": 1}]
+
+
+def test_error_trend_sums_match_hourly_dim(stats):
+    """同一窗口内各 error_type 计数之和 == 汇总表对应行的失败计数。"""
+    collector, query = stats
+    now = 1_700_000_000
+    _seed_hourly_failures(collector, now=now)
+    trend = query.error_trend(since=now - 60, until=now + 7200, now=now)
+    expected = query._db.connect().execute(
+        "SELECT SUM(requests - ok_count) AS c FROM usage_hourly_dim "
+        "WHERE hour_utc >= ? AND hour_utc < ?",
+        [(now // 3600) * 3600, ((now + 7200) // 3600) * 3600]).fetchone()["c"]
+    assert sum(item["failures"] for item in trend["error_types"]) == expected == 5
+
+
+def test_error_trend_scope_and_drilldown(stats):
+    """按用户收窄，可选按渠道 / 模型下钻。"""
+    collector, query = stats
+    now = 1_700_000_000
+    _seed_hourly_failures(collector, now=now)
+    window = {"since": now - 60, "until": now + 7200, "now": now}
+    assert query.error_trend(username="v", **window)["failures"] == 1
+    assert query.error_trend(provider="codebuddy", **window)["failures"] == 1
+    assert query.error_trend(model="glm", **window)["failures"] == 4
+    assert query.error_trend(model="nope", **window)["failures"] == 0
+
+
+def test_error_trend_unknown_error_type_grouped_as_none(stats):
+    """`''` 哨兵（未上报）与 NULL 合并成一组 `None`，前端显示「失败」。"""
+    collector, query = stats
+    now = 1_700_000_000
+    collector.record(username="u", provider="trae", model="glm", ok=False, now=now)
+    trend = query.error_trend(since=now - 60, now=now)
+    assert trend["error_types"] == [{"error_type": None, "failures": 1}]
+
+
+def test_error_trend_default_window_is_7_days(stats):
+    """缺省窗口最近 7 天；桶数超上限时从下界截断并标注。"""
+    collector, query = stats
+    now = 1_700_000_000
+    collector.record(username="u", provider="trae", model="glm", ok=False,
+                     error_type="rate_limit", now=now - 60)
+    trend = query.error_trend(now=now)
+    assert trend["failures"] == 1
+    assert trend["until"] - trend["since"] == ERROR_TREND_WINDOW_SECONDS
+    # 窗口只给 until：下界按 until 往前推 7 天
+    only_until = query.error_trend(until=now, now=now)
+    assert only_until["until"] == ((now // 3600) + 1) * 3600
+    assert only_until["since"] == only_until["until"] - ERROR_TREND_WINDOW_SECONDS
+    # 超上限：截断到 MAX_HOURS 个桶，truncated=True
+    wide = query.error_trend(since=0, until=now, now=now)
+    assert wide["truncated"] is True
+    assert (wide["until"] - wide["since"]) // 3600 == ERROR_TREND_MAX_HOURS

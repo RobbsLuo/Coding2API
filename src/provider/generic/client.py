@@ -39,6 +39,30 @@ from ..lazy_clients import LazyClients
 
 EP_CHAT = "/chat/completions"
 EP_MODELS = "/models"
+EP_EMBEDDINGS = "/embeddings"
+
+# 向量模型的 id 标记：多数 OpenAI 兼容网关的 `/models` 只有 id、没有 `type`
+# （`text-embedding-3-small` / `nomic-embed-text` / `bge-m3` / `m3e-base`）。
+# 只认这三个明确标记：宁可漏标（按 id 直接请求仍能调通，只是 `/v1/models`
+# 不标 type），也不要把对话模型误标成 embedding——那会让 RAG 客户端挑中一个
+# 不能向量化的模型。
+_EMBEDDING_ID_HINTS = ("embed", "bge", "m3e")
+
+
+def model_type(item: dict[str, Any]) -> str:
+    """条目能力类型（对外值只有 `chat` / `embedding`）。
+
+    上游声明了 `type == "embedding"` 就照抄（vLLM / LiteLLM 会填），否则按
+    id 推断——标准 OpenAI `/models` 没有能力字段，不推断的话 generic 渠道的
+    向量模型在 `/v1/models` 里永远是 chat，RAG 客户端根本看不到它。
+    """
+    kind = item.get("type")
+    if isinstance(kind, str) and kind.strip().lower() == "embedding":
+        return "embedding"
+    model_id = str(item.get("id") or "").lower()
+    if any(hint in model_id for hint in _EMBEDDING_ID_HINTS):
+        return "embedding"
+    return "chat"
 
 
 def prepare_body(payload: dict[str, Any], model: str) -> dict[str, Any]:
@@ -153,7 +177,7 @@ def parse_all_events(frame) -> list[Event]:
 
 
 class GenericClient(LazyClients):
-    """标准 OpenAI 兼容客户端：`{base}/chat/completions` + `{base}/models`。"""
+    """标准 OpenAI 兼容客户端：`chat/completions` + `models` + `embeddings`。"""
 
     def __init__(self, *, endpoint: str, api_key: str = "",
                  user_agent: str = "",
@@ -219,10 +243,40 @@ class GenericClient(LazyClients):
                 continue
             name = item.get("name")
             models.append(Model(id=model_id,
-                                name=name if isinstance(name, str) else ""))
+                                name=name if isinstance(name, str) else "",
+                                model_type=model_type(item)))
         if not models:
             raise UpstreamProtocolViolation("models api returned no models")
         return models
+
+    async def create_embeddings(self, payload: dict[str, Any], model: str,
+                                api_key: str = "") -> dict[str, Any]:
+        """POST `{base}/embeddings` 并原样返回上游响应体（非流式）。
+
+        `payload.input` 已由兼容层归一成字符串数组，这里只换 model 并转发，
+        其余键（`encoding_format` / `dimensions` / `user`）透传。非 2xx 抛
+        `UpstreamHTTPError`（分类见 `classify_status`，含 `Retry-After`），由
+        executor 按 429 / 5xx / 401 各自冷却或轮换；2xx 但不是 OpenAI 形状
+        （缺 `data` 数组）按协议违规，绝不当成成功透传。
+        """
+        headers = self.headers()
+        key = api_key or self.api_key
+        if key and "Authorization" not in headers:
+            headers["Authorization"] = f"Bearer {key}"
+        # 向量端点是普通 JSON，别把 SSE 的 Accept 发过去（严格网关会 406）
+        headers.pop("Accept", None)
+        body = dict(payload)
+        body["model"] = model
+        body.pop("stream", None)
+        response = await self._short.post(f"{self.endpoint}{EP_EMBEDDINGS}",
+                                          json=body, headers=headers)
+        data = await json_or_raise(response, UpstreamHTTPError, "embeddings",
+                                   message="non-JSON embeddings response",
+                                   with_retry_hints=True)
+        if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+            raise UpstreamProtocolViolation(
+                "embeddings response missing data list")
+        return data
 
 
 def split_models(raw: str) -> list[Model]:
@@ -242,7 +296,7 @@ def parse_frame(frame) -> Event | None:  # pragma: no cover - 仅测试/诊断�
 class GenericProvider:
     """Provider 协议实现：标准 OpenAI 端点 + Bearer 凭证池。
 
-    只实现对话 / 模型列表 / 额度三件事。`probe_quota` 恒 `probe_failed`
+    只实现对话 / 模型列表 / 向量 / 额度四件事。`probe_quota` 恒 `probe_failed`
     （标准端点没有统一的额度 API），签到 / 成长 / 活跃上报 / token 刷新一律
     **不实现**——任务层用 `getattr` 探测，缺方法就跳过。
     """
@@ -289,6 +343,13 @@ class GenericProvider:
             if self.static_models:
                 return list(self.static_models)
             raise
+
+    async def create_embeddings(self, credential_data: dict, payload: dict,
+                                model: str) -> dict:
+        """`POST {base}/embeddings` 透传（非流式，OpenAI 形状原样返回）。"""
+        api_key = str(credential_data.get("api_key") or "")
+        async with paced(self.pacer, self.id):
+            return await self.client.create_embeddings(payload, model, api_key)
 
     async def stream_chat(self, credential_data: dict, payload: dict,
                           model: str) -> AsyncIterator[Event]:
