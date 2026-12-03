@@ -1,21 +1,27 @@
 """OpenAI Embeddings 入站解析（`POST /v1/embeddings`，非流式）。
 
 只做**形状校验与归一**，不发请求：`input` 单字符串归一成单元素列表、显式
-拒绝 `stream=true` 与 `encoding_format=base64`（上游本仓只透传 float 向量，
-接了 base64 等于把「上游可能不支持」变成运行期 500）。与 chat 出口同一套
-错误口径：任何不合规都抛 `InvalidRequest` → 400 `invalid_request`。
+拒绝 `stream=true`。与 chat 出口同一套错误口径：任何不合规都抛
+`InvalidRequest` → 400 `invalid_request`。
+
+`encoding_format` 收 `float` 与 `base64`（OpenAI 官方 SDK 的
+`Literal["float", "base64"]`）：**两种都以 float 向上游取回**，base64 由网关
+侧编码（见 `encode_embeddings_base64`）——上游是否支持 base64 并不统一（Zen
+未声明），透传等于把「上游不支持」变成运行期 500。
 """
 
 from __future__ import annotations
 
+import base64
+import struct
 from dataclasses import dataclass
 from typing import Any
 
 from .request import ChatRequest, InvalidRequest
 
-# 上游 embeddings 的 `encoding_format` 取值。只放通 float：本项目透传上游
-# JSON，base64 需要额外的编解码契约，而上游是否支持并不统一（Zen 未声明）。
-SUPPORTED_ENCODING_FORMATS = frozenset({"float"})
+# 客户端可选的响应编码（OpenAI 官方口径）。注意：**上游请求恒发 float**，
+# base64 只是响应编码，转换在网关侧完成，不依赖上游支持。
+SUPPORTED_ENCODING_FORMATS = frozenset({"float", "base64"})
 
 
 @dataclass(slots=True)
@@ -51,7 +57,7 @@ def parse_embedding_request(body: Any) -> EmbeddingRequest:
     - `input` 不是字符串或字符串数组、空数组、含空串：上游对空串的处置不
       统一（有的 400、有的返回零向量），入口统一拒绝；
     - `stream=true`：本出口非流式，接了也只能忽略，不如明确 400；
-    - `encoding_format` 非 `float`：见模块 docstring。
+    - `encoding_format` 不在 {float, base64}：见模块 docstring。
     """
     if not isinstance(body, dict):
         raise InvalidRequest("request body must be a JSON object")
@@ -68,7 +74,8 @@ def parse_embedding_request(body: Any) -> EmbeddingRequest:
             or encoding_format not in SUPPORTED_ENCODING_FORMATS:
         raise InvalidRequest(
             f"encoding_format {encoding_format!r} is not supported "
-            f"(only {', '.join(sorted(SUPPORTED_ENCODING_FORMATS))})")
+            f"(supported: {', '.join(sorted(SUPPORTED_ENCODING_FORMATS))}; "
+            f"use encoding_format=float or encoding_format=base64)")
     dimensions = _parse_dimensions(body.get("dimensions"))
     user = body.get("user")
     if user is not None and not isinstance(user, str):
@@ -81,10 +88,30 @@ def parse_embedding_request(body: Any) -> EmbeddingRequest:
     raw["input"] = inputs
     if dimensions is not None:
         raw["dimensions"] = dimensions
-    raw["encoding_format"] = encoding_format
+    # 上游**恒要 float**：base64 是网关侧响应编码，上游不一定认这个值。
+    raw["encoding_format"] = "float"
     return EmbeddingRequest(model=model.strip(), inputs=inputs,
                             encoding_format=encoding_format,
                             dimensions=dimensions, user=user, raw=raw)
+
+
+def encode_embeddings_base64(result: dict[str, Any]) -> dict[str, Any]:
+    """把 float 向量响应改写成 `encoding_format=base64` 形状（不修改入参）。
+
+    每个向量编码为 little-endian float32 的 base64 字符串——与 OpenAI 官方
+    一致（`numpy.float32(v).tobytes()` 同字节序）。用标准库 `struct` +
+    `base64`，不引入 numpy / pybase64 依赖。
+
+    `data[i].embedding` 由上游保证是数值数组（非数值已在
+    `create_embeddings` 判过响应形状），故不重复做逐元素类型校验。
+    """
+    encoded = dict(result)
+    encoded["data"] = [{
+        **item, "embedding": base64.b64encode(
+            struct.pack(f"<{len(item['embedding'])}f",
+                        *item["embedding"])).decode("ascii")
+    } for item in result["data"]]
+    return encoded
 
 
 def _parse_input(value: Any) -> list[str]:

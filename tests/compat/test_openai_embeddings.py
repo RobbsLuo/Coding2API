@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import struct
+
 import pytest
 
-from src.compat.openai.embeddings import parse_embedding_request
+from src.compat.openai.embeddings import encode_embeddings_base64, parse_embedding_request
 from src.compat.openai.request import InvalidRequest
 
 
@@ -31,13 +34,43 @@ def test_optional_fields_pass_through():
     assert parsed.raw["user"] == "u1"
 
 
-def test_stream_and_base64_are_rejected():
+def test_stream_is_rejected():
     with pytest.raises(InvalidRequest, match="stream is not supported"):
         _parse(stream=True)
-    with pytest.raises(InvalidRequest, match="encoding_format"):
-        _parse(encoding_format="base64")
-    with pytest.raises(InvalidRequest, match="encoding_format"):
-        _parse(encoding_format=1)
+
+
+def test_base64_is_accepted_but_upstream_still_gets_float():
+    """base64 是网关侧响应编码：入参收下，但转发上游的永远是 float。"""
+    parsed = _parse(encoding_format="base64")
+    assert parsed.encoding_format == "base64"
+    assert parsed.raw["encoding_format"] == "float"
+
+
+def test_unknown_encoding_format_lists_both_supported_values():
+    """报错文案必须可行动：点名 float 与 base64 两个可用值。"""
+    for value in ("pyshort", "FLOAT", 1, True):
+        with pytest.raises(InvalidRequest) as info:
+            _parse(encoding_format=value)
+        message = str(info.value)
+        assert "float" in message and "base64" in message
+
+
+def test_encode_embeddings_base64_round_trips_float32():
+    """编码结果 = little-endian float32 的 base64（与 OpenAI 官方同字节序）。"""
+    result = {
+        "object": "list",
+        "data": [{"object": "embedding", "index": 0, "embedding": [0.1, -0.2]},
+                 {"object": "embedding", "index": 1, "embedding": []}],
+        "usage": {"prompt_tokens": 3, "total_tokens": 3},
+    }
+    encoded = encode_embeddings_base64(result)
+    assert result["data"][0]["embedding"] == [0.1, -0.2]  # 入参不被修改
+    raw = base64.b64decode(encoded["data"][0]["embedding"])
+    assert len(raw) == 2 * 4
+    assert struct.unpack("<2f", raw) == struct.unpack("<2f", struct.pack("<2f", 0.1, -0.2))
+    assert encoded["data"][0]["index"] == 0
+    assert encoded["data"][1]["embedding"] == ""  # 空向量：零字节
+    assert encoded["usage"] == result["usage"]
 
 
 def test_user_must_be_string():
