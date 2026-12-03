@@ -644,7 +644,7 @@ export function UpstreamStatusPage() {
               return (
                 <section key={scope} className="space-y-2">
                   <h2 className="flex items-baseline gap-2 text-sm font-semibold tracking-tight text-foreground">
-                    <span>{label}</span>
+                    <span>{tr(label)}</span>
                     <span className="text-xs font-normal text-muted-foreground tabular-nums">
                       {rows.length}
                     </span>
@@ -653,7 +653,7 @@ export function UpstreamStatusPage() {
                       网格会在短卡旁边留出大片空洞 */}
                   <ul
                     className="divide-y divide-border/70 overflow-hidden rounded-xl bg-card shadow-sm ring-1 ring-border"
-                    aria-label={label}
+                    aria-label={tr(label)}
                   >
                     {rows.map((source) => (
                       <SourceRow key={source.key} source={source} />
