@@ -40,7 +40,78 @@ fi
 # **查不了**（docker 未安装 / daemon 未起）→ 也拒装。放行只在「查询成功且
 # 未命中」之后发生，否则 daemon 停着或改用 podman/宿主直跑时防护会静默失效，
 # 正是要防的双写场景。逃生阀 ALLOW_DUAL_WRITE=1 默认关闭，仅供确认风险后手工放行。
-DATA_DIR_CHECKED="${DATA_DIR:-$ROOT/data}"
+#
+# 探测目录必须与服务真实写入目录一致，否则防护静默 fail-open：服务按项目根 .env
+# 的 DATA_DIR 落库（plist 的 WorkingDirectory 是项目根，相对路径按项目根绝对化），
+# 而探测原先只看环境变量、缺省即 $ROOT/data。用户改了 .env 的 DATA_DIR 后，
+# pgrep/lsof 查的仍是 $ROOT/data，真实写者查不到 → 又变成静默放行。所以先解析出唯一目录，
+# 优先级：显式环境/命令行 DATA_DIR > plist EnvironmentVariables 的 DATA_DIR >
+# 项目根 .env > 默认 $ROOT/data。.env 逐行读、只认 DATA_DIR 一行并去掉成对引号
+# ——不 source 整个文件，避免执行 .env 里的任意命令。
+_dw_abs() {
+    local p="$1"
+    while [[ "$p" == ./* ]]; do p="${p#./}"; done
+    while [[ "$p" == */ && "$p" != / ]]; do p="${p%/}"; done
+    if [[ "$p" == /* ]]; then printf '%s' "$p"; else printf '%s' "$ROOT/$p"; fi
+}
+
+# 项目根 .env 里的 DATA_DIR（去成对引号）；没声明就输出空。
+_dw_from_dotenv() {
+    local line val
+    [[ -f "$ROOT/.env" ]] || return 0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?DATA_DIR[[:space:]]*=(.*)$ ]] || continue
+        val="${BASH_REMATCH[2]}"
+        val="${val#"${val%%[![:space:]]*}"}"
+        val="${val%"${val##*[![:space:]]}"}"
+        case "$val" in
+            \"*\") val="${val#\"}"; val="${val%\"}" ;;
+            \'*\') val="${val#\'}"; val="${val%\'}" ;;
+        esac
+        printf '%s' "$val"
+        return 0
+    done < "$ROOT/.env"
+}
+
+# 模板 plist 的 EnvironmentVariables 里的 DATA_DIR；没有该键 = 未声明，输出空。
+_dw_from_plist() {
+    [[ -f "$TEMPLATE" ]] || return 0
+    awk '
+        /<key>EnvironmentVariables<\/key>/ { inenv = 1; next }
+        inenv && /<\/dict>/ { inenv = 0 }
+        inenv && /<key>DATA_DIR<\/key>/ {
+            if (getline > 0) {
+                sub(/^[ \t]*<string>/, ""); sub(/<\/string>[ \t]*$/, ""); print; exit
+            }
+        }
+    ' "$TEMPLATE"
+}
+
+# 解析出唯一目录；与 .env 声明冲突时立即报错退出（fail-closed，不静默取其一）。
+_dw_resolve_data_dir() {
+    local explicit="${DATA_DIR:-}" from_plist from_env chosen declared
+    from_plist="$(_dw_from_plist)"
+    from_env="$(_dw_from_dotenv)"
+    chosen=""
+    [[ -n "$explicit" ]] && chosen="$(_dw_abs "$explicit")"
+    [[ -n "$chosen" || -z "$from_plist" ]] || chosen="$(_dw_abs "$from_plist")"
+    [[ -n "$chosen" || -z "$from_env" ]] || chosen="$(_dw_abs "$from_env")"
+    [[ -n "$chosen" ]] || chosen="$ROOT/data"
+    if [[ -n "$from_env" ]]; then
+        declared="$(_dw_abs "$from_env")"
+        if [[ "$declared" != "$chosen" ]]; then
+            echo "拒绝安装：DATA_DIR 不一致——显式/plist 解析出 $chosen，项目根 .env 声明 $declared。" >&2
+            echo "服务按 .env 落库，探测按另一个目录会漏掉真实写者（双写防护 fail-open）。" >&2
+            echo "修复：把两者改成同一目录，或删掉 .env 里的 DATA_DIR（默认 $ROOT/data），再重跑本脚本。" >&2
+            exit 1
+        fi
+    fi
+    printf '%s' "$chosen"
+}
+
+# pgrep -f 与 lsof +D 两处探测共用这一份已解析目录。
+DATA_DIR_CHECKED="$(_dw_resolve_data_dir)"
 
 _dw_escape() {
     [[ "${ALLOW_DUAL_WRITE:-0}" == "1" ]] || return 1
