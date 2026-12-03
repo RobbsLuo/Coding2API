@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import type { Credential } from "../api/types";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { Button, Field, Input, Notice } from "../ui";
+import { tr } from "../i18n";
 
 /** 与后端 `src/tags.py` 的 MAX_TAGS / MAX_TAG_LENGTH 对齐（前端先拦一次，减少往返 400）。 */
 export const MAX_TAGS = 16;
@@ -36,10 +37,10 @@ export function parseTagInput(raw: string): string[] {
  * 三条限制与后端一一对应，文案里带上限值，用户不必去翻文档才知道为什么被拒。
  */
 export function validateTags(tags: string[]): string | null {
-  if (tags.length > MAX_TAGS) return `标签最多 ${MAX_TAGS} 条`;
+  if (tags.length > MAX_TAGS) return tr("标签最多 {0} 条", [MAX_TAGS]);
   for (const tag of tags) {
     if (tag.length > MAX_TAG_LENGTH) {
-      return `单个标签最长 ${MAX_TAG_LENGTH} 个字符：「${tag.slice(0, MAX_TAG_LENGTH)}…」`;
+      return tr("单个标签最长 {0} 个字符：「{1}…」", [MAX_TAG_LENGTH, tag.slice(0, MAX_TAG_LENGTH)]);
     }
   }
   return null;
@@ -79,9 +80,9 @@ export function CredentialTagsDialog({
     setBusy(true);
     try {
       await api.setCredentialTags(credential.id, parsed);
-      onSaved(parsed.length ? `标签已保存（${parsed.join(" / ")}）。` : "标签已清空。");
+      onSaved(parsed.length ? tr("标签已保存（{0}）。", [parsed.join(" / ")]) : tr("标签已清空。"));
     } catch (caught) {
-      onError(caught instanceof Error ? caught.message : "标签保存失败");
+      onError(caught instanceof Error ? caught.message : tr("标签保存失败"));
     } finally {
       setBusy(false);
     }
@@ -96,7 +97,7 @@ export function CredentialTagsDialog({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="设置标签"
+        aria-label={tr("设置标签")}
         data-testid="credential-tags-dialog"
         onClick={(event) => event.stopPropagation()}
         className="max-h-[90vh] w-full max-w-md animate-in overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-xl fade-in-0 zoom-in-95"
@@ -104,8 +105,7 @@ export function CredentialTagsDialog({
         <div className="mb-3 flex items-start justify-between gap-3">
           <div>
             <h2 className="flex items-center gap-1.5 text-sm font-semibold">
-              <Tag className="size-4" /> 设置标签
-            </h2>
+              <Tag className="size-4" />{" "}{tr("设置标签")}</h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
               {credential.nickname || credential.id.slice(0, 12)}
             </p>
@@ -113,7 +113,7 @@ export function CredentialTagsDialog({
           <Button
             size="icon"
             variant="ghost"
-            aria-label="关闭"
+            aria-label={tr("关闭")}
             data-testid="credential-tags-close"
             disabled={busy}
             onClick={onClose}
@@ -123,15 +123,15 @@ export function CredentialTagsDialog({
         </div>
 
         <Field
-          label="标签"
+          label={tr("标签")}
           htmlFor="credential-tags-input"
-          hint={`逗号分隔，最多 ${MAX_TAGS} 个、每个不超 ${MAX_TAG_LENGTH} 字符；留空即清除。标签只用于筛选，不影响调度。`}
+          hint={tr("逗号分隔，最多 {0} 个、每个不超 {1} 字符；留空即清除。标签只用于筛选，不影响调度。", [MAX_TAGS, MAX_TAG_LENGTH])}
         >
           <Input
             id="credential-tags-input"
             value={raw}
             data-testid="credential-tags-input"
-            placeholder="生产, 备用, 低倍率"
+            placeholder={tr("生产, 备用, 低倍率")}
             onChange={(event) => {
               setRaw(event.target.value);
               setLocalError(null);
@@ -158,21 +158,17 @@ export function CredentialTagsDialog({
           </div>
         )}
 
-        <Notice tone="muted">
-          标签是给运维看的记号，不参与选号、不改变请求行为。
-        </Notice>
+        <Notice tone="muted">{tr("标签是给运维看的记号，不参与选号、不改变请求行为。")}</Notice>
 
         <div className="mt-4 flex justify-end gap-2">
-          <Button variant="ghost" disabled={busy} onClick={onClose}>
-            取消
-          </Button>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>{tr("取消")}</Button>
           <Button
             variant="primary"
             disabled={busy}
             data-testid="credential-tags-save"
             onClick={() => void submit()}
           >
-            {busy ? "保存中…" : "保存"}
+            {busy ? tr("保存中…") : tr("保存")}
           </Button>
         </div>
       </div>

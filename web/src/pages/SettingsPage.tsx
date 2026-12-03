@@ -11,6 +11,7 @@ import type { RuntimeSetting, TaskRunResult, TaskStatus } from "../api/types";
 import { PageHeader } from "../components/PageHeader";
 import { PageSkeleton } from "../components/PageSkeleton";
 import { Badge, Button, Card, EmptyState, Field, Input, Notice, Panel, QueryErrorState, Select, Tabs } from "../ui";
+import { tr } from "../i18n";
 
 /** 网关卡在 tabs 里的值：加前缀避免与任务 key 撞车（如任务与分组同名）。 */
 const groupTabValue = (key: string) => `gateway-${key}`;
@@ -26,7 +27,7 @@ function tabLabel(name: string): string {
 
 /** 个别仍偏长的任务名在 tab 上用简称（显示用，不影响卡片标题/告警/接口字段）。 */
 const TAB_SHORT_NAMES: Record<string, string> = {
-  model_catalog: "渠道模型刷新",
+  model_catalog: tr("渠道模型刷新"),
 };
 
 /** tab 文案：优先显式简称，其次去掉括号补充，最后回落到原任务名。 */
@@ -80,7 +81,7 @@ function SettingRow({
             <span className="text-sm font-medium">{setting.label}</span>
             <span data-testid={`source-${setting.key}`}>
               <Badge tone={setting.overridden ? "accent" : "muted"}>
-                {setting.overridden ? "DB 覆盖" : "来自 .env"}
+                {setting.overridden ? tr("DB 覆盖") : tr("来自 .env")}
               </Badge>
             </span>
             <code className="text-xs text-muted-foreground">{setting.env_name}</code>
@@ -90,7 +91,7 @@ function SettingRow({
         <div className="flex items-end gap-2 max-sm:w-full">
           <div className="w-44 max-sm:min-w-0 max-sm:flex-1">
             {/* 输入控件的可读名称：Field 的 label 未与控件 id 关联，读屏拿不到「生效值」属于哪一项 */}
-            <Field label={`${setting.label} 生效值`} htmlFor={`input-${setting.key}`}>
+            <Field label={tr("{0} 生效值", [setting.label])} htmlFor={`input-${setting.key}`}>
               {setting.kind === "bool" ? (
                 <Select
                   id={`input-${setting.key}`}
@@ -99,8 +100,8 @@ function SettingRow({
                   data-testid={`input-${setting.key}`}
                   onChange={(event) => onChange(event.target.value)}
                 >
-                  <option value="true">开启</option>
-                  <option value="false">关闭</option>
+                  <option value="true">{tr("开启")}</option>
+                  <option value="false">{tr("关闭")}</option>
                 </Select>
               ) : (
                 <Input
@@ -120,16 +121,13 @@ function SettingRow({
             data-testid={`reset-${setting.key}`}
             onClick={onReset}
           >
-            <RotateCcw className="mr-1 size-3.5" />
-            恢复默认
-          </Button>
+            <RotateCcw className="mr-1 size-3.5" />{tr("恢复默认")}</Button>
         </div>
       </div>
       <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-        <span data-testid={`default-${setting.key}`}>
-          .env 默认：{String(setting.default)}
+        <span data-testid={`default-${setting.key}`}>{tr(".env 默认：")}{String(setting.default)}
         </span>
-        {dirty && <span className="text-warn">未保存的修改</span>}
+        {dirty && <span className="text-warn">{tr("未保存的修改")}</span>}
       </div>
     </div>
   );
@@ -161,22 +159,24 @@ function TaskCard({
 }) {
   const tone = task.last_error ? "danger" : task.last_ok ? "ok" : "muted";
   const stateLabel = !task.enabled
-    ? "已关闭"
+    ? tr("已关闭")
     : task.last_error
-      ? "上次失败"
+      ? tr("上次失败")
       : task.last_ok
-        ? "正常"
-        : "尚未执行";
+        ? tr("正常")
+        : tr("尚未执行");
   // 结果文案：区分「跑了」「没排上（已在跑）」「跑了但 no-op（被开关跳过）」。
   // 三种都叫「已运行」就是在谎报——尤其第三种，任务其实一步没动。
   const resultText = result
     ? result.busy
-      ? "该任务正在运行，本次未重复触发"
+      ? tr("该任务正在运行，本次未重复触发")
       : result.ran
         ? result.last_ok === false
-          ? `已运行，但本轮失败：${result.last_error ?? "未知原因"}`
-          : `已运行一轮${result.last_report ? `：${taskReportLabel(result.last_report)}` : ""}`
-        : "本轮未执行（任务已关闭或未到执行条件）"
+          ? tr("已运行，但本轮失败：{0}", [result.last_error ?? tr("未知原因")])
+          : result.last_report
+          ? tr("已运行一轮：{0}", [taskReportLabel(result.last_report)])
+          : tr("已运行一轮")
+        : tr("本轮未执行（任务已关闭或未到执行条件）")
     : null;
   return (
     <Card
@@ -189,19 +189,18 @@ function TaskCard({
         <span
           className="text-xs text-muted-foreground"
           data-testid={`task-interval-${task.key}`}
-        >
-          周期 {formatDuration(task.interval_seconds)}
+        >{tr("周期")}{" "}{formatDuration(task.interval_seconds)}
         </span>
         <span
           className="text-xs text-muted-foreground"
           data-testid={`task-last-${task.key}`}
         >
           {task.last_finished_at
-            ? `上次执行 ${formatAgo(task.last_finished_at, serverTime)}`
-            : "本进程内尚未执行"}
+            ? tr("上次执行 {0}", [formatAgo(task.last_finished_at, serverTime)])
+            : tr("本进程内尚未执行")}
         </span>
         {task.runs > 0 && (
-          <span className="text-xs text-muted-foreground">已跑 {task.runs} 轮</span>
+          <span className="text-xs text-muted-foreground">{tr("已跑")}{" "}{task.runs}{" "}{tr("轮")}</span>
         )}
         <Button
           size="sm"
@@ -211,11 +210,11 @@ function TaskCard({
           // 关着的任务点了也是 no-op（后端会如实回 ran=false），直接禁用比
           // 「点了没反应」更诚实；运行中禁用则防连点。
           disabled={running || task.running || !task.enabled}
-          title={!task.enabled ? "任务已关闭，先打开对应开关" : undefined}
+          title={!task.enabled ? tr("任务已关闭，先打开对应开关") : undefined}
           onClick={onRun}
         >
           <Play className="mr-1 size-3" />
-          {task.running ? "运行中…" : "立即运行"}
+          {task.running ? tr("运行中…") : tr("立即运行")}
         </Button>
       </div>
       <p className="mt-1 text-xs text-muted-foreground">{task.description}</p>
@@ -229,21 +228,17 @@ function TaskCard({
         </p>
       )}
       {task.last_error && (
-        <p className="mt-1 text-xs text-destructive" data-testid={`task-error-${task.key}`}>
-          最近失败：{task.last_error}
+        <p className="mt-1 text-xs text-destructive" data-testid={`task-error-${task.key}`}>{tr("最近失败：")}{task.last_error}
         </p>
       )}
       {task.last_report && (
-        <p className="mt-1 text-xs text-muted-foreground" data-testid={`task-report-${task.key}`}>
-          最近结果：{taskReportLabel(task.last_report)}
+        <p className="mt-1 text-xs text-muted-foreground" data-testid={`task-report-${task.key}`}>{tr("最近结果：")}{taskReportLabel(task.last_report)}
         </p>
       )}
       {rows.length > 0 ? (
         <div className="mt-2">{rows}</div>
       ) : (
-        <p className="mt-2 text-xs text-muted-foreground" data-testid={`task-noconfig-${task.key}`}>
-          无可热更配置（周期固定，见上方说明）。
-        </p>
+        <p className="mt-2 text-xs text-muted-foreground" data-testid={`task-noconfig-${task.key}`}>{tr("无可热更配置（周期固定，见上方说明）。")}</p>
       )}
     </Card>
   );
@@ -405,7 +400,7 @@ export function SettingsPage() {
     .filter((group) => settings.some((s) => assignTab(s) === groupTabValue(group.value)))
     .map((group) => ({ value: groupTabValue(group.value), label: group.label }));
   if (settings.some((setting) => assignTab(setting) === OTHER_TAB)) {
-    gatewayGroupOptions.push({ value: OTHER_TAB, label: "其他" });
+    gatewayGroupOptions.push({ value: OTHER_TAB, label: tr("其他") });
   }
 
   // 只有两边都有内容时才显示一级 tab；缺一边就直接落到另一边。
@@ -445,14 +440,14 @@ export function SettingsPage() {
         values[setting.key] = toSubmitValue(setting, drafts[setting.key]);
       }
       await api.updateSettings(values);
-      setNotice(`已保存 ${dirty.length} 项，立即生效（DB 覆盖 .env）。`);
+      setNotice(tr("已保存 {0} 项，立即生效（DB 覆盖 .env）。", [dirty.length]));
       setDrafts({});
       await refresh();
       // 黑名单/默认模型改了要立刻反映到 Playground：那里自带列表缓存
       // （queryKey ["playground-models"]，TTL 内不会重取），不失效会显示旧列表。
       await client.invalidateQueries({ queryKey: ["playground-models"] });
     } catch (caught) {
-      setError(errorText(caught, "保存失败，请稍后重试。"));
+      setError(errorText(caught, tr("保存失败，请稍后重试。")));
     } finally {
       setBusy(false);
     }
@@ -464,7 +459,7 @@ export function SettingsPage() {
     setNotice(null);
     try {
       await api.updateSettings({ [setting.key]: null });
-      setNotice(`「${setting.label}」已恢复 .env 默认值。`);
+      setNotice(tr("「{0}」已恢复 .env 默认值。", [setting.label]));
       // 只丢这一项的草稿：其它 tab 里未保存的修改不能因为「恢复默认」被静默丢弃。
       setDrafts((previous) => {
         const next = { ...previous };
@@ -473,7 +468,7 @@ export function SettingsPage() {
       });
       await refresh();
     } catch (caught) {
-      setError(errorText(caught, "恢复失败，请稍后重试。"));
+      setError(errorText(caught, tr("恢复失败，请稍后重试。")));
     } finally {
       setBusy(false);
     }
@@ -520,7 +515,7 @@ export function SettingsPage() {
       const result = await runTask.mutateAsync(key);
       setRunResults((previous) => ({ ...previous, [key]: result }));
     } catch (caught) {
-      setRunError({ key, text: errorText(caught, "触发失败，请稍后重试。") });
+      setRunError({ key, text: errorText(caught, tr("触发失败，请稍后重试。")) });
     } finally {
       setRunningKey(null);
     }
@@ -529,24 +524,20 @@ export function SettingsPage() {
   return (
     <div className="space-y-6" data-testid="settings-page">
       <PageHeader
-        eyebrow="管理"
-        title="任务与配置"
-        description="后台任务的运行情况、周期与开关；改的值存进数据库并立即生效，无需重启。"
+        eyebrow={tr("管理")}
+        title={tr("任务与配置")}
+        description={tr("后台任务的运行情况、周期与开关；改的值存进数据库并立即生效，无需重启。")}
         icon={<SlidersHorizontal className="size-5" />}
       />
 
-      <Notice tone="warn">
-        覆盖优先级：<strong>数据库覆盖值 &gt; .env</strong>。直接改 .env 对已覆盖的项无效——
-        请先在此「恢复默认」，或直接改本页的值。启动期项（密钥、端口、数据目录、上游白名单）
-        不在本页，改它们必须重启。
-      </Notice>
+      <Notice tone="warn">{tr("覆盖优先级：")}<strong>{tr("数据库覆盖值 > .env")}</strong>{tr("。直接改 .env 对已覆盖的项无效—— 请先在此「恢复默认」，或直接改本页的值。启动期项（密钥、端口、数据目录、上游白名单） 不在本页，改它们必须重启。")}</Notice>
 
       <Panel
-        title={`可热更配置（${settings.length}）`}
+        title={tr("可热更配置（{0}）", [settings.length])}
         action={
           <div className="flex items-center gap-2">
             <span className="text-xs text-muted-foreground" data-testid="dirty-count">
-              {dirty.length ? `${dirty.length} 项待保存` : "无改动"}
+              {dirty.length ? tr("{0} 项待保存", [dirty.length]) : tr("无改动")}
             </span>
             <Button
               size="sm"
@@ -555,9 +546,7 @@ export function SettingsPage() {
               data-testid="save-settings"
               onClick={() => void save()}
             >
-              <Save className="mr-1 size-3.5" />
-              保存
-            </Button>
+              <Save className="mr-1 size-3.5" />{tr("保存")}</Button>
           </div>
         }
       >
@@ -573,33 +562,29 @@ export function SettingsPage() {
         )}
         {invalid.length > 0 && (
           <div className="mb-3" data-testid="settings-invalid" role="alert">
-            <Notice tone="danger">
-              有 {invalid.length} 项填写不合法（不能为空或非数字），请先修正。
-            </Notice>
+            <Notice tone="danger">{tr("有")}{" "}{invalid.length}{" "}{tr("项填写不合法（不能为空或非数字），请先修正。")}</Notice>
           </div>
         )}
         {isLoading ? (
           <PageSkeleton variant="table" rows={5} />
         ) : isError ? (
           <QueryErrorState
-            title="运行时配置加载失败"
-            description={errorText(settingsError, "拿不到运行时配置，请稍后重试。")}
+            title={tr("运行时配置加载失败")}
+            description={errorText(settingsError, tr("拿不到运行时配置，请稍后重试。"))}
             onRetry={() => void refetch()}
             data-testid="settings-error-state"
           />
         ) : settings.length === 0 ? (
           <EmptyState
             icon={<SlidersHorizontal className="size-5" />}
-            title="没有可热更配置"
-            description="当前没有可在线调整的配置。"
+            title={tr("没有可热更配置")}
+            description={tr("当前没有可在线调整的配置。")}
             data-testid="no-settings"
           />
         ) : (
           <>
             {!tasksQuery.isLoading && tasks.length === 0 && (
-              <p className="mb-4 text-xs text-muted-foreground" data-testid="no-tasks">
-                拿不到任务运行态（调度尚未启动或接口不可用）；下面按配置项直接列出。
-              </p>
+              <p className="mb-4 text-xs text-muted-foreground" data-testid="no-tasks">{tr("拿不到任务运行态（调度尚未启动或接口不可用）；下面按配置项直接列出。")}</p>
             )}
 
             {tasksQuery.isLoading ? (
@@ -611,8 +596,8 @@ export function SettingsPage() {
                     <Tabs
                       value={activeSection}
                       options={[
-                        { value: "tasks", label: "后台任务" },
-                        { value: "gateway", label: "网关配置" },
+                        { value: "tasks", label: tr("后台任务") },
+                        { value: "gateway", label: tr("网关配置") },
                       ]}
                       onChange={(value) => setSection(value as "tasks" | "gateway")}
                       testId="settings-sections"
@@ -679,9 +664,7 @@ export function SettingsPage() {
                             )}
                           </>
                         ) : (
-                          <p className="text-xs text-muted-foreground" data-testid="no-task-in-group">
-                            该分组下没有已装配的任务。
-                          </p>
+                          <p className="text-xs text-muted-foreground" data-testid="no-task-in-group">{tr("该分组下没有已装配的任务。")}</p>
                         )}
                       </div>
                     </div>
@@ -705,9 +688,7 @@ export function SettingsPage() {
                       {activeRows.length > 0 ? (
                         renderSettings(activeRows)
                       ) : (
-                        <p className="text-xs text-muted-foreground" data-testid="no-gateway-settings">
-                          这里没有配置项。
-                        </p>
+                        <p className="text-xs text-muted-foreground" data-testid="no-gateway-settings">{tr("这里没有配置项。")}</p>
                       )}
                     </div>
                   </>

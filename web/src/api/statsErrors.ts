@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { adminKey } from "./hooks";
-import { acceptLanguageHeader } from "../i18n";
+import { acceptLanguageHeader, tr } from "../i18n";
 
 /**
  * 失败归因（`GET /api/stats/errors`，operator+）。
@@ -57,7 +57,7 @@ async function fetchStatsErrors(
     },
   );
   if (!response.ok) {
-    throw new Error(`失败归因加载失败（HTTP ${response.status}）`);
+    throw new Error(tr("失败归因加载失败（HTTP {0}）", [response.status]));
   }
   return (await response.json()) as StatsErrorsResponse;
 }

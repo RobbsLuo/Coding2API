@@ -19,7 +19,7 @@ import {
   formatNumber,
   formatTimeParts,
   QUOTA_UNIT,
-  STATE_LABEL,
+  credentialStateLabel,
 } from "../../api/display";
 import type { CredentialState } from "../../api/display";
 import { STATE_ORDER } from "../../lib/credentialList";
@@ -212,7 +212,7 @@ export function CredentialGroupHeader({
                                               aria-hidden
                                             />
                                             <span className={STATE_TEXT[state]}>
-                                              {STATE_LABEL[state]}
+                                              {credentialStateLabel(state)}
                                             </span>
                                             <span className="tabular-nums text-muted-foreground">
                                               {" "}

@@ -11,7 +11,7 @@ import type { ModelTimelinePoint } from "../api/types";
 import {
   formatAxisValue,
   formatChartValue,
-  METRIC_AXIS_UNIT,
+  metricAxisUnit,
   RATE_METRICS,
   SPARSE_METRICS,
 } from "../api/display";
@@ -107,7 +107,7 @@ export function ModelTrendChart({
   const isRate = RATE_METRICS.has(currentMetric);
   const data = points.map((point) => ({ ...point, time: point.hour * 1000 }));
   // 单位标签只对不自带单位的指标（计数 / token）显示；耗时/首字的刻度已含 ms/s
-  const axisUnit = METRIC_AXIS_UNIT[currentMetric];
+  const axisUnit = metricAxisUnit(currentMetric);
   const shown = models.slice(0, MAX_LINES);
   const axis = modelTrendAxis(points, models, currentMetric);
 

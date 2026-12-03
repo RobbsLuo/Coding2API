@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { api } from "../api/client";
-import { useI18n, type MessageKey } from "../i18n";
+import { useI18n, type MessageKey, tr } from "../i18n";
 import { providerLabel } from "../api/providers";
 import type { BuiltinProvider, Provider, TosRisk } from "../api/types";
 import { useDialogFocus } from "../hooks/useDialogFocus";
@@ -564,7 +564,7 @@ export function AddCredentialDialog({
                       await api.importCredential(
                         "raccoon",
                         { access_token: raccoonToken.trim() },
-                        "小浣熊",
+                        tr("小浣熊"),
                       );
                       setRaccoonToken("");
                       onImported(t("credentialDialog.addedXhx"));
@@ -605,7 +605,7 @@ export function AddCredentialDialog({
                       await api.importCredential(
                         "lingxi",
                         { cookie: lingxiCookie.trim() },
-                        "灵犀",
+                        tr("灵犀"),
                       );
                       setLingxiCookie("");
                       onImported(t("credentialDialog.addedLingxi"));
@@ -751,7 +751,7 @@ export function AddCredentialDialog({
                   <Notice tone={risk.level === "green" ? "ok" : "warn"}>
                     {t("credentialDialog.tosRating")}
                     {risk.level} —— {risk.reason}
-                    {risk.basis !== "运营判断"
+                    {risk.basis !== tr("运营判断")
                       ? `${t("credentialDialog.tosBasis")}${risk.basis}${t("credentialDialog.tosBasisSuffix")}`
                       : ""}
                   </Notice>

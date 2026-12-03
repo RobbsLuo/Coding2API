@@ -12,7 +12,7 @@ import {
   formatAxisValue,
   formatChartValue,
   formatNumber,
-  METRIC_AXIS_UNIT,
+  metricAxisUnit,
   RATE_METRICS,
 } from "../api/display";
 import { providerChartColor, providerLabel } from "../api/providers";
@@ -135,7 +135,7 @@ export function UsageChart({
     [points],
   );
   // 单位标签只对不自带单位的指标（计数 / token）显示；耗时/首字的刻度已含 ms/s
-  const axisUnit = METRIC_AXIS_UNIT[currentMetric];
+  const axisUnit = metricAxisUnit(currentMetric);
   // 单渠道视图：只画该渠道；总量视图：画后端算好的 `__total`
   const series = scope === "total" ? "__total" : scope;
   const color = scope === "total" ? "var(--chart-1)" : providerChartColor(scope);

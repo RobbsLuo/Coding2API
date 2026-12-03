@@ -4,6 +4,7 @@ import { editMeta, saveCredentialLimits } from "../api/credentials";
 import type { Credential } from "../api/types";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { Button, Field, Input, Notice } from "../ui";
+import { tr } from "../i18n";
 
 /** 空串 / 非法 → null（= 关闭该护栏）；正数原样返回。 */
 function parseLimit(raw: string): number | null {
@@ -89,13 +90,13 @@ export function CredentialLimitsDialog({
       });
       if (result.kind === "conflict") {
         // 冲突：不重试、不覆盖。关掉编辑器，用户刷新后基于最新值再决定。
-        onError("该凭证已被他人修改，本次保存未生效。请刷新后重新确认当前设置。");
+        onError(tr("该凭证已被他人修改，本次保存未生效。请刷新后重新确认当前设置。"));
         onClose();
         return;
       }
-      onSaved("限额已保存，下次选号生效。");
+      onSaved(tr("限额已保存，下次选号生效。"));
     } catch (caught) {
-      onError(caught instanceof Error ? caught.message : "限额保存失败");
+      onError(caught instanceof Error ? caught.message : tr("限额保存失败"));
     } finally {
       setBusy(false);
     }
@@ -110,20 +111,19 @@ export function CredentialLimitsDialog({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="设置限额"
+        aria-label={tr("设置限额")}
         data-testid="credential-limits-dialog"
         onClick={(event) => event.stopPropagation()}
         className="max-h-[90vh] w-full max-w-lg animate-in overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-xl fade-in-0 zoom-in-95"
       >
         <div className="mb-4 flex items-center justify-between">
           <h2 className="flex items-center gap-2 text-sm font-semibold">
-            <Gauge className="size-4 text-muted-foreground" />
-            限额护栏 · {credential.nickname || credential.id.slice(0, 12)}
+            <Gauge className="size-4 text-muted-foreground" />{tr("限额护栏 ·")}{" "}{credential.nickname || credential.id.slice(0, 12)}
           </h2>
           <Button
             size="icon"
             variant="ghost"
-            aria-label="关闭"
+            aria-label={tr("关闭")}
             data-testid="credential-limits-close"
             disabled={busy}
             onClick={onClose}
@@ -132,16 +132,13 @@ export function CredentialLimitsDialog({
           </Button>
         </div>
 
-        <Notice tone="muted">
-          全部留空 = 不受限。护栏在选号前判定，触顶的凭证不再参与对话流量；
-          按模型 token 只停对应模型。当日按北京时间自然日统计。
-        </Notice>
+        <Notice tone="muted">{tr("全部留空 = 不受限。护栏在选号前判定，触顶的凭证不再参与对话流量； 按模型 token 只停对应模型。当日按北京时间自然日统计。")}</Notice>
 
         <div className="mt-4 space-y-4">
           <Field
-            label="保留积分（账户剩余积分 ≤ 该值时停用）"
+            label={tr("保留积分（账户剩余积分 ≤ 该值时停用）")}
             htmlFor="limits-keep-credits-input"
-            hint="给号留底：余额跌到该值就换号，避免跑空。留空关闭。"
+            hint={tr("给号留底：余额跌到该值就换号，避免跑空。留空关闭。")}
           >
             <Input
               id="limits-keep-credits-input"
@@ -150,12 +147,12 @@ export function CredentialLimitsDialog({
               inputMode="decimal"
               value={keepCredits}
               data-testid="limits-keep-credits"
-              placeholder="例如 50"
+              placeholder={tr("例如 50")}
               onChange={(event) => setKeepCredits(event.target.value)}
             />
           </Field>
 
-          <Field label="每日 token 上限（输入 + 输出）" htmlFor="limits-daily-tokens-input" hint="当日累计达到该值即停用。留空关闭。">
+          <Field label={tr("每日 token 上限（输入 + 输出）")} htmlFor="limits-daily-tokens-input" hint={tr("当日累计达到该值即停用。留空关闭。")}>
             <Input
               id="limits-daily-tokens-input"
               type="number"
@@ -163,12 +160,12 @@ export function CredentialLimitsDialog({
               inputMode="numeric"
               value={dailyTokens}
               data-testid="limits-daily-tokens"
-              placeholder="例如 1000000"
+              placeholder={tr("例如 1000000")}
               onChange={(event) => setDailyTokens(event.target.value)}
             />
           </Field>
 
-          <Field label="每日积分上限" htmlFor="limits-daily-credits-input" hint="当日累计 credit 到该值即停用。留空关闭。">
+          <Field label={tr("每日积分上限")} htmlFor="limits-daily-credits-input" hint={tr("当日累计 credit 到该值即停用。留空关闭。")}>
             <Input
               id="limits-daily-credits-input"
               type="number"
@@ -176,15 +173,15 @@ export function CredentialLimitsDialog({
               inputMode="decimal"
               value={dailyCredits}
               data-testid="limits-daily-credits"
-              placeholder="例如 100"
+              placeholder={tr("例如 100")}
               onChange={(event) => setDailyCredits(event.target.value)}
             />
           </Field>
 
           <Field
-            label="按模型 token 上限"
+            label={tr("按模型 token 上限")}
             htmlFor="limits-per-model-input"
-            hint="每行一条 `模型=上限`，如 glm-5=500000。到上限只停该模型。"
+            hint={tr("每行一条 `模型=上限`，如 glm-5=500000。到上限只停该模型。")}
           >
             <textarea
               id="limits-per-model-input"
@@ -198,30 +195,30 @@ export function CredentialLimitsDialog({
           </Field>
 
           <Field
-            label="模型白名单"
+            label={tr("模型白名单")}
             htmlFor="limits-allowed-models-input"
-            hint="逗号分隔的模型名或 glob（如 glm-*、kimi-k3），留空 = 该号参与所有模型。不命中的请求只是这次不选它——不会停用、不会进冷却，换别的模型照常可用。"
+            hint={tr("逗号分隔的模型名或 glob（如 glm-*、kimi-k3），留空 = 该号参与所有模型。不命中的请求只是这次不选它——不会停用、不会进冷却，换别的模型照常可用。")}
           >
             <Input
               id="limits-allowed-models-input"
               value={allowedModels}
               data-testid="limits-allowed-models"
-              placeholder="例如 glm-*,kimi-k3"
+              placeholder={tr("例如 glm-*,kimi-k3")}
               className="font-mono"
               onChange={(event) => setAllowedModels(event.target.value)}
             />
           </Field>
 
           <Field
-            label="模型黑名单"
+            label={tr("模型黑名单")}
             htmlFor="limits-blocked-models-input"
-            hint="逗号分隔的模型名或 glob（如 glm-*）。命中即不参与该模型选号——被某模型封号时只摘掉那一个，其余模型照常可用；与白名单取交集、黑名单优先。留空 = 不限制。"
+            hint={tr("逗号分隔的模型名或 glob（如 glm-*）。命中即不参与该模型选号——被某模型封号时只摘掉那一个，其余模型照常可用；与白名单取交集、黑名单优先。留空 = 不限制。")}
           >
             <Input
               id="limits-blocked-models-input"
               value={blockedModels}
               data-testid="limits-blocked-models"
-              placeholder="例如 glm-5.3"
+              placeholder={tr("例如 glm-5.3")}
               className="font-mono"
               onChange={(event) => setBlockedModels(event.target.value)}
             />
@@ -229,17 +226,13 @@ export function CredentialLimitsDialog({
         </div>
 
         <div className="mt-5 flex justify-end gap-2">
-          <Button variant="ghost" disabled={busy} onClick={onClose}>
-            取消
-          </Button>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>{tr("取消")}</Button>
           <Button
             variant="primary"
             data-testid="limits-save"
             disabled={busy}
             onClick={() => void submit()}
-          >
-            保存
-          </Button>
+          >{tr("保存")}</Button>
         </div>
       </div>
     </div>
