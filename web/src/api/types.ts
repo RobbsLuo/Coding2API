@@ -27,6 +27,7 @@ export type BuiltinProvider =
   | "lingxi"
   | "copilot"
   | "qwen_code";
+import { tr } from "../i18n";
 
 export type Provider = BuiltinProvider | (string & {});
 
@@ -415,15 +416,15 @@ export interface CsvExport {
 export type Role = "admin" | "operator" | "viewer";
 
 export const ROLE_LABELS: Record<Role, string> = {
-  admin: "管理员",
-  operator: "操作员",
-  viewer: "只读",
+  admin: tr("管理员"),
+  operator: tr("操作员"),
+  viewer: tr("只读"),
 };
 
 export const ROLE_OPTIONS: { value: Role; label: string }[] = [
-  { value: "admin", label: "管理员" },
-  { value: "operator", label: "操作员" },
-  { value: "viewer", label: "只读" },
+  { value: "admin", label: tr("管理员") },
+  { value: "operator", label: tr("操作员") },
+  { value: "viewer", label: tr("只读") },
 ];
 
 export interface SessionInfo {

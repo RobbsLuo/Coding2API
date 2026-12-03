@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import base64
+import struct
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -112,6 +115,43 @@ def test_embeddings_returns_vectors(client):
     assert body["usage"]["prompt_tokens"] > 0
 
 
+def test_embeddings_base64_encoding_matches_float(client):
+    """`encoding_format=base64` → 200，向量为 base64 字符串，可无损还原。"""
+    headers = _key(client.app)
+    floats = client.post("/v1/embeddings", headers=headers, json=_body())
+    assert floats.status_code == 200, floats.text
+    expected = [item["embedding"] for item in floats.json()["data"]]
+    upstream_float_payload = dict(client.provider.payload)
+
+    response = client.post("/v1/embeddings", headers=headers,
+                           json=_body(encoding_format="base64"))
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["object"] == "list" and body["model"] == "emb"
+    for index, item in enumerate(body["data"]):
+        assert item["index"] == index and item["object"] == "embedding"
+        raw = base64.b64decode(item["embedding"])
+        assert len(raw) == len(expected[index]) * 4
+        assert list(struct.unpack(f"<{len(expected[index])}f", raw)) \
+            == list(struct.unpack(f"<{len(expected[index])}f",
+                                  struct.pack(f"<{len(expected[index])}f",
+                                              *expected[index])))
+    # 上游请求体不含 base64：始终按 float 取回，网关侧才编码
+    assert client.provider.payload["encoding_format"] == "float"
+    assert client.provider.payload == upstream_float_payload
+
+
+def test_embeddings_rejects_unknown_encoding_with_actionable_message(client):
+    """非法 encoding_format → 400，且 error.message 列出 float 与 base64。"""
+    headers = _key(client.app)
+    response = client.post("/v1/embeddings", headers=headers,
+                           json=_body(encoding_format="pyshort"))
+    assert response.status_code == 400, response.text
+    error = response.json()["error"]
+    assert error["code"] == "invalid_request"
+    assert "float" in error["message"] and "base64" in error["message"]
+
+
 def test_embeddings_single_string_input(client):
     headers = _key(client.app)
     response = client.post("/v1/embeddings", headers=headers,
@@ -140,7 +180,9 @@ def test_embeddings_records_usage_once(client):
     ({"model": "emb", "input": ["a", ""]}, "must not be an empty string"),
     ({"model": "emb", "input": [1]}, "input[0] must be a string"),
     ({"model": "emb", "input": "a", "stream": True}, "stream is not supported"),
-    ({"model": "emb", "input": "a", "encoding_format": "base64"},
+    ({"model": "emb", "input": "a", "encoding_format": "pyshort"},
+     "encoding_format"),
+    ({"model": "emb", "input": "a", "encoding_format": 1},
      "encoding_format"),
     ({"model": "emb", "input": "a", "dimensions": 0}, "positive integer"),
     ({"model": "emb", "input": "a", "dimensions": "8"}, "positive integer"),

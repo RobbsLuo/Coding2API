@@ -2,7 +2,7 @@ import { Fragment, createContext, useCallback, useContext, useMemo, useState } f
 import { EN, ZH, type MessageKey } from "./messages";
 import { setTrLang } from "./text";
 
-export { tr, trText, TEXT_EN, getTrLang, setTrLang } from "./text";
+export { tr, trText, TEXT_EN, getTrLang, setTrLang, auditActionMsgid } from "./text";
 
 export type Lang = "zh" | "en";
 
@@ -46,14 +46,22 @@ function warnDev(message: string): void {
 }
 
 /**
- * 单条文案的语言选择：英文缺项时回落中文，绝不把 key 名渲染到界面。
+ * 单条文案的语言选择：英文缺项时**回落英文 key 本身**，绝不回落中文。
+ *
+ * 验收口径（COD-44）：切到英文后界面不得出现中文。英文缺项时宁可露出 key
+ * （便于定位漏译），也不要把中文塞给英文用户；开发态 console.warn 提醒补译。
  * 导出的目的是让测试能覆盖「英文缺项」这条分支（表里两侧同键，正常路径走不到）。
  */
-export function pickMessage(zh: string, en: string | undefined, lang: Lang): string {
+export function pickMessage(
+  key: string,
+  zh: string,
+  en: string | undefined,
+  lang: Lang,
+): string {
   if (lang !== "en") return zh;
   if (en) return en;
-  warnDev(`[i18n] 缺失英文文案，回落中文：${zh}`);
-  return zh;
+  warnDev(`[i18n] 缺失英文文案，回落 key：${key}`);
+  return key;
 }
 
 /** `t()` 的实现体：未知 key 在开发态告警并渲染空串。 */
@@ -63,7 +71,7 @@ export function translate(key: MessageKey, lang: Lang): string {
     warnDev(`[i18n] 未定义的文案 key：${key}`);
     return "";
   }
-  return pickMessage(zh, (EN as Record<string, string | undefined>)[key], lang);
+  return pickMessage(key, zh, (EN as Record<string, string | undefined>)[key], lang);
 }
 
 export interface I18n {

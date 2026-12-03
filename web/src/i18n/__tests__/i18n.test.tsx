@@ -35,11 +35,15 @@ describe("t() 与文案表", () => {
     expect(translate("credentials.title", "en")).toBe("Credentials");
   });
 
-  it("英文缺项回落中文", () => {
-    expect(pickMessage("兜底中文", undefined, "en")).toBe("兜底中文");
-    expect(pickMessage("兜底中文", "", "en")).toBe("兜底中文");
-    expect(pickMessage("中文", "English", "zh")).toBe("中文");
-    expect(pickMessage("中文", "English", "en")).toBe("English");
+  it("英文缺项回落 key 本身并告警，绝不回落中文", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(pickMessage("nav.missing", "兜底中文", undefined, "en")).toBe("nav.missing");
+    expect(pickMessage("nav.missing", "兜底中文", "", "en")).toBe("nav.missing");
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("nav.missing"));
+    // 中文界面永远用中文源串，不受缺项影响
+    expect(pickMessage("nav.missing", "兜底中文", undefined, "zh")).toBe("兜底中文");
+    expect(pickMessage("nav.credentials", "中文", "English", "zh")).toBe("中文");
+    expect(pickMessage("nav.credentials", "中文", "English", "en")).toBe("English");
   });
 
   it("未知 key 告警且不把 key 名渲染到界面（开发态 console.warn）", () => {

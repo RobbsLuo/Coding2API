@@ -13,7 +13,7 @@
  * 不在这里另起一套「可用」定义，否则筛选结果会和徽章自相矛盾。
  */
 
-import { credentialState, STATE_LABEL } from "../api/display";
+import { credentialState, credentialStateLabel } from "../api/display";
 import type { CredentialState } from "../api/display";
 import { providerLabel, providerRank } from "../api/providers";
 import type { Credential } from "../api/types";
@@ -330,7 +330,7 @@ export function stateOptions(
     (state) => (counts.get(state) ?? 0) > 0 || state === selected,
   ).map((state) => ({
     value: state,
-    label: STATE_LABEL[state],
+    label: credentialStateLabel(state),
     count: counts.get(state) ?? 0,
   }));
 }

@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import type { Credential } from "../api/types";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { Button, Field, Input, Notice } from "../ui";
+import { tr } from "../i18n";
 
 /** 与后端 `src/api/admin_credentials.py` 的 WEIGHT_MIN / WEIGHT_MAX 对齐。 */
 export const MIN_WEIGHT = -1000;
@@ -49,16 +50,16 @@ export function CredentialWeightDialog({
 
   const submit = async () => {
     if (parsed === "invalid") {
-      setLocalError(`权重需为 ${MIN_WEIGHT} ~ ${MAX_WEIGHT} 的整数，留空 = 默认`);
+      setLocalError(tr("权重需为 {0} ~ {1} 的整数，留空 = 默认", [MIN_WEIGHT, MAX_WEIGHT]));
       return;
     }
     setLocalError(null);
     setBusy(true);
     try {
       await api.setCredentialWeight(credential.id, parsed);
-      onSaved(parsed === null ? "权重已恢复默认。" : `权重已设为 ${parsed}。`);
+      onSaved(parsed === null ? tr("权重已恢复默认。") : tr("权重已设为 {0}。", [parsed]));
     } catch (caught) {
-      onError(caught instanceof Error ? caught.message : "权重保存失败");
+      onError(caught instanceof Error ? caught.message : tr("权重保存失败"));
     } finally {
       setBusy(false);
     }
@@ -73,7 +74,7 @@ export function CredentialWeightDialog({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="设置调度权重"
+        aria-label={tr("设置调度权重")}
         data-testid="credential-weight-dialog"
         onClick={(event) => event.stopPropagation()}
         className="max-h-[90vh] w-full max-w-md animate-in overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-xl fade-in-0 zoom-in-95"
@@ -81,8 +82,7 @@ export function CredentialWeightDialog({
         <div className="mb-3 flex items-start justify-between gap-3">
           <div>
             <h2 className="flex items-center gap-1.5 text-sm font-semibold">
-              <Gauge className="size-4" /> 设置调度权重
-            </h2>
+              <Gauge className="size-4" />{" "}{tr("设置调度权重")}</h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
               {credential.nickname || credential.id.slice(0, 12)}
             </p>
@@ -90,7 +90,7 @@ export function CredentialWeightDialog({
           <Button
             size="icon"
             variant="ghost"
-            aria-label="关闭"
+            aria-label={tr("关闭")}
             data-testid="credential-weight-close"
             disabled={busy}
             onClick={onClose}
@@ -100,16 +100,16 @@ export function CredentialWeightDialog({
         </div>
 
         <Field
-          label="权重"
+          label={tr("权重")}
           htmlFor="credential-weight-input"
-          hint={`${MIN_WEIGHT} ~ ${MAX_WEIGHT} 的整数；正数越优先，负数当备用号，留空 = 默认。`}
+          hint={tr("{0} ~ {1} 的整数；正数越优先，负数当备用号，留空 = 默认。", [MIN_WEIGHT, MAX_WEIGHT])}
         >
           <Input
             id="credential-weight-input"
             value={raw}
             inputMode="numeric"
             data-testid="credential-weight-input"
-            placeholder="默认"
+            placeholder={tr("默认")}
             onChange={(event) => {
               setRaw(event.target.value);
               setLocalError(null);
@@ -123,22 +123,17 @@ export function CredentialWeightDialog({
           </p>
         )}
 
-        <Notice tone="muted">
-          权重只影响同类健康号之间的先后，不会把不可用（冷却中 / 已耗尽 / 已停用）
-          的号顶上来。高权重会压过免费优先与在途分摊，建议小幅调整。
-        </Notice>
+        <Notice tone="muted">{tr("权重只影响同类健康号之间的先后，不会把不可用（冷却中 / 已耗尽 / 已停用） 的号顶上来。高权重会压过免费优先与在途分摊，建议小幅调整。")}</Notice>
 
         <div className="mt-4 flex justify-end gap-2">
-          <Button variant="ghost" disabled={busy} onClick={onClose}>
-            取消
-          </Button>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>{tr("取消")}</Button>
           <Button
             variant="primary"
             disabled={busy}
             data-testid="credential-weight-save"
             onClick={() => void submit()}
           >
-            {busy ? "保存中…" : "保存"}
+            {busy ? tr("保存中…") : tr("保存")}
           </Button>
         </div>
       </div>

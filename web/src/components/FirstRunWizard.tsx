@@ -4,27 +4,28 @@ import { Check, KeyRound, Rocket, Server } from "lucide-react";
 import { useCredentials } from "../api/hooks";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { Button } from "./ui/button";
+import { tr } from "../i18n";
 
 const STORAGE_PREFIX = "coding2api.onboarding.v1";
 
 const STEPS = [
   {
-    title: "添加第一个上游账号",
+    title: tr("添加第一个上游账号"),
     description:
-      "凭证管理页支持粘贴 Bearer / Cookie / 登录态等渠道凭据；没有可用账号时网关无法转发请求。",
-    action: "去添加凭证",
+      tr("凭证管理页支持粘贴 Bearer / Cookie / 登录态等渠道凭据；没有可用账号时网关无法转发请求。"),
+    action: tr("去添加凭证"),
   },
   {
-    title: "创建 API Key",
+    title: tr("创建 API Key"),
     description:
-      "给外部客户端（ChatGPT Next Web、LobeChat、Cursor 等）发放 Key。Key 只在创建时完整显示一次。",
-    action: "去创建 Key",
+      tr("给外部客户端（ChatGPT Next Web、LobeChat、Cursor 等）发放 Key。Key 只在创建时完整显示一次。"),
+    action: tr("去创建 Key"),
   },
   {
-    title: "调用一次，验证链路",
+    title: tr("调用一次，验证链路"),
     description:
-      "用任意 OpenAI 兼容客户端指向本站 /v1；下面的 curl 可直接验证。",
-    action: "完成",
+      tr("用任意 OpenAI 兼容客户端指向本站 /v1；下面的 curl 可直接验证。"),
+    action: tr("完成"),
   },
 ] as const;
 
@@ -93,16 +94,14 @@ function WizardGate({ username, onDismiss }: { username: string; onDismiss: () =
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="首次使用向导"
+        aria-label={tr("首次使用向导")}
         data-testid="first-run-wizard"
         className="w-full max-w-lg space-y-4 rounded-xl border border-border bg-card p-5 shadow-xl"
       >
         <div className="flex items-center gap-2">
           <Rocket className="size-4 text-muted-foreground" />
-          <h2 className="text-sm font-semibold">开始使用 Coding2API</h2>
-          <span className="ml-auto text-xs text-muted-foreground" data-testid="wizard-progress">
-            第 {step + 1} / {STEPS.length} 步
-          </span>
+          <h2 className="text-sm font-semibold">{tr("开始使用 Coding2API")}</h2>
+          <span className="ml-auto text-xs text-muted-foreground" data-testid="wizard-progress">{tr("第")}{" "}{step + 1} / {STEPS.length}{" "}{tr("步")}</span>
         </div>
 
         <ol className="flex gap-1.5">
@@ -131,7 +130,7 @@ function WizardGate({ username, onDismiss }: { username: string; onDismiss: () =
             className="overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap break-words"
           >
 {`curl ${window.location.origin}/v1/chat/completions \\
-  -H "Authorization: Bearer <你的 API Key>" \\
+  -H "Authorization: Bearer <your API key>" \\
   -H "Content-Type: application/json" \\
   -d '{"model":"glm-5.2","messages":[{"role":"user","content":"hi"}]}'`}
           </pre>
@@ -143,9 +142,7 @@ function WizardGate({ username, onDismiss }: { username: string; onDismiss: () =
             variant="ghost"
             data-testid="wizard-skip"
             onClick={finish}
-          >
-            跳过，不再提示
-          </Button>
+          >{tr("跳过，不再提示")}</Button>
           <div className="ml-auto flex gap-2">
             {step > 0 && (
               <Button
@@ -153,9 +150,7 @@ function WizardGate({ username, onDismiss }: { username: string; onDismiss: () =
                 variant="ghost"
                 data-testid="wizard-back"
                 onClick={() => setStep(step - 1)}
-              >
-                上一步
-              </Button>
+              >{tr("上一步")}</Button>
             )}
             {step < STEPS.length - 1 ? (
               <>
@@ -164,9 +159,7 @@ function WizardGate({ username, onDismiss }: { username: string; onDismiss: () =
                   variant="ghost"
                   data-testid="wizard-next"
                   onClick={() => setStep(step + 1)}
-                >
-                  稍后配置
-                </Button>
+                >{tr("稍后配置")}</Button>
                 <Button
                   size="sm"
                   variant="default"
@@ -183,8 +176,7 @@ function WizardGate({ username, onDismiss }: { username: string; onDismiss: () =
                 data-testid="wizard-finish"
                 onClick={finish}
               >
-                <Check className="size-3.5" /> 完成
-              </Button>
+                <Check className="size-3.5" />{" "}{tr("完成")}</Button>
             )}
           </div>
         </div>

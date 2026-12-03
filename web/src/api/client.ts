@@ -150,7 +150,7 @@ async function request<T>(path: string, init: RequestInit = {},
     // 超时归一为可展示的 ApiError；调用方主动取消（切页/翻页）原样上抛，
     // react-query 依赖它是 AbortError 来判定「取消」而非「失败」。
     if (guard.timedOut()) {
-      throw new ApiError(0, "timeout", tr("请求超时（{0} 秒）", [timeoutMs / 1000]));
+      throw new ApiError(0, "timeout", tr(tr("请求超时（{0} 秒）"), [timeoutMs / 1000]));
     }
     throw error;
   } finally {
@@ -173,7 +173,7 @@ async function request<T>(path: string, init: RequestInit = {},
     throw new ApiError(
       response.status,
       "invalid_response",
-      tr("服务端返回了非 JSON 响应（可能是反向代理错误页），请检查服务是否正常。"),
+      tr(tr("服务端返回了非 JSON 响应（可能是反向代理错误页），请检查服务是否正常。")),
     );
   }
   return body as T;
@@ -251,7 +251,7 @@ export const api = {
       `/api/billing${query({ month, format })}`,
       { credentials: "same-origin", headers: { "Accept-Language": acceptLanguageHeader() } });
     if (!response.ok) {
-      let message = tr("导出失败（HTTP {0}）", [response.status]);
+      let message = tr(tr("导出失败（HTTP {0}）"), [response.status]);
       try {
         const body = await response.json();
         if (body?.error?.message) message = body.error.message;
@@ -273,7 +273,7 @@ export const api = {
       `/api/credentials/${encodeURIComponent(id)}/export`,
       { credentials: "same-origin", headers: { "Accept-Language": acceptLanguageHeader() } });
     if (!response.ok) {
-      let message = tr("导出失败（HTTP {0}）", [response.status]);
+      let message = tr(tr("导出失败（HTTP {0}）"), [response.status]);
       try {
         const body = await response.json();
         if (body?.error?.message) message = body.error.message;
@@ -307,7 +307,7 @@ export const api = {
       },
     );
     if (!response.ok) {
-      let message = tr("恢复失败（HTTP {0}）", [response.status]);
+      let message = tr(tr("恢复失败（HTTP {0}）"), [response.status]);
       try {
         const body = await response.json();
         if (body?.error?.message) message = body.error.message;
@@ -326,7 +326,7 @@ export const api = {
       headers: { "Accept-Language": acceptLanguageHeader() },
     });
     if (!response.ok) {
-      throw new ApiError(response.status, "download_failed", tr("下载备份失败"));
+      throw new ApiError(response.status, "download_failed", tr(tr("下载备份失败")));
     }
     return response.blob();
   },
@@ -531,7 +531,7 @@ export const api = {
     if (!response.ok) {
       // 与 request() 同口径地还原错误体，页面才能弹一致的中文提示
       let code = "error";
-      let message = tr("导出失败（HTTP {0}）", [response.status]);
+      let message = tr(tr("导出失败（HTTP {0}）"), [response.status]);
       try {
         const body = await response.json();
         if (body?.error) {

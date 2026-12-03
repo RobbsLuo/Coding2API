@@ -12,6 +12,7 @@
 
 import { type ApiKeyWindow, requestApiKeyJson, USAGE_WINDOW_LABELS } from "./apiKeys";
 import { formatCompact, formatMoney, formatNumber } from "./display";
+import { tr } from "../i18n";
 
 /** 六项配额；0 或缺省 = 该项关闭。与服务端 `src/key_quota.py` 一一对应。 */
 export interface KeyQuota {
@@ -34,12 +35,12 @@ export const EMPTY_QUOTA: KeyQuota = {
 
 /** 表单里的一项：字段名 + 中文标签 + 单位说明。 */
 export const QUOTA_FIELDS: { key: keyof KeyQuota; label: string; hint: string; step?: string }[] = [
-  { key: "daily_requests", label: "每日请求数", hint: "0 = 不限制" },
-  { key: "daily_tokens", label: "每日 token", hint: "输入+输出，0 = 不限制" },
-  { key: "daily_cost_usd", label: "每日成本（USD）", hint: "估算值，0 = 不限制", step: "0.01" },
-  { key: "rpm", label: "每分钟请求数", hint: "RPM，0 = 不限制" },
-  { key: "tpm", label: "每分钟 token", hint: "TPM（按预估），0 = 不限制" },
-  { key: "max_concurrency", label: "并发上限", hint: "在途请求数，0 = 不限制" },
+  { key: "daily_requests", label: tr("每日请求数"), hint: tr("0 = 不限制") },
+  { key: "daily_tokens", label: tr("每日 token"), hint: tr("输入+输出，0 = 不限制") },
+  { key: "daily_cost_usd", label: tr("每日成本（USD）"), hint: tr("估算值，0 = 不限制"), step: "0.01" },
+  { key: "rpm", label: tr("每分钟请求数"), hint: tr("RPM，0 = 不限制") },
+  { key: "tpm", label: tr("每分钟 token"), hint: tr("TPM（按预估），0 = 不限制") },
+  { key: "max_concurrency", label: tr("并发上限"), hint: tr("在途请求数，0 = 不限制") },
 ];
 
 /** 当日用量（列表「当日已用」一列）。 */
@@ -85,13 +86,13 @@ export function quotaInput(quota: KeyQuota): KeyQuota | null {
 /** 一行摘要（列表「配额」列）；全关 → 「不限制」。 */
 export function quotaSummary(quota: KeyQuota): string {
   const parts: string[] = [];
-  if (quota.daily_requests) parts.push(`${quota.daily_requests} 次/日`);
-  if (quota.daily_tokens) parts.push(`${quota.daily_tokens} token/日`);
-  if (quota.daily_cost_usd) parts.push(`$${quota.daily_cost_usd}/日`);
+  if (quota.daily_requests) parts.push(tr("{0} 次/日", [quota.daily_requests]));
+  if (quota.daily_tokens) parts.push(tr("{0} token/日", [quota.daily_tokens]));
+  if (quota.daily_cost_usd) parts.push(tr("${0}/日", [quota.daily_cost_usd]));
   if (quota.rpm) parts.push(`${quota.rpm} RPM`);
   if (quota.tpm) parts.push(`${quota.tpm} TPM`);
-  if (quota.max_concurrency) parts.push(`${quota.max_concurrency} 并发`);
-  return parts.join(" · ") || "不限制";
+  if (quota.max_concurrency) parts.push(tr("{0} 并发", [quota.max_concurrency]));
+  return parts.join(" · ") || tr("不限制");
 }
 
 /** 列表行里的 `quota` 文本（`types.ts` 的 ApiKey 未声明该列，故走 unknown）。 */
@@ -125,8 +126,8 @@ export function usageOf(row: unknown): KeyUsageToday {
  * 不说清窗口就会把「今日 0」误读成「一直没用」。
  */
 export function usageLabel(usage: KeyUsageToday, window: ApiKeyWindow): string {
-  if (!usage.requests) return `${USAGE_WINDOW_LABELS[window]}未用`;
-  const parts = [`${formatNumber(usage.requests)} 次`, `${formatCompact(usage.tokens)} token`];
+  if (!usage.requests) return tr("{0}未用", [USAGE_WINDOW_LABELS[window]]);
+  const parts = [tr("{0} 次", [formatNumber(usage.requests)]), `${formatCompact(usage.tokens)} token`];
   if (usage.cost_usd) parts.push(formatMoney(usage.cost_usd, "USD", false));
   return parts.join(" · ");
 }

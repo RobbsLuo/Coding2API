@@ -19,6 +19,7 @@
 
 /** OpenAI 标准推理档位（CodeBuddy 实测只用 high/medium，其余渠道未实测）。 */
 export const EFFORT_LEVELS = ["low", "medium", "high"];
+import { tr } from "../i18n";
 
 /** 与后端 `MAX_TEMPERATURE` / `MAX_OUTPUT_TOKENS` 对齐。 */
 export const MAX_TEMPERATURE = 1000;
@@ -53,9 +54,9 @@ export function buildSamplingParams(input: {
   const temperature = input.temperature.trim();
   if (temperature !== "") {
     const value = Number(temperature);
-    if (!Number.isFinite(value)) return { params: {}, error: "温度必须是数字" };
+    if (!Number.isFinite(value)) return { params: {}, error: tr("温度必须是数字") };
     if (value < 0 || value > MAX_TEMPERATURE) {
-      return { params: {}, error: `温度需在 0–${MAX_TEMPERATURE} 之间` };
+      return { params: {}, error: tr("温度需在 0–{0} 之间", [MAX_TEMPERATURE]) };
     }
     params.temperature = value;
   }
@@ -63,9 +64,9 @@ export function buildSamplingParams(input: {
   const maxTokens = input.maxTokens.trim();
   if (maxTokens !== "") {
     const value = Number(maxTokens);
-    if (!Number.isInteger(value)) return { params: {}, error: "最大输出必须是整数" };
+    if (!Number.isInteger(value)) return { params: {}, error: tr("最大输出必须是整数") };
     if (value <= 0 || value > MAX_OUTPUT_TOKENS) {
-      return { params: {}, error: `最大输出需在 1–${MAX_OUTPUT_TOKENS} 之间` };
+      return { params: {}, error: tr("最大输出需在 1–{0} 之间", [MAX_OUTPUT_TOKENS]) };
     }
     params.max_tokens = value;
   }
