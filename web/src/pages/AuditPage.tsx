@@ -1,6 +1,7 @@
 import { useState } from "react";
+import { tr } from "../i18n";
 import { ScrollText } from "lucide-react";
-import { formatTime } from "../api/display";
+import { auditActionLabel, formatTime } from "../api/display";
 import { useAudit } from "../api/hooks";
 import { useSessionContext } from "../Layout";
 import { useSort } from "../hooks/useSort";
@@ -27,7 +28,6 @@ import {
   TableHeader,
   TableRow,
 } from "../ui";
-import { tr } from "../i18n";
 
 export function AuditPage() {
   const session = useSessionContext();
@@ -108,13 +108,15 @@ export function AuditPage() {
                 <option value="">{tr("全部动作")}</option>
                 {actions.map((item) => (
                   <option key={item} value={item}>
-                    {labels[item] ?? item}
+                    {auditActionLabel(item, labels[item])}
                   </option>
                 ))}
               </Select>
             </Field>
           </div>
-          <Button type="submit" variant="default" size="sm" className="h-8">{tr("应用筛选")}</Button>
+          <Button type="submit" variant="default" size="sm" className="h-8">
+            {tr("应用筛选")}
+          </Button>
           <Button
             type="button"
             variant="ghost"
@@ -128,11 +130,14 @@ export function AuditPage() {
                 setAction("");
               });
             }}
-          >{tr("清空")}</Button>
+          >
+            {tr("清空")}
+          </Button>
         </form>
       </Panel>
 
-      <Panel title={data ? tr("记录（本页 {0} 条）", [events.length]) : tr("记录")} aria-label={tr("审计记录")}>
+      <Panel title={data ? tr("记录（本页 {0} 条）", [events.length]) : tr("记录")}
+             aria-label={tr("审计记录")}>
         {isLoading ? (
           <PageSkeleton variant="table" rows={6} />
         ) : isError ? (
@@ -177,7 +182,7 @@ export function AuditPage() {
                     <TableCell label={tr("动作")}>
                       {/* 失败动作对读屏不可见（颜色语义）：加「失败」文案 */}
                       <Badge tone={event.ok ? "ok" : "danger"} dot>
-                        {labels[event.action] ?? event.action}
+                        {auditActionLabel(event.action, labels[event.action])}
                         {!event.ok && tr("（失败）")}
                       </Badge>
                     </TableCell>
@@ -205,7 +210,9 @@ export function AuditPage() {
         )}
       </Panel>
 
-      <Notice tone="muted">{tr("日志保留期与请求明细一致（默认 45 天），由后台清理任务裁剪。")}</Notice>
+      <Notice tone="muted">
+        {tr("日志保留期与请求明细一致（默认 45 天），由后台清理任务裁剪。")}
+      </Notice>
     </div>
   );
 }

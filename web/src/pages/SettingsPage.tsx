@@ -172,7 +172,7 @@ function TaskCard({
       ? tr("该任务正在运行，本次未重复触发")
       : result.ran
         ? result.last_ok === false
-          ? tr("已运行，但本轮失败：{0}", [result.last_error ?? "未知原因"])
+          ? tr("已运行，但本轮失败：{0}", [result.last_error ?? tr("未知原因")])
           : result.last_report
           ? tr("已运行一轮：{0}", [taskReportLabel(result.last_report)])
           : tr("已运行一轮")

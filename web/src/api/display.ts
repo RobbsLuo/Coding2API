@@ -8,7 +8,7 @@
  */
 
 import type { AlertEvent, Credential, Health, ModelCooldown, ProbeFailureReason, UpstreamLevel } from "../api/types";
-import { getTrLang, tr } from "../i18n";
+import { auditActionMsgid, getTrLang, tr } from "../i18n";
 import { providerLabel } from "./providers";
 
 export type HealthKind = "known" | "unknown" | "noprobe" | "exhausted";
@@ -95,7 +95,7 @@ export function quotaSemantics(credential: Credential): string {
 
 /** 额度语义里嵌的日期：随界面语言换地区格式（英文界面不出现中文月份）。 */
 function quotaDate(epoch: number): string {
-  return new Date(epoch * 1000).toLocaleDateString(getTrLang() === "en" ? "en-US" : "zh-CN");
+  return new Date(epoch * 1000).toLocaleDateString(numberLocale());
 }
 
 /**
@@ -264,7 +264,7 @@ export function formatDuration(seconds: number): string {
 
 export function formatTime(epoch: number | null | undefined): string {
   if (!epoch) return "—";
-  return new Date(epoch * 1000).toLocaleString("zh-CN", { hour12: false });
+  return new Date(epoch * 1000).toLocaleString(numberLocale(), { hour12: false });
 }
 
 /**
@@ -295,6 +295,11 @@ export function formatAgo(epoch: number | null | undefined, now = Date.now() / 1
   if (Math.abs(seconds) < 10) return tr("刚刚");
   const label = formatDuration(Math.abs(seconds));
   return seconds > 0 ? tr("{0}后", [label]) : tr("{0}前", [label]);
+}
+
+export function auditActionLabel(code: string, fallback?: string): string {
+  const msgid = auditActionMsgid(code);
+  return msgid ? tr(msgid) : (fallback ?? code);
 }
 
 /** 任务报告字段的展示名；未知字段回落到原始 key（后端加字段前端不炸）。 */
@@ -454,15 +459,20 @@ export function alertMessage(
   return alert.message.split(alert.scope).join(inSentence);
 }
 
+/** 数字 / 日期格式的地区：英文界面用 en-US，否则紧凑数会露出「万 / 亿」。 */
+export function numberLocale(): string {
+  return getTrLang() === "en" ? "en-US" : "zh-CN";
+}
+
 export function formatNumber(value: number | null | undefined): string {
   if (value === null || value === undefined) return "—";
-  return value.toLocaleString("zh-CN");
+  return value.toLocaleString(numberLocale());
 }
 
 /** 大数紧凑格式（万/亿），用于 token 量级；万以下保持原样。 */
 export function formatCompact(value: number | null | undefined): string {
   if (value === null || value === undefined) return "—";
-  return value.toLocaleString("zh-CN", { notation: "compact", maximumFractionDigits: 1 });
+  return value.toLocaleString(numberLocale(), { notation: "compact", maximumFractionDigits: 1 });
 }
 
 /**
@@ -653,13 +663,13 @@ export function formatAxisValue(value: number, metric: string): string {
     // 单请求成本量级常在 0.01–0.3 元：两位小数会让 0.028 与 0.031 都显示
     // 「0.03」，刻度看起来重复且无法分辨。按量级给 3–4 位小数。
     const digits = Math.abs(value) >= 0.1 ? 3 : 4;
-    return value.toLocaleString("zh-CN", {
+    return value.toLocaleString(numberLocale(), {
       minimumFractionDigits: 0,
       maximumFractionDigits: digits,
     });
   }
   if (metric === "cost") {
-    return value.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+    return value.toLocaleString(numberLocale(), { maximumFractionDigits: 2 });
   }
   if (metric === "success_rate" || metric === "cache_rate") {
     return `${Math.round(value * 100)}%`;

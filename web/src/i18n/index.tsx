@@ -2,7 +2,7 @@ import { Fragment, createContext, useCallback, useContext, useMemo, useState } f
 import { EN, ZH, type MessageKey } from "./messages";
 import { setTrLang } from "./text";
 
-export { tr, trText, TEXT_EN, getTrLang, setTrLang } from "./text";
+export { tr, trText, TEXT_EN, getTrLang, setTrLang, auditActionMsgid } from "./text";
 
 export type Lang = "zh" | "en";
 

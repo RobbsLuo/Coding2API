@@ -449,7 +449,7 @@ function OverviewStrip({
           `flex-grow` 按占比分配宽度而非百分比，2px 间隙才不会被算进总宽。 */}
       <div
         role="img"
-        aria-label={tr("{0} 个源：{1}", [total, barLabel || "暂无数据"])}
+        aria-label={tr("{0} 个源：{1}", [total, barLabel || tr("暂无数据")])}
         className="mt-3 flex h-2.5 w-full gap-[2px] overflow-hidden rounded-full bg-muted"
       >
         {TONE_ORDER.map((tone) =>

@@ -10,8 +10,8 @@ import {
 } from "recharts";
 import type { PercentilePoint } from "../api/types";
 import { formatAxisValue, formatLatency } from "../api/display";
-import { formatTimeTick } from "./UsageChart";
 import { tr } from "../i18n";
+import { formatTimeTick } from "./UsageChart";
 
 /** Y 轴宽度：容下「120 s」这类刻度。 */
 const Y_AXIS_WIDTH = 56;
@@ -146,7 +146,9 @@ export function LatencyChart({
         data-testid="latency-chart-legend"
       >
         <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden className="h-0.5 w-3 rounded-full" style={{ background: "var(--chart-1)" }} />{tr("P50 中位数")}</span>
+          <span aria-hidden className="h-0.5 w-3 rounded-full" style={{ background: "var(--chart-1)" }} />
+          {tr("P50 中位数")}
+        </span>
         <span className="inline-flex items-center gap-1.5">
           <span
             aria-hidden
@@ -155,8 +157,12 @@ export function LatencyChart({
               backgroundImage:
                 "repeating-linear-gradient(to right, var(--chart-3) 0 4px, transparent 4px 7px)",
             }}
-          />{tr("P95 上界")}</span>
-        <span className="text-muted-foreground/80">{tr("只统计成功请求 · 取自逐请求明细（仅")}{" "}{windowDays}{" "}{tr("天）·")}{" "}{unit}{tr("口径")}</span>
+          />
+          {tr("P95 上界")}
+        </span>
+        <span className="text-muted-foreground/80">
+          {tr("只统计成功请求 · 取自逐请求明细（仅 {0} 天）· {1}口径", [windowDays, unit])}
+        </span>
       </div>
     </div>
   );

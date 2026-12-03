@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { tr } from "../i18n";
 import { Ban, Boxes, RefreshCw, Search } from "lucide-react";
 import { useSessionContext } from "../Layout";
 import {
@@ -47,12 +48,11 @@ import {
   Tabs,
 } from "../ui";
 import type { ModelCatalogEntry } from "../api/types";
-import { tr } from "../i18n";
 
 /** 币种切换：价格原始单位是 USD / 百万 token，成本展示以人民币为主，两者都提供。 */
 type Currency = "USD" | "CNY";
 
-const CURRENCIES = [
+const CURRENCIES = () => [
   { value: "USD", label: tr("美元") },
   { value: "CNY", label: tr("人民币") },
 ];
@@ -69,19 +69,23 @@ function formatUnitPrice(
   return `${symbol}${converted.toLocaleString("zh-CN", { maximumFractionDigits: 4 })}`;
 }
 
-/** 上游模态取值 → 中文（未知取值原样回显，上游加值前端不炸）。 */
-const MODALITY_LABEL: Record<string, string> = {
-  text: tr("文本"),
-  image: tr("图片"),
-  pdf: "PDF",
-  audio: tr("音频"),
-  video: tr("视频"),
-  file: tr("文件"),
-};
+/** 上游模态取值 → 界面文案（未知取值原样回显，上游加值前端不炸）。 */
+function modalityLabel(item: string): string {
+  switch (item) {
+    case "text": return tr("文本");
+    case "image": return tr("图片");
+    case "audio": return tr("音频");
+    case "video": return tr("视频");
+    case "file": return tr("文件");
+    // PDF 两种语言同形，但仍走 tr：词典里就是它本身
+    case "pdf": return tr("PDF");
+    default: return item;
+  }
+}
 
 function modalityText(items: string[]): string {
   if (items.length === 0) return "—";
-  return items.map((item) => MODALITY_LABEL[item] ?? item).join(" · ");
+  return items.map(modalityLabel).join(" · ");
 }
 
 /** 能力标签：只列具备的能力；一个都没有时返回空数组（页面显示 —）。 */
@@ -114,9 +118,9 @@ function benchmarkLine(row: ModelCatalogEntry) {
     value === undefined ? "—" : value.toLocaleString("zh-CN");
   return (
     <div title={tr("Artificial Analysis 指数（智能 / 编程 / 智能体），非本服务实测")}>
-      <div>{tr("智")}{" "}{score(b.intelligence_index)}</div>
-      <div className="text-muted-foreground">{tr("编")}{" "}{score(b.coding_index)}</div>
-      <div className="text-muted-foreground">{tr("体")}{" "}{score(b.agentic_index)}</div>
+      <div>{tr("智")} {score(b.intelligence_index)}</div>
+      <div className="text-muted-foreground">{tr("编")} {score(b.coding_index)}</div>
+      <div className="text-muted-foreground">{tr("体")} {score(b.agentic_index)}</div>
     </div>
   );
 }
@@ -144,7 +148,9 @@ function AvailabilityCell({
   return (
     <div className="space-y-1" data-testid={`model-availability-${row.id}`}>
       <div className="flex flex-wrap items-center gap-1">
-        <Badge tone="warn" dot>{tr("近")}{" "}{windowDays}{" "}{tr("天失败")}{" "}{suspected.failures}{" "}{tr("次")}</Badge>
+        <Badge tone="warn" dot>
+          {tr("近 {0} 天失败 {1} 次", [windowDays, suspected.failures])}
+        </Badge>
         {suspected.blocked && <Badge tone="muted">{tr("已屏蔽")}</Badge>}
       </div>
       <div className="text-muted-foreground" title={tr("最后一次失败的请求时刻")}>
@@ -160,7 +166,9 @@ function AvailabilityCell({
           : tr("把 {0} 追加进 MODEL_BLOCKLIST（走设置写接口，记审计）", [suspected.model])}
         onClick={onBlock}
       >
-        <Ban className="size-3" />{tr("加入黑名单")}</Button>
+        <Ban className="size-3" />
+        {tr("加入黑名单")}
+      </Button>
     </div>
   );
 }
@@ -196,12 +204,18 @@ function ProbePanel({
   const locked = rows.filter((row) => row.credentials > 0).length;
   return (
     <Panel title={tr("主动探活")}>
-      <p className="text-xs text-muted-foreground">{tr("探两类 (渠道, 模型)：仍被「该后端无此模型」负缓存锁住的，以及已判死的。 成功即清负缓存、模型立刻回到池子；上游明确说没这个模型才算失败；额度 / 限流 / 网络一律「无法判定」，不禁用。判死即从模型列表摘掉且没有到期时间， 复探成功是唯一恢复入口。")}</p>
+      <p className="text-xs text-muted-foreground">
+        {tr("探两类 (渠道, 模型)：仍被「该后端无此模型」负缓存锁住的，以及已判死的。成功即清负缓存、模型立刻回到池子；上游明确说没这个模型才算失败；额度 / 限流 / 网络一律「无法判定」，不禁用。判死即从模型列表摘掉且没有到期时间，复探成功是唯一恢复入口。")}
+      </p>
       {degraded.length > 0 && (
         <div className="mt-2 space-y-1" data-testid="model-list-degraded">
           <Notice tone="warn">
             {/* 整段包一层 span：ShadAlert 是 grid 容器，多个子元素会被拆成多行 */}
-            <span>{tr("以下渠道的动态模型拉取一直失败，当前列表用的是")}<strong className="font-semibold">{tr("内置静态表")}</strong>{tr("（可能缺少上游新模型）：")}</span>
+            <span>
+              {tr("以下渠道的动态模型拉取一直失败，当前列表用的是")}
+              <strong className="font-semibold">{tr("内置静态表")}</strong>
+              {tr("（可能缺少上游新模型）：")}
+            </span>
           </Notice>
           <ul className="text-xs text-muted-foreground">
             {degraded.map((item) => (
@@ -221,10 +235,14 @@ function ProbePanel({
       ) : loading ? (
         <Empty data-testid="model-probe-loading">{tr("正在读取探活记录…")}</Empty>
       ) : rows.length === 0 ? (
-        <Empty data-testid="model-probe-empty">{tr("当前没有被负缓存锁住的模型，也没有判死 / 探活记录")}</Empty>
+        <Empty data-testid="model-probe-empty">
+          {tr("当前没有被负缓存锁住的模型，也没有判死 / 探活记录")}
+        </Empty>
       ) : (
         <div className="space-y-2">
-          <div className="text-xs text-muted-foreground" data-testid="model-probe-summary">{tr("共")}{" "}{rows.length}{" "}{tr("个 · 仍被负缓存")}{" "}{locked}{" "}{tr("个")}</div>
+          <div className="text-xs text-muted-foreground" data-testid="model-probe-summary">
+            {tr("共 {0} 个 · 仍被负缓存 {1} 个", [rows.length, locked])}
+          </div>
           <Table cards>
             <TableHeader>
               <TableRow>
@@ -249,18 +267,21 @@ function ProbePanel({
                       <div className="flex flex-wrap items-center gap-1">
                         <Badge tone={row.state === "ok" ? "ok"
                           : row.state === "failed" ? "danger" : "muted"}
-                          dot>{tr("探活 ·")}{" "}{probeStateLabel(row.state)}
+                          dot>
+                          {tr("探活 · {0}", [probeStateLabel(row.state)])}
                         </Badge>
                         {manual && <Badge tone="muted">{tr("人工接管")}</Badge>}
                       </div>
                       {row.state === "failed" && row.failures > 0 && (
-                        <div className="text-muted-foreground">{tr("连续失败")}{" "}{row.failures}{" "}{tr("次")}</div>
+                        <div className="text-muted-foreground">
+                          {tr("连续失败 {0} 次", [row.failures])}
+                        </div>
                       )}
                     </TableCell>
                     <TableCell label={tr("负缓存")} className="text-xs">
                       {row.credentials > 0 ? (
                         <span title={tr("仍被 blocked 负缓存避让的号数 · 最晚到期时刻")}>
-                          {row.credentials}{" "}{tr("号 · 至")}{" "}{formatTime(row.until)}
+                          {tr("{0} 号 · 至 {1}", [row.credentials, formatTime(row.until)])}
                         </span>
                       ) : (
                         <span className="text-muted-foreground">{tr("无")}</span>
@@ -276,7 +297,8 @@ function ProbePanel({
                               {formatAgo(row.last_probe_at)}
                             </div>
                             {row.last_ok_at > 0 && (
-                              <div className="text-muted-foreground">{tr("上次成功")}{" "}{formatAgo(row.last_ok_at)}
+                              <div className="text-muted-foreground">
+                                {tr("上次成功 {0}", [formatAgo(row.last_ok_at)])}
                               </div>
                             )}
                           </>
@@ -308,10 +330,13 @@ function ProbePanel({
                           size="sm"
                           data-testid={`probe-now-${key}`}
                           disabled={busy}
-                          title={tr("立即探活 {0}/{1}：成功即清该渠道的 blocked 负缓存（记审计）", [row.provider, row.model])}
+                          title={tr("立即探活 {0}/{1}：成功即清该渠道的 blocked 负缓存（记审计）",
+                            [row.provider, row.model])}
                           onClick={() => onProbe(row)}
                         >
-                          <RefreshCw className="size-3" />{tr("立即探活")}</Button>
+                          <RefreshCw className="size-3" />
+                          {tr("立即探活")}
+                        </Button>
                         <Button
                           variant="ghost"
                           size="sm"
@@ -433,8 +458,9 @@ export function ModelCatalogPage() {
         content: result.state === "ok"
           ? tr("{0} 探活成功，已清除该渠道的负缓存，模型立即回到池子。", [row.model])
           : result.state === "failed"
-            ? tr("{0} 确认不可用：{1}", [row.model, result.error || "上游无此模型"])
-            : tr("{0} 无法判定（不构成下线证据，未做任何禁用）：{1}", [row.model, result.error || "上游无内容"]),
+            ? tr("{0} 确认不可用：{1}", [row.model, result.error || tr("上游无此模型")])
+            : tr("{0} 无法判定（不构成下线证据，未做任何禁用）：{1}",
+                [row.model, result.error || tr("上游无内容")]),
       });
     } catch (caught) {
       push({
@@ -483,7 +509,7 @@ export function ModelCatalogPage() {
       </div>
       <Tabs
         value={currency}
-        options={CURRENCIES}
+        options={CURRENCIES()}
         onChange={(value) => setCurrency(value as Currency)}
         testId="model-currency-tabs"
       />
@@ -492,13 +518,17 @@ export function ModelCatalogPage() {
           checked={onlyAvailable}
           data-testid="model-available-toggle"
           onCheckedChange={(value) => setOnlyAvailable(value === true)}
-        />{tr("只看当前渠道")}</Label>
+        />
+        {tr("只看当前渠道")}
+      </Label>
       <Label className="w-fit cursor-pointer gap-1.5 text-xs font-normal text-muted-foreground">
         <Checkbox
           checked={onlySuspected}
           data-testid="model-suspected-toggle"
           onCheckedChange={(value) => setOnlySuspected(value === true)}
-        />{tr("只看疑似下线")}</Label>
+        />
+        {tr("只看疑似下线")}
+      </Label>
     </div>
   );
 
@@ -544,11 +574,15 @@ export function ModelCatalogPage() {
 
       {isError ? (
         <div data-testid="model-catalog-error">
-          <Notice tone="danger">{tr("模型列表加载失败，请刷新重试；若刚升级服务，请确认后端已重启。")}</Notice>
+          <Notice tone="danger">
+            {tr("模型列表加载失败，请刷新重试；若刚升级服务，请确认后端已重启。")}
+          </Notice>
         </div>
       ) : catalogCount === 0 ? (
         <Panel title={tr("模型列表")}>
-          <Empty data-testid="no-model-catalog">{tr("尚无模型目录快照（后台拉取 OpenRouter 后自动出现），统计里的成本与能力分会显示 —")}</Empty>
+          <Empty data-testid="no-model-catalog">
+            {tr("尚无模型目录快照（后台拉取 OpenRouter 后自动出现），统计里的成本与能力分会显示 —")}
+          </Empty>
         </Panel>
       ) : (
         <Panel title={tr("模型列表（{0} / {1}）", [total, catalogCount])}>
@@ -609,15 +643,16 @@ export function ModelCatalogPage() {
                         </TableCell>
                         <TableCell label={tr("价格")} className="text-right tabular-nums">
                           <div title={tr("输入 单价 · 输出 单价")}>
-                            <span className="text-muted-foreground">{tr("输入")}{" "}</span>
+                            <span className="text-muted-foreground">{tr("输入 ")}</span>
                             {formatUnitPrice(row.input, currency, rate)}
-                            <span className="text-muted-foreground">{" "}{tr("· 输出")}{" "}</span>
+                            <span className="text-muted-foreground"> · {tr("输出 ")}</span>
                             {formatUnitPrice(row.output, currency, rate)}
                           </div>
-                          <div className="text-xs text-muted-foreground" title={tr("缓存读 单价 · 缓存写 单价")}>
-                            <span>{tr("缓存读")}{" "}</span>
+                          <div className="text-xs text-muted-foreground"
+                               title={tr("缓存读 单价 · 缓存写 单价")}>
+                            <span>{tr("缓存读 ")}</span>
                             {formatUnitPrice(row.cache_read, currency, rate)}
-                            <span>{" "}{tr("· 缓存写")}{" "}</span>
+                            <span> · {tr("缓存写 ")}</span>
                             {formatUnitPrice(row.cache_write, currency, rate)}
                           </div>
                         </TableCell>
@@ -630,11 +665,13 @@ export function ModelCatalogPage() {
                             {limitLine(row.max_output)}
                           </div>
                         </TableCell>
-                        <TableCell label={tr("模态")} className="max-w-[9rem] text-xs whitespace-normal break-keep">
+                        <TableCell label={tr("模态")}
+                                   className="max-w-[9rem] text-xs whitespace-normal break-keep">
                           {modalityText(row.input_modalities)} →{" "}
                           {modalityText(row.output_modalities)}
                         </TableCell>
-                        <TableCell label={tr("能力")} className="max-w-[12rem] text-xs whitespace-normal break-keep">
+                        <TableCell label={tr("能力")}
+                                   className="max-w-[12rem] text-xs whitespace-normal break-keep">
                           {caps.length === 0 ? "—" : caps.join(" · ")}
                         </TableCell>
                         <TableCell label={tr("知识截止")} className="text-xs">
@@ -668,8 +705,13 @@ export function ModelCatalogPage() {
       )}
 
       <Notice tone="muted" className="items-start gap-1 px-3 py-2.5 text-xs">
-        <p>{tr("模型 id 为 OpenRouter 的 id（含厂商前缀，如 z-ai/glm-5.3），与本服务对外模型名（归一键）不总是逐个相同；未匹配到定价的模型成本显示 —。价格为「按 token × 公开刊例价」的估算，不是上游真实扣费；匹配口径见「用量统计」页。")}</p>
-        <p>{tr("本表是 OpenRouter 公开收录的范围（数百个模型）。价格列上行是「输入 / 输出」单价、下行是「缓存读 / 缓存写」单价（未声明缓存价时显示 —）。原始单位为 USD / 百万 token；切到人民币按当前汇率（1 USD =")}{" "}{formatNumber(rate)}{" "}{tr("CNY）折算，历史成本按写入时汇率定值、不重算。OpenRouter 的 `created` 是收录时间、不是发布日，故本表只列知识截止。")}</p>
+        <p>
+          {tr("模型 id 为 OpenRouter 的 id（含厂商前缀，如 z-ai/glm-5.3），与本服务对外模型名（归一键）不总是逐个相同；未匹配到定价的模型成本显示 —。价格为「按 token × 公开刊例价」的估算，不是上游真实扣费；匹配口径见「用量统计」页。")}
+        </p>
+        <p>
+          {tr("本表是 OpenRouter 公开收录的范围（数百个模型）。价格列上行是「输入 / 输出」单价、下行是「缓存读 / 缓存写」单价（未声明缓存价时显示 —）。原始单位为 USD / 百万 token；切到人民币按当前汇率（1 USD = {0} CNY）折算，历史成本按写入时汇率定值、不重算。OpenRouter 的 `created` 是收录时间、不是发布日，故本表只列知识截止。",
+            [formatNumber(rate)])}
+        </p>
       </Notice>
     </div>
   );
