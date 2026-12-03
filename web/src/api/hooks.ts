@@ -237,7 +237,8 @@ export function useStatsByUser(username?: string, target?: string, since?: numbe
   });
 }
 
-/** 按凭证聚合：数据源是明细表（仅 45 天），非 admin/operator 看不到他人凭证。 */
+/** 按凭证聚合：数据源是全维度小时汇总（`usage_hourly_dim`，永久保留、整点桶
+ * 粒度），非 admin/operator 看不到他人凭证。 */
 export function useStatsByCredential(username?: string, target?: string, since?: number,
                                      until?: number, sort?: string, order?: string,
                                      enabled = true) {
