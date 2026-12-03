@@ -14,6 +14,7 @@ from src.provider.generic.client import (
     GenericProvider,
     UpstreamHTTPError,
     classify_status,
+    model_type,
     prepare_body,
     split_models,
 )
@@ -180,6 +181,42 @@ async def test_fetch_models_reads_data_list():
     assert models[0].name == "GPT 6.2"
 
 
+async def test_fetch_models_infers_embedding_type():
+    """上游声明 `type` 或 id 带向量标记 → `model_type=embedding`；其余 chat。"""
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": [
+            {"id": "bge-m3"},                          # 无 type，按 id 推断
+            {"id": "text-embedding-3-small"},
+            {"id": "qwen3-8b", "type": "embedding"},   # 上游明确声明
+            {"id": "gpt-6.2", "type": "chat"},
+            {"id": "gpt-7"},
+        ]})
+
+    models = await _client(handler).fetch_models("sk-x")
+    assert [(m.id, m.model_type) for m in models] == [
+        ("bge-m3", "embedding"),
+        ("text-embedding-3-small", "embedding"),
+        ("qwen3-8b", "embedding"),
+        ("gpt-6.2", "chat"),
+        ("gpt-7", "chat"),
+    ]
+
+
+@pytest.mark.parametrize(("item", "expected"), [
+    ({"id": "x", "type": "EMBEDDING"}, "embedding"),
+    ({"id": "x", "type": " embedding "}, "embedding"),
+    ({"id": "x", "type": "chat"}, "chat"),
+    ({"id": "x", "type": 1}, "chat"),
+    ({"id": "M3E-base"}, "embedding"),
+    ({"id": "nomic-embed-text-v1.5"}, "embedding"),
+    # 空 id / 非字符串 id 不能因 `""` 里的空子串被误判（`"" in id` 恒真）
+    ({}, "chat"),
+    ({"id": 123}, "chat"),
+])
+def test_model_type_rules(item, expected):
+    assert model_type(item) == expected
+
+
 async def test_fetch_models_rejects_bad_payloads():
     for body in (b"not json", b'{"data": "x"}', b'{"data": []}'):
         def handler(_request: httpx.Request, body=body) -> httpx.Response:
@@ -217,6 +254,87 @@ async def test_provider_list_models_raises_without_static():
 
 async def test_split_models_trims_and_skips_blank():
     assert [m.id for m in split_models(" a , ,b ")] == ["a", "b"]
+
+
+# ------------------------------------------------------------------ 向量
+
+async def test_client_create_embeddings_posts_and_returns_body():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/embeddings"
+        assert request.headers["authorization"] == "Bearer sk-cred"
+        # 普通 JSON 端点不该带 SSE 的 Accept
+        assert request.headers["accept"] != "text/event-stream"
+        body = json.loads(request.content)
+        assert body == {"input": ["a", "b"], "model": "bge-m3"}
+        return httpx.Response(200, json={"object": "list",
+                                        "data": [{"index": 0, "embedding": [0.1]}],
+                                        "usage": {"prompt_tokens": 2}})
+
+    data = await _client(handler).create_embeddings(
+        {"input": ["a", "b"], "stream": True}, "bge-m3", "sk-cred")
+    assert data["data"][0]["embedding"] == [0.1]
+    assert data["usage"] == {"prompt_tokens": 2}
+
+
+async def test_client_create_embeddings_uses_client_key_when_blank():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == "Bearer sk-client"
+        return httpx.Response(200, json={"data": []})
+
+    data = await _client(handler, api_key="sk-client").create_embeddings({}, "m")
+    assert data == {"data": []}
+
+
+async def test_client_create_embeddings_http_error_carries_retry_hint():
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, content=b'{"error":"slow down"}',
+                              headers={"Retry-After": "7"})
+
+    with pytest.raises(UpstreamHTTPError) as caught:
+        await _client(handler).create_embeddings({"input": ["a"]}, "m", "sk-x")
+    assert caught.value.status == 429
+    assert caught.value.retry_after_seconds == 7
+    assert caught.value.kind() is ErrKind.SOFT
+
+
+async def test_client_create_embeddings_rejects_bad_payloads():
+    for body in (b"not json", b'{"data": "x"}', b'[]'):
+        def handler(_request: httpx.Request, body=body) -> httpx.Response:
+            return httpx.Response(200, content=body)
+
+        with pytest.raises(UpstreamProtocolViolation):
+            await _client(handler).create_embeddings({"input": ["a"]}, "m", "sk-x")
+
+
+async def test_provider_create_embeddings_uses_channel_pacer_key():
+    """节流桶按渠道 id 分（多实例各一条上游，与 stream_chat 同口径）。"""
+    calls: list[str] = []
+
+    class FakePacer:
+        async def wait_turn(self, key=None):
+            calls.append(f"wait:{key}")
+
+        def release(self, key=None):
+            calls.append(f"release:{key}")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": []})
+
+    provider = GenericProvider(client=_client(handler), pacer=FakePacer(),
+                               id="groq")
+    data = await provider.create_embeddings({"api_key": "sk-x"},
+                                            {"input": ["a"]}, "m")
+    assert data == {"data": []}
+    assert calls == ["wait:groq", "release:groq"]
+
+
+async def test_provider_create_embeddings_without_pacer():
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": []})
+
+    provider = GenericProvider(client=_client(handler))
+    assert await provider.create_embeddings({}, {"input": ["a"]}, "m") == {
+        "data": []}
 
 
 # ------------------------------------------------------------------ 装配
