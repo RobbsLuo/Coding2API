@@ -6,7 +6,7 @@
  * （`rescued`），但只覆盖保留期；趋势读小时桶，窗口长，**不含逐行救援判定**
  * （小时桶没有 request_id），故只有失败数、没有「未救回」。
  */
-import { useMemo, useState } from "react";
+import { useRef, useState } from "react";
 import { Footnote, Notice, Panel } from "../../ui";
 import { tr } from "../../i18n";
 import { formatNumber, formatTime, usageErrorLabel } from "../../api/display";
@@ -30,12 +30,16 @@ interface ErrorTrendPanelProps {
 export function ErrorTrendPanel({ username }: ErrorTrendPanelProps) {
   const [days, setDays] = useState<number | null>(7);
   // `since=0` 才是真正的「全部」：缺省会被后端当成「最近 7 天」。
-  // 必须锚定到 days：每次渲染都重算 Date.now() 会让 since 漂移，queryKey
-  // 抖动重复请求（与 StatsPage.tsx 的时间范围 since 同一处理）。
-  const since = useMemo(
-    () => (days === null ? 0 : Math.floor(Date.now() / 1000) - days * DAY_SECONDS),
-    [days],
-  );
+  // 每个时间窗的 since 只在**首次选中**时算一次并记住：切 7 → 30 → 7 时若
+  // 重新 `Date.now()`，第三次的 since 会比第一次晚几秒，queryKey 变了就多打
+  // 一次请求（也让「同一窗口 = 同一 URL」的断言失败）。用 ref 缓存按窗口锚定。
+  const anchorsRef = useRef<Map<number | null, number> | null>(null);
+  anchorsRef.current ??= new Map();
+  if (!anchorsRef.current.has(days)) {
+    anchorsRef.current.set(
+      days, days === null ? 0 : Math.floor(Date.now() / 1000) - days * DAY_SECONDS);
+  }
+  const since = anchorsRef.current.get(days) ?? 0;
   const trend = useStatsErrorTrend(username, since);
   const retentionDays = useRetentionDays();
   const data = trend.data;
