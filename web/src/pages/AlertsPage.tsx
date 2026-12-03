@@ -134,7 +134,11 @@ export function AlertsPage() {
                     <TableCell label={tr("对象")} className="text-xs">
                       <span title={alert.scope}>{alertScopeLabel(alert)}</span>
                     </TableCell>
-                    <TableCell label={tr("说明")} className="text-xs">{alertMessage(alert)}</TableCell>
+                    {/* 说明是整行最长的文本：锁 32rem 并允许折行，避免把推送 / 操作列
+                      挤出卡片（原 nowrap 让表格宽出 200px）。 */}
+                    <TableCell label={tr("说明")} className="max-w-[32rem] whitespace-normal break-words text-xs">
+                      {alertMessage(alert)}
+                    </TableCell>
                     <TableCell label={tr("推送")}>
                       {alert.delivered === 1 ? (
                         <Badge tone="ok" dot>{tr("已推送")}</Badge>

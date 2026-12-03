@@ -2,6 +2,7 @@ import { screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { I18nProvider } from "@/i18n";
+import { ApiKeysPage } from "../ApiKeysPage";
 import { BackupsPage } from "../BackupsPage";
 import { LogsPage } from "../LogsPage";
 import { SettingsPage } from "../SettingsPage";
@@ -46,6 +47,30 @@ beforeEach(() => {
 });
 
 describe("设置 / 日志 / 备份 / 上游状态 / 统计：英文态可读", () => {
+  it("API Key 列表：用量窗口的表头与切换按钮为英文", async () => {
+    // USAGE_WINDOW_LABELS 曾被 api/hooks.ts 在 I18nProvider 设语言前静态求值，
+    // 切到英文后表头仍是「今日」。这里锁住渲染点再过 tr 的契约。
+    mockFetch({
+      "/api/api-keys": {
+        api_keys: [{
+          id: "key_1", username: "root", name: "laptop", preview: "sk-…Ab3d",
+          created_at: 1_700_000_000, last_used_at: null, provider_binding: "",
+          allowed_ips: "", allowed_models: "", usage: { requests: 0, tokens: 0, cost_usd: 0 },
+        }],
+        total: 1,
+        window: "today",
+        providers: [],
+      },
+    });
+    renderEn(<ApiKeysPage />);
+    const table = await screen.findByTestId("keys-table");
+    expect(table).toHaveTextContent("Usage · Today");
+    expect(screen.getByTestId("usage-window-today")).toHaveTextContent("Today");
+    expect(screen.getByTestId("usage-window-7d")).toHaveTextContent("Last 7 days");
+    expect(screen.getByTestId("key-usage-key_1")).toHaveTextContent("Today unused");
+    expect(table.textContent ?? "").not.toMatch(CJK);
+  });
+
   it("设置页：页头、一级与二级 tab 为英文，后端下发的中文项名原样透传", async () => {
     // 后端 SETTINGS / GROUPS / TASK_GROUPS 的 label 都是中文：英文界面按源串查表，
     // 命中的（任务名、组名）译成英文，未命中的（配置项名称 / 说明）原样透传。

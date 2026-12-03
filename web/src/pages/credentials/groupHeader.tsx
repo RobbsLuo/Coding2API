@@ -190,7 +190,10 @@ export function CredentialGroupHeader({
                                   宽屏恢复一行。（今日签到在右簇，与模型一起贴右。） */}
                               <span className="flex flex-wrap items-center gap-x-3 gap-y-2 max-md:grid max-md:w-full max-md:grid-cols-2">
                                 {/* 状态分布：只列出现过的态，图标语义与行内状态徽章同源 */}
-                                <span className="flex w-24 min-w-0 shrink-0 items-center gap-2 max-md:w-auto">
+                                {/* 固定宽度是列对齐的契约（各渠道同一块同一宽度）；英文比中文长，
+                                    宽度按最长标签校准（Status 需要 144、expiring 需要 144），
+                                    过窄会把「Cooling down」挤进额度块。 */}
+                                <span className="flex w-36 shrink-0 items-center gap-2 max-md:w-auto">
                                   <span className="grid size-7 shrink-0 place-items-center rounded-md bg-background text-muted-foreground ring-1 ring-border/70">
                                     <Activity className="size-3.5" aria-hidden />
                                   </span>
@@ -228,7 +231,7 @@ export function CredentialGroupHeader({
                                 {/* 额度合计：占比环 + 剩余 / 总量（标签行带精确百分比）。
                                     免费层（zen / kilo）无额度接口，null 显示 — 且不出环，
                                     退回一个中性图标位保持各块对齐。 */}
-                                <span className="flex w-48 min-w-0 shrink-0 items-center gap-2 max-md:w-auto">
+                                <span className="flex w-44 shrink-0 items-center gap-2 max-md:w-auto">
                                   {quotaPct !== null ? (
                                     <span data-testid={`group-${group.key}-quota-pct`}>
                                       <QuotaRing pct={quotaPct} />
@@ -270,7 +273,7 @@ export function CredentialGroupHeader({
                                     缺席的窗口不渲染（轨道留空），前几块的对齐不受影响。 */}
                                 {hasExpiring && (
                                   <span
-                                    className="flex w-32 min-w-0 shrink-0 items-center gap-2 max-md:w-auto"
+                                    className="flex w-36 shrink-0 items-center gap-2 max-md:w-auto"
                                     data-testid={`group-${group.key}-expiring`}
                                     title={tr("组内各号主窗口（{0}）内将到期的积分合计（调度窗口，非单笔到期时刻）", [formatDuration(expiryWindow)])}
                                   >
@@ -289,7 +292,7 @@ export function CredentialGroupHeader({
                                 )}
                                 {hasExpiringSecondary && (
                                   <span
-                                    className="flex w-32 min-w-0 shrink-0 items-center gap-2 max-md:w-auto"
+                                    className="flex w-36 shrink-0 items-center gap-2 max-md:w-auto"
                                     data-testid={`group-${group.key}-expiring-secondary`}
                                     title={tr("组内各号次窗口（{0}）内将到期的积分合计，含主窗口的部分（调度窗口，非单笔到期时刻）", [formatDuration(expirySecondaryWindow)])}
                                   >
@@ -318,7 +321,7 @@ export function CredentialGroupHeader({
                             <span className="flex w-full shrink-0 items-center gap-1 max-md:pb-1 max-md:gap-2 lg:w-auto">
                               {showCheckin && (
                                 <span
-                                  className="flex w-28 min-w-0 items-center gap-2 pr-2 max-md:w-auto max-md:flex-1 max-lg:shrink-0"
+                                  className="flex w-40 items-center gap-2 pr-2 max-md:w-auto max-md:flex-1 max-lg:shrink-0"
                                   data-testid={`group-${group.key}-checkin`}
                                   title={checkinTitle}
                                 >
@@ -416,7 +419,7 @@ export function CredentialGroupHeader({
                                 >
                                   <button
                                     type="button"
-                                    className="flex w-44 min-w-0 cursor-help items-center gap-2 rounded-md py-2 pr-1 pl-1 text-left focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none max-md:w-auto max-md:flex-1 max-lg:shrink-0"
+                                    className="flex w-48 min-w-0 cursor-help items-center gap-2 rounded-md py-2 pr-1 pl-1 text-left focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none max-md:w-auto max-md:flex-1 max-lg:shrink-0"
                                     data-testid={`group-${group.key}-model-count`}
                                   >
                                     <span className="grid size-7 shrink-0 place-items-center rounded-md bg-background text-muted-foreground ring-1 ring-border/70">

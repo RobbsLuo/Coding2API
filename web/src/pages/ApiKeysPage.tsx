@@ -288,7 +288,7 @@ export function ApiKeysPage() {
                   data-testid={`usage-window-${option.value}`}
                   onClick={() => changeWindow(option.value)}
                 >
-                  {option.label}
+                  {option.label()}
                 </Button>
               ))}
             </div>
@@ -345,7 +345,7 @@ export function ApiKeysPage() {
                 <TableHead>{tr("来源 IP")}</TableHead>
                 <TableHead>{tr("模型白名单")}</TableHead>
                 <TableHead>{tr("配额")}</TableHead>
-                <TableHead>{tr("用量 · ")}{USAGE_WINDOW_LABELS[usageWindow]}</TableHead>
+                <TableHead>{tr("用量 · {0}", [USAGE_WINDOW_LABELS[usageWindow]()])}</TableHead>
                 <SortableHead label={tr("创建时间")} columnKey="created_at" active={sort === "created_at"}
                               direction={order} onToggle={toggleSort} testId="sort-created_at" />
                 <TableHead className="text-right">{tr("操作")}</TableHead>

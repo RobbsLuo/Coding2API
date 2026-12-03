@@ -612,22 +612,29 @@ export function ModelCatalogPage() {
                   <TableRow>
                     <SortableHead label={tr("模型")} columnKey="id" active={sort === "id"}
                                   direction={order} onToggle={toggle} testId="sort-id" />
+                    {/* 表头允许折行：英文长表头（Benchmark score / Knowledge cutoff）在
+                      1440 下会把知识截止与可用性两列顶出卡片；折行后整表正好落在
+                      卡片宽度内，内容行不必横向滚动。 */}
                     <SortableHead label={tr("价格（{0}）", [priceUnit])} columnKey="input"
                                   active={sort === "input"} direction={order}
-                                  onToggle={toggle} align="right" testId="sort-input" />
+                                  onToggle={toggle} align="right" className="whitespace-normal"
+                                  testId="sort-input" />
                     <SortableHead label={tr("能力分")} columnKey="intelligence"
                                   active={sort === "intelligence"} direction={order}
-                                  onToggle={toggle} testId="sort-intelligence"
+                                  onToggle={toggle} className="whitespace-normal"
+                                  testId="sort-intelligence"
                                   hint={<ColumnHint text={tr("Artificial Analysis 三项指数（智 / 编 / 体），非本服务实测。点列头按「智」排序；无分数行排末尾。")} />} />
                     <SortableHead label={tr("上下文 / 输出")} columnKey="context"
                                   active={sort === "context"} direction={order}
-                                  onToggle={toggle} testId="sort-context" />
-                    <TableHead>{tr("输入 → 输出模态")}</TableHead>
-                    <TableHead>{tr("能力")}</TableHead>
+                                  onToggle={toggle} className="whitespace-normal"
+                                  testId="sort-context" />
+                    <TableHead className="whitespace-normal">{tr("输入 → 输出模态")}</TableHead>
+                    <TableHead className="whitespace-normal">{tr("能力")}</TableHead>
                     <SortableHead label={tr("知识截止")} columnKey="knowledge"
                                   active={sort === "knowledge"} direction={order}
-                                  onToggle={toggle} testId="sort-knowledge" />
-                    <TableHead>{tr("可用性")}</TableHead>
+                                  onToggle={toggle} className="whitespace-normal"
+                                  testId="sort-knowledge" />
+                    <TableHead className="whitespace-normal">{tr("可用性")}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>

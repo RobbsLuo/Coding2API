@@ -65,8 +65,13 @@ export function KeyRow({
       <TableCell label={tr("配额")} className="text-xs" data-testid={`key-quota-${item.id}`}>
         {quotaSummary(quotaOf(item))}
       </TableCell>
-      <TableCell label={tr("用量 · {0}", [USAGE_WINDOW_LABELS[window]])} className="text-xs"
-                 data-testid={`key-usage-${item.id}`}>
+      {/* 用量三段（次数 / token / 成本）在 1440 下会顶宽：允许换行并锁 10rem，
+          否则动作列被挤出卡片、出现横向滚动。 */}
+      <TableCell
+        label={tr("用量 · {0}", [USAGE_WINDOW_LABELS[window]()])}
+        className="max-w-40 whitespace-normal text-xs"
+        data-testid={`key-usage-${item.id}`}
+      >
         {usageLabel(usageOf(item), window)}
       </TableCell>
       <TableCell label={tr("创建时间")} className="text-xs tabular-nums">
@@ -83,37 +88,48 @@ export function KeyRow({
             </Button>
           </span>
         ) : (
-          <span className="inline-flex flex-wrap justify-end gap-2">
+          /* 图标按钮 + aria-label：四个文字按钮在 1440 下会换行成竖排，
+             把整行撑到 150px 高。图标保留完整的无障碍名与 title。 */
+          <span className="inline-flex flex-nowrap justify-end gap-1">
             <Button
-              size="sm"
+              size="icon"
               variant="ghost"
+              aria-label={tr("编辑")}
+              title={tr("编辑")}
               data-testid={`edit-key-${item.id}`}
               onClick={() => onEdit(item)}
             >
-              <Pencil className="mr-1 size-3.5" />
-              {tr("编辑")}
+              <Pencil className="size-3.5" />
             </Button>
             <Button
-              size="sm"
+              size="icon"
               variant="ghost"
+              aria-label={tr("配额")}
+              title={tr("配额")}
               data-testid={`edit-quota-${item.id}`}
               onClick={() => onEditQuota(item)}
             >
-              <Gauge className="mr-1 size-3.5" />
-              {tr("配额")}
+              <Gauge className="size-3.5" />
             </Button>
             <Button
-              size="sm"
+              size="icon"
               variant="ghost"
+              aria-label={tr("导入 CC Switch")}
+              title={tr("导入 CC Switch")}
               data-testid={`import-ccswitch-${item.id}`}
               onClick={() => onImport(item)}
             >
-              <Share2 className="mr-1 size-3.5" />
-              {tr("导入 CC Switch")}
+              <Share2 className="size-3.5" />
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => onConfirmDelete(item.id)}>
-              <Trash2 className="mr-1 size-3.5" />
-              {tr("删除")}
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label={tr("删除")}
+              title={tr("删除")}
+              data-testid={`delete-key-${item.id}`}
+              onClick={() => onConfirmDelete(item.id)}
+            >
+              <Trash2 className="size-3.5" />
             </Button>
           </span>
         )}
