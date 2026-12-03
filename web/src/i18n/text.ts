@@ -1278,8 +1278,6 @@ export const TEXT_EN: Record<string, string> = {
   "运行中…": "Running…",
   "运行时配置加载失败": "Failed to load runtime settings",
   "近": "Last ",
-  "近 30 天": "Last 30 days",
-  "近 7 天": "Last 7 days",
   "近期事故": "Recent incidents",
   "返回": "Back",
   "还没有备份": "No backups yet",
