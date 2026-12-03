@@ -44,6 +44,7 @@ from ..provider.base import (
     aclose_stream,
     business_codes,
     event_error_kind,
+    supports_embeddings,
 )
 from ..provider.naming import normalize_model_key
 from ..request_context import credential_scope, get_api_key_id, set_credential_id
@@ -2132,7 +2133,7 @@ class Executor:
         与 `complete` 共用选号 / 冷却 / 轮换 / 统计（一次调用恰好一行），
         区别只在出站调用与候选范围：
 
-        - 候选只含声明了 `create_embeddings` 的渠道（`_embedding_providers`）：
+        - 候选只含声明了 `supports_embeddings` 的渠道（`_embedding_providers`）：
           向量与对话是不同的上游接口，没实现它的渠道一律不当候选，避免「拿
           chat 端点打 embedding 模型」白打一轮并误伤凭证健康度；
         - 不参与对话粘性 / 精确响应缓存：embedding 请求不带会话，命中缓存会
@@ -2278,15 +2279,15 @@ class Executor:
         return ModelNotFound(f"model not found: {model}{detail}")
 
     def _embedding_providers(self, target: ModelTarget) -> tuple[str, ...]:
-        """当前可服务该模型向量的渠道（声明了 `create_embeddings` 的那些）。
+        """当前可服务该模型向量的渠道（声明了 `supports_embeddings` 的那些）。
 
-        能力探测用 `getattr`：本仓十二个渠道里只有 zen 有向量接口，把方法改成
-        `Provider` 协议的必选项就要给其余渠道补桩，而「补了但一调就 400」比
-        「没有这个能力」更难排查。
+        判据是显式能力标记，不是「有没有 `create_embeddings` 方法」：后者的
+        `getattr` 探测会让「给某渠道补个桩」静默变成可路由（桩一调就 400，
+        比 404「没有这个能力」更难查）。本仓当前只有 zen 与 generic（含其
+        多实例）声明该标记。
         """
         return tuple(pid for pid in target.providers
-                     if callable(getattr(self._deps.providers.get(pid),
-                                         "create_embeddings", None)))
+                     if supports_embeddings(self._deps.providers.get(pid)))
 
     async def _complete_model(self, request: ChatRequest, target: ModelTarget,
                               username: str, *,

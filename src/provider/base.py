@@ -20,6 +20,16 @@ from enum import StrEnum
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
 
+def supports_embeddings(provider: object) -> bool:
+    """渠道是否声明了向量能力（`Provider.supports_embeddings`，缺省 **False**）。
+
+    可选能力的默认值是「没有」，所以未声明该属性的替身 / 渠道一律视为不支持
+    ——这是**声明式**默认，不是对 `create_embeddings` 的方法存在性探测：路由
+    只看这个布尔标记，给渠道补个桩方法不会静默改变出口白名单。
+    """
+    return getattr(provider, "supports_embeddings", False) is True
+
+
 class EventKind(StrEnum):
     CONTENT = "content"
     REASONING = "reasoning"
@@ -1019,13 +1029,17 @@ class Provider(Protocol):
     def list_models(self, credential_data: dict) -> list[Model]: ...
     async def aclose(self) -> None: ...
 
-    # 可选：`POST /v1/embeddings` 的转发（**不是**协议要求）。缺这个方法
-    # 的渠道不参与 embedding 路由——`/v1/embeddings` 据此判断「这个模型能
-    # 不能做向量化」，与 `list_models` 的 `model_type` 一起构成出口白名单。
+    # 可选能力标记：`POST /v1/embeddings` 的转发（**不是**协议要求）。
+    # 声明 `True` 的渠道才参与 embedding 路由——`/v1/embeddings` 只看这个
+    # 标记，**不看**有没有 `create_embeddings` 方法，与 `list_models` 的
+    # `model_type` 一起构成出口白名单。故意用显式布尔标记而非 `getattr`
+    # 探测方法：否则给任意渠道补个桩方法就会静默变成可路由，而「有桩但一调
+    # 就 400」比「没有这个能力」更难排查（见 `supports_embeddings()`）。
+    # 声明为 `True` 的渠道必须真的实现
+    # `async create_embeddings(credential_data, payload, model) -> dict`：
     # 入参 `payload` 已由兼容层归一（`input` 恒为字符串数组），返回上游
     # OpenAI 形状的响应体，由出口原样透传。
-    # async def create_embeddings(self, credential_data: dict, payload: dict,
-    #                             model: str) -> dict: ...
+    supports_embeddings: ClassVar[bool]
 
     # 可选：`list_models` 的表来源申报（**不是**协议要求，缺省按上游真值处理）。
     # 有静态兜底表的渠道（TRAE / CodeBuddy）实现它，返回

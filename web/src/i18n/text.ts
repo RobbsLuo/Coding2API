@@ -80,6 +80,36 @@ export function auditActionMsgid(code: string): string | undefined {
 }
 
 export const TEXT_EN: Record<string, string> = {
+  // ===== 后端下发的任务 / 分组名（TASK_SPECS、TASK_GROUPS、GATEWAY_GROUPS）=====
+  // 这些名字由后端下发且是中文；英文界面按中文源串查表，查不到就原样透传。
+  "账号维护": "Accounts",
+  "模型与渠道": "Models & channels",
+  "运维与数据": "Ops & data",
+  "额度探测": "Quota probe",
+  "token 预刷新": "Token refresh",
+  "每日签到": "Daily check-in",
+  "成长中心": "Growth center",
+  "活跃上报": "Activity report",
+  "明细清理": "Event cleanup",
+  "渠道模型列表刷新": "Channel model refresh",
+  "模型可用性探活": "Model availability probe",
+  "模型目录刷新（OpenRouter）": "Model catalog refresh (OpenRouter)",
+  "模型目录刷新": "Model catalog refresh",
+  "数据库备份": "Database backup",
+  "上游状态页": "Upstream status",
+  "OTLP 指标导出": "OTLP metrics export",
+  "缓存命中率校准": "Cache hit ratio calibration",
+  "模型与回退": "Model & fallback",
+  "上下文压缩": "Context compression",
+  "流式与思考": "Streaming & thinking",
+  "网关与计费": "Gateway & billing",
+  "选号与会话": "Routing & sessions",
+  "出站隐私": "Outbound privacy",
+  "聊天节流": "Chat throttling",
+  "CodeArts 节流": "CodeArts throttling",
+  "后台任务节流": "Task pacing",
+  "可观测性": "Observability",
+
   // ===== 通用词 =====
   "取消": "Cancel",
   "保存": "Save",
@@ -353,6 +383,7 @@ export const TEXT_EN: Record<string, string> = {
   "近 90 天": "Last 90 days",
   "聚合口径，不含逐行救援判定：来自小时汇总（永久保留），只有失败行数，没有「未救回」；逐行救援判定与钻取见下方「失败归因」（仅明细保留期内）。":
     "Aggregate view, no per-row rescue verdict: built from hourly aggregates (kept forever), so it only has failure counts and no \u201cunrecovered\u201d column; per-row rescue verdicts and drill-down live in the \u201cFailure attribution\u201d below (within the details retention window only).",
+  "失败趋势加载失败（HTTP {0}）": "Failed to load the failure trend (HTTP {0})",
   "失败趋势加载失败，请刷新重试；若刚升级服务，请确认后端已重启加载新端点。":
     "Failed to load the failure trend. Refresh to retry; if you just upgraded, make sure the backend restarted to load the new endpoint.",
   "该时间窗内没有失败请求": "No failed requests in this window",
@@ -379,8 +410,8 @@ export const TEXT_EN: Record<string, string> = {
     "(a request failing multiple times counts multiple times; a separate successful row for the same request counts as rescued). Click any row to drill into the “Request details” below (failures only).",
   "口径说明（数据源 · 延迟 · 速度）": "Definitions (data source · latency · speed)",
   "口径说明（速度的分子与分母）": "Definitions (speed numerator and denominator)",
-  "凭证分组取自逐请求明细（仅保留 45 天），无凭证的预热失败等请求不计入。":
-    "Credential grouping comes from per-request details (45 days only); requests without a credential, such as warm-up failures, are excluded.",
+  "凭证分组取自全维度小时汇总（永久保留，整点桶粒度），无凭证的预热失败等请求不计入。":
+    "Credential grouping comes from the full-dimension hourly aggregates (kept forever, hourly buckets); requests without a credential, such as warm-up failures, are excluded.",
   "各维度数据源为小时汇总（永久保留），最近 5 分钟内的请求可能尚未计入。":
     "Each dimension uses hourly aggregates (kept forever); requests from the last 5 minutes may not be counted yet.",
   "点任意一行可钻取到下方「请求明细」。": "Click any row to drill into the “Request details” below.",
@@ -406,8 +437,8 @@ export const TEXT_EN: Record<string, string> = {
   "换一个月，或确认明细是否已过保留期。": "Try another month, or check whether details have passed the retention period.",
   "按 API Key": "By API Key",
   "该月没有带 Key 的请求": "No requests with a Key this month",
-  "明细只保留 45 天；更早的月份按 Key 聚合为空，按人汇总仍来自小时表。":
-    "Details are kept 45 days only; older months aggregate to empty by Key, while the per-user summary still comes from the hourly table.",
+  "按 Key 聚合来自全维度小时汇总（永久保留），仅老库未回填的月份为空。":
+    "Key aggregates come from the full-dimension hourly rollup (kept forever); only months not backfilled in an old database are empty.",
   "账单加载失败": "Failed to load the bill",
   "已导出 {0} 的 {1} 账单。": "Exported the {1} bill for {0}.",
   "导出失败：{0}": "Export failed: {0}",
@@ -1024,7 +1055,7 @@ export const TEXT_EN: Record<string, string> = {
   "天失败": "days failed",
   "天）·": "days) ·",
   "失败归因加载失败（HTTP {0}）": "Failed to load failure attribution (HTTP {0})",
-  "失败趋势加载失败（HTTP {0}）": "Failed to load the failure trend (HTTP {0})",
+  "失败趋势加载失败（HTTP {0}）": "Failed to load failure trend (HTTP {0})",
   "完成": "Done",
   "官方状态页": "Official status pages",
   "官方状态页粒度比本服务的模型级冷却粗、更新也滞后，这里只做解释，不参与选号 / 熔断；本服务实时冷却见「凭证管理」页。数据仅存内存，服务重启后归零。": "Official status pages are coarser than this service's per-model cooldown and lag behind, so they only explain, they never pick credentials or trip the breaker; see the credentials page for live cooldowns. The data lives in memory only and resets when the service restarts.",
@@ -1279,14 +1310,14 @@ export const TEXT_EN: Record<string, string> = {
   "运行中…": "Running…",
   "运行时配置加载失败": "Failed to load runtime settings",
   "近": "Last ",
+  "近期事故": "Recent incidents",
+  "返回": "Back",
   "还没有备份": "No backups yet",
   "还没有记录。冷却、恢复或启停发生后，这里会留下时间与原因。": "No records yet. Cooldowns, restores and enable/disable events leave their time and reason here.",
   "这条 cURL 里没有 Cookie 或 Authorization 头，换一条带登录态的请求再复制": "This cURL has no Cookie or Authorization header; copy one from a request that carries the session",
   "这里没有配置项。": "There are no settings here.",
   "进行中": "Ongoing",
   "连续失败": "Consecutive failures",
-  "近期事故": "Recent incidents",
-  "返回": "Back",
   "选择文件": "Choose file",
   "逗号分隔的模型名或 glob（如 glm-*、kimi-k3），留空 = 该号参与所有模型。不命中的请求只是这次不选它——不会停用、不会进冷却，换别的模型照常可用。": "Comma-separated model names or globs (e.g. glm-*, kimi-k3); blank = this credential serves every model. A non-matching request only skips it this time — nothing is disabled, nothing cools down, and other models keep working.",
   "逗号分隔的模型名或 glob（如 glm-*）。命中即不参与该模型选号——被某模型封号时只摘掉那一个，其余模型照常可用；与白名单取交集、黑名单优先。留空 = 不限制。": "Comma-separated model names or globs (e.g. glm-*). A match excludes the credential from that model only — being banned by one model drops just that one and the rest keep working; intersected with the allowlist, the blocklist wins. Blank = unlimited.",

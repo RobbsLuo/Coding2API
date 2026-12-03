@@ -32,6 +32,8 @@ class EmbeddingProvider:
     """向量替身：`fail_with` 非空时抛它，否则按 `input` 条数回等长向量。"""
 
     id = "zen"
+    # 可选能力标记：路由只看它（不看 `create_embeddings` 存不存在）。
+    supports_embeddings = True
 
     def __init__(self) -> None:
         self.calls: list[tuple[dict, dict, str]] = []
@@ -201,6 +203,8 @@ def test_embeddings_rejects_bad_shape(client, payload, fragment):
 def test_embeddings_rejects_uncovered_model(client):
     """渠道没声明向量能力 → 404 `model_not_found`（不是 500，也不是白打一轮上游）。
 
+    替身故意实现了 `create_embeddings` 但不声明 `supports_embeddings`：证明
+    能力判据是显式标记，不是方法存在性（否则补个桩就静默变成可路由）。
     与 `GET /v1/models/{id}` 同口径：同一个模型在两个出口不能一个 404 一个 400，
     否则 RAG 客户端的 SDK 会去改请求体而不是换模型。
     """
@@ -211,6 +215,10 @@ def test_embeddings_rejects_uncovered_model(client):
 
         async def stream_chat(self, *_args, **_kwargs):
             yield None
+
+        async def create_embeddings(self, *_args, **_kwargs):
+            """有桩但未声明能力 → 仍不当候选（不再靠方法存在性猜）。"""
+            raise AssertionError("should never be called")
 
     client.app.state.services.executor._deps.providers["kilo"] = ChatOnly()
     response = client.post("/v1/embeddings", headers=headers,

@@ -282,8 +282,10 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
       )}
       <Footnote summary={tr("口径说明（数据源 · 延迟 · 速度）")} testId="group-footnote">
         <p>
+          {/* 凭证分组的数据源是 `usage_hourly_dim`（全维度小时汇总，永久保留），
+              不是逐请求明细；写成 45 天会让人以为凭证维度数据会消失。 */}
           {groupKey === "credential_id"
-            ? tr("凭证分组取自逐请求明细（仅保留 45 天），无凭证的预热失败等请求不计入。")
+            ? tr("凭证分组取自全维度小时汇总（永久保留，整点桶粒度），无凭证的预热失败等请求不计入。")
             : tr("各维度数据源为小时汇总（永久保留），最近 5 分钟内的请求可能尚未计入。")}
 {" "}{tr("点任意一行可钻取到下方「请求明细」。")}
         </p>
