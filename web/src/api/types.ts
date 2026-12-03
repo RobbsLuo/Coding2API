@@ -421,16 +421,21 @@ export interface CsvExport {
 /** 三角色：与后端 src/auth/rbac.py 的 ROLE_* 字面量一致。 */
 export type Role = "admin" | "operator" | "viewer";
 
+/**
+ * 角色展示名。**值必须惰性求值**：模块级 `tr()` 会把加载瞬间的语言冻住，
+ * 切到英文后仍渲染中文（COD-66）。故这里是 getter，渲染点照旧 `ROLE_LABELS.admin`。
+ */
 export const ROLE_LABELS: Record<Role, string> = {
-  admin: tr("管理员"),
-  operator: tr("操作员"),
-  viewer: tr("只读"),
+  get admin() { return tr("管理员"); },
+  get operator() { return tr("操作员"); },
+  get viewer() { return tr("只读"); },
 };
 
+/** 角色下拉选项；`label` 同样是 getter，理由同 `ROLE_LABELS`。 */
 export const ROLE_OPTIONS: { value: Role; label: string }[] = [
-  { value: "admin", label: tr("管理员") },
-  { value: "operator", label: tr("操作员") },
-  { value: "viewer", label: tr("只读") },
+  { value: "admin", get label() { return tr("管理员"); } },
+  { value: "operator", get label() { return tr("操作员"); } },
+  { value: "viewer", get label() { return tr("只读"); } },
 ];
 
 export interface SessionInfo {

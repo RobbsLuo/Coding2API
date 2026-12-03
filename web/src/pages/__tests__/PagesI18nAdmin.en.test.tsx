@@ -1,12 +1,13 @@
 import { screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
-import { I18nProvider } from "@/i18n";
+import { I18nProvider, setTrLang } from "@/i18n";
 import { ApiKeysPage } from "../ApiKeysPage";
 import { BackupsPage } from "../BackupsPage";
 import { LogsPage } from "../LogsPage";
 import { SettingsPage } from "../SettingsPage";
 import { StatsPage } from "../StatsPage";
+import { UsersPage } from "../UsersPage";
 import { UpstreamStatusPage } from "../UpstreamStatusPage";
 import { MockEventSource, mockFetch, renderPage } from "@/test-utils";
 import { mockAll } from "@/test-utils/settings";
@@ -165,5 +166,41 @@ describe("设置 / 日志 / 备份 / 上游状态 / 统计：英文态可读", (
     renderEn(<StatsPage />);
     await waitFor(() => expect(screen.getByTestId("stats-page")).toBeInTheDocument());
     await waitFor(() => expectNoCJK(screen.getByTestId("stats-page")));
+  });
+});
+/**
+ * COD-66 回归：模块级 `tr()` 会把加载瞬间的语言冻住，切英文后这些「表值」仍是中文。
+ * 这里直接读表（不走渲染），确保取值是惰性的。
+ */
+describe("标签表随语言切换（不被模块级 tr 冻住）", () => {
+  it("角色 / 渠道 / 配额字段 / 向导文案在英文下无中文", async () => {
+    const { ROLE_LABELS, ROLE_OPTIONS } = await import("@/api/types");
+    const { PROVIDER_LABEL } = await import("@/api/providers");
+    const { QUOTA_FIELDS } = await import("@/api/keyQuota");
+    setTrLang("en");
+    const values = [
+      ...Object.values(ROLE_LABELS),
+      ...ROLE_OPTIONS.map((option) => option.label),
+      ...Object.values(PROVIDER_LABEL),
+      ...QUOTA_FIELDS.flatMap((field) => [field.label, field.hint]),
+    ];
+    expect(values.filter((value) => CJK.test(value))).toEqual([]);
+    setTrLang("zh");
+    expect(ROLE_LABELS.admin).toBe("管理员");
+    expect(PROVIDER_LABEL.raccoon).toBe("小浣熊");
+    expect(QUOTA_FIELDS[0].label).toBe("每日请求数");
+  });
+
+  it("用户页：角色下拉与角色说明在英文下无中文", async () => {
+    mockFetch({
+      "/api/users": { users: [
+        { username: "root", role: "admin", is_active: 1, created_at: 1_700_000_000,
+          last_login_at: null, must_change_password: 0 },
+      ], total: 1 },
+    });
+    renderEn(<UsersPage />);
+    await waitFor(() => expect(screen.getByTestId("users-page")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("users-table")).toBeInTheDocument());
+    expectNoCJK(screen.getByTestId("users-page"));
   });
 });

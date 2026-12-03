@@ -33,14 +33,19 @@ export const EMPTY_QUOTA: KeyQuota = {
   max_concurrency: 0,
 };
 
-/** 表单里的一项：字段名 + 中文标签 + 单位说明。 */
+/**
+ * 表单里的一项：字段名 + 中文标签 + 单位说明。
+ *
+ * `label` / `hint` 必须是 getter：模块级 `tr()` 会把加载瞬间的语言冻住，
+ * 切英文后配额表单仍显示中文（COD-66）。
+ */
 export const QUOTA_FIELDS: { key: keyof KeyQuota; label: string; hint: string; step?: string }[] = [
-  { key: "daily_requests", label: tr("每日请求数"), hint: tr("0 = 不限制") },
-  { key: "daily_tokens", label: tr("每日 token"), hint: tr("输入+输出，0 = 不限制") },
-  { key: "daily_cost_usd", label: tr("每日成本（USD）"), hint: tr("估算值，0 = 不限制"), step: "0.01" },
-  { key: "rpm", label: tr("每分钟请求数"), hint: tr("RPM，0 = 不限制") },
-  { key: "tpm", label: tr("每分钟 token"), hint: tr("TPM（按预估），0 = 不限制") },
-  { key: "max_concurrency", label: tr("并发上限"), hint: tr("在途请求数，0 = 不限制") },
+  { key: "daily_requests", get label() { return tr("每日请求数"); }, get hint() { return tr("0 = 不限制"); } },
+  { key: "daily_tokens", get label() { return tr("每日 token"); }, get hint() { return tr("输入+输出，0 = 不限制"); } },
+  { key: "daily_cost_usd", get label() { return tr("每日成本（USD）"); }, get hint() { return tr("估算值，0 = 不限制"); }, step: "0.01" },
+  { key: "rpm", get label() { return tr("每分钟请求数"); }, get hint() { return tr("RPM，0 = 不限制"); } },
+  { key: "tpm", get label() { return tr("每分钟 token"); }, get hint() { return tr("TPM（按预估），0 = 不限制"); } },
+  { key: "max_concurrency", get label() { return tr("并发上限"); }, get hint() { return tr("在途请求数，0 = 不限制"); } },
 ];
 
 /** 当日用量（列表「当日已用」一列）。 */
