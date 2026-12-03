@@ -30,7 +30,7 @@ from ..credential_fields import expiration_from_raw
 from ..http_json import json_or_raise
 from ..lazy_clients import LazyClients
 from . import events as copilot_events
-from .credential import CopilotCredential
+from .credential import FALLBACK_TOKEN_TTL_SECONDS, CopilotCredential
 
 #: 聊天端点（公开事实，非用户可配置输入）
 COPILOT_HOST = "https://api.githubcopilot.com"
@@ -40,6 +40,8 @@ EP_CHAT = "/chat/completions"
 EP_MODELS = "/models"
 EP_TOKEN = "/copilot_internal/v2/token"
 EP_USER = "/copilot_internal/user"
+#: 换票端点拒绝、但聊天端点仍认 GitHub token 的状态码（403 = GitHub 防爬策略）
+GITHUB_TOKEN_FALLBACK_STATUSES = frozenset({403})
 
 #: 伪装成官方 VS Code 插件（上游按这两个头放行）
 INTEGRATION_ID = "vscode-chat"
@@ -109,9 +111,21 @@ class CopilotClient(LazyClients):
 
     async def exchange(self, github_token: str, *,
                        username: str = "") -> CopilotCredential:
-        """GitHub token → 短期 Copilot token（每次现换，不猜 TTL）。"""
+        """GitHub token → 短期 Copilot token（每次现换，不猜 TTL）。
+
+        GitHub 对部分账号在换票端点上回 403（防爬提示），而聊天端点仍接受
+        GitHub token 本身。此时退回「用 GitHub token 当 Bearer」并给一个
+        有限有效期：登录 / 聊天不再直接失败，预刷新之后会再试换票。
+        """
         response = await self._short.get(f"{self.github_host}{EP_TOKEN}",
                                          headers=github_headers(github_token))
+        if response.status_code in GITHUB_TOKEN_FALLBACK_STATUSES:
+            return CopilotCredential(
+                github_token=github_token,
+                copilot_token=github_token,
+                expires_at=int(time.time()) + FALLBACK_TOKEN_TTL_SECONDS,
+                username=username,
+            )
         data = await json_or_raise(
             response, UpstreamHTTPError, EP_TOKEN,
             message="non-JSON copilot token response")

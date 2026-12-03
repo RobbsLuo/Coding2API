@@ -40,6 +40,22 @@ async def test_start_registers_pending_and_hides_device_code():
     assert session.state != "dc"
 
 
+async def test_start_reuses_pending_so_displayed_code_stays_pollable():
+    """重复点登录不能换码：否则用户按旧码授权，服务端轮询的是新码。"""
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return _device_code_response(user_code=f"Q-{len(calls)}")
+
+    oauth = _oauth(handler)
+    first = await oauth.start("admin")
+    second = await oauth.start("admin")
+    assert len(calls) == 1
+    assert second.state == first.state
+    assert second.user_code == first.user_code
+
+
 async def test_start_rejects_failed_or_incomplete_responses():
     for response, message in (
         (httpx.Response(500, json={}), "rejected"),

@@ -27,7 +27,7 @@ from ..auth_state import AuthStateStore
 from ..base import AuthFlow, AuthResult, AuthSession, UpstreamProtocolViolation
 from ..credential_fields import text_field
 from ..proxy import build_client
-from .client import CopilotClient
+from .client import CopilotClient, UpstreamHTTPError
 
 GITHUB_LOGIN = "https://github.com"
 EP_DEVICE_CODE = "/login/device/code"
@@ -42,6 +42,11 @@ AUTH_STATE_TTL_SECONDS = 900
 MAX_INTERVAL = 30
 #: 「还在等用户授权」的错误码（RFC 8628）：不是失败，继续轮询
 PENDING_ERRORS = ("authorization_pending", "slow_down")
+#: 申请设备码的尝试次数：GitHub 对直连时常「连上了但首包不来」（ReadTimeout），
+#: 一次失败就把 500 甩给界面，用户只会看到「无法启动登录流程」。
+DEVICE_CODE_ATTEMPTS = 3
+#: 轮询时连续链路失败的上限：直连 GitHub 偶发读超时算「在等」，连续失败才报错
+MAX_CONSECUTIVE_FAILURES = 3
 
 
 @dataclass(slots=True)
@@ -50,6 +55,20 @@ class _Pending:
 
     device_code: str
     interval: int
+    #: 展示给用户的设备码与授权页（复用时据此重建同一张授权链接）
+    user_code: str = ""
+    verification_uri: str = GITHUB_LOGIN + EP_DEVICE_CODE
+    #: 连续链路失败次数（读超时 / 连接被断）：连续到上限就报错，不让界面无限转圈
+    failures: int = 0
+
+
+def _session(state: str, pending: _Pending) -> AuthSession:
+    """pending 载荷 → 对外的 AuthSession（新申请与复用共用同一份拼装）。"""
+    # 带上 user_code 的完整授权页：用户点开就能直接输码，不必自己抄
+    auth_url = f"{pending.verification_uri}?{urlencode({'user_code': pending.user_code})}"
+    return AuthSession(flow=AuthFlow.POLL, state=state, auth_url=auth_url,
+                       interval=pending.interval, callback_url=None,
+                       user_code=pending.user_code)
 
 
 class CopilotOAuth:
@@ -80,11 +99,20 @@ class CopilotOAuth:
         await self._tokens.aclose()
 
     async def start(self, username: str) -> AuthSession:
-        """申请设备码并登记 pending；校验通过前不让前端导航。"""
-        response = await self._http.post(
-            f"{GITHUB_LOGIN}{EP_DEVICE_CODE}",
-            data={"client_id": self.client_id, "scope": SCOPE},
-            headers={"Accept": "application/json"})
+        """申请设备码并登记 pending；校验通过前不让前端导航。
+
+        GitHub 对直连经常「TCP 通了但首包不回」（`ReadTimeout`），一次失败就
+        把 500 甩给界面会让用户以为功能坏了；这里对**链路错误**重试几次，
+        业务错误（非 200 / 响应残缺）仍立即失败。
+
+        同一用户已有未过期的 pending 时**复用它**：重新申请会换一个新
+        device_code，用户按界面上旧码在 GitHub 授权就永远不会被轮询到。
+        """
+        existing = self.store.find_for(username)
+        if existing is not None:
+            state, reservation = existing
+            return _session(state, reservation.payload)
+        response = await self._request_device_code()
         if response.status_code != 200:
             raise UpstreamProtocolViolation("GitHub device code request rejected")
         body = _json_body(response)
@@ -98,23 +126,45 @@ class CopilotOAuth:
         raw_interval = body.get("interval")
         interval = (raw_interval if isinstance(raw_interval, int)
                     and not isinstance(raw_interval, bool) and raw_interval > 0 else 5)
-        reservation = self.store.begin(
-            username, _Pending(device_code=device_code, interval=interval))
-        # 带上 user_code 的完整授权页：用户点开就能直接输码，不必自己抄
-        auth_url = f"{verification_uri}?{urlencode({'user_code': user_code})}"
-        return AuthSession(flow=AuthFlow.POLL, state=reservation, auth_url=auth_url,
-                           interval=interval, callback_url=None, user_code=user_code)
+        payload = _Pending(device_code=device_code, interval=interval,
+                           user_code=user_code, verification_uri=verification_uri)
+        state = self.store.begin(username, payload)
+        return _session(state, payload)
+
+    async def _request_device_code(self) -> httpx.Response:
+        """申请设备码，链路错误重试（最后一轮的异常照常抛给调用方）。"""
+        for attempt in range(DEVICE_CODE_ATTEMPTS):  # pragma: no branch
+            try:
+                return await self._http.post(
+                    f"{GITHUB_LOGIN}{EP_DEVICE_CODE}",
+                    data={"client_id": self.client_id, "scope": SCOPE},
+                    headers={"Accept": "application/json"})
+            except httpx.TransportError:
+                if attempt + 1 >= DEVICE_CODE_ATTEMPTS:
+                    raise
+        raise AssertionError("unreachable")  # pragma: no cover - 循环必返回或抛出
 
     async def poll(self, auth_state: str, username: str) -> AuthResult | None:
         """返回 None 表示仍在等授权；成功后 state 被消费。"""
         payload = self.store.payload(auth_state, username)
         if payload is None:
             raise UpstreamProtocolViolation("unknown or consumed auth state")
-        response = await self._http.post(
-            f"{GITHUB_LOGIN}{EP_ACCESS_TOKEN}",
-            data={"client_id": self.client_id, "device_code": payload.device_code,
-                  "grant_type": "urn:ietf:params:oauth:grant-type:device_code"},
-            headers={"Accept": "application/json"})
+        try:
+            response = await self._http.post(
+                f"{GITHUB_LOGIN}{EP_ACCESS_TOKEN}",
+                data={"client_id": self.client_id, "device_code": payload.device_code,
+                      "grant_type": "urn:ietf:params:oauth:grant-type:device_code"},
+                headers={"Accept": "application/json"})
+        except httpx.TransportError as error:
+            # 直连 GitHub 常出现「连上了但首包不回」。单次读超时不是登录失败，
+            # 但连续失败说明链路真断了：到上限才报错，别让界面无限转圈。
+            payload.failures += 1
+            if payload.failures < MAX_CONSECUTIVE_FAILURES:
+                return None
+            raise UpstreamProtocolViolation(
+                f"GitHub device login unreachable after {payload.failures} attempts: "
+                f"{type(error).__name__}") from error
+        payload.failures = 0
         # 上游默认回表单编码；只有显式要 JSON 且解析出非对象才算协议损坏。
         # 表单编码 / 空 body = 用户还没授权，按「在等」处理（不能让前端看到
         # 一条「响应格式异常」，那会把「点一下授权」误报成故障）。
@@ -134,7 +184,18 @@ class CopilotOAuth:
         github_token = text_field(body, "access_token")
         if not github_token:
             return None                          # 用户还没完成授权
-        credential = await self._tokens.exchange(github_token)
+        try:
+            credential = await self._tokens.exchange(github_token)
+        except UpstreamHTTPError as error:
+            # GitHub 授权成功 ≠ Copilot 可用：免费档 / 未开通 Copilot 的账号
+            # 换短期 token 会被 403 拒（文案是 GitHub 的「scraping」提示）。
+            # 必须消费掉会话并给出可行动的原因，否则前端只能看到 500。
+            self.store.cancel(auth_state, username)
+            raise UpstreamProtocolViolation(
+                "GitHub 授权成功，但换取 Copilot token 被拒"
+                f"（HTTP {error.status}）：该账号可能未开通 GitHub Copilot。",
+                public="GitHub 授权成功，但该账号无法换取 Copilot token"
+                       "（可能未开通 GitHub Copilot）。") from error
         credential.username = await self._fetch_login(github_token) or ""
         if not self.store.consume(auth_state, username):
             raise UpstreamProtocolViolation("auth state was consumed concurrently")

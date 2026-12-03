@@ -80,6 +80,20 @@ def test_reservation_returns_owner_and_payload():
     assert entry.payload == "payload"
 
 
+def test_find_for_reuses_pending_of_same_owner_only():
+    """设备码「重复点击复用」：只认同一用户的未过期会话。"""
+    store: AuthStateStore[str] = AuthStateStore(600)
+    alice = store.begin("alice", "a", now=MOMENT)
+    store.begin("bob", "b", now=MOMENT)
+    found = store.find_for("alice", now=MOMENT + 1)
+    assert found is not None
+    assert found[0] == alice
+    assert found[1].payload == "a"
+    assert store.find_for("carol", now=MOMENT + 1) is None
+    # 过期的不复用（TTL 边界与 owner() 同口径：>= ttl 即失效）
+    assert store.find_for("alice", now=MOMENT + 600) is None
+
+
 def test_pkce_pair_challenge_is_s256_of_verifier():
     import base64
     import hashlib

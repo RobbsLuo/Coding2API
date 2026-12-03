@@ -85,6 +85,24 @@ class AuthStateStore[T]:
             return None
         return self._entries[auth_state]
 
+    def find_for(self, username: str,
+                 now: int | None = None) -> tuple[str, Reservation[T]] | None:
+        """按归属人找一条仍有效的 pending（设备码登录的「重复点击复用」）。
+
+        设备码流程里，用户重新点一次登录若拿到**新的** device_code，之前显示
+        给用户的码就作废了：用户照着旧码在 GitHub 上授权，服务端却在轮询新
+        code，界面会永远停在「登录中」。故 `start` 先复用同一用户的未过期
+        会话，保证界面上摆着的码就是被轮询的那个。
+        """
+        current = int(now if now is not None else time.time())
+        for state, entry in self._entries.items():
+            if entry.username != username:
+                continue
+            if current - entry.created_at >= self._ttl:
+                continue
+            return state, entry
+        return None
+
     def consume(self, auth_state: str, username: str, now: int | None = None) -> bool:
         """消费：成功后该 state 不可再次轮询或重放。"""
         if not self.owner(auth_state, username, now):

@@ -31,6 +31,15 @@ USERNAME_KEY = "username"
 #: 预刷新提前量：token 寿命约 30 分钟，提前 5 分钟换，避免请求临界失败
 REFRESH_SKEW_SECONDS = 300
 
+#: 短期 token 换不出来时退回「直接用 GitHub token」的有效期。
+#:
+#: GitHub 已对部分账号/客户端在 `copilot_internal/v2/token` 上回 403
+#: （文案是防爬提示），但 `api.githubcopilot.com` 的 `/models` 与
+#: `/chat/completions` 仍接受同一张 GitHub OAuth token 作 Bearer。此时没有
+#: 30 分钟的短期票，GitHub token 本身也不会这么快失效，故给一个偏长的
+#: 有效窗口，让预刷新按常规节奏重试换票（换成功了就自动切回短期票）。
+FALLBACK_TOKEN_TTL_SECONDS = 1800
+
 
 @dataclass(slots=True)
 class CopilotCredential:

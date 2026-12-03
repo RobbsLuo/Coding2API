@@ -45,6 +45,17 @@ class _Pending:
 
     device_code: str
     interval: int
+    #: 展示给用户的设备码与授权页（复用时据此重建同一张授权链接）
+    user_code: str = ""
+    verification_uri: str = ""
+
+
+def _session(state: str, pending: _Pending) -> AuthSession:
+    """pending 载荷 → 对外的 AuthSession（新申请与复用共用同一份拼装）。"""
+    auth_url = f"{pending.verification_uri}?{urlencode({'user_code': pending.user_code})}"
+    return AuthSession(flow=AuthFlow.POLL, state=state, auth_url=auth_url,
+                       interval=pending.interval, callback_url=None,
+                       user_code=pending.user_code)
 
 
 class QwenCodeOAuth:
@@ -71,7 +82,15 @@ class QwenCodeOAuth:
             await self._client.aclose()
 
     async def start(self, username: str) -> AuthSession:
-        """申请设备码并登记 pending；校验通过前不让前端导航。"""
+        """申请设备码并登记 pending；校验通过前不让前端导航。
+
+        同一用户已有未过期的 pending 时复用它：重新申请会换新 device_code，
+        用户按界面上旧码授权就永远不会被轮询到。
+        """
+        existing = self.store.find_for(username)
+        if existing is not None:
+            state, reservation = existing
+            return _session(state, reservation.payload)
         response = await self._http.post(
             f"{self.host}{EP_DEVICE_CODE}",
             json={"client_id": "qwen-code", "scope": "openid profile"},
@@ -89,11 +108,10 @@ class QwenCodeOAuth:
         raw_interval = body.get("interval")
         interval = (raw_interval if isinstance(raw_interval, int)
                     and not isinstance(raw_interval, bool) and raw_interval > 0 else 5)
-        reservation = self.store.begin(
-            username, _Pending(device_code=device_code, interval=interval))
-        auth_url = f"{verification_uri}?{urlencode({'user_code': user_code})}"
-        return AuthSession(flow=AuthFlow.POLL, state=reservation, auth_url=auth_url,
-                           interval=interval, callback_url=None, user_code=user_code)
+        payload = _Pending(device_code=device_code, interval=interval,
+                           user_code=user_code, verification_uri=verification_uri)
+        state = self.store.begin(username, payload)
+        return _session(state, payload)
 
     async def poll(self, auth_state: str, username: str) -> AuthResult | None:
         """返回 None 表示仍在等授权；成功后 state 被消费。"""
