@@ -658,6 +658,21 @@ class RaccoonProvider:
         data["password"] = password
         return data
 
+    def preserve_on_import(self, previous: dict | None, incoming: dict) -> dict:
+        """重新导入 token（=小浣熊的「重新登录」）时继承已存的手机号/密码。
+
+        用户换 token 通常只从浏览器复制 `xhx_token`，导入框里不会带手机号与
+        密码；若整份覆盖，`login_secret` 会被重算成空，按需登录静默失效
+        （2026-12-03 045920 就是这样丢的）。只在**新数据没带**对应字段时继承
+        旧值；要改密码或清除请走 `PUT /api/credentials/{id}/login-secret`。
+        """
+        merged = dict(incoming)
+        previous = previous or {}
+        for name in ("phone", "password"):
+            if not merged.get(name) and previous.get(name):
+                merged[name] = previous[name]
+        return merged
+
     def classify(self, status: int, body: bytes) -> ErrKind:
         return raccoon_events.classify_status(status, body)
 

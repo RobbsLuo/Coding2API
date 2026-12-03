@@ -442,8 +442,14 @@ def create_router(services: Services) -> APIRouter:
                 lambda data: login_identities_for(provider_id, data),
                 target) if target else None
             if existing is not None:
+                # 重新导入 token 时，部分渠道（小浣熊）需要继承已存的手机号/
+                # 密码：导入框只让贴新 token，整份覆盖会把按需登录凭据清空。
+                preserve = getattr(registry[provider_id], "preserve_on_import", None)
+                merged_data = (
+                    preserve(credentials.credential_data(existing), credential_data)
+                    if preserve is not None else credential_data)
                 merged = credentials.merge_login_credential(
-                    existing, credential_data, nickname)
+                    existing, merged_data, nickname)
                 if merged:
                     credential_id = existing
         if not merged and provider_id == "zen" and credential_data.get("api_key"):

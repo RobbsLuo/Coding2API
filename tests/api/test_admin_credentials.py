@@ -605,6 +605,58 @@ def test_raccoon_import_merges_same_uid(admin_client):
     assert app.state.credentials.credential_data(first["id"])["expires_at"] == 2
 
 
+def test_raccoon_reimport_preserves_saved_login_secret(admin_client):
+    """重贴新 token 时继承已存手机号/密码，`login_secret` 不被清空。
+
+    导入框只让贴 token；若整份覆盖，按需登录凭据会静默丢失
+    （2026-12-03 045920 重导入后 `login_secret` 1 → NULL）。
+    """
+    from src.provider.base import Quota
+    from src.provider.raccoon.client import RaccoonProvider
+    from src.provider.raccoon.credential import RaccoonCredential
+
+    app, client = admin_client
+    real = RaccoonProvider()
+
+    class Stub:
+        id = "raccoon"
+        endpoint = "https://e"
+
+        def import_credential(self, raw):
+            credential = RaccoonCredential.from_import(raw)
+            if not credential.access_token:
+                raise ValueError("missing access token")
+            return credential.to_dict()
+
+        def preserve_on_import(self, previous, incoming):
+            return real.preserve_on_import(previous, incoming)
+
+        async def probe_quota(self, _data):
+            return Quota(remaining=1, total=2, probed_at=1)
+
+    app.state.executor._deps.providers["raccoon"] = Stub()
+    first = client.post("/api/credentials", json={
+        "provider": "raccoon",
+        "credential": {"access_token": _jwt({"sub": "pu-1", "exp": 1}),
+                       "phone": "13800000000", "password": "pw12345678"}}).json()
+    assert first["merged"] is False
+    credential_id = first["id"]
+    assert next(row for row in app.state.credentials.list_all()
+                if row["id"] == credential_id)["login_secret"] == 1
+
+    second = client.post("/api/credentials", json={
+        "provider": "raccoon",
+        "credential": {"access_token": _jwt({"sub": "pu-1", "exp": 2})}}).json()
+
+    assert second["merged"] is True and second["id"] == credential_id
+    data = app.state.credentials.credential_data(credential_id)
+    assert data["phone"] == "13800000000"
+    assert data["password"] == "pw12345678"
+    assert data["expires_at"] == 2                 # 新 token 仍生效
+    assert next(row for row in app.state.credentials.list_all()
+                if row["id"] == credential_id)["login_secret"] == 1
+
+
 def test_raccoon_import_without_uid_does_not_merge(admin_client):
     """解不出 uid（非 JWT / claims 坏）→ 无法安全合并，退回新增（绝不猜）。"""
     from src.provider.base import Quota

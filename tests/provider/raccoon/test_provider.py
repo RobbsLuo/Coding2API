@@ -82,6 +82,30 @@ def test_credential_expires_at():
     assert provider.credential_expires_at({}) == 0
 
 
+def test_preserve_on_import_inherits_missing_login_secret():
+    """重贴 token 时没带手机号/密码 → 继承旧值；新值优先，旧值为空不补。"""
+    provider = RaccoonProvider(client=FakeClient())
+    previous = {"phone": "13800000000", "password": "old-pass", "uid": "u"}
+
+    # 两个字段都缺 → 全部继承
+    kept = provider.preserve_on_import(previous, {"access_token": "new"})
+    assert kept["phone"] == "13800000000"
+    assert kept["password"] == "old-pass"
+    assert kept["access_token"] == "new"
+
+    # 只缺密码 → 只补密码，新手机号不被旧值覆盖
+    partial = provider.preserve_on_import(
+        previous, {"access_token": "new", "phone": "13900000000"})
+    assert partial["phone"] == "13900000000"
+    assert partial["password"] == "old-pass"
+
+    # 旧数据为空/None → 原样返回（不凭空造出空字段）
+    assert provider.preserve_on_import(None, {"access_token": "new"}) == {
+        "access_token": "new"}
+    assert provider.preserve_on_import({}, {"access_token": "new"}) == {
+        "access_token": "new"}
+
+
 def test_classify_delegates_to_events():
     provider = RaccoonProvider(client=FakeClient())
     assert provider.classify(401, b"") is ErrKind.DEAD
