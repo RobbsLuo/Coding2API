@@ -126,7 +126,7 @@ export function usageOf(row: unknown): KeyUsageToday {
  * 不说清窗口就会把「今日 0」误读成「一直没用」。
  */
 export function usageLabel(usage: KeyUsageToday, window: ApiKeyWindow): string {
-  if (!usage.requests) return tr("{0}未用", [USAGE_WINDOW_LABELS[window]]);
+  if (!usage.requests) return tr("{0}未用", [USAGE_WINDOW_LABELS[window]()]);
   const parts = [tr("{0} 次", [formatNumber(usage.requests)]), `${formatCompact(usage.tokens)} token`];
   if (usage.cost_usd) parts.push(formatMoney(usage.cost_usd, "USD", false));
   return parts.join(" · ");

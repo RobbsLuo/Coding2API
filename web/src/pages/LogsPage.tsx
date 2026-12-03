@@ -262,7 +262,9 @@ export function LogsPage() {
           }
         >
           <div className="mb-3 flex flex-wrap items-end gap-3">
-            <div className="w-64">
+            {/* 320px：完整显示「Filter by message / logger / request_id」占位符，
+                256px 时被截断。 */}
+            <div className="w-80">
               <Field label={tr("关键字")} htmlFor="logs-keyword">
                 <Input
                   id="logs-keyword"

@@ -15,17 +15,23 @@ import { acceptLanguageHeader, tr } from "../i18n";
 /** 列表用量窗口：今日 / 近 7 天 / 近 30 天（含今天在内的自然日）。 */
 export type ApiKeyWindow = "today" | "7d" | "30d";
 
-/** 三档切换控件与表头的文案（单一来源，避免「近 7 天」两处写法不一致）。 */
-export const USAGE_WINDOWS: { value: ApiKeyWindow; label: string }[] = [
-  { value: "today", label: tr("今日") },
-  { value: "7d", label: tr("近 7 天") },
-  { value: "30d", label: tr("近 30 天") },
+/**
+ * 三档切换控件与表头的文案（单一来源，避免「近 7 天」两处写法不一致）。
+ *
+ * 存**取词函数**而不是字符串：本模块被 `api/hooks.ts` 静态引入，会在
+ * I18nProvider 设语言之前求值；模块级 `tr()` 会把加载瞬间的语言冻住
+ * （切到英文后表头仍是「今日」）。函数在渲染时调用，才能跟随当前语言。
+ */
+export const USAGE_WINDOWS: { value: ApiKeyWindow; label: () => string }[] = [
+  { value: "today", label: () => tr("今日") },
+  { value: "7d", label: () => tr("近 7 天") },
+  { value: "30d", label: () => tr("近 30 天") },
 ];
 
-export const USAGE_WINDOW_LABELS: Record<ApiKeyWindow, string> = {
-  today: tr("今日"),
-  "7d": tr("近 7 天"),
-  "30d": tr("近 30 天"),
+export const USAGE_WINDOW_LABELS: Record<ApiKeyWindow, () => string> = {
+  today: () => tr("今日"),
+  "7d": () => tr("近 7 天"),
+  "30d": () => tr("近 30 天"),
 };
 
 export interface ApiKeyListResponse {

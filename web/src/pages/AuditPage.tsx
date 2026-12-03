@@ -187,7 +187,11 @@ export function AuditPage() {
                       </Badge>
                     </TableCell>
                     <TableCell label={tr("对象")} className="text-xs">{event.target ?? "—"}</TableCell>
-                    <TableCell label={tr("详情")} className="text-xs text-muted-foreground">
+                    {/* 详情可能是长 JSON：允许折行，避免 nowrap 把「来源 IP」列顶出卡片。 */}
+                    <TableCell
+                      label={tr("详情")}
+                      className="max-w-[32rem] whitespace-normal break-words text-xs text-muted-foreground"
+                    >
                       {event.detail || "—"}
                     </TableCell>
                     <TableCell label={tr("来源 IP")} className="font-mono text-xs">
