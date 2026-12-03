@@ -86,7 +86,7 @@ export function useStatsErrors(
  * 失败趋势（`GET /api/stats/error-trend`，viewer+）。
  *
  * 数据源是小时汇总（`usage_hourly_dim`，**永久保留**），因此能回看远超明细
- * 保留期（45 天）的失败趋势；代价是**不含逐行救援判定**（小时桶没有
+ * 保留期（默认 45 天，可热更）的失败趋势；代价是**不含逐行救援判定**（小时桶没有
  * request_id，无法关联成功行），故响应里没有 `rescued`。
  */
 export interface StatsErrorTrendBucket {
@@ -129,7 +129,7 @@ async function fetchStatsErrorTrend(
     },
   );
   if (!response.ok) {
-    throw new Error(`失败趋势加载失败（HTTP ${response.status}）`);
+    throw new Error(tr("失败趋势加载失败（HTTP {0}）", [response.status]));
   }
   return (await response.json()) as StatsErrorTrendResponse;
 }
