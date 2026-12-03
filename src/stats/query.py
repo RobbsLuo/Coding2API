@@ -261,6 +261,13 @@ EXPORT_MAX_ROWS = 10000
 ERROR_WINDOW_SECONDS = 86400
 ERROR_MAX_GROUPS = 5000
 
+# 失败趋势（`/api/stats/error-trend`）：只读聚合，读 `usage_hourly_dim`。
+# 默认窗口 7 天；上限 `ERROR_TREND_MAX_HOURS` 个整点桶（约 208 天），超出部分
+# 从下界截断并在响应里回传实际覆盖区间——小时汇总本身永不清理，但一次拉几万
+# 个空桶的曲线没有意义。
+ERROR_TREND_WINDOW_SECONDS = 7 * 86400
+ERROR_TREND_MAX_HOURS = 5000
+
 # 分位值的 nearest-rank 名次：第 p 百分位 = 第 ⌈p·n/100⌉ 小的值。用整数运算写
 # `(p * n + 99) / 100`（SQLite 整数除法即向下取整，加分母−1 后等价于对分子
 # 向上取整），避免浮点误差把名次算偏。与原 P95 的 `(95*n+99)/100` 逐字节一致。
@@ -1274,6 +1281,79 @@ class StatsQuery:
                  "error_type": row["error_type"], "failures": int(row["failures"]),
                  "rescued": int(row["rescued"]),
                  "last_ts": int(row["last_ts"])} for row in rows]
+
+    def error_trend(self, *, username: str | None = None,
+                    provider: str | None = None, model: str | None = None,
+                    since: int | None = None, until: int | None = None,
+                    now: int | None = None) -> dict[str, Any]:
+        """失败趋势：小时汇总按 `error_type` 分桶计数（只读聚合，无逐行判定）。
+
+        与 `errors()` 的分工：那个端点读明细表，能按 `request_id` 还原换号救援
+        （`rescued`）、窗口是秒级半开区间，但只覆盖明细保留期（默认 45 天）。
+        这条读 `usage_hourly_dim`（小时汇总，**永久保留**），故能回看远超明细
+        保留期的失败趋势；代价是**不含逐行救援判定**（小时桶没有 request_id，
+        无法关联成功行），响应里也没有 `rescued` 字段——不要拿失败数减任何东西
+        当作受损请求数。
+
+        `hour_utc` 是整点桶起点，故窗口两端对齐到小时：下界向下取整、上界向上
+        取整（含不满一小时的尾桶）。默认「最近 7 天」，桶数超过
+        `ERROR_TREND_MAX_HOURS` 时从下界截断，`truncated=True` 标注实际区间。
+        `error_type` 的 `''` 哨兵（成功行 / 未上报）与 NULL 一并归为 `None`，
+        前端显示成「失败」，与 `errors()` 同口径。
+
+        `points` 只给**有失败**的小时（稀疏）：前端按时间戳定位，空档不插点。
+        """
+        current = int(now if now is not None else time.time())
+        coverage_until = until if until is not None else current
+        until_hour = -(-coverage_until // 3600) * 3600
+        # 缺省窗口按整点桶算（7 天 = 168 个桶），否则 `until` 的向上取整会让
+        # 实际跨度多出不到一小时，前端按「7 天」标窗口时对不上
+        since_hour = ((since // 3600) * 3600 if since is not None
+                      else until_hour - ERROR_TREND_WINDOW_SECONDS)
+        truncated = False
+        if (until_hour - since_hour) // 3600 > ERROR_TREND_MAX_HOURS:
+            truncated = True
+            since_hour = until_hour - ERROR_TREND_MAX_HOURS * 3600
+        clauses = ["hour_utc >= ?", "hour_utc < ?", "requests > ok_count"]
+        params: list[Any] = [since_hour, until_hour]
+        for column, value in (("username", username), ("provider", provider),
+                              ("model", model)):
+            if value is not None:
+                clauses.append(f"{column} = ?")
+                params.append(value)
+        rows = self._db.connect().execute(
+            f"""
+            SELECT hour_utc, error_type, SUM(requests - ok_count) AS failures
+            FROM usage_hourly_dim
+            WHERE {' AND '.join(clauses)}
+            GROUP BY hour_utc, error_type
+            ORDER BY hour_utc, error_type
+            """, params).fetchall()
+        by_hour: dict[int, list[dict[str, Any]]] = {}
+        totals: dict[str | None, int] = {}
+        failures_total = 0
+        for row in rows:
+            # `''` 与 NULL 都是「没有错误类型」，合并成一组（与 errors() 同口径）
+            error_type = row["error_type"] or None
+            failures = int(row["failures"])
+            by_hour.setdefault(int(row["hour_utc"]), []).append(
+                {"error_type": error_type, "failures": failures})
+            totals[error_type] = totals.get(error_type, 0) + failures
+            failures_total += failures
+        return {
+            "points": [{"hour": hour,
+                        "failures": sum(item["failures"] for item in items),
+                        "error_types": items}
+                       for hour, items in sorted(by_hour.items())],
+            # 图例：全窗口按错误类型汇总，按失败数降序（与 points 同一批行）
+            "error_types": [{"error_type": key, "failures": value}
+                            for key, value in sorted(totals.items(),
+                                                     key=lambda kv: (-kv[1], kv[0] or ""))],
+            "failures": failures_total,
+            "since": since_hour,
+            "until": until_hour,
+            "truncated": truncated,
+        }
 
     def model_timeline(self, *, username: str | None = None,
                        since: int | None = None, until: int | None = None,

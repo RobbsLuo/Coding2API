@@ -294,6 +294,26 @@ export const TEXT_EN: Record<string, string> = {
     "Failed to load request details. Refresh to retry; if you just upgraded, make sure the backend restarted to load the new endpoint.",
   "该范围内没有请求明细": "No request details in this range",
   "失败归因": "Failure attribution",
+  "失败趋势（小时汇总）": "Failure trend (hourly aggregates)",
+  "正在载入失败趋势…": "Loading the failure trend…",
+  "时间窗": "Time window",
+  "失败趋势时间窗": "Failure trend time window",
+  "近 7 天": "Last 7 days",
+  "近 30 天": "Last 30 days",
+  "近 90 天": "Last 90 days",
+  "聚合口径，不含逐行救援判定：来自小时汇总（永久保留），只有失败行数，没有「未救回」；逐行救援判定与钻取见上方「失败归因」（仅明细保留期内）。":
+    "Aggregate view, no per-row rescue verdict: built from hourly aggregates (kept forever), so it only has failure counts and no \u201cunrecovered\u201d column; per-row rescue verdicts and drill-down live in the \u201cFailure attribution\u201d above (within the details retention window only).",
+  "失败趋势加载失败，请刷新重试；若刚升级服务，请确认后端已重启加载新端点。":
+    "Failed to load the failure trend. Refresh to retry; if you just upgraded, make sure the backend restarted to load the new endpoint.",
+  "该时间窗内没有失败请求": "No failed requests in this window",
+  "失败合计 {0}": "{0} failures in total",
+  "口径说明（失败趋势）": "Definitions (failure trend)",
+  "数据源是小时汇总，永久保留，故可回看超过明细保留期（45 天）的失败趋势；":
+    "The source is hourly aggregates, which are kept forever, so the failure trend reaches further back than the details retention window (45 days);",
+  "小时桶没有 request_id，无法判定换号是否救回，因此这里只有失败行数。":
+    "hourly buckets have no request_id, so whether an account switch rescued the request cannot be determined; only failure counts are available here.",
+  "时间窗超出汇总上限，已截断到 {0} 至 {1}。":
+    "The window exceeds the aggregate limit and was truncated to {0} through {1}.",
   "按渠道 / 模型 / 错误类型分组 · 取自逐请求明细（仅 45 天）":
     "Grouped by channel / model / error type · from per-request details (45 days only)",
   "失败归因加载失败，请刷新重试；若刚升级服务，请确认后端已重启加载新端点。":

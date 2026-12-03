@@ -83,6 +83,10 @@ const DEFAULT_ROUTES: Record<string, unknown> = {
   // 失败归因（StatsPage 对 operator+ 恒发）：默认「没有失败」，避免每个用例
   // 都要 mock 一条；需要真实数据的用例覆盖同名路由即可。
   "/api/stats/errors": { errors: [] },
+  // 失败趋势（StatsPage 对所有角色恒发）：默认「没有失败」
+  "/api/stats/error-trend": {
+    points: [], error_types: [], failures: 0, since: 0, until: 0, truncated: false,
+  },
 };
 
 /**

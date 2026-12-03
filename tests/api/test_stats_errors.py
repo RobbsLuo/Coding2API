@@ -129,3 +129,39 @@ def test_events_ok_filter_offset_mode_total(admin_client):
                                                    "sort": "ts", "order": "asc",
                                                    "limit": 2}).json()
     assert page["total"] == 4 and len(page["events"]) == 2
+
+
+TREND_PATH = "/api/stats/error-trend"
+
+
+def test_error_trend_readable_by_viewer_and_rejects_anonymous(admin_client):
+    """沿用统计只读权限：viewer 可读；未登录 401。"""
+    app, client = admin_client
+    now = _seed_failures(app)
+    client.cookies.set("coding2api_session", create_session_token("guest", SECRET))
+    # viewer 只能看自己：root 的失败不可见，故窗口内为空
+    viewer = client.get(TREND_PATH, params={"since": now - 3600})
+    assert viewer.status_code == 200 and viewer.json()["failures"] == 0
+    app.state.user_repo.update_role("guest", ROLE_OPERATOR)
+    client.cookies.set("coding2api_session",
+                       create_session_token("guest", SECRET, epoch=1))
+    assert client.get(TREND_PATH, params={"since": now - 3600}).json()["failures"] == 4
+    client.cookies.clear()
+    assert client.get(TREND_PATH).status_code == 401
+
+
+def test_error_trend_groups_by_error_type_without_rescued(admin_client):
+    """按 error_type 分组，且响应里没有逐行救援判定字段。"""
+    app, client = admin_client
+    now = _seed_failures(app)
+    body = client.get(TREND_PATH, params={"since": now - 3600}).json()
+    assert body["failures"] == 4
+    assert body["error_types"] == [{"error_type": "rate_limit", "failures": 3},
+                                   {"error_type": "upstream_error", "failures": 1}]
+    assert set(body) == {"points", "error_types", "failures", "since", "until",
+                         "truncated"}
+    assert all("rescued" not in item for point in body["points"]
+               for item in point["error_types"])
+    # 可选下钻：按渠道 / 模型
+    assert client.get(TREND_PATH, params={"since": now - 3600, "model": "nope"}
+                      ).json()["failures"] == 0
