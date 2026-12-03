@@ -38,6 +38,7 @@ import { EventsPanel } from "./stats/EventsPanel";
 import { ErrorTrendPanel } from "./stats/ErrorTrendPanel";
 import { FailurePanel } from "./stats/FailurePanel";
 import { GroupStatsPanel } from "./stats/GroupStatsPanel";
+import { HourlyBackfillPanel } from "./stats/HourlyBackfillPanel";
 import { PrivacyNotice } from "./stats/PrivacyNotice";
 import { StatsFilters } from "./stats/StatsFilters";
 import { StatsOverviewCards } from "./stats/StatsOverviewCards";
@@ -352,6 +353,11 @@ export function StatsPage() {
 
       {/* 压缩读数与总览的缓存命中率**同屏**：省下的 token 只有在缓存仍命中
           时才是净收益，分开看会得出相反结论。指标已并进同一块概览面板。 */}
+      {/* 历史小时汇总未回填提示 + 手动重算（operator+）：v45 老库升级后
+          「按凭证统计 / 按 Key 账单」的历史段可能为空，启动已自动回填一次，
+          这里给出状态与显式兜底入口。 */}
+      <HourlyBackfillPanel username={session.username} isOperator={session.is_operator} />
+
       <StatsOverviewCards
         overviewFailed={overviewFailed}
         stats={stats}

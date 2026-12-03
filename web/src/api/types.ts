@@ -1120,3 +1120,23 @@ export interface NavBadges {
   /** 模型目录快照是否陈旧（布尔，operator+）；渲染成文字标记而非计数 */
   model_catalog_stale?: boolean;
 }
+
+/**
+ * 老库小时汇总（`usage_hourly_dim`）的回填状态（GET /api/stats/hourly-backfill）。
+ *
+ * 存在的理由：v45 只建表不迁移历史，而周期 rollup 只重算最近 2 小时，升级前的
+ * 历史小时不会自己进新表——「按凭证统计 / 按 Key 账单」的历史会整段为空。启动时
+ * 已自动回填一次，`pending` 只表示「仍缺」（例如明细被过保留期清理前没跑成）。
+ */
+export interface StatsHourlyBackfillStatus {
+  /** 仍缺历史（`usage_hourly_dim` 空 / 有缺口，且明细里还有数据） */
+  pending: boolean;
+  /** 本轮进程里是否正在跑（启动自动回填或手动触发） */
+  running: boolean;
+  /** 上次结果摘要：`idle` = 本进程还没跑过 */
+  last_result: string;
+  /** 运维已关掉提示（只影响提示，不影响判定与手动重算） */
+  dismissed: boolean;
+  /** 明细保留期（天）：更早的历史不可恢复，文案要如实说明 */
+  retention_days: number;
+}

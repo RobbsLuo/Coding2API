@@ -11,6 +11,7 @@ from __future__ import annotations
 import atexit
 import logging
 import math
+import sqlite3
 import threading
 import time
 import uuid
@@ -113,6 +114,155 @@ def _normalize_error_type(value: Any) -> str | None:
     return value if isinstance(value, str) and value in CONTROLLED_ERROR_TYPES else None
 
 
+#: 两张小时汇总表的列清单**唯一**定义处：`INSERT ... ON CONFLICT` 的列名、冲突键
+#: 与累加表达式都从这里拼，调用点不再逐列枚举。
+#:
+#: `usage_hourly`（按人/渠道/模型）与 `usage_hourly_dim`（多带凭证/Key/错误类型）
+#: 只差 4 列：`_HOURLY_DIM_KEY_COLUMNS` 里多出的 3 个维度列，以及
+#: `_HOURLY_DIM_ONLY_COLUMNS`。两张表共用同一份公共列元组，所以「必须逐列相等」
+#: 由结构保证；再加 tests/stats/test_collector.py 的逐列相等断言兜住「有人改常量
+#: 只改一处」。
+_HOURLY_KEY_COLUMNS: tuple[str, ...] = ("hour_utc", "username", "provider", "model")
+_HOURLY_METRIC_COLUMNS: tuple[str, ...] = (
+    "requests", "ok_count",
+    "input_tokens", "output_tokens", "reasoning_tokens",
+    "cached_tokens", "cached_known", "cached_input_tokens",
+    "credit_sum", "credit_known", "credit_estimated_known",
+    "cost_usd_sum", "cost_cny_sum", "cost_known",
+)
+_HOURLY_TAIL_COLUMNS: tuple[str, ...] = ("latency_sum", "ttfb_sum", "cache_hits")
+_HOURLY_DIM_KEY_COLUMNS: tuple[str, ...] = _HOURLY_KEY_COLUMNS + (
+    "credential_id", "api_key_id", "error_type")
+_HOURLY_DIM_ONLY_COLUMNS: tuple[str, ...] = ("cost_unknown",)
+
+_HOURLY_COLUMNS: tuple[str, ...] = (
+    _HOURLY_KEY_COLUMNS + _HOURLY_METRIC_COLUMNS + _HOURLY_TAIL_COLUMNS)
+_HOURLY_DIM_COLUMNS: tuple[str, ...] = (
+    _HOURLY_DIM_KEY_COLUMNS + _HOURLY_METRIC_COLUMNS
+    + _HOURLY_DIM_ONLY_COLUMNS + _HOURLY_TAIL_COLUMNS)
+
+#: 表名白名单 → (完整列清单, upsert 冲突键)。表名只从这里取，不接受外部传入。
+_HOURLY_TABLES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "usage_hourly": (_HOURLY_COLUMNS, _HOURLY_KEY_COLUMNS),
+    "usage_hourly_dim": (_HOURLY_DIM_COLUMNS, _HOURLY_DIM_KEY_COLUMNS),
+}
+
+#: 增量累加的取值例外，其余列一律 `col = col + excluded.col`：`requests` 每行
+#: 必 +1；成本三列可 NULL，用 COALESCE 兜底——列定义是 NOT NULL DEFAULT 0，
+#: `x + NULL` 会交出 NULL 把整行污染掉。
+_HOURLY_ADD_EXCEPTIONS = {
+    "requests": "requests + 1",
+    "credit_sum": "COALESCE(credit_sum, 0) + excluded.credit_sum",
+    "cost_usd_sum": "COALESCE(cost_usd_sum, 0) + excluded.cost_usd_sum",
+    "cost_cny_sum": "COALESCE(cost_cny_sum, 0) + excluded.cost_cny_sum",
+}
+
+#: 全量重算的逐列取值表达式（两张表共用；维度列用哨兵 ''，见 schema 注释）。
+_HOURLY_ROLLUP_EXPRESSIONS = {
+    "hour_utc": "(ts / 3600) * 3600",
+    "username": "username",
+    "provider": "provider",
+    "model": "model",
+    "credential_id": "COALESCE(credential_id, '')",
+    "api_key_id": "COALESCE(api_key_id, '')",
+    "error_type": "COALESCE(error_type, '')",
+    "requests": "COUNT(*)",
+    "ok_count": "SUM(ok)",
+    "input_tokens": "COALESCE(SUM(input_tokens), 0)",
+    "output_tokens": "COALESCE(SUM(output_tokens), 0)",
+    "reasoning_tokens": "COALESCE(SUM(reasoning_tokens), 0)",
+    "cached_tokens": "COALESCE(SUM(cached_tokens), 0)",
+    "cached_known": "SUM(CASE WHEN cached_tokens IS NULL THEN 0 ELSE 1 END)",
+    "cached_input_tokens": (
+        "COALESCE(SUM(CASE WHEN cached_tokens IS NOT NULL"
+        " THEN input_tokens END), 0)"),
+    "credit_sum": "COALESCE(SUM(credit), 0)",
+    "credit_known": "SUM(CASE WHEN credit IS NULL THEN 0 ELSE 1 END)",
+    "credit_estimated_known": (
+        "SUM(CASE WHEN credit_estimated = 1 AND credit IS NOT NULL"
+        " THEN 1 ELSE 0 END)"),
+    "cost_usd_sum": "COALESCE(SUM(cost_usd), 0)",
+    "cost_cny_sum": "COALESCE(SUM(cost_cny), 0)",
+    "cost_known": "SUM(CASE WHEN cost_usd IS NULL THEN 0 ELSE 1 END)",
+    # 拿到用量却定不了价：Key 成本配额据此 fail closed（见 schema 注释）
+    "cost_unknown": (
+        "SUM(CASE WHEN cost_usd IS NULL"
+        " AND (input_tokens IS NOT NULL OR output_tokens IS NOT NULL)"
+        " THEN 1 ELSE 0 END)"),
+    "latency_sum": "COALESCE(SUM(CASE WHEN ok = 1 THEN latency_ms END), 0)",
+    "ttfb_sum": "COALESCE(SUM(CASE WHEN ok = 1 THEN ttfb_ms END), 0)",
+    "cache_hits": "COALESCE(SUM(cache_hit), 0)",
+}
+
+
+def _hourly_columns(table: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """取 `table` 的 (列清单, 冲突键)；表名只认常量白名单，其它一律抛 `ValueError`。"""
+    spec = _HOURLY_TABLES.get(table)
+    if spec is None:
+        raise ValueError(f"未知的小时汇总表: {table!r}")
+    return spec
+
+
+def _accumulated(columns: tuple[str, ...], conflict: tuple[str, ...]) -> tuple[str, ...]:
+    """列清单去掉冲突键（主键列在 upsert 里不参与累加/覆盖）。"""
+    return tuple(column for column in columns if column not in conflict)
+
+
+def _hourly_add_set_clause(columns: tuple[str, ...]) -> str:
+    """增量累加的 `DO UPDATE SET`：例外表达式打头，其余列一律叠加 `excluded`。
+
+    `columns` 不含冲突键（主键列不该被累加）。
+    """
+    return ",\n                ".join(
+        f"{column} = "
+        + _HOURLY_ADD_EXCEPTIONS.get(column, f"{column} + excluded.{column}")
+        for column in columns)
+
+
+def _hourly_replace_set_clause(columns: tuple[str, ...]) -> str:
+    """全量重算的 `DO UPDATE SET`：累加列整列覆盖成这一批聚合值（不含冲突键）。"""
+    return ",\n                ".join(f"{column} = excluded.{column}" for column in columns)
+
+
+_HOURLY_ADD_SET = {table: _hourly_add_set_clause(_accumulated(columns, conflict))
+                   for table, (columns, conflict) in _HOURLY_TABLES.items()}
+_HOURLY_REPLACE_SET = {table: _hourly_replace_set_clause(_accumulated(columns, conflict))
+                       for table, (columns, conflict) in _HOURLY_TABLES.items()}
+
+
+def _hourly_upsert(conn: sqlite3.Connection, table: str, body: str,
+                   params: tuple[Any, ...], set_clause: str) -> sqlite3.Cursor:
+    """按常量里的列清单拼 `INSERT ... ON CONFLICT` 并执行。
+
+    表名、列名、冲突键全部来自 `_HOURLY_TABLES`（内部字面量），取值一律走
+    `params`，所以这里的 SQL 拼接没有外部输入面。
+    """
+    columns, conflict = _hourly_columns(table)
+    return conn.execute(
+        f"INSERT INTO {table} ({', '.join(columns)})\n"
+        f"{body}\n"
+        f"ON CONFLICT({', '.join(conflict)}) DO UPDATE SET\n{set_clause}", params)
+
+
+def _hourly_upsert_row(conn: sqlite3.Connection, table: str,
+                       values: Mapping[str, Any]) -> None:
+    """增量：按**列名**取值累加进小时行（同 key 累加，不存在则插入）。"""
+    columns, _conflict = _hourly_columns(table)
+    _hourly_upsert(conn, table, f"VALUES ({', '.join('?' * len(columns))})",
+                   tuple(values[column] for column in columns), _HOURLY_ADD_SET[table])
+
+
+def _hourly_upsert_rollup(conn: sqlite3.Connection, table: str,
+                          since: int | None) -> sqlite3.Cursor:
+    """全量重算：按常量里的聚合表达式从明细重算这张表（幂等整行覆盖）。"""
+    columns, conflict = _hourly_columns(table)
+    selected = ", ".join(f"{_HOURLY_ROLLUP_EXPRESSIONS[column]} AS {column}"
+                         for column in columns)
+    body = (f"SELECT {selected}\nFROM usage_events WHERE (? IS NULL OR ts >= ?)\n"
+            f"GROUP BY {', '.join(conflict)}")
+    return _hourly_upsert(conn, table, body, (since, since), _HOURLY_REPLACE_SET[table])
+
+
 @dataclass(slots=True)
 class UsageEvent:
     id: str
@@ -136,6 +286,46 @@ class UsageEvent:
     request_id: str | None
     api_key_id: str | None
     cache_hit: bool = False
+
+def _hourly_values(event: UsageEvent) -> dict[str, Any]:
+    """一条明细在各小时列上的增量取值（两张表共用，`usage_hourly` 用不到 4 个差异列）。
+
+    NULL 一律折成 0 参与累加：列定义是 NOT NULL DEFAULT 0，`x + NULL` 会交出
+    NULL 把整行污染掉。`cached_input_tokens` 只累加**上报过**缓存的明细输入量
+    （分母不能被未上报的量稀释，见 schema.sql 注释）。
+    """
+    cached_known = event.cached_tokens is not None
+    return {
+        "hour_utc": (event.ts // 3600) * 3600,
+        "username": event.username,
+        "provider": event.provider,
+        "model": event.model,
+        # 维度列用哨兵 '' 而不是 NULL——SQLite 的主键里 NULL 不参与唯一性判定，
+        # `ON CONFLICT` 不会命中，增量累加会退化成无限 INSERT。
+        "credential_id": event.credential_id or "",
+        "api_key_id": event.api_key_id or "",
+        "error_type": event.error_type or "",
+        "requests": 1,
+        "ok_count": int(event.ok),
+        "input_tokens": event.input_tokens or 0,
+        "output_tokens": event.output_tokens or 0,
+        "reasoning_tokens": event.reasoning_tokens or 0,
+        "cached_tokens": event.cached_tokens or 0,
+        "cached_known": 1 if cached_known else 0,
+        "cached_input_tokens": (event.input_tokens or 0) if cached_known else 0,
+        "credit_sum": event.credit or 0.0,
+        "credit_known": 0 if event.credit is None else 1,
+        "credit_estimated_known": 1 if event.credit_estimated else 0,
+        "cost_usd_sum": event.cost_usd or 0.0,
+        "cost_cny_sum": event.cost_cny or 0.0,
+        "cost_known": 0 if event.cost_usd is None else 1,
+        "cost_unknown": (1 if event.cost_usd is None
+                         and (event.input_tokens is not None
+                              or event.output_tokens is not None) else 0),
+        "latency_sum": (event.latency_ms or 0) if event.ok else 0,
+        "ttfb_sum": (event.ttfb_ms or 0) if event.ok else 0,
+        "cache_hits": 1 if event.cache_hit else 0,
+    }
 
 
 class StatsCollector:
@@ -483,113 +673,14 @@ class StatsCollector:
         同一事务里写两张汇总表：`usage_hourly`（按人/渠道/模型，服务总览与图表）
         与 `usage_hourly_dim`（多带凭证/Key/错误类型，服务明细被清理后的按凭证
         与按 Key 统计）。两张表的值都由同一条明细算出，不会互相漂移。
+
+        列清单只在模块顶部常量（`_HOURLY_TABLES` / `_HOURLY_DIM_*`）里定义一次，
+        两张表必须逐列相等这一点由共用的列元组保证，并由 tests/stats/
+        test_collector.py 的逐列相等断言兜住「有人改常量只改一处」，不靠人记。
         """
-        conn.execute(
-            """
-            INSERT INTO usage_hourly (hour_utc, username, provider, model, requests, ok_count,
-                                      input_tokens, output_tokens, reasoning_tokens,
-                                      cached_tokens, cached_known, cached_input_tokens,
-                                      credit_sum, credit_known, credit_estimated_known,
-                                      cost_usd_sum, cost_cny_sum, cost_known,
-                                      latency_sum, ttfb_sum, cache_hits)
-            VALUES (?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(hour_utc, username, provider, model) DO UPDATE SET
-                requests = requests + 1,
-                ok_count = ok_count + excluded.ok_count,
-                input_tokens = input_tokens + excluded.input_tokens,
-                output_tokens = output_tokens + excluded.output_tokens,
-                reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
-                cached_tokens = cached_tokens + excluded.cached_tokens,
-                cached_known = cached_known + excluded.cached_known,
-                cached_input_tokens = cached_input_tokens + excluded.cached_input_tokens,
-                credit_sum = COALESCE(credit_sum, 0) + excluded.credit_sum,
-                credit_known = credit_known + excluded.credit_known,
-                credit_estimated_known = credit_estimated_known + excluded.credit_estimated_known,
-                cost_usd_sum = COALESCE(cost_usd_sum, 0) + excluded.cost_usd_sum,
-                cost_cny_sum = COALESCE(cost_cny_sum, 0) + excluded.cost_cny_sum,
-                cost_known = cost_known + excluded.cost_known,
-                latency_sum = latency_sum + excluded.latency_sum,
-                ttfb_sum = ttfb_sum + excluded.ttfb_sum,
-                cache_hits = cache_hits + excluded.cache_hits
-            """,
-            # NULL 一律折成 0 参与累加：列定义是 NOT NULL DEFAULT 0，
-            # `x + NULL` 会交出 NULL，把整行污染掉。
-            # `cached_input_tokens` 只累加**上报过**缓存的明细输入量（分母
-            # 不能被未上报的量稀释，见 schema.sql 注释）。
-            ((event.ts // 3600) * 3600, event.username, event.provider, event.model,
-             int(event.ok),
-             event.input_tokens or 0, event.output_tokens or 0,
-             event.reasoning_tokens or 0,
-             event.cached_tokens or 0,
-             0 if event.cached_tokens is None else 1,
-             0 if event.cached_tokens is None else (event.input_tokens or 0),
-             event.credit or 0.0,
-             0 if event.credit is None else 1,
-             1 if event.credit_estimated else 0,
-             event.cost_usd or 0.0,
-             event.cost_cny or 0.0,
-             0 if event.cost_usd is None else 1,
-             (event.latency_ms or 0) if event.ok else 0,
-             (event.ttfb_ms or 0) if event.ok else 0,
-             1 if event.cache_hit else 0),
-        )
-        # 全维度表：维度列用哨兵 '' 而不是 NULL——SQLite 的主键里 NULL 不参与
-        # 唯一性判定，`ON CONFLICT` 不会命中，增量累加会退化成无限 INSERT。
-        conn.execute(
-            """
-            INSERT INTO usage_hourly_dim (hour_utc, username, provider, model,
-                                          credential_id, api_key_id, error_type,
-                                          requests, ok_count,
-                                          input_tokens, output_tokens, reasoning_tokens,
-                                          cached_tokens, cached_known, cached_input_tokens,
-                                          credit_sum, credit_known, credit_estimated_known,
-                                          cost_usd_sum, cost_cny_sum, cost_known, cost_unknown,
-                                          latency_sum, ttfb_sum, cache_hits)
-            VALUES (?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(hour_utc, username, provider, model,
-                        credential_id, api_key_id, error_type) DO UPDATE SET
-                requests = requests + 1,
-                ok_count = ok_count + excluded.ok_count,
-                input_tokens = input_tokens + excluded.input_tokens,
-                output_tokens = output_tokens + excluded.output_tokens,
-                reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
-                cached_tokens = cached_tokens + excluded.cached_tokens,
-                cached_known = cached_known + excluded.cached_known,
-                cached_input_tokens = cached_input_tokens + excluded.cached_input_tokens,
-                credit_sum = COALESCE(credit_sum, 0) + excluded.credit_sum,
-                credit_known = credit_known + excluded.credit_known,
-                credit_estimated_known = credit_estimated_known + excluded.credit_estimated_known,
-                cost_usd_sum = COALESCE(cost_usd_sum, 0) + excluded.cost_usd_sum,
-                cost_cny_sum = COALESCE(cost_cny_sum, 0) + excluded.cost_cny_sum,
-                cost_known = cost_known + excluded.cost_known,
-                cost_unknown = cost_unknown + excluded.cost_unknown,
-                latency_sum = latency_sum + excluded.latency_sum,
-                ttfb_sum = ttfb_sum + excluded.ttfb_sum,
-                cache_hits = cache_hits + excluded.cache_hits
-            """,
-            ((event.ts // 3600) * 3600, event.username, event.provider, event.model,
-             event.credential_id or "", event.api_key_id or "",
-             event.error_type or "",
-             int(event.ok),
-             event.input_tokens or 0, event.output_tokens or 0,
-             event.reasoning_tokens or 0,
-             event.cached_tokens or 0,
-             0 if event.cached_tokens is None else 1,
-             0 if event.cached_tokens is None else (event.input_tokens or 0),
-             event.credit or 0.0,
-             0 if event.credit is None else 1,
-             1 if event.credit_estimated else 0,
-             event.cost_usd or 0.0,
-             event.cost_cny or 0.0,
-             0 if event.cost_usd is None else 1,
-             # 拿到用量却定不了价：Key 成本配额据此 fail closed（见 schema 注释）
-             (1 if event.cost_usd is None
-              and (event.input_tokens is not None
-                   or event.output_tokens is not None) else 0),
-             (event.latency_ms or 0) if event.ok else 0,
-             (event.ttfb_ms or 0) if event.ok else 0,
-             1 if event.cache_hit else 0),
-        )
+        values = _hourly_values(event)
+        _hourly_upsert_row(conn, "usage_hourly", values)
+        _hourly_upsert_row(conn, "usage_hourly_dim", values)
 
     def window_error_rate(self, *, since: int) -> tuple[int, int]:
         """近窗口内的 (请求数, 失败数)，供上游错误率告警。
@@ -714,109 +805,16 @@ class StatsCollector:
 
         整行 REPLACE 语义要求「有明细的小时保有全部明细」——
         `purge_expired` 按整小时删除来保这个前提（见其 docstring）。
+
+        列清单与逐列聚合表达式分别见模块常量 `_HOURLY_TABLES` 与
+        `_HOURLY_ROLLUP_EXPRESSIONS`，本方法不再逐列枚举。
         """
         with self._db.transaction() as conn:
-            cursor = conn.execute(
-                """
-                INSERT INTO usage_hourly (hour_utc, username, provider, model, requests, ok_count,
-                                          input_tokens, output_tokens, reasoning_tokens,
-                                          cached_tokens, cached_known, cached_input_tokens,
-                                          credit_sum, credit_known, credit_estimated_known,
-                                          cost_usd_sum, cost_cny_sum, cost_known,
-                                          latency_sum, ttfb_sum, cache_hits)
-                SELECT (ts / 3600) * 3600 AS hour_utc, username, provider, model,
-                       COUNT(*), SUM(ok),
-                       COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
-                       COALESCE(SUM(reasoning_tokens), 0),
-                       COALESCE(SUM(cached_tokens), 0),
-                       SUM(CASE WHEN cached_tokens IS NULL THEN 0 ELSE 1 END),
-                       COALESCE(SUM(CASE WHEN cached_tokens IS NOT NULL
-                                         THEN input_tokens END), 0),
-                       COALESCE(SUM(credit), 0), SUM(CASE WHEN credit IS NULL THEN 0 ELSE 1 END),
-                       SUM(CASE WHEN credit_estimated = 1 AND credit IS NOT NULL THEN 1 ELSE 0 END),
-                       COALESCE(SUM(cost_usd), 0), COALESCE(SUM(cost_cny), 0),
-                       SUM(CASE WHEN cost_usd IS NULL THEN 0 ELSE 1 END),
-                       COALESCE(SUM(CASE WHEN ok = 1 THEN latency_ms END), 0),
-                       COALESCE(SUM(CASE WHEN ok = 1 THEN ttfb_ms END), 0),
-                       COALESCE(SUM(cache_hit), 0)
-                FROM usage_events WHERE (? IS NULL OR ts >= ?)
-                GROUP BY hour_utc, username, provider, model
-                ON CONFLICT(hour_utc, username, provider, model) DO UPDATE SET
-                    requests = excluded.requests,
-                    ok_count = excluded.ok_count,
-                    input_tokens = excluded.input_tokens,
-                    output_tokens = excluded.output_tokens,
-                    reasoning_tokens = excluded.reasoning_tokens,
-                    cached_tokens = excluded.cached_tokens,
-                    cached_known = excluded.cached_known,
-                    cached_input_tokens = excluded.cached_input_tokens,
-                    credit_sum = excluded.credit_sum,
-                    credit_known = excluded.credit_known,
-                    credit_estimated_known = excluded.credit_estimated_known,
-                    cost_usd_sum = excluded.cost_usd_sum,
-                    cost_cny_sum = excluded.cost_cny_sum,
-                    cost_known = excluded.cost_known,
-                    latency_sum = excluded.latency_sum,
-                    ttfb_sum = excluded.ttfb_sum,
-                    cache_hits = excluded.cache_hits
-                """, (since, since))
+            cursor = _hourly_upsert_rollup(conn, "usage_hourly", since)
             # 全维度表同样重算。两张表的聚合值必须一致（同一条明细、同一套
-            # SUM 口径），所以放在同一事务里，避免中途失败留下「一张新一张旧」。
-            conn.execute(
-                """
-                INSERT INTO usage_hourly_dim (hour_utc, username, provider, model,
-                                              credential_id, api_key_id, error_type,
-                                              requests, ok_count,
-                                              input_tokens, output_tokens, reasoning_tokens,
-                                              cached_tokens, cached_known, cached_input_tokens,
-                                              credit_sum, credit_known, credit_estimated_known,
-                                              cost_usd_sum, cost_cny_sum, cost_known, cost_unknown,
-                                              latency_sum, ttfb_sum, cache_hits)
-                SELECT (ts / 3600) * 3600 AS hour_utc, username, provider, model,
-                       COALESCE(credential_id, ''), COALESCE(api_key_id, ''),
-                       COALESCE(error_type, ''),
-                       COUNT(*), SUM(ok),
-                       COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
-                       COALESCE(SUM(reasoning_tokens), 0),
-                       COALESCE(SUM(cached_tokens), 0),
-                       SUM(CASE WHEN cached_tokens IS NULL THEN 0 ELSE 1 END),
-                       COALESCE(SUM(CASE WHEN cached_tokens IS NOT NULL
-                                         THEN input_tokens END), 0),
-                       COALESCE(SUM(credit), 0), SUM(CASE WHEN credit IS NULL THEN 0 ELSE 1 END),
-                       SUM(CASE WHEN credit_estimated = 1 AND credit IS NOT NULL THEN 1 ELSE 0 END),
-                       COALESCE(SUM(cost_usd), 0), COALESCE(SUM(cost_cny), 0),
-                       SUM(CASE WHEN cost_usd IS NULL THEN 0 ELSE 1 END),
-                       SUM(CASE WHEN cost_usd IS NULL
-                                 AND (input_tokens IS NOT NULL
-                                      OR output_tokens IS NOT NULL)
-                           THEN 1 ELSE 0 END),
-                       COALESCE(SUM(CASE WHEN ok = 1 THEN latency_ms END), 0),
-                       COALESCE(SUM(CASE WHEN ok = 1 THEN ttfb_ms END), 0),
-                       COALESCE(SUM(cache_hit), 0)
-                FROM usage_events WHERE (? IS NULL OR ts >= ?)
-                GROUP BY hour_utc, username, provider, model,
-                         credential_id, api_key_id, error_type
-                ON CONFLICT(hour_utc, username, provider, model,
-                            credential_id, api_key_id, error_type) DO UPDATE SET
-                    requests = excluded.requests,
-                    ok_count = excluded.ok_count,
-                    input_tokens = excluded.input_tokens,
-                    output_tokens = excluded.output_tokens,
-                    reasoning_tokens = excluded.reasoning_tokens,
-                    cached_tokens = excluded.cached_tokens,
-                    cached_known = excluded.cached_known,
-                    cached_input_tokens = excluded.cached_input_tokens,
-                    credit_sum = excluded.credit_sum,
-                    credit_known = excluded.credit_known,
-                    credit_estimated_known = excluded.credit_estimated_known,
-                    cost_usd_sum = excluded.cost_usd_sum,
-                    cost_cny_sum = excluded.cost_cny_sum,
-                    cost_known = excluded.cost_known,
-                    cost_unknown = excluded.cost_unknown,
-                    latency_sum = excluded.latency_sum,
-                    ttfb_sum = excluded.ttfb_sum,
-                    cache_hits = excluded.cache_hits
-                """, (since, since))
+            # SUM 口径），所以放在同一事务里，避免中途失败留下「一张新一张旧」；
+            # 列清单与聚合表达式同样只在模块常量里定义一次。
+            _hourly_upsert_rollup(conn, "usage_hourly_dim", since)
         return cursor.rowcount
 
 

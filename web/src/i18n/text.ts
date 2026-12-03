@@ -73,6 +73,7 @@ const AUDIT_ACTION_MSGID: Record<string, string> = {
   "model.probe_manual": "接管模型探活",
   "settings.update": "修改运行时配置",
   "access_freeze.unfreeze": "解冻访问",
+  "stats.hourly_backfill": "重算小时汇总",
 };
 
 export function auditActionMsgid(code: string): string | undefined {
@@ -125,6 +126,17 @@ export const TEXT_EN: Record<string, string> = {
     "so the denominator includes the TTFT wait and a ≈ is prefixed), also from per-request details ({0} days only).",
   "分母含首字等待，前置 ≈），同样取自逐请求明细（保留期见管理台配置）。":
     "so the denominator includes the TTFT wait and a ≈ is prefixed), also from per-request details (retention as configured in the admin console).",
+  "回填已在运行，稍后刷新查看结果": "Backfill is already running; refresh shortly for the result",
+  "小时汇总已经是最新，无需重算": "Hourly rollups are already up to date; nothing to recompute",
+  "已重算 {0} 行小时汇总": "Recomputed {0} hourly rollup rows",
+  "重算失败，请稍后重试": "Recompute failed, please try again later",
+  "正在回填历史小时汇总（后台执行，期间统计照常展示现有数据）": "Backfilling historical hourly rollups in the background; stats keep showing the data already available",
+  "历史小时汇总尚未回填：按凭证统计与按 Key 账单缺少升级前的数据": "Historical hourly rollups are not backfilled yet: per-credential stats and per-key billing are missing pre-upgrade data",
+  "只回填仍在 {0} 天明细保留期内的部分；更早的历史无法恢复。": "Only the part still inside the {0}-day detail retention window is backfilled; earlier history cannot be recovered.",
+  "重算中…": "Recomputing…",
+  "历史重算": "Recompute history",
+  "关闭提示": "Dismiss notice",
+
   // ===== 后端下发的任务 / 分组名（TASK_SPECS、TASK_GROUPS、GATEWAY_GROUPS）=====
   // 这些名字由后端下发且是中文；英文界面按中文源串查表，查不到就原样透传。
   "账号维护": "Accounts",
