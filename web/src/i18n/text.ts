@@ -1055,7 +1055,6 @@ export const TEXT_EN: Record<string, string> = {
   "天失败": "days failed",
   "天）·": "days) ·",
   "失败归因加载失败（HTTP {0}）": "Failed to load failure attribution (HTTP {0})",
-  "失败趋势加载失败（HTTP {0}）": "Failed to load failure trend (HTTP {0})",
   "完成": "Done",
   "官方状态页": "Official status pages",
   "官方状态页粒度比本服务的模型级冷却粗、更新也滞后，这里只做解释，不参与选号 / 熔断；本服务实时冷却见「凭证管理」页。数据仅存内存，服务重启后归零。": "Official status pages are coarser than this service's per-model cooldown and lag behind, so they only explain, they never pick credentials or trip the breaker; see the credentials page for live cooldowns. The data lives in memory only and resets when the service restarts.",
