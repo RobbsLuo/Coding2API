@@ -228,6 +228,7 @@ UNKNOWN = None; EXHAUSTED = -1   # 0-100 已知；None 未知；-1 已耗尽
 ```python
 class Provider(Protocol):
     id: str
+    supports_embeddings: ClassVar[bool]            # 向量能力显式标记，默认 False
     def start_auth(self, callback_url: str) -> AuthSession: ...   # flow=poll|callback|paste
     def poll_auth(self, state: str) -> AuthResult | None: ...
     async def complete_callback(self, raw_url: str, state: str) -> dict: ...
@@ -242,7 +243,8 @@ class Provider(Protocol):
 ```
 
 - 与 `src/provider/base.py` 严格一致；凭证以 dict 传递（解密后的 `data_enc`），provider 不接触 sqlite。
-- **可选能力不实现即不定义**：调用方 `getattr` 探测，缺失 → 400「该凭证不支持此操作」。当前可选集：`start_auth`/`poll_auth`、`complete_callback`（仅 TRAE）、`list_accounts`/`switch_account`（仅 CB）、`credential_from`/`checkin_scope`、`checkin`/`checkin_status`、`growth`（仅 CB）、`host`、`model_list_source`（自带静态兜底表的渠道申报「本次是否降级 + 原因」）、`create_embeddings`（Zen 与 Generic 及其多实例：`POST /v1/embeddings` 的候选渠道判据，未实现的渠道不参与向量路由）。
+- **可选能力不实现即不定义**：除向量能力外，调用方 `getattr` 探测，缺失 → 400「该凭证不支持此操作」。当前可选集：`start_auth`/`poll_auth`、`complete_callback`（仅 TRAE）、`list_accounts`/`switch_account`（仅 CB）、`credential_from`/`checkin_scope`、`checkin`/`checkin_status`、`growth`（仅 CB）、`host`、`model_list_source`（自带静态兜底表的渠道申报「本次是否降级 + 原因」）。
+- **向量能力是显式标记**：`supports_embeddings`（类属性，默认 `False`；仅 Zen 与 Generic 及其多实例置 `True`，且必须真的实现 `create_embeddings`）。`POST /v1/embeddings` 的候选渠道只看这个标记，**不做** `getattr(provider, "create_embeddings")` 的方法存在性探测——否则给某渠道补个桩就静默变成可路由（桩一调就 400 比 404 更难查）。未声明的渠道 → 404 `model_not_found`。`tests/provider/test_embeddings_capability.py` 守护「声明集合 == 真实实现集合」。
 - CodeBuddy / TRAE / Zen / Kilo / Qoder / OfficeAce 共用 `engine/sse.py`；CodeArts 自实现 `iter_data_lines`，只复用 `MAX_SSE_LINE_BYTES` / `SSEFrameTooLarge`。
 
 ## 5. 各渠道协议实现
