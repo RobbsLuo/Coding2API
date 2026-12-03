@@ -127,7 +127,7 @@ async function fetchStatsErrorTrend(
     },
   );
   if (!response.ok) {
-    throw new Error(`失败趋势加载失败（HTTP ${response.status}）`);
+    throw new Error(tr("失败趋势加载失败（HTTP {0}）", [response.status]));
   }
   return (await response.json()) as StatsErrorTrendResponse;
 }

@@ -32,7 +32,7 @@ const TAB_SHORT_NAMES: Record<string, string> = {
 
 /** tab 文案：优先显式简称，其次去掉括号补充，最后回落到原任务名。 */
 function tabText(task: { key: string; name: string }): string {
-  return TAB_SHORT_NAMES[task.key] ?? tabLabel(task.name);
+  return tr(TAB_SHORT_NAMES[task.key] ?? tabLabel(task.name));
 }
 
 /** 前端只做「文本 → 待提交标量」的粗转；范围/组合校验以后端为准。 */
@@ -184,7 +184,7 @@ function TaskCard({
       data-testid={`task-${task.key}`}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm font-medium">{task.name}</span>
+        <span className="text-sm font-medium">{tr(task.name)}</span>
         <Badge tone={task.enabled ? tone : "muted"}>{stateLabel}</Badge>
         <span
           className="text-xs text-muted-foreground"
@@ -392,13 +392,15 @@ export function SettingsPage() {
     return OTHER_TAB;
   };
 
-  const taskGroupOptions = taskGroups.filter((group) =>
-    tasks.some((task) => task.group === group.value),
-  );
+  // 后端下发的中文分组 / 任务名在英文界面按源串查表翻译，未命中则原样透传
+  // （见 i18n/text.ts 的 TEXT_EN）。
+  const taskGroupOptions = taskGroups
+    .filter((group) => tasks.some((task) => task.group === group.value))
+    .map((group) => ({ value: group.value, label: tr(group.label) }));
   const gatewayGroupOptions = groups
     // 只列出「确实有配置项」的组，避免点开是空页
     .filter((group) => settings.some((s) => assignTab(s) === groupTabValue(group.value)))
-    .map((group) => ({ value: groupTabValue(group.value), label: group.label }));
+    .map((group) => ({ value: groupTabValue(group.value), label: tr(group.label) }));
   if (settings.some((setting) => assignTab(setting) === OTHER_TAB)) {
     gatewayGroupOptions.push({ value: OTHER_TAB, label: tr("其他") });
   }
