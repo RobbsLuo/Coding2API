@@ -151,7 +151,8 @@ CREATE TABLE IF NOT EXISTS usage_events (
     api_key_id       TEXT,
     -- 精确响应缓存命中（1=命中，0/NULL=未命中）。命中行没有真实上游调用：
     -- token / credit / 成本四列为 NULL，`error_type` 记 'cache_hit'。单列存是
-    -- 为了能在小时汇总里数命中率（明细 90 天裁剪后仍要能算）。
+    -- 为了能在小时汇总里数命中率（明细按保留期（默认 45 天，配置项
+    -- `RETENTION_DAYS`）裁剪后仍要能算）。
     cache_hit        INTEGER NOT NULL DEFAULT 0
 );
 
@@ -208,8 +209,9 @@ CREATE TABLE IF NOT EXISTS usage_hourly (
 -- 对主键里的 NULL 不生效（NULL ≠ NULL），增量累加会退化成无限 INSERT。哨兵值
 -- `''` 表示「无此维度」（未归属 Key / 无凭证的预热失败 / 成功行的无错误类型）。
 --
--- 体积：实测 90 天全维度约 4600 行 / 1MB，比它替代的那部分明细扫描便宜两个
--- 数量级。
+-- 体积：按保留期（默认 45 天，配置项 `RETENTION_DAYS`）估算约 2300 行 / 0.5MB
+-- （旧 90 天口径实测约 4600 行 / 1MB，是现行口径的两倍）。比它替代的那部分明细
+-- 扫描便宜两个数量级。
 CREATE TABLE IF NOT EXISTS usage_hourly_dim (
     hour_utc      INTEGER NOT NULL,
     username      TEXT NOT NULL,
