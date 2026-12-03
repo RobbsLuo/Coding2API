@@ -24,28 +24,38 @@ from ..compat.openai.request import InvalidRequest
 from ..runtime_settings import GATEWAY_GROUPS, InvalidSetting
 from ..tasks.runner import UnknownTaskError
 from ..tasks.status import TASK_GROUPS
+from ..webapp.i18n import resolve_language
+from ..webapp.settings_en import localize_settings_payload, localize_tasks_payload
 from .deps import Services, csrf_protected, principal_from_request, request_ip
 
 logger = logging.getLogger(__name__)
+
+
+def request_language(request: Request) -> str:
+    """当前请求的界面语言（`en` / `zh`），口径见 `webapp.i18n.resolve_language`。"""
+    return resolve_language(request.headers.get("accept-language"))
 
 
 def create_router(services: Services) -> APIRouter:
     router = APIRouter()
     runtime = services.settings
 
-    def snapshot_payload() -> dict:
-        return {
+    def snapshot_payload(language: str) -> dict:
+        # 配置项的 label / description 与网关分组 tab 名由后端随 locale 下发
+        # （COD-65）：英文模式下响应体不再含中文文案。
+        return localize_settings_payload({
             "settings": runtime.snapshot(),
             "overridden": sum(1 for item in runtime.snapshot() if item["overridden"]),
             # 网关卡组随响应下发：前端据此把无任务归属的项拆成一级 tab，
             # 不在前端硬编码 key→分组映射（后端加项/改归属不用动前端）。
             "groups": [{"value": key, "label": label} for key, label in GATEWAY_GROUPS],
-        }
+        }, language)
 
     @router.get("/api/settings")
-    async def list_settings(principal=Depends(principal_from_request)):
+    async def list_settings(request: Request,
+                            principal=Depends(principal_from_request)):
         require_admin(principal)
-        return snapshot_payload()
+        return snapshot_payload(request_language(request))
 
     @router.put("/api/settings")
     async def update_settings(payload: dict, request: Request,
@@ -79,7 +89,7 @@ def create_router(services: Services) -> APIRouter:
         services.audit.record(
             actor=principal.username, action=ACTION_SETTINGS_UPDATE,
             detail=keys, ip=request_ip(request, services.settings))
-        return snapshot_payload()
+        return snapshot_payload(request_language(request))
 
     @router.get("/api/tasks")
     async def list_tasks(request: Request,
@@ -92,13 +102,13 @@ def create_router(services: Services) -> APIRouter:
         """
         require_admin(principal)
         runner = getattr(request.app.state, "task_runner", None)
-        return {
+        return localize_tasks_payload({
             "tasks": runner.task_status() if runner is not None else [],
             # 任务业务分组随响应下发：前端据此把任务拆成二级 tab，
             # 不在前端硬编码 key→分组映射（后端加任务/改归属不用动前端）。
             "groups": [{"value": key, "label": label} for key, label in TASK_GROUPS],
             "server_time": int(time.time()),
-        }
+        }, request_language(request))
 
     @router.post("/api/tasks/{key}/run")
     async def run_task(key: str, request: Request,
