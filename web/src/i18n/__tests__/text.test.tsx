@@ -20,7 +20,7 @@ describe("就地文案翻译（源串即 msgid）", () => {
 
   it("tr 支持 {0} 位置参数", () => {
     setTrLang("en");
-    expect(tr("共 {0} 条 · 保留 45 天", [123])).toBe("123 total · kept 45 days");
+    expect(tr("保留 {0} 天", [30])).toBe("kept 30 days");
   });
 
   it("trText 对含插值的动态串做短语替换", () => {

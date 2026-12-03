@@ -36,6 +36,7 @@ import {
   type StatsSortState,
 } from "./constants";
 import { credentialCellLabel } from "./cells";
+import { retentionText, useRetentionDays } from "./retention";
 
 interface GroupStatsPanelProps {
   groupDimension: string;
@@ -56,6 +57,8 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
   } = props;
   const groupKey = group.groupKey;
   const groupLabel = group.label2;
+  // 保留期由后端下发（管理台可热更）：写死天数会让界面承诺与实际裁剪分叉
+  const retentionDays = useRetentionDays();
   return (
     <Panel title={tr("分组统计")} action={
       <Tabs
@@ -72,7 +75,8 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
               onChange={(value) => onPercentileChange(value as Percentile)}
               testId="percentile-tabs" compact />
         <span className="text-xs text-muted-foreground">
-          {tr("取自逐请求明细（仅 45 天），只统计成功请求")}
+          {tr(retentionText("取自逐请求明细（仅 {0} 天），只统计成功请求", retentionDays,
+                            "取自逐请求明细（保留期见管理台配置），只统计成功请求"))}
         </span>
       </div>
       {groupRows.length === 0 ? (
@@ -100,13 +104,13 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
                             activeKey={groupSort.sort} direction={groupSort.order}
                             onToggle={groupSort.toggle} testId="group-sort-token" />
               {/* 速度合并列：正文 / 总产出（含思考）——同分母（生成时间总和，
-                  读明细、仅 45 天），分子不同：正文贴近屏幕上看到的刷新速度，
+                  读明细、仅保留期内的明细），分子不同：正文贴近屏幕上看到的刷新速度，
                   总产出含思考 token（思考成批快速吐出，数字会明显更高）。无首字
                   数据时回落估算并标 ≈。列头下拉可分别按两个分子排序。 */}
               <SortMenuHead label={tr("速度")} options={[...SPEED_COLUMNS]}
                             activeKey={groupSort.sort} direction={groupSort.order}
                             onToggle={groupSort.toggle} testId="group-sort-speed" />
-              {/* 延迟两列：均值读小时汇总（与总览同口径），分位读明细表（仅 45 天）。
+              {/* 延迟两列：均值读小时汇总（与总览同口径），分位读明细表（仅保留期）。
                   两套口径各自合并成一列，靠表尾说明与悬停文案区分。 */}
               <SortMenuHead label={tr("平均延迟")} options={[...GROUP_AVG_LATENCY_COLUMNS]}
                             activeKey={groupSort.sort} direction={groupSort.order}
@@ -283,21 +287,29 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
       <Footnote summary={tr("口径说明（数据源 · 延迟 · 速度）")} testId="group-footnote">
         <p>
           {groupKey === "credential_id"
-            ? tr("凭证分组取自逐请求明细（仅保留 45 天），无凭证的预热失败等请求不计入。")
+            ? tr(retentionText(
+              "凭证分组取自逐请求明细（仅保留 {0} 天），无凭证的预热失败等请求不计入。",
+              retentionDays,
+              "凭证分组取自逐请求明细（保留期见管理台配置），无凭证的预热失败等请求不计入。"))
             : tr("各维度数据源为小时汇总（永久保留），最近 5 分钟内的请求可能尚未计入。")}
 {" "}{tr("点任意一行可钻取到下方「请求明细」。")}
         </p>
-        {/* 延迟列的两套口径必须写明：均值永久、分位只覆盖 45 天，
+        {/* 延迟列的两套口径必须写明：均值永久、分位只覆盖保留期，
             混在同一行里不说明会被读成「同一个范围」。 */}
         <p>
           {tr("延迟列只统计成功请求。平均耗时 / 平均首字取自小时汇总（与总览卡片同口径）；")}
           {tr("分位为第 P50/P90/P95/P99 百分位（向上取整名次，默认 P95），取自逐请求明细，")}
-          {tr("只覆盖最近 45 天。速度列两个分子分母相同（生成时间总和，不是逐条平均），正文")}
+          {tr(retentionText(
+            "只覆盖最近 {0} 天。速度列两个分子分母相同（生成时间总和，不是逐条平均），正文",
+            retentionDays,
+            "只覆盖管理台配置的保留期。速度列两个分子分母相同（生成时间总和，不是逐条平均），正文"))}
           {tr("token（output − reasoning）贴近屏幕上看到的刷新速度，总产出 token（含思考）")}
           {tr("含思考成批吐出的部分；成功请求只要有产出就计入（不设输出量下限），并剔除生成")}
           {tr("窗口 &lt;200ms 或单条 &gt;1000 tok/s 的样本——那是上游把内容攒成一批吐出、生成")}
           {tr("时长根本不可测，不是「很快」。无首字数据时按端到端耗时估算（同样不设输出门槛，")}
-          {tr("分母含首字等待，前置 ≈），同样取自逐请求明细（仅 45 天）。")}
+          {tr(retentionText("分母含首字等待，前置 ≈），同样取自逐请求明细（仅 {0} 天）。",
+                            retentionDays,
+                            "分母含首字等待，前置 ≈），同样取自逐请求明细（保留期见管理台配置）。"))}
         </p>
       </Footnote>
     </Panel>

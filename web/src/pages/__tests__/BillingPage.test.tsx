@@ -42,11 +42,13 @@ describe("BillingPage", () => {
     expect(screen.getByTestId("billing-totals")).toHaveTextContent("91.7%");
   });
 
-  it("空数据时给出保留期说明", async () => {
+  it("空数据时给出保留期说明（天数读 /api/stats/meta）", async () => {
+    // 保留期文案不写死：mock 未给 meta 字段 → 退化为中性表述，绝不回退到 45
     mockFetch({ ...REPORT, users: [], keys: [] });
     renderPage(<BillingPage />);
     expect(await screen.findByText("该月没有请求记录")).toBeInTheDocument();
-    expect(screen.getByText(/明细只保留 45 天/)).toBeInTheDocument();
+    expect(await screen.findByText(/明细按管理台配置的保留期保留/)).toBeInTheDocument();
+    expect(screen.queryByText(/明细只保留 45 天/)).not.toBeInTheDocument();
   });
 
   it("接口失败展示错误提示", async () => {

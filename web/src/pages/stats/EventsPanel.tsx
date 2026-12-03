@@ -7,6 +7,7 @@
 import { Button, Checkbox, Empty, Footnote, Label, Notice, Panel, Table, TableBody,
   TableHead, TableHeader, TableRow } from "../../ui";
 import { tr } from "../../i18n";
+import { useRetentionDays } from "./retention";
 import { Pagination } from "../../components/Pagination";
 import { SortableHead } from "../../components/SortableHead";
 import { SortMenuHead } from "../../components/SortMenuHead";
@@ -54,10 +55,17 @@ export function EventsPanel(props: EventsPanelProps) {
     eventSort, toggleEventSort, pageIndex, pageSize, hasNextPage, changePageSize,
     onPageChange,
   } = props;
+  // 明细保留期读后端实时值（管理台可热更），不在文案里写死天数
+  const retentionDays = useRetentionDays();
   return (
     <Panel data-testid="events-panel" title={tr("请求明细")} action={
       <div className="flex items-center gap-3 text-xs text-muted-foreground">
-        <span>{tr("共 {0} 条 · 保留 45 天", [formatNumber(totalRequests)])}</span>
+        <span>
+          {tr("共 {0} 条 · ", [formatNumber(totalRequests)])}
+          {retentionDays === null
+            ? tr("按管理台配置的保留期")
+            : tr("保留 {0} 天", [retentionDays])}
+        </span>
         {/* 实时流：默认关闭（翻页看历史是常态），打开后追加「刚落库」的行 */}
         <Label className="w-fit cursor-pointer gap-1.5 text-xs font-normal text-muted-foreground">
           <Checkbox checked={live} data-testid="events-live-toggle"

@@ -324,6 +324,12 @@ export interface PercentilePoint {
   samples: number;
 }
 
+/** `/api/stats/meta`：统计口径元数据（每次现读运行时配置，热更后立即生效）。 */
+export interface StatsMeta {
+  /** 当前生效的明细保留期（天），界面文案必须用它而不是写死天数 */
+  retention_days: number;
+}
+
 export interface PercentileTimelineResponse {
   points: PercentilePoint[];
   metric: "latency" | "ttfb";
@@ -331,7 +337,7 @@ export interface PercentileTimelineResponse {
   window_days: number;
 }
 
-/** 逐请求明细（usage_events，仅保留 45 天）。 */
+/** 逐请求明细（usage_events，仅保留运行时配置的保留期）。 */
 export interface UsageEventRow {
   rowid: number;
   ts: number;
