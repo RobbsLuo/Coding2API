@@ -34,14 +34,18 @@ export interface CredentialTimelinePage {
   has_more: boolean;
 }
 
-/** 事件枚举 → 中文标签。未知取值原样显示（后端加新事件时不至于空白）。 */
+/**
+ * 事件枚举 → 中文源串（msgid）。表值只放中文，渲染时由 `timelineEventLabel`
+ * 过 `tr`：模块级 `tr(...)` 会冻住加载瞬间的语言，切英文后仍渲染中文。
+ * 未知取值原样显示（后端加新事件时不至于空白）。
+ */
 export const TIMELINE_EVENT_LABEL: Record<string, string> = {
-  cooldown_start: tr("进入冷却"),
-  cooldown_end: tr("冷却结束"),
-  hard_failure: tr("硬禁用"),
-  revived: tr("人工恢复"),
-  enabled: tr("启用"),
-  disabled: tr("停用"),
+  cooldown_start: "进入冷却",
+  cooldown_end: "冷却结束",
+  hard_failure: "硬禁用",
+  revived: "人工恢复",
+  enabled: "启用",
+  disabled: "停用",
 };
 
 /** 事件展示名：未知取值原样显示（后端加新事件时不至于空白），已知的过词典。 */

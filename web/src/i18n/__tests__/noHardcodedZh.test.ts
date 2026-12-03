@@ -79,6 +79,9 @@ const FILES = [
 
 const CJK = /[\u4e00-\u9fff]/;
 
+/** 允许出现「裸中文表值」的文件：这些表在渲染点过 `tr`（见 labelI18n 用例）。 */
+const LABEL_TABLE_FILES = new Set(["api/credentialTimeline.ts", "api/display.ts"]);
+
 /**
  * 把 `tr(...)` / `trText(...)` 的实参整段抹掉（括号配对、跳过字符串与模板字面量），
  * 再剥掉块注释与行注释——剩下的中文就是「会原样渲染到界面」的硬编码。
@@ -125,11 +128,37 @@ function stripTranslated(source: string): string {
     .join("\n");
 }
 
+/**
+ * 只由中文（含全角标点）构成的字符串字面量，视为「待翻译的 msgid 表值」。
+ *
+ * 表值写成裸中文本身不算残留——渲染点会过 `tr`——但必须被 `labelI18n` 用例
+ * 逐一验证英文下不出中文，否则又回到「模块级 tr 冻住语言」那类无声残留。
+ */
+const ZH_LITERAL = /"([^"\\]*)"/g;
+const CJK_ONLY = /^[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef\s/\-()%·]+$/;
+
+export function chineseLiterals(source: string): string[] {
+  const stripped = stripTranslated(source);
+  const found: string[] = [];
+  for (const match of stripped.matchAll(ZH_LITERAL)) {
+    const value = match[1].trim();
+    if (value && CJK.test(value) && CJK_ONLY.test(value)) found.push(value);
+  }
+  return found;
+}
+
 describe("界面文案英文无中文残留", () => {
   for (const file of FILES) {
     it(`${file} 的界面文案均经 tr / trText 取词`, () => {
       const source = readFileSync(join(process.cwd(), "src", file), "utf8");
-      const leftover = stripTranslated(source)
+      // 裸中文字面量只允许出现在「表值」位置：那类文件已登记在 LABEL_TABLE_FILES，
+      // 由 labelI18n 用例验证英文下不出中文；其余文件一律不得出现。
+      const allowed = LABEL_TABLE_FILES.has(file) ? chineseLiterals(source) : [];
+      const rest = allowed.reduce(
+        (acc, value) => acc.split(`"${value}"`).join('""'),
+        stripTranslated(source),
+      );
+      const leftover = rest
         .split("\n")
         .map((line, index) => ({ line: line.trim(), index: index + 1 }))
         .filter(({ line }) => CJK.test(line));

@@ -218,16 +218,27 @@ export function credentialState(
   return "ready";
 }
 
+/**
+ * 凭证状态的中文源串（gettext 口径的 msgid）。
+ *
+ * 表值**只放中文源串**，翻译交给 `credentialStateLabel` 在渲染时过 `tr`：
+ * 模块级 `tr(...)` 会在加载瞬间把当时的语言冻进常量，切英文后仍渲染中文。
+ */
 export const STATE_LABEL: Record<CredentialState, string> = {
-  ready: tr("可用"),
-  cooling: tr("冷却中"),
-  disabled: tr("已禁用"),
+  ready: "可用",
+  cooling: "冷却中",
+  disabled: "已禁用",
   // 「已暂停」= enabled=0（管理员软开关）：只摘出对话流量，签到 / token
   // 刷新 / 成长中心 / 额度探测照常跑（实测：tasks 只检查 disabled，不检查
   // enabled）。用「暂停」而非「停用/关闭」，避免被读成整条凭证停摆。
-  off: tr("已暂停"),
-  exhausted: tr("额度耗尽"),
+  off: "已暂停",
+  exhausted: "额度耗尽",
 };
+
+/** 凭证状态展示名：渲染时按当前语言翻译，切语言即时生效。 */
+export function credentialStateLabel(state: CredentialState): string {
+  return tr(STATE_LABEL[state]);
+}
 
 export const STATE_TONE: Record<CredentialState, HealthView["tone"]> = {
   ready: "ok",
@@ -303,30 +314,33 @@ export function auditActionLabel(code: string, fallback?: string): string {
 }
 
 /** 任务报告字段的展示名；未知字段回落到原始 key（后端加字段前端不炸）。 */
+// 表值只放中文源串（msgid），渲染时由 `taskReportLabel` 过 `tr`：模块级
+// `tr(...)` 会把加载瞬间的语言冻进常量，切英文后仍渲染中文。
 export const TASK_REPORT_LABEL: Record<string, string> = {
-  attempted: tr("尝试"),
-  succeeded: tr("成功"),
-  failed: tr("失败"),
-  skipped: tr("跳过"),
-  rolled_up: tr("汇总小时"),
-  purged: tr("清理明细"),
-  expired_coolings: tr("回收冷却"),
-  expired_account_coolings: tr("回收账号冷却"),
-  purged_credit_events: tr("回收流水"),
-  purged_alerts: tr("回收告警"),
-  evaluated: tr("评估"),
-  fired: tr("命中"),
-  suppressed: tr("静默"),
-  delivered: tr("已推送"),
-  result: tr("返回"),
+  attempted: "尝试",
+  succeeded: "成功",
+  failed: "失败",
+  skipped: "跳过",
+  rolled_up: "汇总小时",
+  purged: "清理明细",
+  expired_coolings: "回收冷却",
+  expired_account_coolings: "回收账号冷却",
+  purged_credit_events: "回收流水",
+  purged_alerts: "回收告警",
+  evaluated: "评估",
+  fired: "命中",
+  suppressed: "静默",
+  delivered: "已推送",
+  result: "返回",
 };
 
 /** 把 report 字典渲染成一行「成功 3 · 失败 1」；空/未知都不隐藏。 */
 export function taskReportLabel(report: Record<string, unknown> | null): string {
   if (!report) return "—";
-  const parts = Object.entries(report).map(
-    ([key, value]) => `${TASK_REPORT_LABEL[key] ?? key} ${String(value)}`,
-  );
+  const parts = Object.entries(report).map(([key, value]) => {
+    const zh = TASK_REPORT_LABEL[key];
+    return `${zh === undefined ? key : tr(zh)} ${String(value)}`;
+  });
   return parts.length ? parts.join(" · ") : tr(tr("无明细"));
 }
 
@@ -373,7 +387,8 @@ function detailText(detail: Record<string, unknown>, key: string): string {
 const CREDENTIAL_ID = /^cred_[0-9a-f]{6,}$/i;
 
 /** 凭证已删除的标注后缀：对象列需要它，文案里不留（句中插括号会读断）。 */
-const DELETED_CREDENTIAL_SUFFIX = tr("（凭证已删除）");
+// 中文源串（msgid），渲染时过 `tr`：模块级 `tr(...)` 会冻住加载瞬间的语言。
+const DELETED_CREDENTIAL_SUFFIX = "（凭证已删除）";
 
 /**
  * 凭证已删除时的对象名：保留前 10 位 id 供对照日志与审计，并明确标注已删除。
@@ -383,7 +398,7 @@ const DELETED_CREDENTIAL_SUFFIX = tr("（凭证已删除）");
  */
 function credentialFallbackLabel(scope: string): string {
   return CREDENTIAL_ID.test(scope)
-    ? `${scope.slice(0, 10)}${DELETED_CREDENTIAL_SUFFIX}`
+    ? `${scope.slice(0, 10)}${tr(DELETED_CREDENTIAL_SUFFIX)}`
     : scope;
 }
 
@@ -541,10 +556,17 @@ export function formatMoney(
 }
 
 /** 积分变动流水的说明列：只表达归因已知度，不谎称来源。 */
+/** 积分流水归因的中文源串（msgid）；渲染点过 `creditSourceLabel`，勿直接上屏。 */
 export const CREDIT_SOURCE_LABEL: Record<string, string> = {
-  observed: tr("两次探测间净变化"),
-  sync: tr("首次建立基线"),
+  observed: "两次探测间净变化",
+  sync: "首次建立基线",
 };
+
+/** 积分流水归因展示名：未知取值原样显示（后端加来源前端不炸）。 */
+export function creditSourceLabel(source: string): string {
+  const zh = CREDIT_SOURCE_LABEL[source];
+  return zh === undefined ? source : tr(zh);
+}
 
 /**
  * 一条积分流水的摘要文案。
@@ -683,12 +705,19 @@ export function formatAxisValue(value: number, metric: string): string {
  * 耗时 / 首字不出现在这里：它们的刻度自带 `ms` / `s`，再标一次是啰嗦。
  * 比率同理（刻度自带 `%`）。
  */
+// 表值只放中文源串（msgid），渲染时由 `metricAxisUnit` 过 `tr`。
 export const METRIC_AXIS_UNIT: Record<string, string> = {
-  requests: tr("次"),
+  requests: "次",
   tokens: "tokens",
-  cost: tr("元"),
-  cost_per_request: tr("元/次"),
+  cost: "元",
+  cost_per_request: "元/次",
 };
+
+/** 轴单位展示名：无单位（耗时 / 比率）返回 undefined，与表同口径。 */
+export function metricAxisUnit(metric: string): string | undefined {
+  const zh = METRIC_AXIS_UNIT[metric];
+  return zh === undefined ? undefined : tr(zh);
+}
 
 /** 比率类指标（0..1）：Y 轴与 hover 都要乘 100，且空值要断线而非归零。 */
 export const RATE_METRICS = new Set(["success_rate", "cache_rate"]);
@@ -727,33 +756,35 @@ export type UsageErrorType =
   | "cache_hit";
 
 /** 明细失败类型的中文说明（TECHNICAL §11.2：界面只展示稳定枚举的翻译）。 */
+// 表值只放中文源串（msgid），渲染时由 `usageErrorLabel` 过 `tr`。
 export const USAGE_ERROR_LABEL: Record<UsageErrorType, string> = {
-  account_restricted: tr("账号被上游限制"),
-  client_disconnect: tr("客户端中断"),
-  context_overflow: tr("上下文超限"),
-  credential_unavailable: tr("凭证失效"),
-  empty_output: tr("上游零输出"),
-  invalid_request: tr("请求无效"),
-  model_capability: tr("模型不支持该形态"),
-  model_not_found: tr("上游无此模型"),
-  model_unavailable: tr("该模型暂时不可用"),
-  network_error: tr("本机网络故障"),
-  no_healthy_credential: tr("无可用凭证"),
-  rate_limit: tr("额度耗尽"),
-  truncated_stream: tr("上游截断"),
-  upstream_error: tr("渠道错误"),
-  upstream_protocol: tr("渠道响应异常"),
-  upstream_timeout: tr("上游超时"),
-  upstream_first_event_timeout: tr("上游首字超时"),
-  upstream_idle_timeout: tr("上游流中断"),
+  account_restricted: "账号被上游限制",
+  client_disconnect: "客户端中断",
+  context_overflow: "上下文超限",
+  credential_unavailable: "凭证失效",
+  empty_output: "上游零输出",
+  invalid_request: "请求无效",
+  model_capability: "模型不支持该形态",
+  model_not_found: "上游无此模型",
+  model_unavailable: "该模型暂时不可用",
+  network_error: "本机网络故障",
+  no_healthy_credential: "无可用凭证",
+  rate_limit: "额度耗尽",
+  truncated_stream: "上游截断",
+  upstream_error: "渠道错误",
+  upstream_protocol: "渠道响应异常",
+  upstream_timeout: "上游超时",
+  upstream_first_event_timeout: "上游首字超时",
+  upstream_idle_timeout: "上游流中断",
   // 命中行是成功行（ok=1），这里的文案只在按 error_type 裸读的地方兜底用
-  cache_hit: tr("响应缓存命中"),
+  cache_hit: "响应缓存命中",
 };
 
 /** 未知取值不得原样透传（TECHNICAL §11.2），兜底为「失败」。 */
 export function usageErrorLabel(errorType: string | null | undefined): string {
   if (!errorType) return tr("失败");
-  return USAGE_ERROR_LABEL[errorType as UsageErrorType] ?? tr("失败（{0}）", [errorType]);
+  const zh = USAGE_ERROR_LABEL[errorType as UsageErrorType];
+  return zh === undefined ? tr("失败（{0}）", [errorType]) : tr(zh);
 }
 
 
@@ -782,13 +813,14 @@ export function probeFailureLabel(reason: ProbeFailureReason | undefined): strin
  * 措辞区分「故障」与「维护」：维护是计划内、不一定是问题，但也不能显示成
  * 一切正常——用户看到 429 时最需要知道的是「现在到底是不是上游在动」。
  */
+// 表值只放中文源串（msgid），渲染时由 `upstreamLevelLabel` 过 `tr`。
 export const UPSTREAM_LEVEL_LABEL: Record<UpstreamLevel, string> = {
-  operational: tr("正常"),
-  degraded: tr("性能下降"),
-  partial: tr("部分中断"),
-  major: tr("重大故障"),
-  maintenance: tr("维护中"),
-  unknown: tr("未知"),
+  operational: "正常",
+  degraded: "性能下降",
+  partial: "部分中断",
+  major: "重大故障",
+  maintenance: "维护中",
+  unknown: "未知",
 };
 
 /**
@@ -816,5 +848,6 @@ export function upstreamLevelTone(level: UpstreamLevel): "ok" | "warn" | "danger
 
 /** 上游档位展示名；未知取值不原样透传（与 usageErrorLabel 同一口径）。 */
 export function upstreamLevelLabel(level: string): string {
-  return UPSTREAM_LEVEL_LABEL[level as UpstreamLevel] ?? tr("未知");
+  const zh = UPSTREAM_LEVEL_LABEL[level as UpstreamLevel];
+  return zh === undefined ? tr("未知") : tr(zh);
 }

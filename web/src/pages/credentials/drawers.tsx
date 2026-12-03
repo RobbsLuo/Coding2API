@@ -1,6 +1,6 @@
 import {
-  CREDIT_SOURCE_LABEL,
   creditEventLabel,
+  creditSourceLabel,
   formatNumber,
   formatTime,
 } from "../../api/display";
@@ -114,7 +114,7 @@ export function CreditDrawer({
                   {creditEventLabel(event)}
                 </TableCell>
                 <TableCell label={tr(tr("说明"))} className="text-xs text-muted-foreground">
-                  {CREDIT_SOURCE_LABEL[event.source] ?? event.source}
+                  {creditSourceLabel(event.source)}
                 </TableCell>
               </TableRow>
             ))}

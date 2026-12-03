@@ -27,7 +27,7 @@ import {
   healthView,
   QUOTA_UNIT,
   quotaSemantics,
-  STATE_LABEL,
+  credentialStateLabel,
   STATE_TONE,
   tokenExpiryView,
 } from "../../api/display";
@@ -245,7 +245,7 @@ export function Row({
         {/* 状态 + 健康度合并成一列：两个 Badge 同行，附加说明换行小字 */}
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone={STATE_TONE[state]}>{STATE_LABEL[state]}</Badge>
+            <Badge tone={STATE_TONE[state]}>{credentialStateLabel(state)}</Badge>
             <Badge tone={health.tone}>{health.label}</Badge>
           </div>
           {state === "cooling" && (
