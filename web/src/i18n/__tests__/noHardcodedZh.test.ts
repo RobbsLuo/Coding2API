@@ -83,8 +83,10 @@ const CJK = /[\u4e00-\u9fff]/;
 const LABEL_TABLE_FILES = new Set(["api/credentialTimeline.ts", "api/display.ts"]);
 
 /**
- * 把 `tr(...)` / `trText(...)` 的实参整段抹掉（括号配对、跳过字符串与模板字面量），
- * 再剥掉块注释与行注释——剩下的中文就是「会原样渲染到界面」的硬编码。
+ * 把 `tr(...)` / `trText(...)` / `retentionTr(...)` 的实参整段抹掉（括号配对、
+ * 跳过字符串与模板字面量），再剥掉块注释与行注释——剩下的中文就是「会原样渲染
+ * 到界面」的硬编码。`retentionTr` 是保留期文案的取词封装（内部按 msgid 查表后
+ * 再插值，见 pages/stats/retention.ts），与 `tr` 同属「已取词」。
  */
 function stripCalls(source: string): string {
   const OPEN: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
@@ -92,7 +94,7 @@ function stripCalls(source: string): string {
   let i = 0;
   while (i < source.length) {
     const rest = source.slice(i);
-    const call = /\b(tr|trText)\(/.exec(rest);
+    const call = /\b(tr|trText|retentionTr)\(/.exec(rest);
     if (!call) {
       out += rest;
       break;

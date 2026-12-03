@@ -11,7 +11,7 @@ import { formatNumber, formatTime, usageErrorLabel } from "../../api/display";
 import { providerLabel } from "../../api/providers";
 import type { StatsDrill } from "../../api/types";
 import type { StatsErrorRow } from "../../api/statsErrors";
-import { retentionText, useRetentionDays } from "./retention";
+import { retentionTr, useRetentionDays } from "./retention";
 
 interface FailurePanelProps {
   isOperator: boolean;
@@ -40,9 +40,9 @@ export function FailurePanel(props: FailurePanelProps) {
       {isOperator && (isError || errorRows.length > 0) && (
         <Panel data-testid="error-panel" title={tr("失败归因")} action={
           <span className="text-xs text-muted-foreground">
-            {tr(retentionText("按渠道 / 模型 / 错误类型分组 · 取自逐请求明细（仅 {0} 天）",
+            {retentionTr("按渠道 / 模型 / 错误类型分组 · 取自逐请求明细（仅 {0} 天）",
                               retentionDays,
-                              "按渠道 / 模型 / 错误类型分组 · 取自逐请求明细（保留期见管理台配置）"))}
+                              "按渠道 / 模型 / 错误类型分组 · 取自逐请求明细（保留期见管理台配置）")}
           </span>
         }>
           {isError ? (

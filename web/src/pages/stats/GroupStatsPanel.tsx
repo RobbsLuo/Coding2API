@@ -36,7 +36,7 @@ import {
   type StatsSortState,
 } from "./constants";
 import { credentialCellLabel } from "./cells";
-import { retentionText, useRetentionDays } from "./retention";
+import { retentionTr, useRetentionDays } from "./retention";
 
 interface GroupStatsPanelProps {
   groupDimension: string;
@@ -75,8 +75,8 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
               onChange={(value) => onPercentileChange(value as Percentile)}
               testId="percentile-tabs" compact />
         <span className="text-xs text-muted-foreground">
-          {tr(retentionText("取自逐请求明细（仅 {0} 天），只统计成功请求", retentionDays,
-                            "取自逐请求明细（保留期见管理台配置），只统计成功请求"))}
+          {retentionTr("取自逐请求明细（仅 {0} 天），只统计成功请求", retentionDays,
+                            "取自逐请求明细（保留期见管理台配置），只统计成功请求")}
         </span>
       </div>
       {groupRows.length === 0 ? (
@@ -287,10 +287,10 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
       <Footnote summary={tr("口径说明（数据源 · 延迟 · 速度）")} testId="group-footnote">
         <p>
           {groupKey === "credential_id"
-            ? tr(retentionText(
+            ? retentionTr(
               "凭证分组取自逐请求明细（仅保留 {0} 天），无凭证的预热失败等请求不计入。",
               retentionDays,
-              "凭证分组取自逐请求明细（保留期见管理台配置），无凭证的预热失败等请求不计入。"))
+              "凭证分组取自逐请求明细（保留期见管理台配置），无凭证的预热失败等请求不计入。")
             : tr("各维度数据源为小时汇总（永久保留），最近 5 分钟内的请求可能尚未计入。")}
 {" "}{tr("点任意一行可钻取到下方「请求明细」。")}
         </p>
@@ -299,17 +299,17 @@ export function GroupStatsPanel(props: GroupStatsPanelProps) {
         <p>
           {tr("延迟列只统计成功请求。平均耗时 / 平均首字取自小时汇总（与总览卡片同口径）；")}
           {tr("分位为第 P50/P90/P95/P99 百分位（向上取整名次，默认 P95），取自逐请求明细，")}
-          {tr(retentionText(
+          {retentionTr(
             "只覆盖最近 {0} 天。速度列两个分子分母相同（生成时间总和，不是逐条平均），正文",
             retentionDays,
-            "只覆盖管理台配置的保留期。速度列两个分子分母相同（生成时间总和，不是逐条平均），正文"))}
+            "只覆盖管理台配置的保留期。速度列两个分子分母相同（生成时间总和，不是逐条平均），正文")}
           {tr("token（output − reasoning）贴近屏幕上看到的刷新速度，总产出 token（含思考）")}
           {tr("含思考成批吐出的部分；成功请求只要有产出就计入（不设输出量下限），并剔除生成")}
           {tr("窗口 &lt;200ms 或单条 &gt;1000 tok/s 的样本——那是上游把内容攒成一批吐出、生成")}
           {tr("时长根本不可测，不是「很快」。无首字数据时按端到端耗时估算（同样不设输出门槛，")}
-          {tr(retentionText("分母含首字等待，前置 ≈），同样取自逐请求明细（仅 {0} 天）。",
+          {retentionTr("分母含首字等待，前置 ≈），同样取自逐请求明细（仅 {0} 天）。",
                             retentionDays,
-                            "分母含首字等待，前置 ≈），同样取自逐请求明细（保留期见管理台配置）。"))}
+                            "分母含首字等待，前置 ≈），同样取自逐请求明细（保留期见管理台配置）。")}
         </p>
       </Footnote>
     </Panel>

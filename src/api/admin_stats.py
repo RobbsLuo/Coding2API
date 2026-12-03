@@ -238,6 +238,25 @@ def create_router(services: Services) -> APIRouter:
             username=_scope(principal, username), since=since, until=until,
             limit=max(1, min(limit, ERROR_MAX_GROUPS)))}
 
+    @router.get("/api/stats/error-trend")
+    async def stats_error_trend(principal=Depends(principal_from_request),
+                                username: str | None = None,
+                                provider: str | None = None,
+                                model: str | None = None,
+                                since: int | None = None,
+                                until: int | None = None):
+        """失败趋势（只读聚合，viewer 及以上）：小时汇总按错误类型分桶计数。
+
+        与 `/api/stats/errors` 的分工：那条读明细表（含逐行救援判定，只覆盖
+        明细保留期），这条读 `usage_hourly_dim`（小时汇总永久保留），因此能回看
+        超出明细保留期的失败趋势。**不含逐行救援判定**，响应里没有 `rescued`。
+
+        窗口缺省最近 7 天；桶数超上限时从下界截断，`truncated` 标注实际区间。
+        """
+        return stats_query.error_trend(
+            username=_scope(principal, username), provider=provider, model=model,
+            since=since, until=until)
+
     @router.get("/api/stats/events")
     async def stats_events(request: Request,
                            principal=Depends(principal_from_request),

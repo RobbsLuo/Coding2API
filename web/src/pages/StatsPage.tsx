@@ -35,6 +35,7 @@ import {
 } from "./stats/constants";
 import { AuxCharts } from "./stats/AuxCharts";
 import { EventsPanel } from "./stats/EventsPanel";
+import { ErrorTrendPanel } from "./stats/ErrorTrendPanel";
 import { FailurePanel } from "./stats/FailurePanel";
 import { GroupStatsPanel } from "./stats/GroupStatsPanel";
 import { PrivacyNotice } from "./stats/PrivacyNotice";
@@ -388,6 +389,10 @@ export function StatsPage() {
         groupRows={groupRows}
         onDrill={applyDrill}
       />
+
+      {/* 失败趋势（viewer+）：小时汇总永久保留，能看超出 45 天明细保留期的走向；
+          与上面只覆盖明细保留期的失败归因卡片并存（口径不同，各自标注） */}
+      <ErrorTrendPanel username={session.username} />
 
       <FailurePanel
         isOperator={session.is_operator}

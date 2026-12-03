@@ -203,10 +203,11 @@ UNKNOWN = None; EXHAUSTED = -1   # 0-100 已知；None 未知；-1 已耗尽
 
 ### 3.12 通用上游渠道（`generic`，可选）
 
-`{base}/chat/completions` + `{base}/models`，标准 OpenAI 兼容、非逆向，凭证是部署者自己的 key。
+`{base}/chat/completions` + `{base}/models` + `{base}/embeddings`，标准 OpenAI 兼容、非逆向，凭证是部署者自己的 key。
 
 - `GENERIC_API_ENDPOINT` 非空才启用；装配期解析一次，同时决定注册与 base_url。分类与 Zen / Kilo 相反：401/403 = key 失效 → `DEAD`；402 → `CREDIT`，400/404/422 → `INVALID`，429 → `SOFT`，5xx → `OTHER`。
 - `GENERIC_ALLOWED_ENDPOINTS` 非空只放行名单；留空放行任意 `http(s)`，拒绝非 HTTP scheme。请求体深拷 + 强制 `stream=true`；流式复用 `openai_chunk`；`/models` 失败回落 `GENERIC_MODELS`。无签到 / 成长 / 活跃 / 刷新 / 额度探测。
+- 向量：`POST {base}/embeddings` 透传（非流式，`input` 已归一成字符串数组），非 2xx 走 `classify_status` + `Retry-After`，2xx 缺 `data` 数组判协议违规；`/models` 条目按上游 `type == "embedding"` 或 id 含 `embed` / `bge` / `m3e` 推断 `model_type=embedding`（标准 OpenAI `/models` 没有能力字段，不推断则 RAG 客户端在 `/v1/models` 里看不到向量模型）。
 
 **多渠道（`GENERIC_CHANNELS`）**：`main.py::_generic_channel_endpoints` 解析 `名字=端点` 并用**同一套**端点校验，装配成多条 `GenericProvider`（各带 `id=名字` 与独立 pacer）。渠道 id 不是写到代码里的常量，而是配置值，所以有三处必须跟着动，漏一处就是「功能有但用不了」：
 
@@ -241,7 +242,7 @@ class Provider(Protocol):
 ```
 
 - 与 `src/provider/base.py` 严格一致；凭证以 dict 传递（解密后的 `data_enc`），provider 不接触 sqlite。
-- **可选能力不实现即不定义**：调用方 `getattr` 探测，缺失 → 400「该凭证不支持此操作」。当前可选集：`start_auth`/`poll_auth`、`complete_callback`（仅 TRAE）、`list_accounts`/`switch_account`（仅 CB）、`credential_from`/`checkin_scope`、`checkin`/`checkin_status`、`growth`（仅 CB）、`host`、`model_list_source`（自带静态兜底表的渠道申报「本次是否降级 + 原因」）、`create_embeddings`（仅 Zen：`POST /v1/embeddings` 的候选渠道判据，未实现的渠道不参与向量路由）。
+- **可选能力不实现即不定义**：调用方 `getattr` 探测，缺失 → 400「该凭证不支持此操作」。当前可选集：`start_auth`/`poll_auth`、`complete_callback`（仅 TRAE）、`list_accounts`/`switch_account`（仅 CB）、`credential_from`/`checkin_scope`、`checkin`/`checkin_status`、`growth`（仅 CB）、`host`、`model_list_source`（自带静态兜底表的渠道申报「本次是否降级 + 原因」）、`create_embeddings`（Zen 与 Generic 及其多实例：`POST /v1/embeddings` 的候选渠道判据，未实现的渠道不参与向量路由）。
 - CodeBuddy / TRAE / Zen / Kilo / Qoder / OfficeAce 共用 `engine/sse.py`；CodeArts 自实现 `iter_data_lines`，只复用 `MAX_SSE_LINE_BYTES` / `SSEFrameTooLarge`。
 
 ## 5. 各渠道协议实现

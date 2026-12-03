@@ -26,7 +26,7 @@ import {
 } from "../../api/display";
 import type { StatsOverview } from "../../api/types";
 import { useCompressionFeed } from "./compression";
-import { retentionText, useRetentionDays } from "./retention";
+import { retentionTr, useRetentionDays } from "./retention";
 
 interface StatsOverviewCardsProps {
   overviewFailed: boolean;
@@ -263,10 +263,10 @@ export function StatsOverviewCards({
             )}
             <span>
               {tr("判断口径：省下的 token 要大于命中率下降造成的未命中 token 才值得开；")}
-              {tr(retentionText(
+              {retentionTr(
                 "命中率异常时先看「上下文裁剪」次数。计数按小时分桶、保留 {0} 天，「全部」为终身累计。",
                 retentionDays,
-                "命中率异常时先看「上下文裁剪」次数。计数按小时分桶、保留期见管理台配置，「全部」为终身累计。"))}
+                "命中率异常时先看「上下文裁剪」次数。计数按小时分桶、保留期见管理台配置，「全部」为终身累计。")}
             </span>
           </div>
         )}

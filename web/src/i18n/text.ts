@@ -80,6 +80,36 @@ export function auditActionMsgid(code: string): string | undefined {
 }
 
 export const TEXT_EN: Record<string, string> = {
+  // ===== 后端下发的任务 / 分组名（TASK_SPECS、TASK_GROUPS、GATEWAY_GROUPS）=====
+  // 这些名字由后端下发且是中文；英文界面按中文源串查表，查不到就原样透传。
+  "账号维护": "Accounts",
+  "模型与渠道": "Models & channels",
+  "运维与数据": "Ops & data",
+  "额度探测": "Quota probe",
+  "token 预刷新": "Token refresh",
+  "每日签到": "Daily check-in",
+  "成长中心": "Growth center",
+  "活跃上报": "Activity report",
+  "明细清理": "Event cleanup",
+  "渠道模型列表刷新": "Channel model refresh",
+  "模型可用性探活": "Model availability probe",
+  "模型目录刷新（OpenRouter）": "Model catalog refresh (OpenRouter)",
+  "模型目录刷新": "Model catalog refresh",
+  "数据库备份": "Database backup",
+  "上游状态页": "Upstream status",
+  "OTLP 指标导出": "OTLP metrics export",
+  "缓存命中率校准": "Cache hit ratio calibration",
+  "模型与回退": "Model & fallback",
+  "上下文压缩": "Context compression",
+  "流式与思考": "Streaming & thinking",
+  "网关与计费": "Gateway & billing",
+  "选号与会话": "Routing & sessions",
+  "出站隐私": "Outbound privacy",
+  "聊天节流": "Chat throttling",
+  "CodeArts 节流": "CodeArts throttling",
+  "后台任务节流": "Task pacing",
+  "可观测性": "Observability",
+
   // ===== 通用词 =====
   "取消": "Cancel",
   "保存": "Save",
@@ -352,6 +382,29 @@ export const TEXT_EN: Record<string, string> = {
     "Grouped by channel / model / error type · from per-request details ({0} days only)",
   "按渠道 / 模型 / 错误类型分组 · 取自逐请求明细（保留期见管理台配置）":
     "Grouped by channel / model / error type · from per-request details (retention as configured in the admin console)",
+  "失败趋势（小时汇总）": "Failure trend (hourly aggregates)",
+  "正在载入失败趋势…": "Loading the failure trend…",
+  "时间窗": "Time window",
+  "失败趋势时间窗": "Failure trend time window",
+  "近 7 天": "Last 7 days",
+  "近 30 天": "Last 30 days",
+  "近 90 天": "Last 90 days",
+  "聚合口径，不含逐行救援判定：来自小时汇总（永久保留），只有失败行数，没有「未救回」；逐行救援判定与钻取见下方「失败归因」（仅明细保留期内）。":
+    "Aggregate view, no per-row rescue verdict: built from hourly aggregates (kept forever), so it only has failure counts and no \u201cunrecovered\u201d column; per-row rescue verdicts and drill-down live in the \u201cFailure attribution\u201d below (within the details retention window only).",
+  "失败趋势加载失败（HTTP {0}）": "Failed to load the failure trend (HTTP {0})",
+  "失败趋势加载失败，请刷新重试；若刚升级服务，请确认后端已重启加载新端点。":
+    "Failed to load the failure trend. Refresh to retry; if you just upgraded, make sure the backend restarted to load the new endpoint.",
+  "该时间窗内没有失败请求": "No failed requests in this window",
+  "失败合计 {0}": "{0} failures in total",
+  "口径说明（失败趋势）": "Definitions (failure trend)",
+  "数据源是小时汇总，永久保留，故可回看超过明细保留期（{0} 天）的失败趋势；":
+    "The source is hourly aggregates, which are kept forever, so the failure trend reaches further back than the details retention window ({0} days);",
+  "数据源是小时汇总，永久保留，故可回看超过明细保留期的失败趋势；":
+    "The source is hourly aggregates, which are kept forever, so the failure trend reaches further back than the details retention window;",
+  "小时桶没有 request_id，无法判定换号是否救回，因此这里只有失败行数。":
+    "hourly buckets have no request_id, so whether an account switch rescued the request cannot be determined; only failure counts are available here.",
+  "时间窗超出汇总上限，已截断到 {0} 至 {1}。":
+    "The window exceeds the aggregate limit and was truncated to {0} through {1}.",
   "失败归因加载失败，请刷新重试；若刚升级服务，请确认后端已重启加载新端点。":
     "Failed to load failure attribution. Refresh to retry; if you just upgraded, make sure the backend restarted to load the new endpoint.",
   "查看 {0} / {1} 的失败明细": "View failure details for {0} / {1}",
@@ -1275,8 +1328,6 @@ export const TEXT_EN: Record<string, string> = {
   "运行中…": "Running…",
   "运行时配置加载失败": "Failed to load runtime settings",
   "近": "Last ",
-  "近 30 天": "Last 30 days",
-  "近 7 天": "Last 7 days",
   "近期事故": "Recent incidents",
   "返回": "Back",
   "还没有备份": "No backups yet",
@@ -1322,7 +1373,6 @@ export const TEXT_EN: Record<string, string> = {
 /** 动态串（含插值）的短语级翻译：对最终渲染出的中文字符串做最长匹配替换。
  *  用于模板字面量里混排数字/表达的提示语（分页、导出、图表 tooltip 等）。*/
 const PHRASES: Array<[string, string]> = [
-  [" 条 · 保留 45 天", " rows · kept 45 days"],
   [" 条，达到上限被截断；请缩小时间范围或加筛选后重试。", " rows, truncated at the limit; narrow the time range or add filters and retry."],
   ["（任务未轮到也算未签）", " (not yet run counts as unchecked)"],
   ["。失败原因见行内「签到记录」。", ". See “Check-in records” in the row for failure reasons."],

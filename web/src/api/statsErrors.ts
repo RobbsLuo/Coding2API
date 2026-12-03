@@ -79,3 +79,69 @@ export function useStatsErrors(
     enabled,
   });
 }
+
+/**
+ * 失败趋势（`GET /api/stats/error-trend`，viewer+）。
+ *
+ * 数据源是小时汇总（`usage_hourly_dim`，**永久保留**），因此能回看远超明细
+ * 保留期（45 天）的失败趋势；代价是**不含逐行救援判定**（小时桶没有
+ * request_id，无法关联成功行），故响应里没有 `rescued`。
+ */
+export interface StatsErrorTrendBucket {
+  /** 错误类型；null = 未上报（前端显示「失败」） */
+  error_type: string | null;
+  /** 该小时桶内此错误类型的失败行数 */
+  failures: number;
+}
+
+export interface StatsErrorTrendPoint {
+  /** 小时桶起点（UTC 秒，整点） */
+  hour: number;
+  /** 该小时桶内失败总数 */
+  failures: number;
+  error_types: StatsErrorTrendBucket[];
+}
+
+export interface StatsErrorTrendResponse {
+  /** 只含有失败的小时桶（稀疏：空档不插点） */
+  points: StatsErrorTrendPoint[];
+  /** 图例：全窗口按错误类型汇总，失败数降序 */
+  error_types: StatsErrorTrendBucket[];
+  failures: number;
+  /** 实际覆盖区间（已对齐到整点；超上限时从下界截断） */
+  since: number;
+  until: number;
+  truncated: boolean;
+}
+
+async function fetchStatsErrorTrend(
+  username?: string,
+  since?: number,
+  until?: number,
+): Promise<StatsErrorTrendResponse> {
+  const response = await fetch(
+    `/api/stats/error-trend${queryString({ username, since, until })}`,
+    {
+      credentials: "same-origin",
+      headers: { "Accept-Language": acceptLanguageHeader() },
+    },
+  );
+  if (!response.ok) {
+    throw new Error(tr("失败趋势加载失败（HTTP {0}）", [response.status]));
+  }
+  return (await response.json()) as StatsErrorTrendResponse;
+}
+
+/** 失败趋势（小时汇总聚合）。窗口进 query key：换范围即重新取数。 */
+export function useStatsErrorTrend(
+  username?: string,
+  since?: number,
+  until?: number,
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: adminKey(username, "stats-error-trend", since, until),
+    queryFn: () => fetchStatsErrorTrend(username, since, until),
+    enabled,
+  });
+}

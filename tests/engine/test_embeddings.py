@@ -19,6 +19,7 @@ from src.engine.executor import (
     ExecutorDeps,
     NoHealthyCredential,
 )
+from src.engine.model_resolver import ProviderCatalog
 from src.engine.scheduler import Scheduler
 from src.provider.base import ErrKind
 from tests.helpers.chat import chat_request as _request
@@ -234,3 +235,42 @@ async def test_create_embeddings_capability_rejection_stays_400(credentials):
         await executor.create_embeddings(_request(model="emb"))
     assert not isinstance(caught.value, ModelNotFound)
     assert "not available on any configured upstream" in str(caught.value)
+
+
+# ------------------------------------------------- 候选收窄（向量能力集）
+
+async def test_create_embeddings_narrows_to_vector_capable_provider(credentials):
+    """混合候选：只有声明了 `create_embeddings` 的渠道被选中，chat-only 不白打。"""
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    credentials.add(provider="zen", credential_data={"api_key": "b"})
+    vector = EmbeddingProvider([OK])
+    chat_only = ChatOnlyProvider()
+    executor = _executor(credentials, {"trae": chat_only, "zen": vector})
+    # 默认模型 glm-5.2 → 候选含全部内置渠道，但向量能力集只有 zen
+    assert await executor.create_embeddings(_request(model="glm-5.2")) == OK
+    assert vector.calls == 1
+
+
+async def test_create_embeddings_generic_provider_is_candidate(credentials):
+    """generic 渠道实现了 `create_embeddings` → 它的向量模型不再 404。
+
+    COD-52：任意 OpenAI 兼容上游都走这条路径（generic / GENERIC_CHANNELS
+    多实例），未实现时 `/v1/embeddings` 一律 404 model_not_found。
+    """
+    credentials.add(provider="generic", credential_data={"api_key": "sk-x"})
+    vector = EmbeddingProvider([OK])
+    vector.id = "generic"
+    executor = _executor(credentials, {"generic": vector})
+    assert await executor.create_embeddings(_request(model="bge-m3")) == OK
+    assert vector.calls == 1
+
+
+async def test_create_embeddings_dynamic_generic_instance_is_candidate(credentials):
+    """`GENERIC_CHANNELS` 的多实例（如 `groq`）同样参与向量路由。"""
+    credentials.add(provider="groq", credential_data={"api_key": "sk-x"})
+    vector = EmbeddingProvider([OK])
+    vector.id = "groq"
+    executor = _executor(credentials, {"groq": vector},
+                         provider_catalog=ProviderCatalog(dynamic=("groq",)))
+    assert await executor.create_embeddings(_request(model="bge-m3@groq")) == OK
+    assert vector.calls == 1
