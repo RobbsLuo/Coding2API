@@ -4,8 +4,9 @@
 
 * **只有 token 对**：没有 cookie、没有设备指纹。`access_token` 约 1 小时，
   `refresh_token` 长寿命，`expires_at` 由上游 `expires_in` 现算（不猜 TTL）；
-* **带 `resource_url`**：上游会下发本账号的网关地址（免费档也可能给
-  `portal.qwen.ai` 这类别名），聊天请求必须打到它上面；缺失时回落默认主机；
+* **带 `resource_url`**：上游会下发本账号的网关地址（也可能给
+  `portal.qwen.ai` 这类别名），聊天请求必须打到它上面；缺失时回落默认主机
+  `api.qwen.ai/compatible-mode/v1`；
 * 刷新是标准 OAuth `grant_type=refresh_token`，`refresh_token` 一次性轮转，
   落库必须写回新值（见 `client.refresh`）。
 
