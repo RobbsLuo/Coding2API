@@ -17,7 +17,7 @@ from src.provider.copilot.client import (
     UpstreamHTTPError,
     _model_from_item,
     _num,
-    _premium_snapshot,
+    _quota_snapshot,
     chat_headers,
     github_headers,
     prepare_body,
@@ -243,6 +243,50 @@ async def test_probe_quota_reads_premium_snapshot():
     assert quota.probe_failed is False
 
 
+async def test_probe_quota_falls_back_to_chat_snapshot_on_free_plan():
+    """免费档 premium_interactions 恒为 0/0（没有该权益），不能判成耗尽。
+
+    实测 `free_limited_copilot` 的账号面：premium 0/0 且
+    `has_quota=false`，真正约束聊天的是 `chat`（200 条）。
+    """
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"quota_snapshots": {
+            "premium_interactions": {
+                "remaining": 0, "entitlement": 0, "has_quota": False},
+            "chat": {"remaining": 200, "entitlement": 200},
+        }})
+
+    quota = await _client(handler).probe_quota(CopilotCredential(github_token="gho"))
+    assert quota.remaining == 200.0
+    assert quota.total == 200.0
+    assert quota.probe_failed is False
+
+
+async def test_probe_quota_falls_back_to_completions_when_chat_missing():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"quota_snapshots": {
+            "premium_interactions": {"remaining": 0, "entitlement": 0},
+            "completions": {"remaining": 1999, "entitlement": 2000},
+        }})
+
+    quota = await _client(handler).probe_quota(CopilotCredential(github_token="gho"))
+    assert quota.remaining == 1999.0
+    assert quota.total == 2000.0
+
+
+async def test_probe_quota_unlimited_snapshot_is_unknown_not_exhausted():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"quota_snapshots": {
+            "premium_interactions": {"unlimited": True, "remaining": 0,
+                                     "entitlement": 0},
+        }})
+
+    quota = await _client(handler).probe_quota(CopilotCredential(github_token="gho"))
+    assert quota.probe_failed is False
+    assert quota.remaining is None
+    assert quota.total is None
+
+
 async def test_probe_quota_is_unknown_when_snapshot_missing_or_broken():
     for payload in ({"quota_snapshots": {"chat": {"remaining": 1}}},
                     {"quota_snapshots": "junk"}, []):
@@ -314,7 +358,11 @@ def test_model_and_number_helpers():
     assert _num(True) is None
     assert _num("3") is None
     assert _num(3) == 3.0
-    assert _premium_snapshot(None) == {}
+    assert _quota_snapshot(None) == {}
+    # 没有任何「有权益」的快照 → 空 dict（调用方据此判未知）
+    assert _quota_snapshot({"quota_snapshots": {
+        "premium_interactions": {"remaining": 0, "entitlement": 0}}}) == {}
+    assert _quota_snapshot({"quota_snapshots": "junk"}) == {}
 
 
 def test_default_client_hosts():

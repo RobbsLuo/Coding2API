@@ -212,8 +212,9 @@ class CopilotClient(LazyClients):
     async def probe_quota(self, credential: CopilotCredential) -> Quota:
         """`copilot_internal/user` 的 `quota_snapshots` → 中立额度。
 
-        只取 `premium_interactions`（免费档可能没有该快照 → 未知而不是「耗尽」）。
-        上游给的是「剩余条数 / 权益条数」，不做积分换算。
+        按套餐取真正约束聊天的快照（见 `_quota_snapshot`）：付费档读
+        `premium_interactions`，免费档读 `chat`。上游给的是「剩余条数 /
+        权益条数」，不做积分换算。
         """
         now = int(time.time())
         if not credential.github_token:
@@ -225,7 +226,10 @@ class CopilotClient(LazyClients):
                                        message="non-JSON copilot user response")
         except (UpstreamHTTPError, UpstreamProtocolViolation):
             return Quota(probe_failed=True, probed_at=now)
-        snapshot = _premium_snapshot(data)
+        snapshot = _quota_snapshot(data)
+        if snapshot.get("unlimited") is True:
+            # 无限额度不是「0/0 耗尽」，也不是探测失败：返回未知量纲
+            return Quota(probed_at=now)
         remaining = _num(snapshot.get("remaining"))
         total = _num(snapshot.get("entitlement"))
         if remaining is None and total is None:
@@ -233,15 +237,34 @@ class CopilotClient(LazyClients):
         return Quota(remaining=remaining, total=total, probed_at=now)
 
 
-def _premium_snapshot(data: Any) -> dict[str, Any]:
-    """取 `quota_snapshots.premium_interactions`（缺失/畸形返回空 dict）。"""
+#: 快照优先级：付费档看 premium_interactions，免费档看 chat。
+#: completions 只兜底（补齐式自动补全），不是聊天额度。
+_QUOTA_SNAPSHOT_ORDER = ("premium_interactions", "chat", "completions")
+
+
+def _quota_snapshot(data: Any) -> dict[str, Any]:
+    """取真正约束聊天的额度快照（缺失/畸形返回空 dict）。
+
+    免费档（`free_limited_copilot`）的 `premium_interactions` 恒为
+    `remaining=0 / entitlement=0 / has_quota=false`，它表示「没有这项权益」，
+    不是「额度用光」。只读它会立刻把新登录的免费账号判成耗尽；因此按顺序
+    跳过 entitlement 为 0 的占位快照，落到实际计量的 `chat`。
+    """
     if not isinstance(data, dict):
         return {}
     snapshots = data.get("quota_snapshots")
     if not isinstance(snapshots, dict):
         return {}
-    premium = snapshots.get("premium_interactions")
-    return premium if isinstance(premium, dict) else {}
+    for name in _QUOTA_SNAPSHOT_ORDER:
+        snapshot = snapshots.get(name)
+        if not isinstance(snapshot, dict):
+            continue
+        if snapshot.get("unlimited") is True:
+            return snapshot
+        total = _num(snapshot.get("entitlement"))
+        if total is not None and total > 0:
+            return snapshot
+    return {}
 
 
 def _num(value: Any) -> float | None:

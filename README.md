@@ -276,8 +276,11 @@ token（`gho_…`），上游只认约 30 分钟的**短期 Copilot token**—�
 - **端点**：聊天 `api.githubcopilot.com`（带 `Copilot-Integration-Id` +
   `Editor-Version` 伪装），换票 / 额度 `api.github.com`；两者都在
   `COPILOT_ALLOWED_ENDPOINTS` 白名单里。
-- **额度**：`copilot_internal/user` 的 `quota_snapshots.premium_interactions`
-  （剩余 / 权益条数），无该快照判「未知」而非「耗尽」。
+- **额度**：`copilot_internal/user` 的 `quota_snapshots`，按套餐取真正约束聊天的
+  快照：付费档 `premium_interactions`，免费档（`free_limited_copilot`）该快照恒为
+  `0/0` 表示「无此权益」而非耗尽，落到 `chat`（再兜底 `completions`）；都没有判
+  「未知」而非「耗尽」。换票端点 403（GitHub 防爬）时回退用 GitHub token 本身当
+  Bearer，有效期 30 分钟后由预刷新重试换票。
 - **错误分类**：401/403 → `DEAD`（换票即恢复）；402 → `CREDIT`；400/404/422 →
   `INVALID`；429 → `SOFT`；5xx → `OTHER`。不新增冷却逻辑。
 - **ToS 灰区**：个人订阅条款禁止转售 / 共享席位，见 `provider/tos.py`。
