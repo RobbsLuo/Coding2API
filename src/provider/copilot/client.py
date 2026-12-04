@@ -204,6 +204,8 @@ class CopilotClient(LazyClients):
             model_id = item.get("id")
             if not (isinstance(model_id, str) and model_id):
                 continue
+            if not _servable_chat(item):
+                continue
             models.append(_model_from_item(item, model_id))
         return models
 
@@ -274,13 +276,55 @@ def _num(value: Any) -> float | None:
     return float(value)
 
 
+def _servable_chat(item: dict[str, Any]) -> bool:
+    """这个模型能否被本渠道的 chat 出口真正调用（按上游元数据判断）。
+
+    上游 `/models` **不是**「本账号可用的模型表」：它按产品线列出全部候选，
+    含本账号无权的付费模型、只走 `/responses` 的新模型、向量/决策模型。
+    本客户端只实现了 `/chat/completions`，把这些原样登记只会让用户选中后
+    一律 400（实测免费档 40 个里仅 12 个真能调）。故入表前按元数据剔除：
+
+    * `capabilities.type` 非 `chat`（`embeddings` / `decisions`）——没有对应出口；
+    * `policy.state == "disabled"`——上游明确对本账号禁用；
+    * `supported_endpoints` 非空且不含 `.../chat/completions`——只支持
+      `/responses` 等本网关没有实现的端点。
+
+    **不**据此判断账号套餐额度：`policy.state == "enabled"` 也可能因免费档
+    额度（premium 为 0）而 400，那类由真实请求触发的 BLOCKED 负缓存 +
+    探活兜底（见 `events.classify_status`）。
+    """
+    capabilities = item.get("capabilities")
+    capabilities = capabilities if isinstance(capabilities, dict) else {}
+    cap_type = capabilities.get("type")
+    if isinstance(cap_type, str) and cap_type != "chat":
+        return False
+    policy = item.get("policy")
+    if isinstance(policy, dict) and policy.get("state") == "disabled":
+        return False
+    endpoints = item.get("supported_endpoints")
+    if not isinstance(endpoints, list) or not endpoints:
+        return True
+    return any(isinstance(ep, str) and ep.endswith("/chat/completions")
+               for ep in endpoints)
+
+
 def _model_from_item(item: dict[str, Any], model_id: str) -> Model:
-    """`/models` 条目 → 中立 Model（`capabilities` / `limits` 有则透传）。"""
+    """`/models` 条目 → 中立 Model（`capabilities` / `limits` 有则透传）。
+
+    上游把 `limits` / `supports` 嵌在 `capabilities` 里（`capabilities.limits`
+    / `capabilities.supports`）；早期实现读的是顶层 `limits` 与扁平的
+    `capabilities.supports_vision`，实测全为 None（模型表里上限一栏永远是空）。
+    这里优先读嵌套真形状，同时保留扁平旧写法兜底。
+    """
     name = item.get("name")
     capabilities = item.get("capabilities")
     capabilities = capabilities if isinstance(capabilities, dict) else {}
-    limits = item.get("limits")
+    limits = capabilities.get("limits")
+    if not isinstance(limits, dict):
+        limits = item.get("limits")
     limits = limits if isinstance(limits, dict) else {}
+    supports = capabilities.get("supports")
+    supports = supports if isinstance(supports, dict) else {}
 
     def as_int(value: Any) -> int | None:
         return value if isinstance(value, int) and not isinstance(value, bool) else None
@@ -288,13 +332,27 @@ def _model_from_item(item: dict[str, Any], model_id: str) -> Model:
     def as_bool(value: Any) -> bool | None:
         return value if isinstance(value, bool) else None
 
+    def supports_flag(nested_key: str, flat_key: str) -> bool | None:
+        """`capabilities.supports.<键>` 优先，回落 `capabilities.<扁平键>`。"""
+        if nested_key in supports:
+            return as_bool(supports.get(nested_key))
+        return as_bool(capabilities.get(flat_key))
+
+    reasoning_efforts = supports.get("reasoning_effort")
+    supports_reasoning = (bool(reasoning_efforts)
+                          if isinstance(reasoning_efforts, list) else None)
+    cap_type = capabilities.get("type")
+    model_type = "embedding" if cap_type == "embeddings" else "chat"
+
     return Model(
         id=model_id,
         name=name if isinstance(name, str) else "",
         max_input_tokens=as_int(limits.get("max_context_window_tokens")),
         max_output_tokens=as_int(limits.get("max_output_tokens")),
-        supports_images=as_bool(capabilities.get("supports_vision")),
-        supports_tool_call=as_bool(capabilities.get("supports_tool_calls")),
+        supports_images=supports_flag("vision", "supports_vision"),
+        supports_tool_call=supports_flag("tool_calls", "supports_tool_calls"),
+        supports_reasoning=supports_reasoning,
+        model_type=model_type,
     )
 
 

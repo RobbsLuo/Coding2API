@@ -281,8 +281,16 @@ token（`gho_…`），上游只认约 30 分钟的**短期 Copilot token**—�
   `0/0` 表示「无此权益」而非耗尽，落到 `chat`（再兜底 `completions`）；都没有判
   「未知」而非「耗尽」。换票端点 403（GitHub 防爬）时回退用 GitHub token 本身当
   Bearer，有效期 30 分钟后由预刷新重试换票。
-- **错误分类**：401/403 → `DEAD`（换票即恢复）；402 → `CREDIT`；400/404/422 →
-  `INVALID`；429 → `SOFT`；5xx → `OTHER`。不新增冷却逻辑。
+- **错误分类**：401/403 → `DEAD`（换票即恢复）；402 → `CREDIT`；400/404/422
+  先看响应体：点名「模型不可用」（`model_not_supported` /
+  `unsupported_api_for_model` / `not accessible via`）→ `BLOCKED`（(账号, 模型)
+  负缓存，重试无意义的模型由探活判死并从列表摘除），否则 `INVALID`；429 →
+  `SOFT`；5xx → `OTHER`。不新增冷却逻辑。
+- **模型表**：上游 `/models` 是「产品线候选表」而非「本账号可用表」，故入表前按
+  元数据剔除本渠道 chat 出口调不通的条目：非 `chat` 类型（向量 / 决策）、
+  `policy.state=disabled`、以及 `supported_endpoints` 不含 `/chat/completions`
+  的（只走 `/responses` 的新模型，客户端未实现）。免费档额度不足的模型由
+  `BLOCKED` 负缓存 + 探活兜底。
 - **ToS 灰区**：个人订阅条款禁止转售 / 共享席位，见 `provider/tos.py`。
 
 ### Qwen Code（`qwen_code`）

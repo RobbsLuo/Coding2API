@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from ...engine.sse import SSEFrame
@@ -20,13 +21,43 @@ from ...provider.openai_chunk import openai_events
 
 LABEL = "GitHub Copilot"
 
+#: 400/404 里表示「该模型在本账号/本端点不可用」的响应体 `code`。
+#: 这不是请求写错（INVALID），而是「后端没有这个模型」——按 BLOCKED 写
+#: (账号, 模型) 负缓存，避免每次请求都白撞一次上游（与 CodeBuddy 11102 同义）。
+_MODEL_UNAVAILABLE_CODES = frozenset({"model_not_supported", "unsupported_api_for_model"})
+
+
+def _model_unavailable(body: bytes) -> bool:
+    """响应体是否点名「模型不可用」（非 400 的通用请求错误）。"""
+    if not body:
+        return False
+    try:
+        payload = json.loads(body)
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    error = payload.get("error")
+    if not isinstance(error, dict):
+        return False
+    if error.get("code") in _MODEL_UNAVAILABLE_CODES:
+        return True
+    message = error.get("message")
+    if isinstance(message, str):
+        lowered = message.lower()
+        return ("not supported" in lowered
+                or "not accessible via" in lowered
+                or "not available for integrator" in lowered)
+    return False
+
 
 def classify_status(status: int, body: bytes = b"") -> ErrKind:
-    """HTTP 状态码分类（不猜 body 语义：Copilot 的错误信封没有稳定码表）。
+    """HTTP 状态码分类（400 系列先看响应体是否点名「模型不可用」）。
 
     * 401/403 → DEAD（短期 token 过期 / 订阅不再覆盖；重换 token 即恢复）
     * 402 → CREDIT（额度不足）
-    * 400/404/422 → INVALID（模型不存在 / 请求写错，换号无意义）
+    * 400/404/422 → 响应体点名模型不可用时 BLOCKED（(账号, 模型) 负缓存，
+      由探活隐藏）；否则 INVALID（请求写错，换号无意义）
     * 429 → SOFT（限流，短冷却后换号重试）
     * 5xx / 其余 → OTHER（累计后冷却）
     """
@@ -35,7 +66,7 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
     if status == 402:
         return ErrKind.CREDIT
     if status in (400, 404, 422):
-        return ErrKind.INVALID
+        return ErrKind.BLOCKED if _model_unavailable(body) else ErrKind.INVALID
     if status == 429:
         return ErrKind.SOFT
     return ErrKind.OTHER

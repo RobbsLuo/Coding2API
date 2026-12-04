@@ -18,6 +18,7 @@ from src.provider.copilot.client import (
     _model_from_item,
     _num,
     _quota_snapshot,
+    _servable_chat,
     chat_headers,
     github_headers,
     prepare_body,
@@ -219,6 +220,75 @@ async def test_fetch_models_maps_capabilities():
     assert models[1].supports_images is None
 
 
+async def test_fetch_models_drops_unservable_entries():
+    """`/models` 不是「本账号可用表」：只登记 chat 出口真正能调的模型。
+
+    上游按产品线列全部候选——向量 / 决策类型、对本账号 disabled 的、
+    只支持 `/responses` 的，本客户端都不能通过 `/chat/completions` 调用。
+    """
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": [
+            {"id": "gpt-4o", "capabilities": {"type": "chat"}},
+            {"id": "emb", "capabilities": {"type": "embeddings"}},
+            {"id": "dec", "capabilities": {"type": "decisions"}},
+            {"id": "off", "capabilities": {"type": "chat"},
+             "policy": {"state": "disabled"}},
+            {"id": "resp-only", "capabilities": {"type": "chat"},
+             "supported_endpoints": ["/responses", "ws:/responses"]},
+            {"id": "chat-ok", "capabilities": {"type": "chat"},
+             "supported_endpoints": ["/chat/completions", "/responses"]},
+        ]})
+
+    models = await _client(handler).fetch_models("cp")
+    assert [m.id for m in models] == ["gpt-4o", "chat-ok"]
+
+
+def test_servable_chat_rules():
+    assert _servable_chat({}) is True
+    assert _servable_chat({"capabilities": {"type": "chat"}}) is True
+    assert _servable_chat({"capabilities": "junk"}) is True
+    assert _servable_chat({"capabilities": {"type": "embeddings"}}) is False
+    assert _servable_chat({"policy": {"state": "disabled"}}) is False
+    assert _servable_chat({"policy": "junk"}) is True
+    # 端点列表含 chat/completions → 放行；只含其它端点 → 剔除
+    assert _servable_chat(
+        {"supported_endpoints": ["/chat/completions"]}) is True
+    assert _servable_chat(
+        {"supported_endpoints": ["/responses"]}) is False
+    assert _servable_chat({"supported_endpoints": []}) is True
+    assert _servable_chat(
+        {"supported_endpoints": [123, "/chat/completions"]}) is True
+
+
+def test_model_from_item_reads_nested_capabilities():
+    """真形状：limits/supports 嵌在 capabilities 里，不是顶层。"""
+    model = _model_from_item({
+        "id": "gpt-4o", "name": "GPT-4o",
+        "capabilities": {
+            "type": "chat",
+            "limits": {"max_context_window_tokens": 128000,
+                       "max_output_tokens": 4096},
+            "supports": {"vision": True, "tool_calls": True,
+                         "reasoning_effort": ["low", "high"]},
+        },
+    }, "gpt-4o")
+    assert model.max_input_tokens == 128000
+    assert model.max_output_tokens == 4096
+    assert model.supports_images is True
+    assert model.supports_tool_call is True
+    assert model.supports_reasoning is True
+    assert model.model_type == "chat"
+    # embeddings 类型映射为 model_type=embedding（供 /v1/models 区分）
+    emb = _model_from_item(
+        {"id": "e", "capabilities": {"type": "embeddings"}}, "e")
+    assert emb.model_type == "embedding"
+    # reasoning_effort 非列表 → None（不把缺失量化成 False）
+    none_reasoning = _model_from_item(
+        {"id": "x", "capabilities": {"supports": {"reasoning_effort": "junk"}}},
+        "x")
+    assert none_reasoning.supports_reasoning is None
+
+
 async def test_fetch_models_rejects_missing_data_list():
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"nope": 1})
@@ -328,6 +398,48 @@ def test_classify_status_table():
     assert copilot_events.classify_status(429) is ErrKind.SOFT
     assert copilot_events.classify_status(500) is ErrKind.OTHER
     assert copilot_events.classify_status(418) is ErrKind.OTHER
+
+
+def test_classify_status_model_unavailable_is_blocked():
+    """400/404 点名「模型不可用」→ BLOCKED（(账号, 模型) 负缓存），不是请求错。
+
+    免费档对大量付费模型回 400 `model_not_supported`；当 INVALID 处理会每次
+    白撞上游且永不隐藏。判 BLOCKED 后写负缓存、由探活判死并从列表摘除。
+    """
+    def body(payload: object) -> bytes:
+        return json.dumps(payload).encode()
+
+    assert copilot_events.classify_status(
+        400, body({"error": {"code": "model_not_supported",
+                             "message": "x"}})) is ErrKind.BLOCKED
+    assert copilot_events.classify_status(
+        400, body({"error": {"code": "unsupported_api_for_model",
+                             "message": "x"}})) is ErrKind.BLOCKED
+    assert copilot_events.classify_status(
+        400, body({"error": {"message": "The requested model is not supported."}})
+    ) is ErrKind.BLOCKED
+    assert copilot_events.classify_status(
+        400, body({"error": {
+            "message": 'model "gpt-5.4-nano" is not accessible via the '
+                       "/chat/completions endpoint"}})) is ErrKind.BLOCKED
+    assert copilot_events.classify_status(
+        400, body({"error": {
+            "message": 'The requested model is not available for integrator "x"'}})
+    ) is ErrKind.BLOCKED
+    # 通用请求错（参数字段等）仍判 INVALID
+    assert copilot_events.classify_status(
+        400, body({"error": {"code": "invalid_request_error",
+                             "message": "bad param"}})) is ErrKind.INVALID
+    # 非法 JSON / 非 dict 信封 / 非 dict error → 不误判 BLOCKED
+    assert copilot_events.classify_status(400, b"not json") is ErrKind.INVALID
+    assert copilot_events.classify_status(400, body(["x"])) is ErrKind.INVALID
+    assert copilot_events.classify_status(
+        400, body({"error": "plain string"})) is ErrKind.INVALID
+    # error 里既无可用 code 也无 message（message 非字符串）→ INVALID
+    assert copilot_events.classify_status(
+        400, body({"error": {"code": "invalid_request_error"}})) is ErrKind.INVALID
+    assert copilot_events.classify_status(
+        400, body({"error": {"message": 123}})) is ErrKind.INVALID
 
 
 def test_error_event_keeps_code_and_message():
