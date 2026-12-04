@@ -13,7 +13,8 @@
 3. 拿到 token 对后把 `expires_in` 现算成 `expires_at` 一并落库（不猜 TTL）；
 4. 账号标识从 `GET {OAUTH_HOST}/api/oauth/userinfo` 尽力补，读不到不算登录失败。
 
-旧版 `chat.qwen.ai/api/v2/oauth/*` 已下线：该路径现在回阿里云 WAF 的 HTML
+旧版网页版站点（`qwen.ai` 的 chat 前台）的 `/api/v2/oauth/*` 已下线：
+该路径现在回阿里云 WAF 的 HTML
 验证页（HTTP 200），拿它 `response.json()` 会抛 `JSONDecodeError` → 500。
 """
 
@@ -70,7 +71,8 @@ def _session(state: str, pending: _Pending) -> AuthSession:
     `verification_uri_complete` 指向 `/device`，打开只是聊天首页，**不出现
     设备码确认框**（2026-12-04 浏览器实测）。
     """
-    origin = urlparse(pending.verification_uri or "https://chat.qwen.ai/device")
+    #: `verification_uri` 只来自 start()：为空已被判协议违规，故这里无兜底。
+    origin = urlparse(pending.verification_uri)
     query = urlencode({"user_code": pending.user_code, "client": "cli"})
     auth_url = f"{origin.scheme}://{origin.netloc}/authorize?{query}"
     return AuthSession(flow=AuthFlow.POLL, state=state, auth_url=auth_url,
