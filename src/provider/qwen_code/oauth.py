@@ -29,6 +29,7 @@ import httpx
 from ..auth_state import AuthStateStore
 from ..base import AuthFlow, AuthResult, AuthSession, UpstreamProtocolViolation
 from ..credential_fields import text_field
+from ..http_json import parse_json_object
 from ..proxy import build_client
 from .client import (
     EP_TOKEN,
@@ -92,21 +93,6 @@ def _credential_from_token(body: dict[str, Any], access_token: str) -> QwenCrede
     )
 
 
-def _json_object(body: bytes, label: str) -> dict[str, Any]:
-    """响应体 → JSON 对象（WAF 的 HTML 验证页也按协议违规报，不抛裸 JSON 错）。"""
-    import json
-
-    try:
-        data = json.loads(body.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as error:
-        raise UpstreamProtocolViolation(
-            f"non-JSON response from {label}",
-            public="Qwen 登录接口返回了非 JSON 响应，请稍后重试") from error
-    if not isinstance(data, dict):
-        raise UpstreamProtocolViolation(f"response from {label} is not an object")
-    return data
-
-
 class QwenCodeOAuth:
     """设备码登录轨（`AuthFlow.POLL`）。"""
 
@@ -148,7 +134,8 @@ class QwenCodeOAuth:
             raise UpstreamProtocolViolation(
                 f"Qwen device code request rejected: HTTP {response.status_code}",
                 public="Qwen 登录接口拒绝了设备码申请，请稍后重试")
-        body = _json_object(response.content, "Qwen device code response")
+        body = parse_json_object(response.content,
+                                 what="Qwen device code response")
         device_code = text_field(body, "device_code")
         user_code = text_field(body, "user_code")
         verification_uri = text_field(body, "verification_uri")
@@ -176,7 +163,9 @@ class QwenCodeOAuth:
         if response.status_code >= 500:
             # 上游 5xx 是链路瞬态，不是登录失败：保持 pending 让前端下一轮再试
             return None
-        body = _json_object(response.content, "Qwen token response")
+        body = parse_json_object(
+            response.content, what="Qwen token response",
+            public="Qwen 登录接口返回了非 JSON 响应，请稍后重试")
         error = text_field(body, "error")
         if error in PENDING_ERRORS:
             payload.interval = min(payload.interval + 5, MAX_INTERVAL)
