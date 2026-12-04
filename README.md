@@ -278,8 +278,9 @@ token（`gho_…`），上游只认约 30 分钟的**短期 Copilot token**—�
   `COPILOT_ALLOWED_ENDPOINTS` 白名单里。
 - **额度**：`copilot_internal/user` 的 `quota_snapshots`，按套餐取真正约束聊天的
   快照：付费档 `premium_interactions`，免费档（`free_limited_copilot`）该快照恒为
-  `0/0` 表示「无此权益」而非耗尽，落到 `chat`（再兜底 `completions`）；都没有判
-  「未知」而非「耗尽」。换票端点 403（GitHub 防爬）时回退用 GitHub token 本身当
+  `0/0` 表示「无此权益」而非耗尽，落到 `chat`；两者都没有（新套餐 / 上游字段改名）
+  判「未知」而非「耗尽」——`completions` 是补齐式自动补全额度，**不计入聊天
+  额度**，不做兜底，免得用户按补全余量判断「还能聊多少」。换票端点 403（GitHub 防爬）时回退用 GitHub token 本身当
   Bearer，有效期 30 分钟后由预刷新重试换票。
 - **错误分类**：401/403 → `DEAD`（换票即恢复）；402 → `CREDIT`；400/404/422
   先看响应体：点名「模型不可用」（`model_not_supported` /

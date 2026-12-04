@@ -332,7 +332,12 @@ async def test_probe_quota_falls_back_to_chat_snapshot_on_free_plan():
     assert quota.probe_failed is False
 
 
-async def test_probe_quota_falls_back_to_completions_when_chat_missing():
+async def test_probe_quota_ignores_completions_snapshot():
+    """completions 是补齐式自动补全额度，不是聊天额度 → 不得当聊天额度兜底。
+
+    新套餐 / 字段改名导致 premium_interactions 与 chat 都缺失时，展示补全余量
+    会让用户按错误的数字判断「还能聊多少」，故回落「未知」。
+    """
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"quota_snapshots": {
             "premium_interactions": {"remaining": 0, "entitlement": 0},
@@ -340,8 +345,23 @@ async def test_probe_quota_falls_back_to_completions_when_chat_missing():
         }})
 
     quota = await _client(handler).probe_quota(CopilotCredential(github_token="gho"))
-    assert quota.remaining == 1999.0
-    assert quota.total == 2000.0
+    assert quota.probe_failed is True
+    assert quota.remaining is None
+    assert quota.total is None
+
+
+async def test_probe_quota_prefers_premium_when_chat_missing():
+    """chat 缺失但 premium_interactions 在 → 仍按付费档取值（优先级不变）。"""
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"quota_snapshots": {
+            "premium_interactions": {"remaining": 7, "entitlement": 300},
+            "completions": {"remaining": 1999, "entitlement": 2000},
+        }})
+
+    quota = await _client(handler).probe_quota(CopilotCredential(github_token="gho"))
+    assert quota.remaining == 7.0
+    assert quota.total == 300.0
+    assert quota.probe_failed is False
 
 
 async def test_probe_quota_unlimited_snapshot_is_unknown_not_exhausted():

@@ -262,6 +262,13 @@ curl http://127.0.0.1:8000/v1/embeddings \
 - **`PermissionDenied` (`403` / `403000001` / "无权限") → `RESTRICTED`, *not* transient**: this is the **account's chat-channel permission being revoked**, distinct from both throttling and credential death — the cookie is perfectly valid (account endpoints `profile` / `balance` / `tasks` / `plans` all return 200, quota still there) and only the chat plane is refused. Handling: account-level long cooldown (6h base, doubling per hit, capped at 3 days), the current request stops rotating, and the admin UI marks "upstream denied this account's chat channel (switching accounts / re-pasting does not help)". Measured 2026-12-01: three accounts × four planes (agent-runtime HTTP / `cowork_web` WS / `cowork_client` WS / `ai-gateway`) × all 10 `X-Client-Type` enum values — **every one hit it**, so `magpie-wps-lingxi`'s "403 → fall back to `cowork_web`" does **not** hold on this channel. Predicate: `_PERMISSION_DENIED` in `provider/lingxi/events.py`.
 - **ToS grey area**: reuses the desktop/web session and impersonates the desktop client (`X-Client-Type: lingxi_claw` + fixed `x-kso-app-name/app-version/device-id`), see `provider/tos.py`.
 
+### GitHub Copilot (`copilot`)
+
+GitHub OAuth login (device flow); chat goes to `api.githubcopilot.com` with `Copilot-Integration-Id` + `Editor-Version` spoofing, ticketing / quota to `api.github.com` — both hosts on the `COPILOT_ALLOWED_ENDPOINTS` allowlist.
+
+- **Quota**: `quota_snapshots` from `copilot_internal/user`, taking the snapshot that actually constrains chat — `premium_interactions` on paid plans; on the free plan (`free_limited_copilot`) that snapshot is a constant `0/0` meaning "no such entitlement" (not "exhausted"), so it falls to `chat`. When neither is usable (new plan / renamed upstream field) the result is **unknown**, never a number: `completions` is the inline code-completion quota and is **not** chat quota, so it is never used as a fallback.
+- **Model list**: upstream `/models` is a product-line catalog, not "what this account may call" — entries that the chat plane cannot serve are filtered out before listing.
+
 ### Generic upstream (`generic`, optional)
 
 Connects to a **standard OpenAI-compatible endpoint** (Command Code, Kimi Code, MiniMax, Zhipu free tier, self-hosted vLLM / LiteLLM, …): no reverse engineering, no private protocol; you supply the endpoint, and the credential is a real API key you own.

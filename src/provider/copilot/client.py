@@ -240,8 +240,10 @@ class CopilotClient(LazyClients):
 
 
 #: 快照优先级：付费档看 premium_interactions，免费档看 chat。
-#: completions 只兜底（补齐式自动补全），不是聊天额度。
-_QUOTA_SNAPSHOT_ORDER = ("premium_interactions", "chat", "completions")
+#: completions 是补齐式自动补全的额度，**不是聊天额度**，故不参与兜底：
+#: 两档都缺失（新套餐 / 字段改名）时宁可回「未知」，也不把补全余量当成
+#: 还能聊多少。
+_QUOTA_SNAPSHOT_ORDER = ("premium_interactions", "chat")
 
 
 def _quota_snapshot(data: Any) -> dict[str, Any]:
@@ -250,7 +252,8 @@ def _quota_snapshot(data: Any) -> dict[str, Any]:
     免费档（`free_limited_copilot`）的 `premium_interactions` 恒为
     `remaining=0 / entitlement=0 / has_quota=false`，它表示「没有这项权益」，
     不是「额度用光」。只读它会立刻把新登录的免费账号判成耗尽；因此按顺序
-    跳过 entitlement 为 0 的占位快照，落到实际计量的 `chat`。
+    跳过 entitlement 为 0 的占位快照，落到实际计量的 `chat`。两者都不可用时
+    返回空 dict（调用方判未知）：`completions` 是补全额度，不计入聊天额度。
     """
     if not isinstance(data, dict):
         return {}
