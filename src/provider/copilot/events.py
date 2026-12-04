@@ -26,6 +26,13 @@ LABEL = "GitHub Copilot"
 #: (账号, 模型) 负缓存，避免每次请求都白撞一次上游（与 CodeBuddy 11102 同义）。
 _MODEL_UNAVAILABLE_CODES = frozenset({"model_not_supported", "unsupported_api_for_model"})
 
+#: message 兜底的宽容子串：命中还不够，必须同时点名模型（见 `_model_unavailable`）。
+_MODEL_UNAVAILABLE_MESSAGE_HINTS = (
+    "not supported",
+    "not accessible via",
+    "not available for integrator",
+)
+
 
 def _model_unavailable(body: bytes) -> bool:
     """响应体是否点名「模型不可用」（非 400 的通用请求错误）。"""
@@ -43,12 +50,15 @@ def _model_unavailable(body: bytes) -> bool:
     if error.get("code") in _MODEL_UNAVAILABLE_CODES:
         return True
     message = error.get("message")
-    if isinstance(message, str):
-        lowered = message.lower()
-        return ("not supported" in lowered
-                or "not accessible via" in lowered
-                or "not available for integrator" in lowered)
-    return False
+    if not isinstance(message, str):
+        return False
+    # 宽子串单独出现不足以判「模型不存在」：上游同一族 400 也用 'not supported'
+    # 描述「该参数/该能力对本模型不支持」。要求 message 同时点名模型（含模型 id
+    # 或英文 model 字样，大小写不敏感），否则判 INVALID 不写负缓存。
+    lowered = message.lower()
+    if "model" not in lowered:
+        return False
+    return any(hint in lowered for hint in _MODEL_UNAVAILABLE_MESSAGE_HINTS)
 
 
 def classify_status(status: int, body: bytes = b"") -> ErrKind:
