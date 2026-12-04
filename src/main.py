@@ -1420,8 +1420,9 @@ def _upstream_auth(registry: dict, settings: Settings,
             or DEFAULT_CLIENT_ID,
             token_client=copilot_client, proxy=proxies.get("copilot"))
     if registry.get("qwen_code") is not None:
-        # 登录/刷新固定在 chat.qwen.ai，聊天网关是 DashScope；两者不是同一主机，
-        # 故不能像其它渠道那样复用 `client.host`。
+        # 登录/刷新固定在 auth.qwen.ai（`OAUTH_HOST`），聊天走 api.qwen.ai 的
+        # OpenAI 兼容端点；两者不是同一主机，故不能像其它渠道那样复用
+        # `client.host`。
         flows["qwen_code"] = QwenCodeOAuth(proxy=proxies.get("qwen_code"))
     qoder = registry.get("qoder")
     host = getattr(getattr(qoder, "client", None), "host", None)

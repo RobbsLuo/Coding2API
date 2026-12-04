@@ -37,7 +37,7 @@ from ..credential_fields import text_field
 from ..http_json import json_or_raise, parse_json_object
 from ..lazy_clients import LazyClients
 from . import events as qwen_events
-from .credential import QwenCredential
+from .credential import QwenCredential, credential_from_token
 
 #: 聊天 / 模型目录的默认网关（OpenAI 兼容）
 DEFAULT_HOST = "https://api.qwen.ai/compatible-mode/v1"
@@ -142,7 +142,7 @@ class QwenClient(LazyClients):
         access_token = text_field(data, "access_token")
         if not access_token:
             raise UpstreamProtocolViolation("refresh response missing access_token")
-        return _credential_from_token(data, credential, access_token)
+        return credential_from_token(data, access_token, old=credential)
 
     # ---------------------------------------------------------- 聊天
 
@@ -190,22 +190,6 @@ class QwenClient(LazyClients):
     async def probe_quota(self, credential: QwenCredential) -> Quota:
         """该档没有额度接口：一律「未知」，不当成耗尽。"""
         return Quota(probe_failed=True, probed_at=int(time.time()))
-
-
-def _credential_from_token(data: dict[str, Any], old: QwenCredential,
-                           access_token: str) -> QwenCredential:
-    """刷新响应 → 新凭证：轮转的 refresh_token 优先，缺失时保留旧值。"""
-    expires_in = data.get("expires_in")
-    expires_at = (int(time.time()) + expires_in
-                  if isinstance(expires_in, int) and not isinstance(expires_in, bool)
-                  and expires_in > 0 else 0)
-    return QwenCredential(
-        access_token=access_token,
-        refresh_token=text_field(data, "refresh_token") or old.refresh_token,
-        expires_at=expires_at,
-        resource_url=text_field(data, "resource_url").rstrip("/") or old.resource_url,
-        account=old.account,
-    )
 
 
 def _model_from_item(item: dict[str, Any], model_id: str) -> Model:

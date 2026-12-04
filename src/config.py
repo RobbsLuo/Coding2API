@@ -203,8 +203,9 @@ class Settings(BaseSettings):
     # 设备码登录用的 GitHub OAuth App client id（默认官方 VS Code 扩展的公开
     # 值；部署者可用自己注册的 App 覆盖，设备码流程里它不是机密）。
     copilot_github_client_id: str = "Iv1.b507a08c87ecfe98"
-    # Qwen Code（阿里，免费 OAuth 档）：聊天 / 刷新 / 额度都在 chat.qwen.ai；
-    # 白名单只为防误配（上游登录会下发 resource_url，默认同域）。
+    # Qwen Code（阿里，Qwen Subscription 档）：聊天走 api.qwen.ai 的 OpenAI
+    # 兼容端点，登录 / token 刷新走 auth.qwen.ai（`OAUTH_HOST`），该档没有额度
+    # 查询接口。白名单只为防误配（上游登录会下发 resource_url，默认同域）。
     qwen_code_api_endpoint: str = "https://api.qwen.ai/compatible-mode/v1"
     qwen_code_allowed_endpoints: str = "https://api.qwen.ai/compatible-mode/v1"
     # Qoder（阿里，COSY 私有协议）：真实账号渠道，端点白名单防止误把带 COSY

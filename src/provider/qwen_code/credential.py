@@ -4,8 +4,9 @@
 
 * **只有 token 对**：没有 cookie、没有设备指纹。`access_token` 约 1 小时，
   `refresh_token` 长寿命，`expires_at` 由上游 `expires_in` 现算（不猜 TTL）；
-* **带 `resource_url`**：上游会下发本账号的网关地址（免费档也可能给
-  `portal.qwen.ai` 这类别名），聊天请求必须打到它上面；缺失时回落默认主机；
+* **带 `resource_url`**：上游会下发本账号的网关地址（也可能给
+  `portal.qwen.ai` 这类别名），聊天请求必须打到它上面；缺失时回落默认主机
+  `api.qwen.ai/compatible-mode/v1`；
 * 刷新是标准 OAuth `grant_type=refresh_token`，`refresh_token` 一次性轮转，
   落库必须写回新值（见 `client.refresh`）。
 
@@ -117,3 +118,28 @@ class QwenCredential:
             resource_url=sanitize_header_value(self.resource_url),
             account=sanitize_header_value(self.account),
         )
+
+
+def credential_from_token(body: dict[str, Any], access_token: str,
+                          old: QwenCredential | None = None) -> QwenCredential:
+    """token 响应 → 凭证（登录与刷新共用的唯一字段映射）。
+
+    `expires_in` 现算 `expires_at`（不猜 TTL）；`refresh_token` / `resource_url`
+    缺省时回落 `old`（刷新要沿用旧值），登录传 `None` 即不继承。
+    """
+    import time
+
+    expires_in = body.get("expires_in")
+    expires_at = (int(time.time()) + expires_in
+                  if isinstance(expires_in, int) and not isinstance(expires_in, bool)
+                  and expires_in > 0 else 0)
+    return QwenCredential(
+        access_token=access_token,
+        refresh_token=text_field(body, REFRESH_TOKEN_KEY) or (
+            old.refresh_token if old is not None else ""),
+        expires_at=expires_at,
+        resource_url=text_field(body, RESOURCE_URL_KEY).rstrip("/") or (
+            old.resource_url if old is not None else ""),
+        account=(old.account if old is not None
+                 else text_field(body, ACCOUNT_KEY, "email", "username")),
+    )

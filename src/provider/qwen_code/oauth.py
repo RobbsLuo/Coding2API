@@ -19,9 +19,7 @@
 
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass
-from typing import Any
 from urllib.parse import urlencode, urlparse
 
 import httpx
@@ -39,7 +37,7 @@ from .client import (
     USER_AGENT,
     oauth_headers,
 )
-from .credential import QwenCredential
+from .credential import QwenCredential, credential_from_token
 
 EP_DEVICE_CODE = "/api/oauth/device/code"
 EP_USERINFO = "/api/oauth/userinfo"
@@ -77,20 +75,6 @@ def _session(state: str, pending: _Pending) -> AuthSession:
     return AuthSession(flow=AuthFlow.POLL, state=state, auth_url=auth_url,
                        interval=pending.interval, callback_url=None,
                        user_code=pending.user_code)
-
-
-def _credential_from_token(body: dict[str, Any], access_token: str) -> QwenCredential:
-    """设备码换回的 token 响应 → 凭证（`expires_in` 现算 `expires_at`）。"""
-    expires_in = body.get("expires_in")
-    expires_at = (int(time.time()) + expires_in
-                  if isinstance(expires_in, int) and not isinstance(expires_in, bool)
-                  and expires_in > 0 else 0)
-    return QwenCredential(
-        access_token=access_token,
-        refresh_token=text_field(body, "refresh_token"),
-        expires_at=expires_at,
-        account=text_field(body, "account", "email", "username"),
-    )
 
 
 class QwenCodeOAuth:
@@ -180,7 +164,7 @@ class QwenCodeOAuth:
         access_token = text_field(body, "access_token")
         if not access_token:
             return None                          # 用户还没完成授权
-        credential = _credential_from_token(body, access_token)
+        credential = credential_from_token(body, access_token)
         if not credential.account:
             credential.account = await self._probe_account(credential)
         if not self.store.consume(auth_state, username):
