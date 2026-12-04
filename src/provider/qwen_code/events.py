@@ -1,6 +1,6 @@
 """Qwen Code 上游 SSE 帧 → 中立事件 + 状态码分类。
 
-`chat.qwen.ai/api/v2/chat/completions` 是**标准 OpenAI 形状**的 SSE（`delta`、
+`{host}/chat/completions` 是**标准 OpenAI 形状**的 SSE（`delta`、
 `usage`、`[DONE]` 收尾），故帧解析直接复用 `provider/openai_chunk.openai_events`。
 本模块只放渠道私有的部分：
 

@@ -205,8 +205,8 @@ class Settings(BaseSettings):
     copilot_github_client_id: str = "Iv1.b507a08c87ecfe98"
     # Qwen Code（阿里，免费 OAuth 档）：聊天 / 刷新 / 额度都在 chat.qwen.ai；
     # 白名单只为防误配（上游登录会下发 resource_url，默认同域）。
-    qwen_code_api_endpoint: str = "https://chat.qwen.ai"
-    qwen_code_allowed_endpoints: str = "https://chat.qwen.ai"
+    qwen_code_api_endpoint: str = "https://api.qwen.ai/compatible-mode/v1"
+    qwen_code_allowed_endpoints: str = "https://api.qwen.ai/compatible-mode/v1"
     # Qoder（阿里，COSY 私有协议）：真实账号渠道，端点白名单防止误把带 COSY
     # 签名的请求发往未授权主机。默认取国内版；国际版改这两个值并把国际版域名
     # 一并加入白名单。推理走 gateway.*，额度/登录走 openapi.*。

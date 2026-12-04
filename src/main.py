@@ -1419,11 +1419,10 @@ def _upstream_auth(registry: dict, settings: Settings,
             client_id=getattr(settings, "copilot_github_client_id", "")
             or DEFAULT_CLIENT_ID,
             token_client=copilot_client, proxy=proxies.get("copilot"))
-    qwen_code = registry.get("qwen_code")
-    qwen_host = getattr(getattr(qwen_code, "client", None), "host", None)
-    if qwen_host is not None:
-        flows["qwen_code"] = QwenCodeOAuth(host=qwen_host,
-                                           proxy=proxies.get("qwen_code"))
+    if registry.get("qwen_code") is not None:
+        # 登录/刷新固定在 chat.qwen.ai，聊天网关是 DashScope；两者不是同一主机，
+        # 故不能像其它渠道那样复用 `client.host`。
+        flows["qwen_code"] = QwenCodeOAuth(proxy=proxies.get("qwen_code"))
     qoder = registry.get("qoder")
     host = getattr(getattr(qoder, "client", None), "host", None)
     if host is not None:

@@ -178,7 +178,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 
 ## Channels
 
-> Channel coverage versus one-api / new-api / LiteLLM / claude-code-router, candidate priorities and the "not this round" list live in [PROPOSAL.md §8](PROPOSAL.md) (Chinese). Verdict: the gap is overseas / IDE subscriptions — first batch is `qwen_code` (Qwen Code free OAuth) and `copilot` (GitHub Copilot); Cursor and Windsurf are not taken.
+> Channel coverage versus one-api / new-api / LiteLLM / claude-code-router, candidate priorities and the "not this round" list live in [PROPOSAL.md §8](PROPOSAL.md) (Chinese). Verdict: the gap is overseas / IDE subscriptions — first batch is `qwen_code` (Qwen Code Subscription OAuth) and `copilot` (GitHub Copilot); Cursor and Windsurf are not taken.
 
 > CodeBuddy (incl. international) / TRAE / Qoder / CodeArts / OfficeAce / Raccoon / Lingxi need credentials; **Zen and Kilo are credential-free free tiers** — a single virtual row in the pool (scheduling / cooldown / stats as usual), quota column "free tier (no quota API)", health always "no probe". Deleting the row resurrects it on restart; to disable permanently use *Pause*.
 

@@ -2,15 +2,14 @@
 
 与其余渠道的差异（决定了本包这样切）：
 
-1. **标准 OpenAI 协议 + 设备码 OAuth**：`/api/v2/chat/completions` 是标准
+1. **标准 OpenAI 协议 + 设备码 OAuth**：`/v1/chat/completions` 是标准
    SSE（`delta` / `[DONE]`），帧解析复用 `provider/openai_chunk`；登录轨是
    设备码轮询（`oauth.QwenCodeOAuth`，挂到 `app.state.upstream_auth`）。
 2. **一次性 refresh_token**：刷新会轮转，必须整份写回凭证，否则下一次刷新
    拿废票（`client.refresh` 抛 `UpstreamReloginRequired`，由刷新任务标成需重登）。
-3. **网关地址由凭证下发**：`resource_url` 存在时所有请求打到它上面；缺失回落
-   默认主机。这样上游换集群时不必改部署配置。
-4. **额度可能没有接口**：`/me` 拿不到额度就判「未知」，不判「耗尽」——免费档
-   账号照样能聊天。
+3. **聊天与 OAuth 分属两个站点**：聊天 `api.qwen.ai/compatible-mode/v1`，
+   登录 / 刷新 / 账号信息 `auth.qwen.ai`。`resource_url` 存在时聊天打到它上面。
+4. **没有额度接口**：一律判「未知」，不判「耗尽」——照样能聊天。
 
 手工导入也支持：贴 `{"access_token": "…"}`（没有 refresh token 时不可自愈）。
 """

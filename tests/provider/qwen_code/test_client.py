@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from urllib.parse import parse_qs
 
 import httpx
 
@@ -10,16 +11,18 @@ from src.provider.base import ErrKind, EventKind, UpstreamReloginRequired
 from src.provider.qwen_code import events as qwen_events
 from src.provider.qwen_code.client import (
     EP_CHAT,
-    EP_ME,
     EP_MODELS,
     EP_TOKEN,
+    OAUTH_CLIENT_ID,
+    OAUTH_HOST,
+    USER_AGENT,
     QwenClient,
     UpstreamHTTPError,
     _credential_from_token,
     _json_object,
     _model_from_item,
-    _num,
     chat_headers,
+    oauth_headers,
     prepare_body,
 )
 from src.provider.qwen_code.credential import QwenCredential
@@ -42,13 +45,21 @@ def test_chat_headers_are_bearer():
     headers = chat_headers("at")
     assert headers["Authorization"] == "Bearer at"
     assert headers["Accept"] == "text/event-stream"
+    assert headers["User-Agent"] == USER_AGENT
+
+
+def test_oauth_headers_are_form_and_cli_ua():
+    headers = oauth_headers()
+    assert headers["Content-Type"] == "application/x-www-form-urlencoded"
+    assert headers["Accept"] == "application/json"
+    assert headers["User-Agent"] == USER_AGENT
 
 
 def test_base_of_prefers_resource_url():
     client = QwenClient(host="https://qwen.test")
     assert client.base_of(QwenCredential(access_token="at")) == "https://qwen.test"
     assert client.base_of(
-        QwenCredential(access_token="at", resource_url="https://portal.qwen.ai")) == (
+        QwenCredential(access_token="at", resource_url="https://portal.qwen.ai/")) == (
         "https://portal.qwen.ai")
 
 
@@ -83,15 +94,18 @@ async def test_stream_chat_uses_resource_url_and_raises_on_http_error():
         assert error.kind() is ErrKind.SOFT
     else:  # pragma: no cover
         raise AssertionError("expected UpstreamHTTPError")
-    assert seen == ["https://portal.qwen.ai/api/v2/chat/completions"]
+    assert seen == ["https://portal.qwen.ai/chat/completions"]
 
 
 async def test_refresh_rotates_tokens_and_recomputes_expiry():
     def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "auth.qwen.ai"
         assert request.url.path == EP_TOKEN
-        body = json.loads(request.content)
-        assert body["grant_type"] == "refresh_token"
-        assert body["refresh_token"] == "rt1"
+        assert request.headers["user-agent"] == USER_AGENT
+        body = parse_qs(request.content.decode())
+        assert body["grant_type"] == ["refresh_token"]
+        assert body["refresh_token"] == ["rt1"]
+        assert body["client_id"] == [OAUTH_CLIENT_ID]
         return httpx.Response(200, json={"access_token": "at2", "refresh_token": "rt2",
                                          "expires_in": 3600})
 
@@ -161,19 +175,22 @@ async def test_fetch_models_maps_capabilities():
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == EP_MODELS
         return httpx.Response(200, json={"data": [
-            {"id": "qwen3-coder-plus", "name": "Qwen3 Coder Plus",
-             "supports_vision": True, "supports_tool_calls": True,
-             "limits": {"max_context_window_tokens": 1000000,
-                        "max_output_tokens": 65536}},
+            {"id": "qwen3.8-max", "display_name": "Qwen3.8-Max",
+             "context_window_tokens": 1000000,
+             "input_modalities": ["text", "image", "video"],
+             "supports_tool_calls": True},
             {"id": "", "name": "skip"},
-            {"id": "qwen3-max"},
+            {"id": "qwen3.8-flash"},
         ]})
 
     models = await _client(handler).fetch_models("at", "https://portal.qwen.ai")
-    assert [m.id for m in models] == ["qwen3-coder-plus", "qwen3-max"]
+    assert [m.id for m in models] == ["qwen3.8-max", "qwen3.8-flash"]
+    assert models[0].name == "Qwen3.8-Max"
     assert models[0].max_input_tokens == 1000000
+    assert models[0].supports_images is True
     assert models[0].supports_tool_call is True
     assert models[1].supports_images is None
+    assert models[1].supports_tool_call is None
 
 
 async def test_fetch_models_rejects_missing_data_list():
@@ -188,33 +205,17 @@ async def test_fetch_models_rejects_missing_data_list():
         raise AssertionError("expected UpstreamProtocolViolation")
 
 
-async def test_probe_quota_reads_quota_block():
+async def test_probe_quota_is_always_unknown_without_hitting_upstream():
+    """该档没有额度接口：不请求上游、直接判「未知」而不是「耗尽」。"""
+    calls: list[int] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == EP_ME
+        calls.append(1)
         return httpx.Response(200, json={"quota": {"remaining": 8, "total": 100}})
 
     quota = await _client(handler).probe_quota(QwenCredential(access_token="at"))
-    assert quota.remaining == 8.0
-    assert quota.total == 100.0
-    assert quota.probe_failed is False
-
-
-async def test_probe_quota_is_unknown_without_quota_block():
-    for payload in ({"quota": {"used": 1}}, {"quota": "junk"}, ["x"]):
-        def handler(request: httpx.Request, payload=payload) -> httpx.Response:
-            return httpx.Response(200, json=payload)
-
-        quota = await _client(handler).probe_quota(QwenCredential(access_token="at"))
-        assert quota.probe_failed is True
-
-
-async def test_probe_quota_degrades_on_http_error_and_bad_body():
-    for response in (httpx.Response(500, text="boom"), httpx.Response(200, text="nope")):
-        def handler(request: httpx.Request, response=response) -> httpx.Response:
-            return response
-
-        quota = await _client(handler).probe_quota(QwenCredential(access_token="at"))
-        assert quota.probe_failed is True
+    assert quota.probe_failed is True
+    assert calls == []
 
 
 def test_classify_status_table():
@@ -241,13 +242,12 @@ def test_error_event_and_parse_events():
 
 
 def test_helpers_edge_cases():
-    model = _model_from_item({"id": "x", "limits": "junk", "supports_vision": "yes"}, "x")
+    model = _model_from_item({"id": "x", "input_modalities": "junk",
+                              "supports_tool_calls": "yes"}, "x")
     assert model.name == ""
     assert model.max_input_tokens is None
     assert model.supports_images is None
-    assert _num(True) is None
-    assert _num("3") is None
-    assert _num(3) == 3.0
+    assert model.supports_tool_call is None
     old = QwenCredential(access_token="at0", refresh_token="rt0", account="a@b.c")
     # 非整数 expires_in 不猜 TTL
     assert _credential_from_token({"expires_in": "3600"}, old, "at").expires_at == 0
@@ -269,13 +269,14 @@ def test_helpers_edge_cases():
 
 
 def test_default_client_host():
-    assert QwenClient().host == "https://chat.qwen.ai"
+    assert QwenClient().host == "https://api.qwen.ai/compatible-mode/v1"
+    assert OAUTH_HOST == "https://auth.qwen.ai"
 
 
 async def test_fetch_models_skips_non_string_ids():
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"data": ["junk", {"id": 42},
-                                                 {"id": "qwen3-max"}]})
+                                                 {"id": "qwen3.8-max"}]})
 
     models = await _client(handler).fetch_models("at")
-    assert [m.id for m in models] == ["qwen3-max"]
+    assert [m.id for m in models] == ["qwen3.8-max"]

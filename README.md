@@ -180,7 +180,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 
 ## 渠道
 
-> 渠道面对比（one-api / new-api / LiteLLM / claude-code-router）、候选渠道优先级与「本轮不接」清单见 [PROPOSAL.md §8](PROPOSAL.md)。结论：缺口在海外 / IDE 系订阅，首批只接 `qwen_code`（Qwen Code 免费 OAuth）与 `copilot`（GitHub Copilot），Cursor / Windsurf 不接。
+> 渠道面对比（one-api / new-api / LiteLLM / claude-code-router）、候选渠道优先级与「本轮不接」清单见 [PROPOSAL.md §8](PROPOSAL.md)。结论：缺口在海外 / IDE 系订阅，首批只接 `qwen_code`（Qwen Code 订阅 OAuth）与 `copilot`（GitHub Copilot），Cursor / Windsurf 不接。
 
 > CodeBuddy（含国际）/ TRAE / Qoder / CodeArts / OfficeAce / 小浣熊 / 灵犀 需凭证；**Zen 与 Kilo 无凭证免费层**——池里一条虚拟占位行（调度 / 冷却 / 统计照常），额度列「免费层（无额度接口）」，健康度恒「无探测」。删虚拟行重启复活；永久停用 →「暂停」。
 
@@ -295,17 +295,23 @@ token（`gho_…`），上游只认约 30 分钟的**短期 Copilot token**—�
 
 ### Qwen Code（`qwen_code`）
 
-Qwen Code 免费 OAuth 档（PROPOSAL §8.3 首批）。标准 OpenAI SSE
-（`/api/v2/chat/completions`）+ 设备码登录，无私有签名、无设备指纹。
+Qwen Code 的 Qwen Subscription 档（PROPOSAL §8.3 首批）。聊天走 OpenAI 兼容端点
+（`api.qwen.ai/compatible-mode/v1`）+ 设备码登录，无私有签名、无设备指纹。
 
-- **登录**：设备码 `poll` 轨（`app.state.upstream_auth["qwen_code"]`）；手工导入贴
-  `{"access_token": "…"}`。
-- **刷新**：标准 `grant_type=refresh_token`，**refresh_token 一次性轮转** → 整份
-  写回；上游点名 `invalid_grant` 等废票标记时抛 `UpstreamReloginRequired`，由刷新
-  任务标成「需重新登录」，不反复重试。
-- **网关地址**：凭证里的 `resource_url` 优先（上游换集群不必改部署配置），缺失回落
-  `chat.qwen.ai`。
-- **额度**：`/api/v2/me` 的 `quota`；无该字段判「未知」（免费档照样能聊天）。
+- **登录**：设备码 `poll` 轨（`app.state.upstream_auth["qwen_code"]`）。与官方 CLI
+  同口径：`auth.qwen.ai/api/oauth/device/code`、`client_id=qwen-code-cli`、
+  `scope=model:invoke profile:read`、form-urlencoded、UA `QwenCode/…`。
+  阿里云 WAF 对默认 httpx/Python UA 回 200 验证页（不是 JSON），故登录与刷新必须带
+  CLI UA。**旧 `chat.qwen.ai/api/v2/oauth/*` 已下线**（回 WAF HTML 页，直接
+  `response.json()` 会 500）。手工导入贴 `{"access_token": "…"}` 也可。
+- **模型**：`GET /models`（`display_name` / `context_window_tokens` /
+  `input_modalities` 透传能力与上限）。
+- **刷新**：`auth.qwen.ai/api/oauth/token`，标准 `grant_type=refresh_token`，
+  **refresh_token 一次性轮转** → 整份写回；上游点名 `invalid_grant` 等废票标记时抛
+  `UpstreamReloginRequired`，由刷新任务标成「需重新登录」，不反复重试。
+- **网关地址**：凭证里的 `resource_url` 优先，缺失回落
+  `api.qwen.ai/compatible-mode/v1`。
+- **额度**：该档没有额度接口 → 一律判「未知」（照样能聊天），不判「耗尽」。
 - **错误分类**：401/403 → `DEAD`；402 → `CREDIT`；400/404/422 → `INVALID`；
   429 → `SOFT`；5xx → `OTHER`。
 - **ToS 灰区**：条款禁止自动化与共享，风控按账号 + IP，见 `provider/tos.py`。
@@ -755,8 +761,8 @@ python3 scripts/restore_db.py data/backups/coding2api-20261014-030000.sqlite3 --
 | `COPILOT_ALLOWED_ENDPOINTS` | `https://api.githubcopilot.com,https://api.github.com` | Copilot 白名单 |
 | `COPILOT_GITHUB_CLIENT_ID` | `Iv1.b507a08c87ecfe98` | 设备码登录的 OAuth App client id（官方 VS Code 扩展公开值，可换成自注册的） |
 | `COPILOT_CHAT_MIN_INTERVAL` | `0` | Copilot 聊天最小间隔；可热更 |
-| `QWEN_CODE_API_ENDPOINT` | `https://chat.qwen.ai` | Qwen Code 上游地址 |
-| `QWEN_CODE_ALLOWED_ENDPOINTS` | `https://chat.qwen.ai` | Qwen Code 白名单 |
+| `QWEN_CODE_API_ENDPOINT` | `https://api.qwen.ai/compatible-mode/v1` | Qwen Code 聊天上游地址 |
+| `QWEN_CODE_ALLOWED_ENDPOINTS` | `https://api.qwen.ai/compatible-mode/v1` | Qwen Code 白名单 |
 | `QWEN_CODE_CHAT_MIN_INTERVAL` | `0` | Qwen Code 聊天最小间隔；可热更 |
 | `QODER_CHAT_MIN_INTERVAL` | `5` | Qoder 节流；可热更 |
 | `CODEARTS_CHAT_MIN_INTERVAL` | `5` | CodeArts 节流；可热更 |

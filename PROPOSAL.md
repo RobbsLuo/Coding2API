@@ -155,7 +155,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 
 ## 8. 渠道面对比与候选接入（COD-31）
 
-> 结论：十渠道全是国产 CLI 订阅，同类的 one-api / new-api / claude-code-router 覆盖的是 **API-key 厂商**，LiteLLM 只有 `github_copilot` 一家订阅档。本仓在「国产 CLI 订阅」面领先，缺口集中在**海外 / IDE 系订阅**。首批只接两条——`qwen_code`（Qwen Code 免费 OAuth）与 `copilot`（GitHub Copilot）——**Cursor / Windsurf 明确不接**。本节只是结论与设计，本轮无代码。
+> 结论：十渠道全是国产 CLI 订阅，同类的 one-api / new-api / claude-code-router 覆盖的是 **API-key 厂商**，LiteLLM 只有 `github_copilot` 一家订阅档。本仓在「国产 CLI 订阅」面领先，缺口集中在**海外 / IDE 系订阅**。首批只接两条——`qwen_code`（Qwen Code 订阅 OAuth）与 `copilot`（GitHub Copilot）——**Cursor / Windsurf 明确不接**。本节只是结论与设计，本轮无代码。
 
 ### 8.1 覆盖对照
 
@@ -178,7 +178,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 | **Windsurf** | — | ❓ | — | — | ❓ | 私有 Connect + protobuf |
 | **Gemini CLI**（免费 OAuth 档） | — | — | — | — | ❓ | 私有 `cloudcode-pa` + 仅流式 |
 | **Kiro** | — | ❓ | — | — | ❓ | 私有 JSON 事件流 + 设备码 |
-| **Qwen Code**（免费 OAuth 档） | — | — | — | — | — | OpenAI 兼容 + 设备码 |
+| **Qwen Code**（订阅 OAuth 档） | — | — | — | — | — | OpenAI 兼容 + 设备码 |
 | （锚点）Gemini / 通义 API key | ✅ 经 `generic` | ✅ | ✅ `Gemini` / `Ali` | ✅ `gemini` / `dashscope` | ✅ `gemini` / `dashscope` | OpenAI 或原生 REST |
 
 核对口径（2026-12-02）：LiteLLM 取 `model_prices_and_context_window.json` 里 `litellm_provider` 的全部取值（`github_copilot` 在列，无 cursor / windsurf / kiro，`gemini` / `vertex_ai` / `dashscope` 都是 API-key 计费口径，不是 CLI 免费档）；new-api 取 `constant/channel.go` 的 `ChannelType*` 常量（有 `Gemini` / `VertexAi` / `Ali` / `Codex`，无 Copilot / Cursor / Windsurf / Kiro）；one-api 与 claude-code-router 本轮未取到目录文件，记 `❓`。**六条候选里对端已支持的只有 `github_copilot`**——这也说明缺口不是本仓独有，而是「订阅制 CLI 渠道」整体没人接。
@@ -188,7 +188,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 | 渠道 | 协议形态 | 鉴权 | 浏览器 / 侧车 | 条款风险 | 实测 | 优先级 |
 |---|---|---|---|---|---|---|
 | GitHub Copilot | `api.githubcopilot.com` OpenAI 兼容（含 `/responses`），需 `Copilot-Integration-Id` + `Editor-Version` 伪装 | GitHub OAuth 设备码 → 短期 Copilot token（约 30min）需预刷新 | 均不需要 | 高：个人订阅不得转售 / 共享 | 未实测 | **P0** |
-| Qwen Code | `chat.qwen.ai/api/v2/chat/completions`，OpenAI 兼容 + 私有 session 头，仅流式 | 设备码 → access / refresh token | 均不需要 | 中：条款禁止自动化 / 共享，但生态成熟 | 未实测 | **P0** |
+| Qwen Code | `api.qwen.ai/compatible-mode/v1/chat/completions`（OpenAI 兼容），仅流式 | 设备码 → access / refresh token | 均不需要 | 中：条款禁止自动化 / 共享，但生态成熟 | 未实测 | **P0** |
 | Gemini CLI | 免费档走 `cloudcode-pa.googleapis.com/v1internal:streamGenerateContent` 私有信封、仅流式；API key 档走 `generativelanguage` OpenAI 兼容 | Google OAuth（回环 callback）/ API key | 免费档需浏览器授权（本仓已有 `callback` 轨） | 高：免费额度仅限个人 CLI，多账号同 IP 易风控 | 未实测 | **P1** |
 | Kiro | `runtime.*.kiro.dev/generateAssistantResponse`，私有 JSON 事件流（CodeWhisperer 血统） | AWS Builder ID / GitHub / Google OAuth 设备码 + PKCE | 均不需要 | 高：AWS 条款禁止共享 / 转售 | 未实测 | **P1** |
 | Cursor | `api2.cursor.sh` Connect/gRPC + protobuf，请求带 `x-cursor-checksum` 类签名（随客户端版本变） | 网页会话 cookie（WorkosCursorSessionToken） | 必须浏览器 + 建议侧车 | 极高：明确禁止第三方客户端 | 未实测 · 无稳定协议 | **P2（不接）** |

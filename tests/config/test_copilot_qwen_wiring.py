@@ -36,8 +36,10 @@ def test_endpoint_defaults_and_allowed_parsing():
     assert settings.copilot_github_endpoint == "https://api.github.com"
     assert settings.copilot_allowed == ("https://api.githubcopilot.com",
                                        "https://api.github.com")
-    assert settings.qwen_code_api_endpoint == "https://chat.qwen.ai"
-    assert settings.qwen_code_allowed == ("https://chat.qwen.ai",)
+    assert settings.qwen_code_api_endpoint == (
+        "https://api.qwen.ai/compatible-mode/v1")
+    assert settings.qwen_code_allowed == (
+        "https://api.qwen.ai/compatible-mode/v1",)
     blank = _settings(copilot_allowed_endpoints=" https://a.example.com/ , , ",
                       qwen_code_allowed_endpoints=" https://b.example.com/ ")
     assert blank.copilot_allowed == ("https://a.example.com",)
@@ -48,7 +50,8 @@ def test_endpoint_whitelists_reject_foreign_hosts():
     settings = _settings()
     assert validate_copilot_endpoint_allowed("https://api.github.com/", settings)
     assert not validate_copilot_endpoint_allowed("https://evil.example.com", settings)
-    assert validate_qwen_code_endpoint_allowed("https://chat.qwen.ai", settings)
+    assert validate_qwen_code_endpoint_allowed(
+        "https://api.qwen.ai/compatible-mode/v1", settings)
     assert not validate_qwen_code_endpoint_allowed("https://evil.example.com", settings)
 
 
@@ -102,7 +105,8 @@ def test_provider_facades_are_registered_in_default_registry():
     settings = _settings()
     assert _copilot_endpoints(settings) == ("https://api.githubcopilot.com",
                                             "https://api.github.com")
-    assert _qwen_code_endpoint(settings) == "https://chat.qwen.ai"
+    assert _qwen_code_endpoint(settings) == (
+        "https://api.qwen.ai/compatible-mode/v1")
     assert CopilotProvider().id == "copilot"
     assert QwenCodeProvider().id == "qwen_code"
 
@@ -120,7 +124,7 @@ def test_upstream_auth_registers_poll_tracks():
     assert isinstance(flows["qwen_code"], QwenCodeOAuth)
     # Copilot 登录轨复用 provider 的客户端换短期 token（同一份连接池与代理）
     assert flows["copilot"]._tokens is registry["copilot"].client
-    assert flows["qwen_code"].host == "https://qwen.test"
+    assert flows["qwen_code"].host == "https://auth.qwen.ai"
 
 
 def test_upstream_auth_uses_configured_client_id():
@@ -142,7 +146,8 @@ def test_registry_entry_instantiates_with_settings_endpoints():
     host, github = _copilot_endpoints(settings)
     client = CopilotClient(host=host, github_host=github)
     assert client.host == host and client.github_host == github
-    assert QwenClient(host=_qwen_code_endpoint(settings)).host == "https://chat.qwen.ai"
+    assert QwenClient(host=_qwen_code_endpoint(settings)).host == (
+        "https://api.qwen.ai/compatible-mode/v1")
 
 
 async def test_copilot_oauth_closure_releases_pools():

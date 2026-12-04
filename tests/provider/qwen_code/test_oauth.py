@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from urllib.parse import parse_qs
+
 import httpx
 
 from src.provider.base import AuthFlow, UpstreamProtocolViolation
-from src.provider.qwen_code.client import EP_ME, EP_TOKEN
+from src.provider.qwen_code.client import OAUTH_CLIENT_ID, OAUTH_SCOPE, USER_AGENT
 from src.provider.qwen_code.oauth import (
     EP_DEVICE_CODE,
+    EP_USERINFO,
     MAX_INTERVAL,
     QwenCodeOAuth,
     _credential_from_token,
@@ -20,24 +23,51 @@ def _oauth(handler) -> QwenCodeOAuth:
                              transport=httpx.MockTransport(handler), timeout=None))
 
 
+def _form(request: httpx.Request) -> dict[str, list[str]]:
+    return parse_qs(request.content.decode())
+
+
 def _device_code_response(**overrides) -> httpx.Response:
     payload = {"device_code": "dc", "user_code": "WXYZ-9876",
-               "verification_uri": "https://chat.qwen.ai/device", "interval": 5}
+               "verification_uri": "https://chat.qwen.ai/device",
+               "verification_uri_complete":
+                   "https://chat.qwen.ai/device?user_code=WXYZ-9876",
+               "expires_in": 600, "interval": 5}
     payload.update(overrides)
     return httpx.Response(200, json=payload)
 
 
 async def test_start_registers_pending_and_hides_device_code():
+    seen: list[httpx.Request] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == EP_DEVICE_CODE
+        seen.append(request)
         return _device_code_response()
 
-    session = await _oauth(handler).start("admin")
+    oauth = _oauth(handler)
+    session = await oauth.start("admin")
     assert session.flow is AuthFlow.POLL
-    assert session.auth_url == "https://chat.qwen.ai/device?user_code=WXYZ-9876"
+    assert session.auth_url == (
+        "https://chat.qwen.ai/authorize?user_code=WXYZ-9876&client=cli")
     assert session.user_code == "WXYZ-9876"
     assert session.interval == 5
     assert session.state != "dc"
+
+    request = seen[0]
+    assert request.url.path == EP_DEVICE_CODE
+    assert request.headers["user-agent"] == USER_AGENT
+    form = _form(request)
+    assert form["client_id"] == [OAUTH_CLIENT_ID]
+    assert form["scope"] == [OAUTH_SCOPE]
+
+
+async def test_start_falls_back_to_user_code_url_without_complete_uri():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _device_code_response(verification_uri_complete="")
+
+    session = await _oauth(handler).start("admin")
+    assert session.auth_url == (
+        "https://chat.qwen.ai/authorize?user_code=WXYZ-9876&client=cli")
 
 
 async def test_start_reuses_pending_so_displayed_code_stays_pollable():
@@ -56,9 +86,11 @@ async def test_start_reuses_pending_so_displayed_code_stays_pollable():
     assert second.user_code == first.user_code
 
 
-async def test_start_rejects_failed_or_incomplete_responses():
+async def test_start_rejects_failed_or_waf_html_responses():
+    """旧路径已下线：WAF 回 200 + HTML，必须翻译成可读错误而不是 500。"""
     for response, message in (
         (httpx.Response(500, json={}), "rejected"),
+        (httpx.Response(200, text="<html>waf</html>"), "non-JSON"),
         (httpx.Response(200, json=["x"]), "not an object"),
         (httpx.Response(200, json={"device_code": "dc"}), "incomplete"),
     ):
@@ -92,15 +124,19 @@ async def test_poll_pending_then_success_builds_credential():
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == EP_DEVICE_CODE:
             return _device_code_response()
-        if request.url.path == EP_TOKEN:
-            token_calls.append(1)
-            if len(token_calls) == 1:
-                return httpx.Response(200, json={"error": "authorization_pending"})
-            return httpx.Response(200, json={"access_token": "at1", "refresh_token": "rt1",
-                                             "expires_in": 3600,
-                                             "resource_url": "https://portal.qwen.ai/",
-                                             "email": "a@b.c"})
-        raise AssertionError(f"unexpected path {request.url.path}")
+        if request.url.path == EP_USERINFO:
+            return httpx.Response(404, json={})
+        if request.url.path != "/api/oauth/token":
+            raise AssertionError(f"unexpected path {request.url.path}")
+        token_calls.append(1)
+        form = _form(request)
+        assert form["client_id"] == [OAUTH_CLIENT_ID]
+        if len(token_calls) == 1:
+            return httpx.Response(400, json={"error": "authorization_pending"})
+        return httpx.Response(200, json={"access_token": "at1", "refresh_token": "rt1",
+                                         "expires_in": 3600, "token_type": "Bearer",
+                                         "scope": "model:invoke profile:read",
+                                         "email": "a@b.c"})
 
     oauth = _oauth(handler)
     session = await oauth.start("admin")
@@ -109,7 +145,6 @@ async def test_poll_pending_then_success_builds_credential():
     assert result is not None
     assert result.credential_data["access_token"] == "at1"
     assert result.credential_data["refresh_token"] == "rt1"
-    assert result.credential_data["resource_url"] == "https://portal.qwen.ai"
     assert result.credential_data["expires_at"] > 0
     assert result.nickname == "a@b.c"
     try:
@@ -132,8 +167,8 @@ async def test_poll_unknown_state_is_rejected():
 
 async def test_poll_slow_down_extends_interval_and_stays_pending():
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == EP_TOKEN:
-            return httpx.Response(200, json={"error": "slow_down"})
+        if request.url.path == "/api/oauth/token":
+            return httpx.Response(400, json={"error": "slow_down"})
         return _device_code_response()
 
     oauth = _oauth(handler)
@@ -148,7 +183,7 @@ async def test_poll_slow_down_extends_interval_and_stays_pending():
 
 async def test_poll_5xx_keeps_pending():
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == EP_TOKEN:
+        if request.url.path == "/api/oauth/token":
             return httpx.Response(503, text="upstream down")
         return _device_code_response()
 
@@ -161,8 +196,10 @@ async def test_poll_5xx_keeps_pending():
 
 async def test_poll_terminal_error_ends_login():
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == EP_TOKEN:
-            return httpx.Response(200, json={"error": "expired_token"})
+        if request.url.path == "/api/oauth/token":
+            return httpx.Response(400, json={
+                "error": "expired_token",
+                "error_description": "The device_code has expired"})
         return _device_code_response()
 
     oauth = _oauth(handler)
@@ -171,6 +208,7 @@ async def test_poll_terminal_error_ends_login():
         await oauth.poll(session.state, "admin")
     except UpstreamProtocolViolation as error:
         assert "expired_token" in str(error)
+        assert "expired" in str(error)
     else:  # pragma: no cover
         raise AssertionError("expected UpstreamProtocolViolation")
     assert oauth.store.payload(session.state, "admin") is None
@@ -178,7 +216,7 @@ async def test_poll_terminal_error_ends_login():
 
 async def test_poll_rejects_non_object_token_response():
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == EP_TOKEN:
+        if request.url.path == "/api/oauth/token":
             return httpx.Response(200, json=["nope"])
         return _device_code_response()
 
@@ -196,29 +234,34 @@ async def test_poll_probes_account_when_token_response_has_no_identity():
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == EP_DEVICE_CODE:
             return _device_code_response()
-        if request.url.path == EP_TOKEN:
-            return httpx.Response(200, json={"access_token": "at1"})
-        if request.url.path == EP_ME:
-            return httpx.Response(200, json={"email": "probe@b.c"})
-        raise AssertionError(f"unexpected path {request.url.path}")
+        if request.url.path == EP_USERINFO:
+            assert request.headers["user-agent"] == USER_AGENT
+            return httpx.Response(200, json={"sub": "user-1", "name": "N",
+                                             "email": "probe@b.c",
+                                             "member_type": "plus"})
+        return httpx.Response(200, json={"access_token": "at1"})
 
     oauth = _oauth(handler)
     session = await oauth.start("admin")
     result = await oauth.poll(session.state, "admin")
     assert result is not None
     assert result.credential_data["account"] == "probe@b.c"
-    assert result.nickname == "probe@b.c"
 
 
 async def test_poll_survives_account_probe_failures():
-    """补账号失败（非 200 / 非对象 / 传输错误）不算登录失败，昵称回落。"""
-    for response in (httpx.Response(404, text="nope"), httpx.Response(200, json=["x"])):
+    """补账号失败（非 200 / 非对象 / 非 JSON / 传输错误）不算登录失败。"""
+    for response in (
+        httpx.Response(404, json={}),
+        httpx.Response(200, json=["x"]),
+        httpx.Response(200, text="nope"),
+        httpx.Response(200, json={"member_type": "plus"}),
+    ):
         def handler(request: httpx.Request, response=response) -> httpx.Response:
             if request.url.path == EP_DEVICE_CODE:
                 return _device_code_response()
-            if request.url.path == EP_TOKEN:
-                return httpx.Response(200, json={"access_token": "at1"})
-            return response
+            if request.url.path == EP_USERINFO:
+                return response
+            return httpx.Response(200, json={"access_token": "at1"})
 
         oauth = _oauth(handler)
         session = await oauth.start("admin")
@@ -240,7 +283,7 @@ async def test_account_probe_handles_transport_error():
 
 async def test_aclose_is_safe_without_pool():
     oauth = QwenCodeOAuth()
-    assert oauth.host == "https://chat.qwen.ai"
+    assert oauth.host == "https://auth.qwen.ai"
     await oauth.aclose()
 
 
@@ -269,9 +312,7 @@ async def test_poll_concurrent_consume_is_rejected():
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == EP_DEVICE_CODE:
             return _device_code_response()
-        if request.url.path == EP_TOKEN:
-            return httpx.Response(200, json={"access_token": "at1", "email": "a@b.c"})
-        raise AssertionError(f"unexpected path {request.url.path}")
+        return httpx.Response(200, json={"access_token": "at1", "email": "a@b.c"})
 
     oauth = _oauth(handler)
     session = await oauth.start("admin")

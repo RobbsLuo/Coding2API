@@ -6,7 +6,7 @@ import httpx
 
 from src.provider.base import ErrKind, EventKind, Quota, UpstreamReloginRequired
 from src.provider.qwen_code import QwenCodeProvider
-from src.provider.qwen_code.client import DEFAULT_HOST, EP_CHAT, EP_MODELS, EP_TOKEN
+from src.provider.qwen_code.client import DEFAULT_HOST, EP_CHAT, EP_TOKEN
 from src.provider.qwen_code.credential import QwenCredential
 from tests.helpers.http import chunk_payload as chunk
 from tests.helpers.http import sse_text_done as _sse
@@ -67,18 +67,13 @@ async def test_refresh_propagates_relogin_required():
         raise AssertionError("expected UpstreamReloginRequired")
 
 
-async def test_probe_quota_guards_missing_token_and_delegates():
+async def test_probe_quota_guards_missing_token_and_is_unknown():
     provider = QwenCodeProvider()
     quota = await provider.probe_quota({})
     assert isinstance(quota, Quota)
     assert quota.probe_failed is True
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"quota": {"remaining": 5, "total": 10}})
-
-    provider = QwenCodeProvider(client=_client(handler))
-    quota = await provider.probe_quota({"access_token": "at"})
-    assert quota.remaining == 5.0
+    # 该档没有额度接口：有 token 也只判「未知」
+    assert (await provider.probe_quota({"access_token": "at"})).probe_failed is True
 
 
 async def test_list_models_requires_token_and_uses_resource_url():
@@ -94,14 +89,13 @@ async def test_list_models_requires_token_and_uses_resource_url():
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(str(request.url))
-        assert request.url.path == EP_MODELS
-        return httpx.Response(200, json={"data": [{"id": "qwen3-max"}]})
+        return httpx.Response(200, json={"data": [{"id": "qwen3.8-max"}]})
 
     provider = QwenCodeProvider(client=_client(handler))
     models = await provider.list_models({"access_token": "at",
                                         "resource_url": "https://portal.qwen.ai"})
-    assert [m.id for m in models] == ["qwen3-max"]
-    assert seen == ["https://portal.qwen.ai/api/v2/models"]
+    assert [m.id for m in models] == ["qwen3.8-max"]
+    assert seen == ["https://portal.qwen.ai/models"]
 
 
 async def test_stream_chat_requires_token_and_delegates():

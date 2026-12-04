@@ -94,8 +94,8 @@ CHANNEL_TOS: dict[str, TosRisk] = {
         basis="PROPOSAL §8.2 / 运营判断"),
     "qwen_code": TosRisk(
         "gray",
-        "Qwen Code 免费 OAuth 档：设备码换 token 后直调 chat.qwen.ai 私有会话"
-        "接口；条款禁止自动化与共享，风控按账号 + IP",
+        "Qwen Code 订阅档：设备码换 token 后直调 api.qwen.ai 兼容端点；"
+        "条款禁止自动化与共享，风控按账号 + IP",
         basis="PROPOSAL §8.2 / 运营判断"),
     "lingxi": TosRisk(
         "gray",

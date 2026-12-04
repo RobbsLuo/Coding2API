@@ -209,9 +209,10 @@ services:
       COPILOT_GITHUB_ENDPOINT: ${COPILOT_GITHUB_ENDPOINT:-https://api.github.com}
       COPILOT_ALLOWED_ENDPOINTS: ${COPILOT_ALLOWED_ENDPOINTS:-https://api.githubcopilot.com,https://api.github.com}
       COPILOT_GITHUB_CLIENT_ID: ${COPILOT_GITHUB_CLIENT_ID:-Iv1.b507a08c87ecfe98}
-      # Qwen Code（阿里，免费 OAuth 档）：聊天 / 刷新 / 额度都在 chat.qwen.ai
-      QWEN_CODE_API_ENDPOINT: ${QWEN_CODE_API_ENDPOINT:-https://chat.qwen.ai}
-      QWEN_CODE_ALLOWED_ENDPOINTS: ${QWEN_CODE_ALLOWED_ENDPOINTS:-https://chat.qwen.ai}
+      # Qwen Code（Qwen Subscription 档）：聊天在 api.qwen.ai 兼容端点，
+      # 登录 / 刷新 / 账号信息在 auth.qwen.ai
+      QWEN_CODE_API_ENDPOINT: ${QWEN_CODE_API_ENDPOINT:-https://api.qwen.ai/compatible-mode/v1}
+      QWEN_CODE_ALLOWED_ENDPOINTS: ${QWEN_CODE_ALLOWED_ENDPOINTS:-https://api.qwen.ai/compatible-mode/v1}
       # Qoder（阿里，COSY 私有协议）：真实账号渠道。默认国内 openapi 网关；
       # 国际版改 QODER_API_ENDPOINT=https://openapi.qoder.sh 并把国际版域名
       # 保留在白名单里。推理走 gateway.*，额度/登录走 openapi.*。白名单防把
