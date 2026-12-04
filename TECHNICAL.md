@@ -1,6 +1,6 @@
 # Coding2API 技术方案
 
-> 结论：单个 FastAPI 进程内三平面（请求 / 管理 / 后台）共享一份 SQLite，十个协议私有渠道统一为中立事件层，由调度器按健康度、到期额度、冷却与在途选号。
+> 结论：单个 FastAPI 进程内三平面（请求 / 管理 / 后台）共享一份 SQLite，内置 + 通用上游渠道统一为中立事件层，由调度器按健康度、到期额度、冷却与在途选号。
 
 PROPOSAL.md 定方向，本文定实现，只写**当前代码现状**。使用与部署见 [README.md](README.md)。
 
@@ -206,14 +206,14 @@ UNKNOWN = None; EXHAUSTED = -1   # 0-100 已知；None 未知；-1 已耗尽
 `{base}/chat/completions` + `{base}/models` + `{base}/embeddings`，标准 OpenAI 兼容、非逆向，凭证是部署者自己的 key。
 
 - `GENERIC_API_ENDPOINT` 非空才启用；装配期解析一次，同时决定注册与 base_url。分类与 Zen / Kilo 相反：401/403 = key 失效 → `DEAD`；402 → `CREDIT`，400/404/422 → `INVALID`，429 → `SOFT`，5xx → `OTHER`。
-- `GENERIC_ALLOWED_ENDPOINTS` 非空只放行名单；留空放行任意 `http(s)`，拒绝非 HTTP scheme。请求体深拷 + 强制 `stream=true`；流式复用 `openai_chunk`；`/models` 失败回落 `GENERIC_MODELS`。无签到 / 成长 / 活跃 / 刷新 / 额度探测。
+- `GENERIC_ALLOWED_ENDPOINTS` 非空只放行名单；留空放行任意 https（`http://` 仅回环），拒绝非 HTTP scheme。请求体深拷 + 强制 `stream=true`；流式复用 `openai_chunk`；`/models` 失败回落 `GENERIC_MODELS`。无签到 / 成长 / 活跃 / 刷新 / 额度探测。
 - 向量：`POST {base}/embeddings` 透传（非流式，`input` 已归一成字符串数组），非 2xx 走 `classify_status` + `Retry-After`，2xx 缺 `data` 数组判协议违规；`/models` 条目按上游 `type == "embedding"` 或 id 含 `embed` / `bge` / `m3e` 推断 `model_type=embedding`（标准 OpenAI `/models` 没有能力字段，不推断则 RAG 客户端在 `/v1/models` 里看不到向量模型）。
 
-**多渠道（`GENERIC_CHANNELS`）**：`main.py::_generic_channel_endpoints` 解析 `名字=端点` 并用**同一套**端点校验，装配成多条 `GenericProvider`（各带 `id=名字` 与独立 pacer）。渠道 id 不是写到代码里的常量，而是配置值，所以有三处必须跟着动，漏一处就是「功能有但用不了」：
+**多渠道（`GENERIC_CHANNELS`）**：`main.py::_generic_channel_endpoints` 解析 `名字=端点` 并用**同一套**端点校验，装配成多条 `GenericProvider`（各带 `id=名字` 与独立 pacer）。渠道 id 不是写到代码里的常量，而是配置值，所以消费点必须拿**本次装配**的 `ProviderCatalog`，漏一处就是「功能有但用不了」：
 
-1. `engine/model_resolver.py` 的 `provider_catalog()`——内置渠道静态元组 + 进程内动态登记（`register_dynamic_providers`，装配期写入，**先校验后写入**，与内置重名直接抛）。`resolve()` 用它判定 `@渠道`，`provider_catalog()` 是唯一入口；直接读 `KNOWN_PROVIDERS` 会把动态渠道判成未知。
-2. `provider/tos.py::tos_for`——未登记名字回落 `_UNKNOWN`（gray）。动态渠道按 `provider_catalog() ∩ ¬KNOWN_PROVIDERS` 判定并沿用 `generic` 的 green：同一类凭证（部署者自己的 Bearer key），不因名字不同降级。导入期 `_MISSING` 只校验**内置**渠道。
-3. `api/admin_keys.py::_parse_binding` / `model_alias.py` / `main.py::parse_provider_proxies`——三处都从 `KNOWN_PROVIDERS` 换成 `provider_catalog()`：绑定校验、别名 `@渠道`、`PROVIDER_PROXIES` 否则会把动态渠道一律判未知。
+1. `engine/model_resolver.py::ProviderCatalog`——内置渠道静态元组 + 本 app 的 `dynamic` 名字，**不可变值**，`build_app` 构造一次后注入 executor / 路由 / 别名解析；构造即校验动态名与内置重名（直接抛，不留半污染状态）。`@渠道` 与别名解析一律用它，直接读 `KNOWN_PROVIDERS` 会把动态渠道判成未知（同进程第二个 app 也不会串味）。
+2. `provider/tos.py::tos_for(provider_id, catalog)`——未登记名字回落 `_UNKNOWN`（gray）。动态渠道按 `catalog.dynamic` 判定并沿用 `generic` 的 green：同一类凭证（部署者自己的 Bearer key），不因名字不同降级。导入期 `_MISSING` 只校验**内置**渠道。
+3. `api/admin_keys.py::_parse_binding` / `model_alias.py` / `main.py::parse_provider_proxies`——三处都从 `KNOWN_PROVIDERS` 换成 `catalog.names`：绑定校验、别名 `@渠道`、`PROVIDER_PROXIES`，否则会把动态渠道一律判未知。
 
 管理台的导入下拉同理不穷举：`GET /api/credentials` 下发 `generic_providers`（registry 里 `isinstance(provider, GenericProvider)` 的 id），前端 `importProviderOptions()` 拼在内置渠道之后，模板共用 `GENERIC_IMPORT_TEMPLATE`（`{"api_key": "sk-…"}`）。
 
@@ -347,7 +347,26 @@ WPS 账号 cookie + 一次对话三条请求。凭据接受整段 Cookie / 裸 `
 - 模型清单：`get_detail_param` 的响应体是**正常业务数据**（实测 54 条 / 535,796 字节、无 `content-length`），成功路径上限独立为 `MODELS_BODY_LIMIT`（8MB），不复用错误体的 `BOUNDED_BODY_LIMIT`（256KB，否则动态拉取恒失败并静默回退静态表）。拉取时按上游权威字段过滤：`is_invisible_to_user is True`（内部模型）+ `identity_list` 不含本账号身份（会员模型，选中必回 1005）。静态兜底表只收客户端可见模型，且沿用上次的过滤结论。
 - 认证：浏览器登录 → 302 回调 → `ExchangeToken` → `GetUserInfo`；刷新 `POST /cloudide/api/v3/trae/oauth/ExchangeToken`（refreshToken 轮换）。签到 `/trae/api/v2/ug/checkin_credits/{status,claim}`；额度 `/trae/api/v2/pay/ide_user_ent_usage`。签到须确认到账：`claim` 对当天已签也回 `code:0` → `checked_in` 为真且回查 `credits` 有增加；`9074` 每次换 16 位数字串，一轮最多重试 2 次。
 - SSE 序列 `metadata` → `timing_cost` → `output`×N → `extra_info` → `token_usage` → `done`；`cache_read_input_tokens` / `cache_creation_input_tokens` → `cached_tokens`，无 per-request credit。流内 `1005` 权益不足、`4008` 配额耗尽（CREDIT，冷却到次日签到）、`4001` 参数 / 模型不可用；`developer` 归一 system。
-- **缓存不再上报（2026-10 起）**：`cache_read_input_tokens` 恒 0、`prompt_cache_pool_record` 恒 null，但**缓存折扣仍生效**（本账号 `credit_events` 余额差反解确认）。客户端把「未上报」记为 `cached_tokens=NULL`（报表按校准命中率显示 `≈` 推算值，原值仍为 NULL），另按 `TRAE_ASSUMED_CACHE_RATIO`（默认 `0.95`）推算 `cached_tokens_effective` **仅供定价 / 成本估算**。比例可热更；后台「缓存命中率校准」任务每 `CACHE_RATIO_INTERVAL_MINUTES`（默认 6h）用近 7 天 `credit_events` 负向 delta 对 `usage_events` token **整窗合并**反解（按 UTC 天切会让余额差与 token 错位：生产实测按天 0.934 / 整窗 0.979），漂移 ≥0.01 才回写。**历史明细**用 `scripts/normalize_trae_cache.py`（默认预览）把最后一条真实命中之后的 0 置 NULL，再跑 `backfill_trae_credit.py --apply` 与 `backfill_cost.py --provider trae --apply` 按假定比例重估。
+- 缓存不再上报（2026-10 起）：`cache_read_input_tokens` 恒 0、`prompt_cache_pool_record` 恒 null，但**缓存折扣仍生效**（本账号 `credit_events` 余额差反解确认）。客户端把「未上报」记为 `cached_tokens=NULL`（报表按校准命中率显示 `≈` 推算值，原值仍为 NULL），另按 `TRAE_ASSUMED_CACHE_RATIO`（默认 `0.95`）推算 `cached_tokens_effective` **仅供定价 / 成本估算**。比例可热更；后台「缓存命中率校准」任务每 `CACHE_RATIO_INTERVAL_MINUTES`（默认 6h）用近 7 天 `credit_events` 负向 delta 对 `usage_events` token **整窗合并**反解（按 UTC 天切会让余额差与 token 错位：生产实测按天 0.934 / 整窗 0.979），漂移 ≥0.01 才回写。**历史明细**用 `scripts/normalize_trae_cache.py`（默认预览）把最后一条真实命中之后的 0 置 NULL，再跑 `backfill_trae_credit.py --apply` 与 `backfill_cost.py --provider trae --apply` 按假定比例重估。
+
+### 5.11 GitHub Copilot（`copilot`）
+
+两层凭证：长期 GitHub token（`gho_…`，落库的唯一凭据）+ 约 30 分钟的短期 Copilot token（`client.exchange` 现换现用，`expires_at - 5min` 预刷新；聊天 401 且尚未吐帧时强制重换一次）。聊天 `api.githubcopilot.com/chat/completions`（需 `Copilot-Integration-Id: vscode-chat` + `Editor-Version` 伪装，缺头直接 400）；换票 / 额度 `api.github.com/copilot_internal/{v2/token,user}`；两端点都在 `COPILOT_ALLOWED_ENDPOINTS`。登录走 GitHub OAuth 设备码（`poll` 轨），也可手工贴 `{"github_token": "gho_…"}`。
+
+- **额度**：`copilot_internal/user` 的 `quota_snapshots`，按套餐取真正约束聊天的快照——付费档 `premium_interactions`；免费档 `free_limited_copilot` 该快照恒 `0/0` 表示「无此权益」而非耗尽 → 落到 `chat`（再兜 `completions`），都没有判「未知」。换票端点 403（GitHub 防爬）时回退用 GitHub token 本身当 Bearer，30 分钟后由预刷新重试。
+- **错误分类**：401/403 → `DEAD`（换票即恢复）；402 → `CREDIT`；400/404/422 先看响应体：点名「模型不可用」（`model_not_supported` / `unsupported_api_for_model` / `not accessible via`）→ `BLOCKED`（(账号, 模型) 负缓存，探活判死后从列表摘除），否则 `INVALID`；429 → `SOFT`；5xx → `OTHER`。
+- **模型表**：上游 `/models` 是「产品线候选表」而非「本账号可用表」，入表前剔除 chat 出口调不通的条目：非 `chat` 类型、`policy.state=disabled`、`supported_endpoints` 不含 `/chat/completions` 的（只走 `/responses` 的新模型）。免费档额度不足的模型由 `BLOCKED` 负缓存 + 探活兜底。
+- **ToS 灰区**：个人订阅条款禁止转售 / 共享席位，见 `provider/tos.py`。
+
+### 5.12 Qwen Code（`qwen_code`）
+
+Qwen Subscription 档，聊天走 OpenAI 兼容端点（`api.qwen.ai/compatible-mode/v1`）+ 设备码登录，无私有签名、无指纹。登录与官方 CLI 同口径：`auth.qwen.ai/api/oauth/device/code`、`client_id=qwen-code-cli`、`scope=model:invoke profile:read`、form-urlencoded、UA `QwenCode/…`（阿里云 WAF 对默认 httpx UA 回 HTML 验证页，故登录与刷新必须带 CLI UA；旧 `chat.qwen.ai/api/v2/oauth/*` 已下线）。手工导入贴 `{"access_token": "…"}` 亦可。
+
+- **模型**：`GET /models`，透传 `display_name` / `context_window_tokens` / `input_modalities`。
+- **刷新**：`auth.qwen.ai/api/oauth/token`，`grant_type=refresh_token`，**refresh_token 一次性轮转** → 整份写回；`invalid_grant` 等废票标记抛 `UpstreamReloginRequired`，刷新任务标「需重新登录」不反复重试。网关地址优先取凭证里的 `resource_url`，缺失回落 `api.qwen.ai/compatible-mode/v1`。
+- **额度**：无额度接口 → 一律判「未知」（照样能聊），不判耗尽。
+- **错误分类**：401/403 → `DEAD`；402 → `CREDIT`；400/404/422 → `INVALID`；429 → `SOFT`；5xx → `OTHER`。
+- **ToS 灰区**：条款禁止自动化与共享，风控按账号 + IP，见 `provider/tos.py`。
 
 ## 6. 调度器
 
@@ -473,7 +492,7 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 | 展示名 `name` | `display_model_name` | `LongCat 2.5 Preview`、`Qwen3.8 Max` |
 
 - 归一键剥免费标记（`-free` / `_free` / `/free` / `:free` / `(free)`）、`new`、命名空间前缀（路径取末段、冒号前缀、`sn-`）后 slug 化；点号不是分隔符。
-- 合并键 = 归一键，十渠道统一；同模型异名走 `MODEL_SYNONYMS`，只登记人工核实等价；哨兵 `auto` / `default` 不跨渠道合并。
+- 合并键 = 归一键，内置渠道统一；同模型异名走 `MODEL_SYNONYMS`，只登记人工核实等价；哨兵 `auto` / `default` 不跨渠道合并。
 - 渠道层还有一处「只改展示名、不改 raw id」的收敛（`provider/codearts/_DISPLAY_NAME_ALIASES`）：上游按快照日挂 id 时（CodeArts 只挂 `deepseek-v4.1-flash-1017`），发现阶段把展示名换回通用名，合并按展示名自然发生，转发仍是上游那条 id。
 - 对外 id 一律归一键，原代号经 `services.model_aliases` 映射回；每渠道登记对外 id / 原代号 / 展示名三键；撞车按 `_fallback_ids` 消歧。展示顺序 `_PROVIDER_RANK` 只影响展示，调度选号顺序（`KNOWN_PROVIDERS`）不变；自定义别名见 §3.6。
 
@@ -568,7 +587,7 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 ```bash
 docker compose up -d --force-recreate   # Docker / compose
 sudo systemctl restart coding2api       # systemd
-sqlite3 data/coding2api.sqlite3 "PRAGMA user_version;"   # 期望 36
+sqlite3 data/coding2api.sqlite3 "PRAGMA user_version;"   # 期望 45
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/api/users  # 期望 401
 ```
 
