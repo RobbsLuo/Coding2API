@@ -134,8 +134,9 @@ class QwenCodeOAuth:
             raise UpstreamProtocolViolation(
                 f"Qwen device code request rejected: HTTP {response.status_code}",
                 public="Qwen 登录接口拒绝了设备码申请，请稍后重试")
-        body = parse_json_object(response.content,
-                                 what="Qwen device code response")
+        body = parse_json_object(
+            response.content, what="Qwen device code response",
+            public="Qwen 登录接口返回了非 JSON 响应，请稍后重试")
         device_code = text_field(body, "device_code")
         user_code = text_field(body, "user_code")
         verification_uri = text_field(body, "verification_uri")
