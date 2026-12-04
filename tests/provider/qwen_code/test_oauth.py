@@ -8,12 +8,12 @@ import httpx
 
 from src.provider.base import AuthFlow, UpstreamProtocolViolation
 from src.provider.qwen_code.client import OAUTH_CLIENT_ID, OAUTH_SCOPE, USER_AGENT
+from src.provider.qwen_code.credential import credential_from_token
 from src.provider.qwen_code.oauth import (
     EP_DEVICE_CODE,
     EP_USERINFO,
     MAX_INTERVAL,
     QwenCodeOAuth,
-    _credential_from_token,
 )
 
 
@@ -278,7 +278,7 @@ async def test_account_probe_handles_transport_error():
         raise httpx.ConnectError("boom", request=request)
 
     oauth._client = httpx.AsyncClient(transport=httpx.MockTransport(boom), timeout=None)
-    assert await oauth._probe_account(_credential_from_token({}, "at")) == ""
+    assert await oauth._probe_account(credential_from_token({}, "at")) == ""
 
 
 async def test_aclose_is_safe_without_pool():

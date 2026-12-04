@@ -18,7 +18,6 @@ from src.provider.qwen_code.client import (
     USER_AGENT,
     QwenClient,
     UpstreamHTTPError,
-    _credential_from_token,
     _json_object,
     _model_from_item,
     chat_headers,
@@ -248,12 +247,6 @@ def test_helpers_edge_cases():
     assert model.max_input_tokens is None
     assert model.supports_images is None
     assert model.supports_tool_call is None
-    old = QwenCredential(access_token="at0", refresh_token="rt0", account="a@b.c")
-    # 非整数 expires_in 不猜 TTL
-    assert _credential_from_token({"expires_in": "3600"}, old, "at").expires_at == 0
-    assert _credential_from_token({"expires_in": True}, old, "at").expires_at == 0
-    rotated = _credential_from_token({"expires_in": 60, "refresh_token": "rt1"}, old, "at")
-    assert rotated.refresh_token == "rt1" and rotated.account == "a@b.c"
     try:
         _json_object(b"not json", "x")
     except Exception as error:  # noqa: BLE001
