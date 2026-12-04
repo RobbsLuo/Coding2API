@@ -29,9 +29,9 @@ def _form(request: httpx.Request) -> dict[str, list[str]]:
 
 def _device_code_response(**overrides) -> httpx.Response:
     payload = {"device_code": "dc", "user_code": "WXYZ-9876",
-               "verification_uri": "https://chat.qwen.ai/device",
+               "verification_uri": "https://auth.qwen.ai/device",
                "verification_uri_complete":
-                   "https://chat.qwen.ai/device?user_code=WXYZ-9876",
+                   "https://auth.qwen.ai/device?user_code=WXYZ-9876",
                "expires_in": 600, "interval": 5}
     payload.update(overrides)
     return httpx.Response(200, json=payload)
@@ -48,7 +48,7 @@ async def test_start_registers_pending_and_hides_device_code():
     session = await oauth.start("admin")
     assert session.flow is AuthFlow.POLL
     assert session.auth_url == (
-        "https://chat.qwen.ai/authorize?user_code=WXYZ-9876&client=cli")
+        "https://auth.qwen.ai/authorize?user_code=WXYZ-9876&client=cli")
     assert session.user_code == "WXYZ-9876"
     assert session.interval == 5
     assert session.state != "dc"
@@ -67,7 +67,7 @@ async def test_start_falls_back_to_user_code_url_without_complete_uri():
 
     session = await _oauth(handler).start("admin")
     assert session.auth_url == (
-        "https://chat.qwen.ai/authorize?user_code=WXYZ-9876&client=cli")
+        "https://auth.qwen.ai/authorize?user_code=WXYZ-9876&client=cli")
 
 
 async def test_start_reuses_pending_so_displayed_code_stays_pollable():
@@ -112,7 +112,7 @@ async def test_start_defaults_interval_when_absent_or_invalid():
     for interval in (None, "5", True, -1):
         def handler(request: httpx.Request, interval=interval) -> httpx.Response:
             body = {"device_code": "dc", "user_code": "U",
-                    "verification_uri": "https://chat.qwen.ai/device"}
+                    "verification_uri": "https://auth.qwen.ai/device"}
             if interval is not None:
                 body["interval"] = interval
             return httpx.Response(200, json=body)
