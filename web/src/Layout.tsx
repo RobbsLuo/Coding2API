@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Outlet, useLocation, useOutletContext } from "react-router-dom";
-import { GitBranch, Menu, X } from "lucide-react";
+import { Menu, X } from "lucide-react";
+import GithubMono from "@lobehub/icons/es/Github/components/Mono";
 import type { SessionInfo } from "./api/types";
 import { api } from "./api/client";
 import { useNavBadges } from "./api/hooks";
@@ -98,7 +99,7 @@ export function Layout({ session }: { session: SessionInfo }) {
                   aria-label={t("layout.repo")}
                   title={t("layout.repo")}
                 >
-                  <GitBranch />
+                  <GithubMono size={18} />
                 </a>
               </Button>
               <LanguageToggle />

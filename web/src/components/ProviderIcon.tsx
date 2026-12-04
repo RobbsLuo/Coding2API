@@ -1,5 +1,6 @@
 import CodeBuddyColor from "@lobehub/icons/es/CodeBuddy/components/Color";
 import CodeBuddyMono from "@lobehub/icons/es/CodeBuddy/components/Mono";
+import GithubCopilotMono from "@lobehub/icons/es/GithubCopilot/components/Mono";
 import HuaweiCloudColor from "@lobehub/icons/es/HuaweiCloud/components/Color";
 import HuaweiCloudMono from "@lobehub/icons/es/HuaweiCloud/components/Mono";
 import KiloCodeMono from "@lobehub/icons/es/KiloCode/components/Mono";
@@ -7,6 +8,8 @@ import OpenCodeMono from "@lobehub/icons/es/OpenCode/components/Mono";
 import QoderColor from "@lobehub/icons/es/Qoder/components/Color";
 import SenseNovaMono from "@lobehub/icons/es/SenseNova/components/Mono";
 import QoderMono from "@lobehub/icons/es/Qoder/components/Mono";
+import QwenColor from "@lobehub/icons/es/Qwen/components/Color";
+import QwenMono from "@lobehub/icons/es/Qwen/components/Mono";
 import TraeColor from "@lobehub/icons/es/Trae/components/Color";
 import TraeMono from "@lobehub/icons/es/Trae/components/Mono";
 import type { ComponentType } from "react";
@@ -40,6 +43,10 @@ const BRAND: Record<string, { Main: BrandComp; Color: BrandComp }> = {
   raccoon: { Main: SenseNovaMono, Color: SenseNovaMono },
   // WPS 灵犀：库内无品牌图标，用官方 logo（彩色 PNG，无 Mono 变体）
   lingxi: { Main: LingxiLogo, Color: LingxiLogo },
+  // GitHub Copilot：@lobehub/icons 只提供 Mono（无 Color），两态共用
+  copilot: { Main: GithubCopilotMono, Color: GithubCopilotMono },
+  // Qwen Code：用母公司 Qwen 品牌图标
+  qwen_code: { Main: QwenMono, Color: QwenColor },
 };
 
 /**

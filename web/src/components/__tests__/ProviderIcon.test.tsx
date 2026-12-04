@@ -21,6 +21,18 @@ describe("ProviderIcon", () => {
     expect(container.querySelector("img")).toBeNull();
   });
 
+  it("GitHub Copilot 用库内 Mono 图标（无 Color 变体）", () => {
+    const { container } = render(<ProviderIcon provider="copilot" />);
+    expect(container.querySelector("svg")).not.toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("Qwen Code 用库内 Qwen 品牌图标", () => {
+    const { container } = render(<ProviderIcon provider="qwen_code" />);
+    expect(container.querySelector("svg")).not.toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+  });
+
   it("未知渠道不渲染", () => {
     const { container } = render(<ProviderIcon provider="unknown" />);
     expect(container).toBeEmptyDOMElement();
