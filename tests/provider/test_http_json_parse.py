@@ -16,8 +16,11 @@ def test_str_body_returns_dict():
     assert parse_json_object('{"a": 1}', what="ep") == {"a": 1}
 
 
-def test_public_message_passes_through():
-    assert parse_json_object(b'{"a": 1}', what="ep", public="x") == {"a": 1}
+def test_non_json_branch_honours_public():
+    with pytest.raises(UpstreamProtocolViolation) as excinfo:
+        parse_json_object(b"<html>waf</html>", what="ep", public="对外文案")
+    assert str(excinfo.value) == "non-JSON response from ep"
+    assert excinfo.value.public_message == "对外文案"
 
 
 def test_non_json_body_raises_protocol_violation():
@@ -36,4 +39,5 @@ def test_json_but_not_object_raises_protocol_violation(payload):
     with pytest.raises(UpstreamProtocolViolation) as excinfo:
         parse_json_object(payload, what="ep", public="public text")
     assert str(excinfo.value) == "response from ep is not an object"
-    assert excinfo.value.public_message == "public text"
+    # 非对象分支不套 public：对外文案仍与收口前一致（英文诊断文本）。
+    assert excinfo.value.public_message == "response from ep is not an object"

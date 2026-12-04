@@ -229,6 +229,8 @@ async def test_poll_rejects_non_object_token_response():
         await oauth.poll(session.state, "admin")
     except UpstreamProtocolViolation as error:
         assert "not an object" in str(error)
+        # 非对象分支的对外文案与收口前一致（英文），不被非 JSON 的中文文案覆盖。
+        assert error.public_message == "response from Qwen token response is not an object"
     else:  # pragma: no cover
         raise AssertionError("expected UpstreamProtocolViolation")
 
