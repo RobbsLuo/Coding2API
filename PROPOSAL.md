@@ -1,17 +1,17 @@
 # Coding2API 设计文档
 
-> 结论：九个上游厂商、十个渠道（CodeBuddy 国内 / 国际、TRAE SOLO、OpenCode Zen、Kilo、Qoder、CodeArts、OfficeAce、小浣熊、灵犀）统一为一条 OpenAI 兼容出口，公共凭证池 + 统一模型名 + 自动调度 + 按人用量统计；实现见 [TECHNICAL.md](TECHNICAL.md)，使用与部署见 [README.md](README.md)。
+> 结论：12 个内置渠道（CodeBuddy 国内 / 国际、TRAE SOLO、OpenCode Zen、Kilo、Qoder、CodeArts、OfficeAce、小浣熊、灵犀、GitHub Copilot、Qwen Code）与可选通用上游统一为一条 OpenAI 兼容出口，公共凭证池 + 统一模型名 + 自动调度 + 按人用量统计；实现见 [TECHNICAL.md](TECHNICAL.md)，使用与部署见 [README.md](README.md)。
 
 本文只记仍成立的目标、上游事实、架构与约束。
 
 ## 1. 目标与非目标
 
-**目标**：单一 OpenAI 兼容出口挂十个渠道；`模型@渠道` 精确指定；凭证 admin 集中维护、全员共享；调度器自动挑健康号，上游死亡自动冷却；按人统计用量与估算成本。
+**目标**：单一 OpenAI 兼容出口挂全部内置渠道与可选通用上游；`模型@渠道` 精确指定；凭证 admin 集中维护、全员共享；调度器自动挑健康号，上游死亡自动冷却；按人统计用量与估算成本。
 
 **非目标（硬边界）**：
 
 - 不做按 token 的计量计费——上游订阅制，成本不随 token 线性增长；Key / 用户级配额只是可选旁路治理，默认全关、判定异常放行，**不是安全边界**。
-- 不做通用 provider 网关——硬编码十渠道 + 一个可选的通用标准端点渠道 `generic`（部署者填 base_url）；窄的海外 / IDE 系渠道按 §8 的优先级**逐条显式接入**，不做「任意 provider」抽象，也不引入 gRPC / protobuf / 客户端侧车。
+- 不做通用 provider 网关——硬编码内置渠道 + 一个可选的通用标准端点渠道 `generic`（部署者填 base_url）；窄的海外 / IDE 系渠道按 §8 的优先级**逐条显式接入**，不做「任意 provider」抽象，也不引入 gRPC / protobuf / 客户端侧车。
 - 不做**上游积分 → 货币**换算——各渠道积分互不通用，分开记流水；成本只按刊例价估算，USD 落库并按可配汇率另记 CNY 展示值。
 - 不做数据迁移、自更新、mTLS；不做管理台与端口的 IP 限制（交给反向代理）；不做全量请求审计。
 - 不做 **images / audio / rerank / video / realtime** 出口——本轮只补 `/v1/embeddings`（RAG / 知识库客户端的第一个必需端点），其余模态的模型即使在上游清单里也不注册、不展示，留给后续 issue。
@@ -45,9 +45,9 @@
 
 一个 FastAPI 进程内三平面，共享同一份 SQLite（WAL + `busy_timeout=5000`）与 Provider 客户端：
 
-- **请求面**（API Key 鉴权）：`/v1/chat/completions` · `/v1/completions` · `/v1/responses` · `/v1/messages` · `/v1/embeddings` · `/v1/models` · `/v1/user/balance` → 协议层 → 执行引擎 → 中立事件流 → 十渠道 Provider（向量只走实现了 `create_embeddings` 的渠道）。
+- **请求面**（API Key 鉴权）：`/v1/chat/completions` · `/v1/completions` · `/v1/responses` · `/v1/messages` · `/v1/embeddings` · `/v1/models` · `/v1/user/balance` → 协议层 → 执行引擎 → 中立事件流 → 内置渠道 Provider（向量只走实现了 `create_embeddings` 的渠道）。
 - **管理面**（会话 Cookie + RBAC）：React 管理台 → `/api/*`。
-- **后台面**（无 HTTP 入口，`TaskRunner` 起 12 类循环）：额度探测、token 预刷新、签到、成长、活跃上报、明细清理、备份、模型列表兜底刷新、模型探活、OpenRouter 目录刷新、运维告警、上游状态聚合。
+- **后台面**（无 HTTP 入口，`TaskRunner` 起 14 类循环）：额度探测、token 预刷新、签到、成长、活跃上报、明细清理、备份、模型列表兜底刷新、OpenRouter 目录刷新、模型探活、运维告警、上游状态聚合、OTLP 导出、缓存命中率校准。
 
 **为什么这样切**：请求面无状态、可并发，不知「人」是谁（只认 Key 归属用户）；两鉴权面互不替代（Key 进不了管理台，Cookie 进不了 `/v1`）；后台面与请求面共用 Provider 与节流器——风控按最小间隔生效，不能各发各的；三面共享一份 SQLite，升级只重启一个进程。
 
@@ -119,7 +119,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 | 面 | 结论 |
 |---|---|
 | 上游端点 | 各渠道独立 `*_ALLOWED_ENDPOINTS`；CB 国际白名单**刻意不含国内站**（只校验「在名单里」不够，Token 会照样跨站发）；TRAE `apiHost` 用户可控 → 导入按白名单拒；`generic` 非回环强制 https（明文 http 只允许回环，防 API key 在链路上裸奔）；officeAce `model_base_url` **出口按 DNS 复核**（每个解析结果过 SSRF 黑名单，解析失败按阻断）——它带的是不过期的 Basic 凭证 |
-| 凭证加密 | Fernet + `APP_SECRET`（**建议 ≥32 字符随机串**，低于 16 或低熵/已知占位值拒启动）；**丢失 = 凭证全部不可解**，不做轮换；解密失败给可行动错误码，批处理路径跳过该凭证 |
+| 凭证加密 | Fernet + `APP_SECRET`（**建议 ≥32 字符随机串**，低于 16 或低熵/已知占位值拒启动）；**丢失 = 凭证全部不可解**；确需换钥用 `scripts/rotate_app_secret.py` 全解后单事务重加密（停机 + 备份，运行中持锁拒绝）；解密失败给可行动错误码，批处理路径跳过该凭证 |
 | API Key | 仅存摘要，明文只回显一次；可限渠道 / IP（默认不信 `X-Forwarded-For`，仅 `TRUST_PROXY=true` 取最后一个，且 `TRUSTED_PROXIES` 非空时只对名单内对端解析）/ 模型（无法判定时 fail closed；白名单按条目任一别名判定，列表与调用同口径）/ 到期；发删与导出都进审计；`daily_cost_usd` 在存在无价请求时 fail closed（量不出成本就不声称有配额） |
 | 用户级策略 | 会话 Cookie 只回答「你是谁」，Playground 是免 Key 直连 → 模型白名单与配额必须落在人身上，否则 viewer 用 Cookie 就能绕过 Key 的限制；Playground 的模型列表也按用户白名单裁剪（列表侧不能比调用侧更宽） |
 | kill switch | 拦在鉴权依赖而非各端点（新端点不会漏拦）；管理台与登录保持可用（否则开了就关不上） |
@@ -144,7 +144,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 
 ## 7. 路线图未完成项
 
-- **`generic` 多渠道** ✅：`GENERIC_CHANNELS=名字=端点;…` 每个实例一条独立渠道（独立统计/节流/`@名字`/凭证池），渠道目录由 `engine/model_resolver.provider_catalog()` 在装配期动态登记。
+- **`generic` 多渠道** ✅：`GENERIC_CHANNELS=名字=端点;…` 每个实例一条独立渠道（独立统计/节流/`@名字`/凭证池），渠道目录由 `engine/model_resolver.ProviderCatalog` 在 `build_app` 装配期构造一次（不可变值，注入各消费点）。
 - **Zen 客户端档位**：`ZEN_CLIENT_PROFILE=v2`（复刻官方 2.x 指纹）已实现但默认不切——2026-11-19 上游免费额度耗尽，两档均无法端到端复验，待额度恢复后 A/B。
 - **Responses / Anthropic 出口验证**：仅按官方 SDK 做契约验证，**未经真实 Codex CLI 端到端**。
 - **`cache_control` 透传实测覆盖**：6 家已验证；zen 因 `FreeTierError` 不能验证、OfficeAce 未跑探针，小浣熊与灵犀未验证。
@@ -155,7 +155,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 
 ## 8. 渠道面对比与候选接入（COD-31）
 
-> 结论：十渠道全是国产 CLI 订阅，同类的 one-api / new-api / claude-code-router 覆盖的是 **API-key 厂商**，LiteLLM 只有 `github_copilot` 一家订阅档。本仓在「国产 CLI 订阅」面领先，缺口集中在**海外 / IDE 系订阅**。首批只接两条——`qwen_code`（Qwen Code 订阅 OAuth）与 `copilot`（GitHub Copilot）——**Cursor / Windsurf 明确不接**。本节只是结论与设计，本轮无代码。
+> 结论：内置渠道全是国产 CLI 订阅，同类的 one-api / new-api / claude-code-router 覆盖的是 **API-key 厂商**，LiteLLM 只有 `github_copilot` 一家订阅档。本仓在「国产 CLI 订阅」面领先，缺口集中在**海外 / IDE 系订阅**。首批已接两条——`qwen_code`（Qwen Code 订阅 OAuth）与 `copilot`（GitHub Copilot）——**Cursor / Windsurf 明确不接**。
 
 ### 8.1 覆盖对照
 
@@ -173,22 +173,22 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 | 小浣熊 | ✅ | — | — | — | — | OpenAI 兼容 + 网页 JWT |
 | 灵犀 | ✅ | — | — | — | — | wps_sid cookie |
 | `generic`（标准 OpenAI 端点） | ✅ | ✅ `Custom` | ✅ `Custom` | ✅ `openai` / `custom` | ✅ `openai` / `custom` | OpenAI 兼容 |
-| **GitHub Copilot** | — | ❓ | — | ✅ `github_copilot` | ❓ | OpenAI 兼容 + 短期 Copilot token |
+| **GitHub Copilot** | ✅ | ❓ | — | ✅ `github_copilot` | ❓ | OpenAI 兼容 + 短期 Copilot token |
 | **Cursor** | — | ❓ | — | — | ❓ | 私有 Connect/gRPC + protobuf |
 | **Windsurf** | — | ❓ | — | — | ❓ | 私有 Connect + protobuf |
 | **Gemini CLI**（免费 OAuth 档） | — | — | — | — | ❓ | 私有 `cloudcode-pa` + 仅流式 |
 | **Kiro** | — | ❓ | — | — | ❓ | 私有 JSON 事件流 + 设备码 |
-| **Qwen Code**（订阅 OAuth 档） | — | — | — | — | — | OpenAI 兼容 + 设备码 |
+| **Qwen Code**（订阅 OAuth 档） | ✅ | — | — | — | — | OpenAI 兼容 + 设备码 |
 | （锚点）Gemini / 通义 API key | ✅ 经 `generic` | ✅ | ✅ `Gemini` / `Ali` | ✅ `gemini` / `dashscope` | ✅ `gemini` / `dashscope` | OpenAI 或原生 REST |
 
-核对口径（2026-12-02）：LiteLLM 取 `model_prices_and_context_window.json` 里 `litellm_provider` 的全部取值（`github_copilot` 在列，无 cursor / windsurf / kiro，`gemini` / `vertex_ai` / `dashscope` 都是 API-key 计费口径，不是 CLI 免费档）；new-api 取 `constant/channel.go` 的 `ChannelType*` 常量（有 `Gemini` / `VertexAi` / `Ali` / `Codex`，无 Copilot / Cursor / Windsurf / Kiro）；one-api 与 claude-code-router 本轮未取到目录文件，记 `❓`。**六条候选里对端已支持的只有 `github_copilot`**——这也说明缺口不是本仓独有，而是「订阅制 CLI 渠道」整体没人接。
+核对口径（2026-12-02）：LiteLLM 取 `model_prices_and_context_window.json` 里 `litellm_provider` 的全部取值（`github_copilot` 在列，无 cursor / windsurf / kiro，`gemini` / `vertex_ai` / `dashscope` 都是 API-key 计费口径，不是 CLI 免费档）；new-api 取 `constant/channel.go` 的 `ChannelType*` 常量（有 `Gemini` / `VertexAi` / `Ali` / `Codex`，无 Copilot / Cursor / Windsurf / Kiro）；one-api 与 claude-code-router 本轮未取到目录文件，记 `❓`。**六条候选里对端已支持的只有 `github_copilot`**——缺口不是本仓独有，而是「订阅制 CLI 渠道」整体没人接。
 
 ### 8.2 候选渠道逐条
 
 | 渠道 | 协议形态 | 鉴权 | 浏览器 / 侧车 | 条款风险 | 实测 | 优先级 |
 |---|---|---|---|---|---|---|
-| GitHub Copilot | `api.githubcopilot.com` OpenAI 兼容（含 `/responses`），需 `Copilot-Integration-Id` + `Editor-Version` 伪装 | GitHub OAuth 设备码 → 短期 Copilot token（约 30min）需预刷新 | 均不需要 | 高：个人订阅不得转售 / 共享 | 未实测 | **P0** |
-| Qwen Code | `api.qwen.ai/compatible-mode/v1/chat/completions`（OpenAI 兼容），仅流式 | 设备码 → access / refresh token | 均不需要 | 中：条款禁止自动化 / 共享，但生态成熟 | 未实测 | **P0** |
+| GitHub Copilot | `api.githubcopilot.com` OpenAI 兼容（含 `/responses`），需 `Copilot-Integration-Id` + `Editor-Version` 伪装 | GitHub OAuth 设备码 → 短期 Copilot token（约 30min）需预刷新 | 均不需要 | 高：个人订阅不得转售 / 共享 | 已实现（README「GitHub Copilot」） | **已接** |
+| Qwen Code | `api.qwen.ai/compatible-mode/v1/chat/completions`（OpenAI 兼容），仅流式 | 设备码 → access / refresh token | 均不需要 | 中：条款禁止自动化 / 共享，但生态成熟 | 已实现（README「Qwen Code」） | **已接** |
 | Gemini CLI | 免费档走 `cloudcode-pa.googleapis.com/v1internal:streamGenerateContent` 私有信封、仅流式；API key 档走 `generativelanguage` OpenAI 兼容 | Google OAuth（回环 callback）/ API key | 免费档需浏览器授权（本仓已有 `callback` 轨） | 高：免费额度仅限个人 CLI，多账号同 IP 易风控 | 未实测 | **P1** |
 | Kiro | `runtime.*.kiro.dev/generateAssistantResponse`，私有 JSON 事件流（CodeWhisperer 血统） | AWS Builder ID / GitHub / Google OAuth 设备码 + PKCE | 均不需要 | 高：AWS 条款禁止共享 / 转售 | 未实测 | **P1** |
 | Cursor | `api2.cursor.sh` Connect/gRPC + protobuf，请求带 `x-cursor-checksum` 类签名（随客户端版本变） | 网页会话 cookie（WorkosCursorSessionToken） | 必须浏览器 + 建议侧车 | 极高：明确禁止第三方客户端 | 未实测 · 无稳定协议 | **P2（不接）** |

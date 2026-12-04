@@ -10,15 +10,16 @@
     - tests/：测试替身实现宽于本用例所需的接口方法（注释「由 XX 调用 / 本用例不调用」）
   - 平台差异分支不用 pragma，必须 monkeypatch 测全（见下条）
 - 前端（web/）：`pnpm exec tsc --noEmit` + `pnpm exec vitest run` + `pnpm build`
-- 平台差异：本地 macOS 通过不代表 CI（ubuntu-latest）通过；平台相关分支（platform.system/machine 等）必须 monkeypatch 测全所有分支
+- 平台差异：本地 macOS 通过不代表 CI（ubuntu-latest / windows-latest）通过；平台相关分支（platform.system/machine 等）必须 monkeypatch 测全所有分支
 - **测试不得依赖本地 `.env`**：本地 `.env` 补 `APP_SECRET` 等必填项，CI 没有。构造 `Settings` 必须显式传值；验证时移走 `.env` 跑全量
 - **改 `src/` 必须重启服务才算验证完成**（只改前端则重新构建）。否则「新前端 + 旧后端」错配：新端点 404，前端弹无关兜底文案。重启命令随部署形态，见 `docs/local-environment.md` 或 README「部署注意」
 
 ## GitHub Actions（硬约束）
 
-- push 到 main（或 PR）触发 CI（.github/workflows/ci.yml）：backend / frontend / compose / security 四个 job
+- push 到 main（或 PR）触发 CI（.github/workflows/ci.yml）：backend / platform / frontend / security / compose 五个 job
 - **推送后必须确认 CI 全绿才算完成**：`gh run watch $(gh run list --limit 1 --json databaseId -q '.[0].databaseId')` 或 `gh run list --limit 1`
 - CI 失败必须修到通过；不允许红色 main 分支
+- platform job 在 `windows-latest` 上只跑两个标准库断言（无 `fcntl` 时 `src.instance_lock` 仍可导入、入口给可读中文而非 `ModuleNotFoundError`）；改导入期代码或平台分支先看它
 - compose job 在 Docker 内真实构建并启动服务（health 检查）；改 Dockerfile/依赖/启动逻辑先本地 `docker build` 预演
 - **`web/.npmrc` 与 `web/pnpm-lock.yaml` 强耦合**：`auto-install-peers=false` 必须与 lock 的 `settings.autoInstallPeers` 一致，且 `Dockerfile` 必须 `COPY web/.npmrc`。改任一处都需本地 `docker build` 验证，否则 compose job 报 `ERR_PNPM_LOCKFILE_CONFIG_MISMATCH`
 

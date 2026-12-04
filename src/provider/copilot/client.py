@@ -285,6 +285,8 @@ def _servable_chat(item: dict[str, Any]) -> bool:
     一律 400（实测免费档 40 个里仅 12 个真能调）。故入表前按元数据剔除：
 
     * `capabilities.type` 非 `chat`（`embeddings` / `decisions`）——没有对应出口；
+      本渠道**不登记**向量模型：`embeddings` 在这里已被整条剔除，故
+      `_model_from_item` 产出的 `model_type` 恒为 `chat`（不做类型透传）；
     * `policy.state == "disabled"`——上游明确对本账号禁用；
     * `supported_endpoints` 非空且不含 `.../chat/completions`——只支持
       `/responses` 等本网关没有实现的端点。
@@ -341,9 +343,8 @@ def _model_from_item(item: dict[str, Any], model_id: str) -> Model:
     reasoning_efforts = supports.get("reasoning_effort")
     supports_reasoning = (bool(reasoning_efforts)
                           if isinstance(reasoning_efforts, list) else None)
-    cap_type = capabilities.get("type")
-    model_type = "embedding" if cap_type == "embeddings" else "chat"
-
+    # 本渠道只走 `/chat/completions`：非 chat 类型（含 embeddings）已在
+    # `_servable_chat` 过滤，走到这里一律是 chat，故类型恒为 `chat`。
     return Model(
         id=model_id,
         name=name if isinstance(name, str) else "",
@@ -352,7 +353,7 @@ def _model_from_item(item: dict[str, Any], model_id: str) -> Model:
         supports_images=supports_flag("vision", "supports_vision"),
         supports_tool_call=supports_flag("tool_calls", "supports_tool_calls"),
         supports_reasoning=supports_reasoning,
-        model_type=model_type,
+        model_type="chat",
     )
 
 
