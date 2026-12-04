@@ -241,6 +241,8 @@ async def test_fetch_models_drops_unservable_entries():
 
     models = await _client(handler).fetch_models("cp")
     assert [m.id for m in models] == ["gpt-4o", "chat-ok"]
+    # 本渠道不登记向量模型：入表项类型恒为 chat
+    assert {m.model_type for m in models} == {"chat"}
 
 
 def test_servable_chat_rules():
@@ -278,10 +280,11 @@ def test_model_from_item_reads_nested_capabilities():
     assert model.supports_tool_call is True
     assert model.supports_reasoning is True
     assert model.model_type == "chat"
-    # embeddings 类型映射为 model_type=embedding（供 /v1/models 区分）
+    # 类型不做透传：即便直接喂 embeddings 项也只产出 chat（公网路径已在
+    # `_servable_chat` 剔除，这里仅为锁定「本渠道不登记向量模型」）
     emb = _model_from_item(
         {"id": "e", "capabilities": {"type": "embeddings"}}, "e")
-    assert emb.model_type == "embedding"
+    assert emb.model_type == "chat"
     # reasoning_effort 非列表 → None（不把缺失量化成 False）
     none_reasoning = _model_from_item(
         {"id": "x", "capabilities": {"supports": {"reasoning_effort": "junk"}}},
@@ -420,46 +423,85 @@ def test_classify_status_table():
     assert copilot_events.classify_status(418) is ErrKind.OTHER
 
 
-def test_classify_status_model_unavailable_is_blocked():
-    """400/404 点名「模型不可用」→ BLOCKED（(账号, 模型) 负缓存），不是请求错。
+def _body(payload: object) -> bytes:
+    return json.dumps(payload).encode()
+
+
+def test_classify_status_model_unavailable_code_hit_is_blocked():
+    """分支一：`code` 精确命中 `_MODEL_UNAVAILABLE_CODES` → BLOCKED（不看 message）。
 
     免费档对大量付费模型回 400 `model_not_supported`；当 INVALID 处理会每次
     白撞上游且永不隐藏。判 BLOCKED 后写负缓存、由探活判死并从列表摘除。
     """
-    def body(payload: object) -> bytes:
-        return json.dumps(payload).encode()
+    for code in ("model_not_supported", "unsupported_api_for_model"):
+        assert copilot_events.classify_status(
+            400, _body({"error": {"code": code, "message": "x"}})) is ErrKind.BLOCKED
+    # 大小写/前缀相近的 code 不算命中（只做精确匹配，不做模糊匹配）
+    assert copilot_events.classify_status(
+        400, _body({"error": {"code": "model_not_supported_v2",
+                             "message": "x"}})) is ErrKind.INVALID
 
+
+def test_classify_status_wide_substring_without_model_word_is_not_blocked():
+    """分支二：只命中宽子串、message 未点名模型/带 model 字样 → INVALID。
+
+    上游同一族 400 也用 'not supported' 描述「该参数/该能力对本模型不支持」；
+    判 BLOCKED 会把本可用模型藏到下次探活刷新，故收紧为不命中。
+    """
+    for message in (
+        "reasoning is not supported for this request",
+        "tool choice is not accessible via this endpoint",
+        "the temperature parameter is not available for integrator",
+    ):
+        assert copilot_events.classify_status(
+            400, _body({"error": {"code": "invalid_request_error",
+                                 "message": message}})) is ErrKind.INVALID
+
+
+def test_classify_status_wide_substring_with_model_word_is_blocked():
+    """分支三：宽子串 + message 点名模型（模型 id 或 'model'，大小写不敏感）→ BLOCKED。
+
+    上游缺稳定 code 时仍要兜底，但必须同时出现 'model' 字样或模型 id，
+    否则视为参数/能力类 400。
+    """
     assert copilot_events.classify_status(
-        400, body({"error": {"code": "model_not_supported",
-                             "message": "x"}})) is ErrKind.BLOCKED
-    assert copilot_events.classify_status(
-        400, body({"error": {"code": "unsupported_api_for_model",
-                             "message": "x"}})) is ErrKind.BLOCKED
-    assert copilot_events.classify_status(
-        400, body({"error": {"message": "The requested model is not supported."}})
+        400, _body({"error": {"message": "The requested model is not supported."}})
     ) is ErrKind.BLOCKED
     assert copilot_events.classify_status(
-        400, body({"error": {
+        400, _body({"error": {
             "message": 'model "gpt-5.4-nano" is not accessible via the '
                        "/chat/completions endpoint"}})) is ErrKind.BLOCKED
     assert copilot_events.classify_status(
-        400, body({"error": {
+        400, _body({"error": {
             "message": 'The requested model is not available for integrator "x"'}})
     ) is ErrKind.BLOCKED
-    # 通用请求错（参数字段等）仍判 INVALID
+    # 大小写不同的写法行为一致
     assert copilot_events.classify_status(
-        400, body({"error": {"code": "invalid_request_error",
+        400, _body({"error": {
+            "message": 'The requested Model is Not Supported.'}})) is ErrKind.BLOCKED
+    assert copilot_events.classify_status(
+        400, _body({"error": {
+            "message": 'MODEL "gpt-5.4-NANO" is NOT ACCESSIBLE VIA this endpoint'}})
+    ) is ErrKind.BLOCKED
+    # 仅出现模型 id（本模块拿不到被请求的模型 id，无从比对）→ 按 INVALID 保守处理
+    assert copilot_events.classify_status(
+        400, _body({"error": {
+            "message": 'gpt-5.4-nano is not supported'}})) is ErrKind.INVALID
+
+
+def test_classify_status_malformed_body_is_invalid():
+    """非法 JSON / 非 dict 信封 / 非 dict error / 无可用字段 → INVALID，不误判 BLOCKED。"""
+    assert copilot_events.classify_status(
+        400, _body({"error": {"code": "invalid_request_error",
                              "message": "bad param"}})) is ErrKind.INVALID
-    # 非法 JSON / 非 dict 信封 / 非 dict error → 不误判 BLOCKED
     assert copilot_events.classify_status(400, b"not json") is ErrKind.INVALID
-    assert copilot_events.classify_status(400, body(["x"])) is ErrKind.INVALID
+    assert copilot_events.classify_status(400, _body(["x"])) is ErrKind.INVALID
     assert copilot_events.classify_status(
-        400, body({"error": "plain string"})) is ErrKind.INVALID
-    # error 里既无可用 code 也无 message（message 非字符串）→ INVALID
+        400, _body({"error": "plain string"})) is ErrKind.INVALID
     assert copilot_events.classify_status(
-        400, body({"error": {"code": "invalid_request_error"}})) is ErrKind.INVALID
+        400, _body({"error": {"code": "invalid_request_error"}})) is ErrKind.INVALID
     assert copilot_events.classify_status(
-        400, body({"error": {"message": 123}})) is ErrKind.INVALID
+        400, _body({"error": {"message": 123}})) is ErrKind.INVALID
 
 
 def test_error_event_keeps_code_and_message():

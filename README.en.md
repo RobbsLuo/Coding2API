@@ -5,26 +5,21 @@
 [![License: MIT](https://img.shields.io/github/license/RobbsLuo/Coding2API)](LICENSE)
 [![Image](https://img.shields.io/badge/image-ghcr.io%2Frobbsluo%2Fcoding2api-blue)](https://github.com/RobbsLuo/Coding2API/pkgs/container/coding2api)
 
-Ten upstream channels — **CodeBuddy** (China + international, two separate channels), **TRAE SOLO**, **OpenCode Zen**, **Kilo**, **Qoder**, **CodeArts**, **OfficeAce**, **Raccoon**, **Lingxi** — plus an optional **generic OpenAI-compatible upstream**, exposed as an OpenAI-compatible API: shared credential pool, unified model names and scheduling, per-user usage accounting.
+Twelve built-in channels — **CodeBuddy** (China + international, two separate channels), **TRAE SOLO**, **OpenCode Zen**, **Kilo**, **Qoder**, **CodeArts**, **OfficeAce**, **Raccoon**, **Lingxi**, **GitHub Copilot**, **Qwen Code** — plus an optional **generic OpenAI-compatible upstream**, exposed as an OpenAI-compatible API: shared credential pool, unified model names, automatic scheduling, per-user usage accounting.
 
 > [!WARNING]
 > Reverse-engineered endpoints, for study and research only, no security audit. Public deployment needs a reverse proxy + auth + IP allowlist.
 
 ## Features
 
-- **Multi-protocol outbound**: `/v1/chat/completions` (stream / non-stream), `/v1/completions` (legacy text completion, routed through chat), `/v1/responses` (Codex CLI), `/v1/messages` (Claude Code), `/v1beta/models/{m}:generateContent` (Gemini SDK), `/v1/embeddings` (OpenAI Embeddings, non-stream, usable directly by RAG / knowledge-base clients), `/v1/models`, `/v1/user/balance`, built-in retrieval `/v1/tools/search` + `/v1/fetch`.
-- **Unified scheduling**: flat names pick a credential by health, `model@channel` forces one. Order: free channels → fewest in-flight → expiring quota → health + tiered cooldown → higher balance. Credential **weight** (`-1000..1000`) only reorders within the same health tier; catalog `x0` entries are calibrated by real charges from the last 24h. Model-level rate limits avoid only that model; multi-turn conversations stick to one credential until an error.
-- **Expiring quota first**: the primary window (default 36h) burns quota about to expire, ties broken by the 7-day window; units are credits throughout.
-- **Model list loaded from credentials**: only channels with a usable credential appear → no ghost models. The catalog is snapshotted to disk and ready on restart.
-- **Shared credential pool**: admin-maintained, shared by all users, encrypted with `APP_SECRET`; device-code / OAuth login, multi-account switching, quota probing, check-in, token pre-refresh.
-- **Three roles**: `admin` / `operator` / `viewer` (SQLite); one-time activation links, forced password change on first login, role change / disable revokes sessions immediately; logins and writes are audited.
-- **Growth center** (CodeBuddy only): claim gifts, dispatch Buddy, claim task rewards, make up missed logins, exchange streaks, open blind boxes. `GROWTH_IRREVERSIBLE_ACTIONS=false` disables irreversible actions; enterprise accounts are skipped.
-- **Privacy-preserving stats**: no conversations stored; 45 days of detail (default `RETENTION_DAYS`, hot-updatable), permanent hourly rollups; views by user / channel / model / credential; cost estimated from OpenRouter list prices; live detail via SSE.
-- **Monthly billing** (`operator` and up): per-month, per-user / per-key requests, tokens and cost; CSV / JSONL export with an audit entry.
-- **Tool-call robustness**: missing `id` backfilled by index and remembered; leaked DeepSeek DSML is read back into structured calls; malformed non-stream `arguments` fail closed (400, no credential cooldown).
-- **Failure routing**: `11134` provider overload is queued (no penalty); request-level errors do not carry conversation stickiness across credentials; exhausted pool returns 503 with `Retry-After` and a **pool breakdown** (`total=25 cooling=20 disabled=3 …`).
-- **Hardening & ops**: login rate limiting, CSRF, body size limits, host allowlist; egress IP stickiness (`CREDENTIAL_PROXY_POOL`); optional outbound redaction (`PRIVACY_RULES`, outbound copy only); upstream status aggregation (explains, never schedules); sidebar badges; Prometheus `/metrics`.
-- **Narrow screens**: tables become cards below 768px, same DOM.
+- **Multi-protocol outbound**: `/v1/chat/completions` (stream / non-stream), `/v1/completions`, `/v1/responses` (Codex CLI), `/v1/messages` (Claude Code), `/v1beta/models/{m}:{generateContent,streamGenerateContent}` (Gemini SDK), `/v1/embeddings`, `/v1/models`, `/v1/user/balance`, built-in retrieval `/v1/tools/search` + `/v1/fetch`.
+- **Unified scheduling**: flat names pick a credential by health, `model@channel` forces one. Order: free channels → fewest in-flight → expiring quota (36h primary window, ties broken by 7 days) → health / tiered cooldown → stable by id. Credential **weight** (`-1000..1000`) only reorders within the same health tier; catalog `x0` entries are calibrated by real charges from the last 24h. Model-level rate limits avoid only that model; multi-turn conversations stick to one credential.
+- **Pool and roles**: admin-maintained, shared by all users, encrypted with `APP_SECRET`; device-code / OAuth login, multi-account switching, quota probing, check-in, token pre-refresh. Three roles `admin` / `operator` / `viewer`, one-time activation, forced first-login password change, role change / disable revokes sessions immediately, logins and writes audited.
+- **Model list loaded from credentials**: only channels with a usable credential appear, no ghost models; the catalog is snapshotted to disk and ready on restart.
+- **Privacy-preserving stats**: no conversations stored; 45 days of detail (default `RETENTION_DAYS`, hot-updatable), permanent hourly rollups; views by user / channel / model / credential; cost estimated from OpenRouter list prices; live detail via SSE. Monthly billing (`operator` and up) aggregates requests, tokens and cost per user / key, with CSV / JSONL export and an audit entry.
+- **Reliability**: missing tool-call `id` backfilled by index; leaked DeepSeek DSML read back into structured calls; malformed `arguments` fail closed; `11134` provider overload is queued (no penalty); exhausted pool returns 503 with `Retry-After` and a pool breakdown (`total=25 cooling=20 …`).
+- **Growth center** (CodeBuddy only): claim gifts, dispatch Buddy, claim task rewards, make up missed logins, exchange streaks, open blind boxes; `GROWTH_IRREVERSIBLE_ACTIONS=false` disables irreversible actions, enterprise accounts are skipped.
+- **Hardening & ops**: login rate limiting, CSRF, body size limits, host allowlist; egress IP stickiness (`CREDENTIAL_PROXY_POOL`); optional outbound redaction (`PRIVACY_RULES`); upstream status aggregation (explains, never schedules); sidebar badges; Prometheus `/metrics`; tables become cards below 768px (same DOM).
 
 Protocol layer (private envelopes, signing, gate spoofing) lives in [`TECHNICAL.md`](TECHNICAL.md).
 
@@ -42,7 +37,7 @@ Admin console (captured locally, accounts / IPs redacted):
 | **Users: three roles, one-time activation** | **Audit log: every login attempt** |
 | ![Users](assets/screenshots/users.webp) | ![Audit](assets/screenshots/audit.webp) |
 
-Tasks & settings (94 hot-reloadable items, DB overrides beat `.env`), server logs and alerts: `assets/screenshots/{settings,logs,alerts}.webp`.
+Tasks & settings (103 hot-reloadable items, DB overrides beat `.env`), server logs and alerts: `assets/screenshots/{settings,logs,alerts}.webp`.
 
 ## Quick start
 
@@ -50,7 +45,7 @@ Requires **Linux or macOS** (Windows: WSL2 / Docker, see "Deployment notes"), Py
 
 ```bash
 uv sync
-uv run python scripts/create_user.py admin --role admin   # first admin
+uv run python scripts/create_user.py admin --role admin --init   # first admin (--init creates the DB; omit on an existing one)
 cd web && pnpm install && pnpm build && cd ..
 APP_SECRET="pick-your-own-random-string" uv run python -m src.main
 ```
@@ -96,10 +91,11 @@ Monthly billing has the same `operator` gate (pool-level data; `viewer` only see
 CLI fallback (no web / all admins lost):
 
 ```bash
-python3 scripts/create_user.py alice --role admin   # prompts for password
-python3 scripts/create_user.py --list
-python3 scripts/create_user.py alice --delete --force   # hard delete, irreversible
-echo "$PASSWORD" | python3 scripts/create_user.py alice --role admin --password-stdin
+uv run python scripts/create_user.py alice --role admin   # prompts for password
+uv run python scripts/create_user.py --list
+uv run python scripts/create_user.py alice --delete --force   # hard delete, irreversible
+echo "$PASSWORD" | uv run python scripts/create_user.py alice --role admin --password-stdin
+uv run python scripts/create_user.py alice --role admin --init   # create the DB when it does not exist yet (refuses without --init)
 ```
 
 `ADMIN_USERNAMES` and `secrets/users.txt` only apply during bootstrap (while no active admin exists); after that roles come from the DB only.
@@ -119,6 +115,7 @@ echo "$PASSWORD" | python3 scripts/create_user.py alice --role admin --password-
    - **TRAE**: paste credential JSON (`accessToken`/`uid`/`refreshToken`) or the callback link (`apiHost` must be an official host).
    - **Qoder / CodeArts**: device code / OAuth2 authorization-code login (for CodeArts, paste the unreachable local callback link back into the page).
    - **OfficeAce**: click *Sign in to OfficeAce*, Huawei Cloud authorization (callback handled in the cloud).
+   - **GitHub Copilot / Qwen Code**: device-code login (click *Sign in* and authorize in the browser); manual `{"github_token":"gho_…"}` / `{"access_token":"…"}` imports also work.
    - **Raccoon / Lingxi**: no login button; paste a web session credential (`{"access_token":"<xhx_token>"}` for Raccoon, a full cookie or bare `wps_sid` for Lingxi).
    - **Generic paste**: the *JSON import* box accepts a full cookie header or DevTools → Network → right-click request → **Copy as cURL (bash)** (works with HttpOnly cookies). Distinctive markers (`wps_sid` / `xhx_token` / TRAE fields / AK·SK) auto-detect the channel, and the choice is remembered.
    - **OpenCode Zen / Kilo**: nothing to add; a virtual credential appears at startup (restore from the same panel if deleted).
@@ -149,7 +146,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 - `encoding_format` (`float` | `base64` — base64 is encoded gateway-side: always fetched as float from upstream, then converted to little-endian float32 base64, so it does not depend on upstream support), `dimensions` and `user` are forwarded; `stream=true` → 400 `invalid_request`, and any other `encoding_format` value → 400 with the accepted values named in the error message.
 - An unknown model (bad channel suffix, absent from the catalog, or rejected by the upstream) → 404 `model_not_found`, same contract as `GET /v1/models/{id}`; upstream 429 / 5xx map exactly like the chat endpoints (429 rate limit, 503 with `Retry-After`), and no path ever leaks a bare 500 stack.
 - Auth, key / user quota layers, rate limiting, the credential pool and health scheduling, `model@channel` forcing and key→channel binding are all shared with the chat endpoints. One call counts as exactly one request per user / channel / model with tokens and list-price cost recorded; **inputs and vectors are never persisted**, and it takes no part in conversation affinity or response caching.
-- Only channels that **declare the vector capability** are candidates: it is the explicit `Provider.supports_embeddings` marker (default `False`; currently only Zen and Generic, including its extra instances, set it to `True`), **not** "does the channel happen to have a `create_embeddings` method" — adding a stub to a channel no longer silently makes it routable. An undeclared channel (TRAE / Kilo / CodeBuddy / CodeArts / Qoder / Lingxi / OfficeAce / Raccoon) always answers 404 `model_not_found` (`not available for embeddings`) even when the model lives on it, instead of firing the chat endpoint at an embedding model; their embedding models are not listed either, so there are no "listed but always 404" entries. Zen's **anonymous free tier** does not list embeddings either (the upstream vector endpoint answers 401 without a key) — put an `api_key` in the credential to use the paid tier. Generic infers vector models from the upstream `type` or an id containing `embed` / `bge` / `m3e`, and lists them with `type=embedding`.
+- Only channels that **declare the vector capability** are candidates: it is the explicit `Provider.supports_embeddings` marker (default `False`; currently only Zen and Generic, including its extra instances, set it to `True`), **not** "does the channel happen to have a `create_embeddings` method" — adding a stub to a channel no longer silently makes it routable. An undeclared channel (TRAE / Kilo / CodeBuddy / CodeArts / Qoder / Lingxi / OfficeAce / Raccoon / Copilot / Qwen Code) always answers 404 `model_not_found` (`not available for embeddings`) even when the model lives on it, instead of firing the chat endpoint at an embedding model; their embedding models are not listed either, so there are no "listed but always 404" entries. Zen's **anonymous free tier** does not list embeddings either (the upstream vector endpoint answers 401 without a key) — put an `api_key` in the credential to use the paid tier. Generic infers vector models from the upstream `type` or an id containing `embed` / `bge` / `m3e`, and lists them with `type=embedding`.
 - **Explicitly out of scope this round**: images / audio / rerank / video / realtime (see the PROPOSAL non-goals).
 
 ### Three model-name fields
@@ -178,21 +175,28 @@ curl http://127.0.0.1:8000/v1/embeddings \
 
 ## Channels
 
-> Channel coverage versus one-api / new-api / LiteLLM / claude-code-router, candidate priorities and the "not this round" list live in [PROPOSAL.md §8](PROPOSAL.md) (Chinese). Verdict: the gap is overseas / IDE subscriptions — first batch is `qwen_code` (Qwen Code Subscription OAuth) and `copilot` (GitHub Copilot); Cursor and Windsurf are not taken.
+> Channel coverage versus one-api / new-api / LiteLLM / claude-code-router, candidate priorities and the "not this round" list live in [PROPOSAL.md §8](PROPOSAL.md) (Chinese). Verdict: the gap is overseas / IDE subscriptions — `qwen_code` (Qwen Code Subscription OAuth) and `copilot` (GitHub Copilot) are integrated; Cursor and Windsurf are not taken.
 
-> CodeBuddy (incl. international) / TRAE / Qoder / CodeArts / OfficeAce / Raccoon / Lingxi need credentials; **Zen and Kilo are credential-free free tiers** — a single virtual row in the pool (scheduling / cooldown / stats as usual), quota column "free tier (no quota API)", health always "no probe". Deleting the row resurrects it on restart; to disable permanently use *Pause*.
+> CodeBuddy (incl. international) / TRAE / Qoder / CodeArts / OfficeAce / Raccoon / Lingxi / Copilot / Qwen Code need credentials; **Zen and Kilo are credential-free free tiers** — a single virtual row in the pool (scheduling / cooldown / stats as usual), quota column "free tier (no quota API)", health always "no probe". Deleting the row resurrects it on restart; to disable permanently use *Pause*.
+
+### CodeBuddy China (`codebuddy`)
+
+[copilot.tencent.com](https://copilot.tencent.com), real account required, device-code login (or paste `{"token":"..."}`). Upstream `POST /v2/chat/completions` is **streaming only**; built-in retrieval (`/v1/tools/search` + `/v1/fetch`) is implemented for the CodeBuddy channels (China + international) only; growth center is this channel only. Check-in, quota probing, activity reporting and token pre-refresh are all enabled. Error-code mapping (`11128` content guard, `11140` account risk, `6004` / `11102` / `11158` model-level, `11115` context overflow …) is in [TECHNICAL.md §5.9](TECHNICAL.md).
+
+### CodeBuddy international (`codebuddy_intl`)
+
+[www.codebuddy.ai](https://www.codebuddy.ai), same protocol as the China site but a separate account system → separate channel. Login is the same (device code). Not merged because `CODEBUDDY_API_ENDPOINT` is a single process-wide value: switching would send existing China credentials to the international site. **The allowlists deliberately exclude each other** (pointing at the China host fails at startup). Capability differences: chat, model list, quota probing, refresh and activity reporting are enabled; **check-in and growth center are not**. Model list is probed per plan (`11158` / `11102` dropped, `429` / 5xx / timeouts kept, cached per account for 6 hours). Models shared by both sites appear once in `/v1/models` attached to both channels; genuinely distinct ones (`-x` / `-sg`) get their own entry.
 
 ### OpenCode Zen (`zen`)
 
-[opencode.ai](https://opencode.ai) free models, no login. The catalog is a **multi-modal directory** (chat / decision / embedding / image / video / realtime / transcription) → keep `type=chat` only; "free" is the union of the `-free` suffix **or** zero price (on 2026-12-01: 10 suffixed + 11 zero-priced, and `big-pickle` is zero-priced without a suffix) → probe each → **drop only confirmed-unavailable** ones (paid 401 / retired 400 / region 403); `429` / 5xx / timeouts are **kept** (liveness cached 30 minutes; free models priced **x0**). Display names prefer the upstream `name` field and only fall back to deriving from the id.
+[opencode.ai](https://opencode.ai) free models, no login. The catalog is a **multi-modal directory** (chat / decision / embedding / image / video / realtime / transcription) → keep `type=chat` (`type=embedding` feeds the vector endpoint); "free" is the union of the `-free` suffix **or** zero price (on 2026-12-01: 10 suffixed + 11 zero-priced, and `big-pickle` is zero-priced without a suffix); display names prefer the upstream `name`. **Probing is off by default** (`ZEN_PROBE_ENABLED=false`): it really runs inference once per free model and burns free quota per request, so turning it on drains the quota and makes real chats hit a permanent 429; when the catalog carries `type` / `cost`, judge from the directory.
 
-**Stable session**: every request carries `x-opencode-session` derived from the conversation identity (`conversation_id` / `conversationId` / `prompt_cache_key` / session headers → hashed into 14 base62 chars, time prefix bucketed to 5 minutes), so upstream prompt caching can hit. Without any session hint it falls back to a fresh id per request (unchanged legacy behaviour).
+- **Stable session**: every request carries `x-opencode-session` derived from the conversation identity (`conversation_id` / `conversationId` / `prompt_cache_key` / session headers → hashed into 14 base62 chars, time prefix bucketed to 5 minutes), so upstream prompt caching can hit; without any hint it falls back to a fresh id per request.
+- **Free-tier gate**: upstream expects an official-client shape (UA, session headers, `stream:true`, gate tools); the service satisfies it automatically and filters real calls out of the injected stub tools. The gate is a moving target, all configurable: `ZEN_USER_AGENT` / `ZEN_API_ROOT` / `ZEN_MODELS_ROOT` / `ZEN_GATE_TOOLS` / `ZEN_CLIENT_PROFILE` (`legacy` default / `v2`).
+- **The free tier must go through the Bun bridge** (`ZEN_BRIDGE_URL`, default `http://127.0.0.1:18799`; the image starts `bridge/zen/bridge.ts` with the container): measured 2026-12-01, upstream buckets the free tier by **outbound TLS/HTTP stack fingerprint** — same body / header / IP, Bun fetch returns 200 while Python (OpenSSL) hits a permanent `429 FreeUsageLimitError`. The bridge supplies the official harness shape (`stream:true`, `You are an AI agent running in OpenCode` preamble, the `bash/glob/grep/read` tool set, session headers); `v2` mirrors the official 2.x header set (four session copies, `x-opencode-client/project`, `b3`/`traceparent`) and injects an `<env>` block. When 2.x splits endpoints set `ZEN_API_ROOT=/inference/openai/v1` + `ZEN_MODELS_ROOT=/inference/v1`.
+- **Paid tier (Console credits + API key)**: store `{"api_key": "oc_sk_…"}` (the "Zen API Key" field, or the same key in a batch import) to switch to the paid tier — chat goes to `/inference/openai/v1` with `Bearer <key>`, no gate tools / `<env>` injection; the model list comes from `/inference/v1` with `-free` and zero-priced models stripped (both still return 429 with a key, and that 429 is account-scoped, so it would cool down the paid credential too), no per-model probing. `401` splits by body: anonymous `Missing API key` → `INVALID` (only this model needs a paid key), paid `Invalid credential` → `DEAD`. `usage.cost` is mapped into `credit`, and `opencode.estimated` sets the `≈` marker. zen is a **single-slot** channel: importing a key updates the existing virtual row and clears stale cooldowns, never adding a second row that out-competes the anonymous one; leaving the key empty keeps the anonymous free tier.
 
-**Free-tier gate**: upstream expects an official-client shape (UA, session headers, `stream:true`, gate tools present) → satisfied automatically; stub tools are injected and real calls filtered out. The gate is a moving target, so everything is configurable (restart to apply): `ZEN_USER_AGENT`, `ZEN_API_ROOT`, `ZEN_MODELS_ROOT`, `ZEN_GATE_TOOLS`, `ZEN_CLIENT_PROFILE` (`legacy` default / `v2`). **Model probing is off by default** (`ZEN_PROBE_ENABLED=false`): probing really runs inference once per free model and burns free quota per request, so turning it on drains the quota and makes real chats hit a permanent 429; when the catalog carries `type`/`cost`, judge from the directory instead. **The free tier must go through the Bun bridge** (`ZEN_BRIDGE_URL`, default `http://127.0.0.1:18799`; the image starts `bridge/zen/bridge.ts` together with the container): measured 2026-12-01, upstream **buckets the free tier by outbound TLS/HTTP stack fingerprint** — same body/header/IP, Bun fetch returns 200 while Python (OpenSSL) hits a permanent `429 FreeUsageLimitError`; without the bridge the free tier simply stays 429. The bridge supplies the official harness shape (`stream:true`, `You are an AI agent running in OpenCode` preamble, the `bash/glob/grep/read` tool set, session headers). `v2` mirrors the official 2.x header set (four session copies, `x-opencode-client/project`, `b3`/`traceparent`) and injects an `<env>` block; when 2.x splits endpoints set `ZEN_API_ROOT=/inference/openai/v1` + `ZEN_MODELS_ROOT=/inference/v1`. Paid models forced with `model@zen` still report unavailable.
-
-> Measured 2026-12-01: `/zen/v1/*` and `/inference/*` are the **same gateway** (identical model ids, identical 401 for a bogus key, identical 429 for free models) — `/zen/v1` is only an alias root. While the anonymous quota is exhausted, `429 FreeUsageLimitError` is returned **before** identity checks (even with no gate headers at all), so the gate spoofing is not the current bottleneck. See `docs/zen-console-scan-2026-12-01.md`.
-
-**Paid tier (Console credits + API key)**: store `{"api_key": "oc_sk_…"}` (the "Zen API Key" field, or the same key in a batch import) to switch to the paid tier — chat goes to `/inference/openai/v1` with `Bearer <key>`, no gate tools / `<env>` injection; the model list comes from `/inference/v1` with `-free` and zero-priced models stripped (both still return 429 with a key, and that 429 is account-scoped, so it would cool down the paid credential too), no per-model probing. `401` splits by body: anonymous `Missing API key` → `INVALID` (only this model needs a paid key), paid `Invalid credential` → `DEAD` (the key is really gone; hand it to the refresh task / manual revive). `usage.cost` (the real USD charge Console reports) is mapped into `credit`, and `opencode.estimated` sets the `≈` marker. If the account has no paid models enabled the list is empty → zen sits out of routing. zen is a **single-slot** channel: importing a key updates the existing virtual row instead of adding a second one and clears stale cooldowns; leaving the key empty keeps the anonymous free tier.
+> Measured 2026-12-01: `/zen/v1/*` and `/inference/*` are the **same gateway** (identical model ids, identical 401 for a bogus key, identical 429 for free models), `/zen/v1` is only an alias root; while the anonymous quota is exhausted, `429 FreeUsageLimitError` is returned before identity checks, so gate spoofing is not the current bottleneck. See `docs/zen-console-scan-2026-12-01.md`.
 
 ### Kilo (`kilo`)
 
@@ -264,10 +268,26 @@ curl http://127.0.0.1:8000/v1/embeddings \
 
 ### GitHub Copilot (`copilot`)
 
-GitHub OAuth login (device flow); chat goes to `api.githubcopilot.com` with `Copilot-Integration-Id` + `Editor-Version` spoofing, ticketing / quota to `api.github.com` — both hosts on the `COPILOT_ALLOWED_ENDPOINTS` allowlist.
+GitHub Copilot personal subscription (PROPOSAL §8.3, integrated). **Two layers of credentials**: you hold a long-lived GitHub token (`gho_…`), upstream only accepts a ~30-minute **short-lived Copilot token** — exchanged on demand by `provider/copilot/client.exchange`, force-re-exchanged once on a 401 before any frame, and pre-refreshed at `expires_at - 5min`. Only the GitHub token is persisted, so the credential self-heals.
 
-- **Quota**: `quota_snapshots` from `copilot_internal/user`, taking the snapshot that actually constrains chat — `premium_interactions` on paid plans; on the free plan (`free_limited_copilot`) that snapshot is a constant `0/0` meaning "no such entitlement" (not "exhausted"), so it falls to `chat`. When neither is usable (new plan / renamed upstream field) the result is **unknown**, never a number: `completions` is the inline code-completion quota and is **not** chat quota, so it is never used as a fallback.
-- **Model list**: upstream `/models` is a product-line catalog, not "what this account may call" — entries that the chat plane cannot serve are filtered out before listing.
+- **Login**: GitHub OAuth device code (`poll` track, `app.state.upstream_auth["copilot"]`). Manual import of `{"github_token": "gho_…"}` also works.
+- **Endpoints**: chat at `api.githubcopilot.com` (with `Copilot-Integration-Id` + `Editor-Version` spoofing), token exchange / quota at `api.github.com`; both in `COPILOT_ALLOWED_ENDPOINTS`.
+- **Quota**: `quota_snapshots` from `copilot_internal/user`, picking the snapshot that actually constrains chat: paid tier `premium_interactions`; free tier (`free_limited_copilot`) reports that snapshot as `0/0` meaning "not entitled", not exhausted, so it falls to `chat`. When neither is usable (new plan / renamed upstream field) the result is **unknown**, never a number: `completions` is the inline code-completion quota and is **not** chat quota, so it is never used as a fallback. If the exchange endpoint returns 403 (GitHub anti-scraping), falls back to using the GitHub token itself as Bearer.
+- **Errors**: 401/403 → `DEAD` (fresh token recovers); 402 → `CREDIT`; 400/404/422 inspect the body first: "model unavailable" (`model_not_supported` / `unsupported_api_for_model` / `not accessible via`) → `BLOCKED` ((account, model) negative cache), else `INVALID`; 429 → `SOFT`; 5xx → `OTHER`.
+- **Model list**: upstream `/models` is a "product-line candidate list", not "usable by this account", so entries are filtered before listing: non-`chat` types (embedding / decision), `policy.state=disabled`, and those whose `supported_endpoints` lack `/chat/completions` (newer `/responses`-only models). Free-tier quota shortfalls fall back to the `BLOCKED` negative cache + probing.
+- **ToS grey area**: personal subscription terms forbid resale / seat sharing, see `provider/tos.py`.
+
+### Qwen Code (`qwen_code`)
+
+Qwen Code's Qwen Subscription tier (PROPOSAL §8.3, integrated). Chat uses an OpenAI-compatible endpoint (`api.qwen.ai/compatible-mode/v1`) + device-code login, no private signing, no device fingerprint.
+
+- **Login**: device code on the `poll` track (`app.state.upstream_auth["qwen_code"]`), identical to the official CLI: `auth.qwen.ai/api/oauth/device/code`, `client_id=qwen-code-cli`, `scope=model:invoke profile:read`, form-urlencoded, UA `QwenCode/…`. Aliyun WAF returns a 200 verification page (not JSON) for the default httpx/Python UA, so login and refresh must send the CLI UA. **The old `chat.qwen.ai/api/v2/oauth/*` is gone** (returns WAF HTML; calling `response.json()` 500s). Manual `{"access_token": "…"}` import also works.
+- **Models**: `GET /models` (`display_name` / `context_window_tokens` / `input_modalities` pass through).
+- **Refresh**: `auth.qwen.ai/api/oauth/token`, standard `grant_type=refresh_token`, **refresh_token rotates once** → write the whole thing back; upstream marks like `invalid_grant` raise `UpstreamReloginRequired`, the refresh task marks "re-login required" without retrying forever.
+- **Gateway**: the credential's `resource_url` wins, else `api.qwen.ai/compatible-mode/v1`.
+- **Quota**: this tier has no quota endpoint → always "unknown" (chat still works), never "exhausted".
+- **Errors**: 401/403 → `DEAD`; 402 → `CREDIT`; 400/404/422 → `INVALID`; 429 → `SOFT`; 5xx → `OTHER`.
+- **ToS grey area**: terms forbid automation and sharing, throttled per account + IP, see `provider/tos.py`.
 
 ### Generic upstream (`generic`, optional)
 
@@ -284,14 +304,10 @@ GENERIC_CHANNELS=groq=https://api.groq.com/openai/v1;nvidia=https://integrate.ap
 
 - **Empty = disabled**: without `GENERIC_API_ENDPOINT` the channel does not exist in that deployment (absent from `/v1/models`, credentials page and ToS notices).
 - **Credentials**: `{"api_key": "sk-…"}` (bare key / `token` / `accessToken` also accepted), encrypted, multiple keys rotate.
-- **Endpoint validation**: with `GENERIC_ALLOWED_ENDPOINTS` set only listed hosts pass; empty allows any `http(s)` (pointing at internal services is the point) but still rejects non-HTTP schemes like `file://`.
+- **Endpoint validation**: with `GENERIC_ALLOWED_ENDPOINTS` set only listed hosts pass; when empty any **https** endpoint is allowed, and `http://` is only permitted for loopback (`localhost` / `127.0.0.1` / `::1`) — the credential is a real API key, so plain http to an internal host hands the key to anyone on that segment. Non-HTTP schemes such as `file://` are always rejected.
 - **Error mapping is the opposite of Zen / Kilo**: those have no credentials, so 401 just means "this model needs a paid key" → skip the channel; here **401/403 = dead key → hard disable**; 402 → out of balance, 429 → rate limited, 5xx → other.
 - **Capabilities**: chat and model listing. No check-in / growth / activity / refresh / quota queries; the corresponding tasks are skipped.
 - **Multiple channels** (`GENERIC_CHANNELS`): `name=endpoint` pairs separated by `;`. Each instance is a **separate provider** — its own stats key, throttle bucket, `@name` suffix, credential pool and `PROVIDER_PROXIES` entry. The name is the provider id: it must match `[a-z][a-z0-9_-]*`, be unique, and not be `generic` (use `GENERIC_API_ENDPOINT` for that one). Endpoints go through the **same** allowlist check as the built-in one (`GENERIC_ALLOWED_ENDPOINTS` applies to all instances) and share `GENERIC_MODELS`. ToS rating inherits the built-in `generic`'s green. The admin import dropdown lists these names — the backend ships them via `generic_providers` in `GET /api/credentials` rather than hard-coding them in the UI.
-
-### CodeBuddy international (`codebuddy_intl`)
-
-[www.codebuddy.ai](https://www.codebuddy.ai), same protocol as the China site but a separate account system → separate channel. Login is the same (device code). Not merged because `CODEBUDDY_API_ENDPOINT` is a single process-wide value: switching would send existing China credentials to the international site. **The allowlists deliberately exclude each other** (pointing at the China host fails at startup). Capability differences: chat, model list, quota probing, refresh and activity reporting are enabled; **check-in and growth center are not**. Model list is probed per plan (`11158` / `11102` dropped, `429` / 5xx / timeouts kept, cached per account for 6 hours). Models shared by both sites appear once in `/v1/models` attached to both channels; genuinely distinct ones (`-x` / `-sg`) get their own entry.
 
 ### Per-channel outbound proxy (optional)
 
@@ -445,7 +461,7 @@ No `credential_id` / `api_key_id` / `username` (high cardinality). `requests_tot
 
 ## Model list
 
-`GET /v1/models` and the Playground dropdown merge only **channels with a usable credential** (cooling ones still count). Order: CodeBuddy (China → international), TRAE, Qoder, CodeArts, OfficeAce, Raccoon, Lingxi, with Zen / Kilo last; alphabetical within a group; a model on multiple channels belongs to the highest-priority one (`_PROVIDER_RANK` in `src/api/model_merge.py`).
+`GET /v1/models` and the Playground dropdown merge only **channels with a usable credential** (cooling ones still count). Order: CodeBuddy (China → international), TRAE, Qoder, CodeArts, OfficeAce, Raccoon, Lingxi, with Zen / Kilo / Copilot / Qwen Code / generic last; alphabetical within a group; a model on multiple channels belongs to the highest-priority one (`_PROVIDER_RANK` in `src/api/model_merge.py`).
 
 - **Routing only trusts this cache**: if the catalog proves ownership, only those channels are candidates, and none usable → 503; a model absent from the catalog routes across all candidates; explicit `@channel` and key channel binding are unaffected.
 - **Snapshot and startup**: besides the single service-layer in-process TTL cache (TTL = `MODEL_LIST_TTL_SECONDS`), every successful fetch writes `DATA_DIR/model_catalog.json`, read synchronously at startup; a corrupt snapshot or one older than 7 days just drops the cache. The `MODEL_CATALOG_MINUTES` task keeps it fresh.
@@ -515,7 +531,7 @@ Four tabs (channel / model / user / credential) sharing one table (channel / req
 - **Merged columns**: tokens, latency, speed, channel / credential are each one column, expandable on hover; the merged header offers a sub-column sort (`sort=cache_rate` / `tps_visible` / `tps` / `provider` / `credential`).
 - **CSV export**: `GET /api/stats/events?format=csv`, UTF-8 BOM, `\r\n`, ISO 8601 UTC; cells starting with `= + - @` get a leading quote to prevent formula injection. Up to 10000 rows, truncation sets `X-Export-Truncated: 1`.
 - **Live stream**: `GET /api/stats/events/stream` (SSE) pushes newly persisted requests, the UI keeps the last 50. Payloads omit credential nicknames (the server adds them for admin / operator); each subscriber has a 200-event buffer, concurrency capped at 8 (429 beyond), 15s comment keep-alive.
-- **Recompute history** (**required** when upgrading to v45 or later, or verify the automatic backfill already ran): `python3 scripts/rollup_hourly.py --apply` (preview by default, backs up before writing, idempotent).
+- **Recompute history** (**required** when upgrading to v45 or later, or verify the automatic backfill already ran): `uv run python scripts/rollup_hourly.py --apply` (preview by default, backs up before writing, idempotent).
   - **Automatic backfill since v45**: on startup the service detects "`usage_hourly_dim` empty while `usage_events` has rows" and runs one full rollup in the background (non-blocking, idempotent), so pre-upgrade history still inside the detail retention window lands in the table without any manual command. Once it finishes the condition no longer holds, so later startups skip the full scan.
   - The stats page shows a notice plus a "Recompute history" button when data is missing (operator+, the recompute writes the `stats.hourly_backfill` audit entry); the notice can be dismissed.
   - **What cannot be recovered**: history older than the detail retention window (`RETENTION_DAYS`, 45 days by default) has neither details nor rollups, so nothing is fabricated — the backfill only covers ranges that still have details, which is why upgrading should be followed by a restart soon after.
@@ -558,16 +574,16 @@ Nine rules feed `alert_events` (`/alerts`, admin only):
 **Automatic backup** (`BACKUP_INTERVAL_MINUTES`, default daily) writes a consistent snapshot into `DATA_DIR/backups/`, keeping the last `BACKUP_KEEP` copies (default 7). It uses `VACUUM INTO` (plain `cp` under WAL loses uncheckpointed transactions), runs `PRAGMA integrity_check` immediately and deletes the artifact on failure; files are `0600`, the directory `0700`; failures only log.
 
 ```bash
-python3 scripts/backup_db.py                 # back up, keep 7
-python3 scripts/backup_db.py --keep 14       # keep 14 (0 = never prune)
-python3 scripts/backup_db.py --out /path/dir
+uv run python scripts/backup_db.py                 # back up, keep 7
+uv run python scripts/backup_db.py --keep 14       # keep 14 (0 = never prune)
+uv run python scripts/backup_db.py --out /path/dir
 ```
 
 Restore (**stop the service first**):
 
 ```bash
-python3 scripts/restore_db.py data/backups/coding2api-20261014-030000.sqlite3            # preview: validate only
-python3 scripts/restore_db.py data/backups/coding2api-20261014-030000.sqlite3 --apply    # validate → safety copy → atomic swap
+uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqlite3            # preview: validate only
+uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqlite3 --apply    # validate → safety copy → atomic swap
 ```
 
 Flow: integrity check → `.pre-restore-<timestamp>` copy of the live DB → atomic swap → remove `-wal` / `-shm`. **Restart afterwards.** The admin *Backup & restore* page offers the same: `GET /api/backups`, `POST /api/backups`, `GET|DELETE /api/backups/{name}`, `POST /api/backups/restore?filename=…` (upload → validate → stage at `DATA_DIR/restore/pending.sqlite3`; **the live DB is not swapped while running** — it is swapped at the next startup before connections open; a failing pending file is kept as `.rejected-*` and the current DB is used).
@@ -664,7 +680,7 @@ The authoritative list is `src/config.py`; every item is passed through `docker-
 | `ZEN_GATE_TOOLS` | `bash,read` | Gate tools; may switch to `bash,glob,grep,read` (v2 needs only `read`) |
 | `ZEN_USER_AGENT` | empty | UA template (`{version}` substituted); empty = legacy `opencode/<version>`, v2 `opencode/latest/<version>/cli` |
 | `ZEN_PROBE_ENABLED` | `false` | Free-tier model probing switch. Probing really runs one inference per model and burns upstream free quota (counted per request), so enabling it makes real chats hit a permanent 429; unnecessary when the catalog carries `type`/`cost` |
-| `ZEN_BRIDGE_URL` | `http://127.0.0.1:18799` | Free-tier outbound bridge (Bun sidecar) base URL. Upstream buckets the free tier by outbound TLS/HTTP stack fingerprint, Python/OpenSSL is a permanent 429, so the Bun sidecar is mandatory; empty = free tier goes direct (paid tier only). Sidecar liveness is observable: `zen_bridge.status` in `/health` (`degraded` when `down`, still HTTP 200 for liveness), `coding2api_zen_bridge_up` in `/metrics`, and the "zen sidecar" item in `python3 scripts/doctor.py`; the image CMD restarts it within 2s of exit |
+| `ZEN_BRIDGE_URL` | `http://127.0.0.1:18799` | Free-tier outbound bridge (Bun sidecar) base URL. Upstream buckets the free tier by outbound TLS/HTTP stack fingerprint, Python/OpenSSL is a permanent 429, so the Bun sidecar is mandatory; empty = free tier goes direct (paid tier only). Sidecar liveness is observable: `zen_bridge.status` in `/health` (`degraded` when `down`, still HTTP 200 for liveness), `coding2api_zen_bridge_up` in `/metrics`, and the "zen sidecar" item in `uv run python scripts/doctor.py`; the image CMD restarts it within 2s of exit |
 | `ZEN_BRIDGE_PROXY` | empty | Sidecar outbound proxy (e.g. `http://host.docker.internal:7897`). Free quota is also bucketed by **egress IP**: when the local IP is drained, switching egress continues to work |
 | `KILO_API_ENDPOINT` | `https://api.kilo.ai/api/gateway` | Kilo upstream |
 | `KILO_ALLOWED_ENDPOINTS` | `https://api.kilo.ai/api/gateway` | Kilo allowlist |
@@ -678,7 +694,7 @@ The authoritative list is `src/config.py`; every item is passed through `docker-
 | `OFFICEACE_CHAT_MIN_INTERVAL` | `0` | OfficeAce chat min interval; hot-reloadable |
 | `GENERIC_API_ENDPOINT` | `""` | Generic OpenAI-compatible upstream; empty = channel disabled |
 | `GENERIC_CHANNELS` | `""` | Extra generic upstream instances: `name=endpoint;name2=endpoint2`. Each is its own provider id (separate stats / throttle bucket / `@name` suffix / credential pool); endpoints use the same `GENERIC_ALLOWED_ENDPOINTS` check. Names must match `[a-z][a-z0-9_-]*`, be unique, and not be `generic` |
-| `GENERIC_ALLOWED_ENDPOINTS` | `""` | Generic allowlist; empty = any http(s) |
+| `GENERIC_ALLOWED_ENDPOINTS` | `""` | Generic allowlist; empty = any **https** (`http://` only for loopback) |
 | `GENERIC_MODELS` | `""` | Static model list when upstream has no `/models` (comma-separated) |
 | `GENERIC_USER_AGENT` | `""` | Override outbound UA; empty = no custom UA |
 | `GENERIC_CHAT_MIN_INTERVAL` | `0` | Generic chat min interval; hot-reloadable |
@@ -722,7 +738,7 @@ The authoritative list is `src/config.py`; every item is passed through `docker-
 | `MODEL_TIER_RULES` | `""` | Route by request traits: `background:512=cheap-model;think=…;long_context:64000=…`; empty = disabled. Hot-reloadable |
 | `MAX_INFLIGHT_PER_CREDENTIAL` | `0` | Per-account in-flight cap; `0` = unlimited. 600s TTL fallback |
 | `METRICS_ENABLED` | `true` | Expose `/metrics`. Hot-reloadable |
-| `METRICS_TOKEN` | empty | When set, `/metrics` requires `Authorization: Bearer <token>`; empty = public. Startup-time |
+| `METRICS_TOKEN` | empty | When set, `/metrics` requires `Authorization: Bearer <token>`; **empty = loopback peers only** (non-loopback gets 401). Startup-time |
 | `EXPOSE_UPSTREAM_HEADERS` | `false` | Adds `X-Upstream-Attempts` / `X-Upstream-Degraded`. Off by default: leaks pool size, cost and routing fingerprint; when off, same-named headers are stripped. Hot-reloadable |
 | `ACCESS_FREEZE_THRESHOLD` | `0` | Content-refusal freeze threshold: after N hits from the same requester × provider, requests get 403 `provider_access_frozen`; `0` = record only. Hot-reloadable |
 | `OTLP_ENDPOINT` | empty | OTLP/HTTP JSON metric export (`POST {endpoint}/v1/metrics`); empty = disabled, zero egress. Only `gen_ai.*` metrics, never prompts/answers. Non-loopback requires https. Startup-time |
@@ -735,7 +751,7 @@ The authoritative list is `src/config.py`; every item is passed through `docker-
 
 ### Runtime settings
 
-The table above marks only common hot-reloadable items; **89 items** in total (`HOT_SETTINGS` in `src/runtime_settings.py`) can be changed from *Tasks & settings* without touching `.env` or restarting.
+The table above marks only common hot-reloadable items; **103 items** in total (`HOT_SETTINGS` in `src/runtime_settings.py`) can be changed from *Tasks & settings* without touching `.env` or restarting.
 
 **Priority: DB override > `.env`.** While an override exists the `.env` value is ignored and the page shows "DB override"; *Restore default* deletes the row. Values live in `runtime_settings` (new items need no migration); keys outside the allowlist and invalid types / ranges are rejected on write. Startup-only items are excluded: `APP_SECRET` / `PORT` / `DATA_DIR` / `USERS_FILE` / `OPENROUTER_MODELS_URL` / upstream endpoint allowlists. `GET /api/settings` reads a snapshot, `PUT /api/settings` writes (admin + CSRF, `null` restores the default).
 
@@ -754,9 +770,9 @@ The table above marks only common hot-reloadable items; **89 items** in total (`
 ### Pre-flight check (doctor)
 
 ```bash
-python3 scripts/doctor.py                 # full check, PASS/WARN/FAIL + exit code
-python3 scripts/doctor.py --skip-upstream # offline / internal network: skip upstream reachability
-python3 scripts/doctor.py --json          # machine-readable (CI / deploy gate)
+uv run python scripts/doctor.py                 # full check, PASS/WARN/FAIL + exit code
+uv run python scripts/doctor.py --skip-upstream # offline / internal network: skip upstream reachability
+uv run python scripts/doctor.py --json          # machine-readable (CI / deploy gate)
 ```
 
 Covers: Python version and key imports, `APP_SECRET` strength, `DATA_DIR` writability and permissions, `PUBLIC_BASE_URL` vs `ALLOWED_HOSTS`, SQLite `integrity_check` + pending migrations, port binding, whether the js/css referenced by `web/dist/index.html` exist, and per-channel endpoint reachability (no credentials sent). **Read-only** (no migrations, no `runtime_settings` writes, no plaintext credentials); exit `0` = no FAIL (WARN does not block), `1` = FAIL; upstream `401/403` counts as passing (the link works, auth is the service's job).
@@ -775,9 +791,9 @@ One implementation (`src/security/private_files.py`) is shared by `data/`, `back
 `APP_SECRET` is the sole source of the Fernet key (unsalted SHA-256), so **changing it makes every stored credential undecryptable**; re-encrypt instead:
 
 ```bash
-python3 scripts/backup_db.py                      # 1. consistent backup
+uv run python scripts/backup_db.py                      # 1. consistent backup
 sudo systemctl stop coding2api                    # 2. stop the service
-python3 scripts/rotate_app_secret.py \
+uv run python scripts/rotate_app_secret.py \
     --db data/coding2api.sqlite3 \
     --old-secret-file /path/to/old.env \
     --new-secret-file /path/to/new.env            # 3. decrypt all → verify → single transaction
@@ -960,7 +976,7 @@ Contribution process (issues, PR gates, schema rules) is in [`CONTRIBUTING.md`](
 | [`diagrams/coding2api-architecture.html`](diagrams/coding2api-architecture.html) | System architecture |
 | [`diagrams/coding2api-request-flow.html`](diagrams/coding2api-request-flow.html) | Main request path (shared by `/v1/responses`, `/v1/messages`) |
 | [`diagrams/coding2api-account-flow.html`](diagrams/coding2api-account-flow.html) | Account and API key lifecycle |
-| [`diagrams/coding2api-data-model.html`](diagrams/coding2api-data-model.html) | Data model and ownership (`src/db/schema.sql` is authoritative, 15 tables) |
+| [`diagrams/coding2api-data-model.html`](diagrams/coding2api-data-model.html) | Data model and ownership (`src/db/schema.sql` is authoritative, 18 tables) |
 | [`diagrams/coding2api-permission-matrix.html`](diagrams/coding2api-permission-matrix.html) | Role permission matrix |
 | [`diagrams/coding2api-request-sequence.html`](diagrams/coding2api-request-sequence.html) | Request sequence diagram |
 | [`diagrams/coding2api-credential-lifecycle.html`](diagrams/coding2api-credential-lifecycle.html) | Credential scheduling state machine |
