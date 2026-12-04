@@ -88,11 +88,12 @@ async def test_start_reuses_pending_so_displayed_code_stays_pollable():
 
 async def test_start_rejects_failed_or_waf_html_responses():
     """旧路径已下线：WAF 回 200 + HTML，必须翻译成可读错误而不是 500。"""
-    for response, message in (
-        (httpx.Response(500, json={}), "rejected"),
-        (httpx.Response(200, text="<html>waf</html>"), "non-JSON"),
-        (httpx.Response(200, json=["x"]), "not an object"),
-        (httpx.Response(200, json={"device_code": "dc"}), "incomplete"),
+    non_json_public = "Qwen 登录接口返回了非 JSON 响应，请稍后重试"
+    for response, message, public in (
+        (httpx.Response(500, json={}), "rejected", None),
+        (httpx.Response(200, text="<html>waf</html>"), "non-JSON", non_json_public),
+        (httpx.Response(200, json=["x"]), "not an object", None),
+        (httpx.Response(200, json={"device_code": "dc"}), "incomplete", None),
     ):
         def handler(request: httpx.Request, response=response) -> httpx.Response:
             return response
@@ -101,6 +102,8 @@ async def test_start_rejects_failed_or_waf_html_responses():
             await _oauth(handler).start("admin")
         except UpstreamProtocolViolation as error:
             assert message in str(error)
+            if public is not None:
+                assert error.public_message == public
         else:  # pragma: no cover
             raise AssertionError("expected UpstreamProtocolViolation")
 
@@ -226,6 +229,26 @@ async def test_poll_rejects_non_object_token_response():
         await oauth.poll(session.state, "admin")
     except UpstreamProtocolViolation as error:
         assert "not an object" in str(error)
+        # 非对象分支的对外文案与收口前一致（英文），不被非 JSON 的中文文案覆盖。
+        assert error.public_message == "response from Qwen token response is not an object"
+    else:  # pragma: no cover
+        raise AssertionError("expected UpstreamProtocolViolation")
+
+
+async def test_poll_non_json_token_response_keeps_public_message():
+    """非 JSON 的对外文案与收口前一致（不回显内部英文文本）。"""
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/oauth/token":
+            return httpx.Response(200, text="<html>waf</html>")
+        return _device_code_response()
+
+    oauth = _oauth(handler)
+    session = await oauth.start("admin")
+    try:
+        await oauth.poll(session.state, "admin")
+    except UpstreamProtocolViolation as error:
+        assert "non-JSON" in str(error)
+        assert error.public_message == "Qwen 登录接口返回了非 JSON 响应，请稍后重试"
     else:  # pragma: no cover
         raise AssertionError("expected UpstreamProtocolViolation")
 

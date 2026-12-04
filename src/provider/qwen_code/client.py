@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import copy
-import json
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -35,7 +34,7 @@ from ..base import (
     UpstreamReloginRequired,
 )
 from ..credential_fields import text_field
-from ..http_json import json_or_raise
+from ..http_json import json_or_raise, parse_json_object
 from ..lazy_clients import LazyClients
 from . import events as qwen_events
 from .credential import QwenCredential, credential_from_token
@@ -139,7 +138,7 @@ class QwenClient(LazyClients):
                 raise UpstreamReloginRequired("refresh token 已作废，需重新登录")
             raise UpstreamHTTPError(response.status_code, body,
                                     **base.retry_hints(response.headers))
-        data = _json_object(body, EP_TOKEN)
+        data = parse_json_object(body, what=EP_TOKEN)
         access_token = text_field(data, "access_token")
         if not access_token:
             raise UpstreamProtocolViolation("refresh response missing access_token")
@@ -191,17 +190,6 @@ class QwenClient(LazyClients):
     async def probe_quota(self, credential: QwenCredential) -> Quota:
         """该档没有额度接口：一律「未知」，不当成耗尽。"""
         return Quota(probe_failed=True, probed_at=int(time.time()))
-
-
-def _json_object(body: bytes, label: str) -> dict[str, Any]:
-    """有界 body → JSON 对象（非 JSON / 非对象都按协议违规）。"""
-    try:
-        data = json.loads(body.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as error:
-        raise UpstreamProtocolViolation(f"non-JSON response from {label}") from error
-    if not isinstance(data, dict):
-        raise UpstreamProtocolViolation(f"response from {label} is not an object")
-    return data
 
 
 def _model_from_item(item: dict[str, Any], model_id: str) -> Model:

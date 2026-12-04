@@ -81,6 +81,29 @@ async def json_or_raise(
         raise violation_cls(_non_json_message(label, message), public=public) from error
 
 
+def parse_json_object(body: bytes | str, *, what: str,
+                      public: str | None = None) -> dict[str, Any]:
+    """已读取的有界 body → JSON 对象；非 JSON / 非对象都按协议违规抛。
+
+    各渠道的「取 body → 判 JSON 对象」只写这一份：`what` 是诊断标签（进
+    异常文本，保持各调用点历史文案），`public` 是可回显客户端的文案。
+    长度/截断由调用点自己先做，本函数只收已读取的 body。
+
+    两个违规分支的 `public` 口径**故意不同**（与收口前的两份实现逐字一致）：
+    非 JSON 用调用点给的 `public`；JSON 但非对象**不套** `public`，`public_message`
+    仍是英文诊断文本——登录轨那两句对外文案只覆盖 WAF 回 HTML 的场景。
+    """
+    try:
+        data = json.loads(body)
+    except (ValueError, UnicodeDecodeError) as error:
+        raise base.UpstreamProtocolViolation(
+            f"non-JSON response from {what}", public=public) from error
+    if not isinstance(data, dict):
+        raise base.UpstreamProtocolViolation(
+            f"response from {what} is not an object")
+    return data
+
+
 def _non_json_message(label: str, message: str | None) -> str:
     """非 JSON 的诊断文案：调用点给了历史文案就用它，否则按 label 拼。"""
     return f"non-JSON response from {label}" if message is None else message

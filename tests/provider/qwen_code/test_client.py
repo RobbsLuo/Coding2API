@@ -18,7 +18,6 @@ from src.provider.qwen_code.client import (
     USER_AGENT,
     QwenClient,
     UpstreamHTTPError,
-    _json_object,
     _model_from_item,
     chat_headers,
     oauth_headers,
@@ -247,18 +246,6 @@ def test_helpers_edge_cases():
     assert model.max_input_tokens is None
     assert model.supports_images is None
     assert model.supports_tool_call is None
-    try:
-        _json_object(b"not json", "x")
-    except Exception as error:  # noqa: BLE001
-        assert "non-JSON" in str(error)
-    else:  # pragma: no cover
-        raise AssertionError("expected UpstreamProtocolViolation")
-    try:
-        _json_object(b"[1]", "x")
-    except Exception as error:  # noqa: BLE001
-        assert "not an object" in str(error)
-    else:  # pragma: no cover
-        raise AssertionError("expected UpstreamProtocolViolation")
 
 
 def test_default_client_host():
