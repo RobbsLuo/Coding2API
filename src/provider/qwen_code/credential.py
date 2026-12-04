@@ -117,3 +117,28 @@ class QwenCredential:
             resource_url=sanitize_header_value(self.resource_url),
             account=sanitize_header_value(self.account),
         )
+
+
+def credential_from_token(body: dict[str, Any], access_token: str,
+                          old: QwenCredential | None = None) -> QwenCredential:
+    """token 响应 → 凭证（登录与刷新共用的唯一字段映射）。
+
+    `expires_in` 现算 `expires_at`（不猜 TTL）；`refresh_token` / `resource_url`
+    缺省时回落 `old`（刷新要沿用旧值），登录传 `None` 即不继承。
+    """
+    import time
+
+    expires_in = body.get("expires_in")
+    expires_at = (int(time.time()) + expires_in
+                  if isinstance(expires_in, int) and not isinstance(expires_in, bool)
+                  and expires_in > 0 else 0)
+    return QwenCredential(
+        access_token=access_token,
+        refresh_token=text_field(body, REFRESH_TOKEN_KEY) or (
+            old.refresh_token if old is not None else ""),
+        expires_at=expires_at,
+        resource_url=text_field(body, RESOURCE_URL_KEY).rstrip("/") or (
+            old.resource_url if old is not None else ""),
+        account=(old.account if old is not None
+                 else text_field(body, ACCOUNT_KEY, "email", "username")),
+    )

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from src.provider.base import UpstreamProtocolViolation
-from src.provider.qwen_code.credential import QwenCredential
+from src.provider.qwen_code.credential import QwenCredential, credential_from_token
 
 
 def test_from_dict_reads_aliases_and_defaults():
@@ -66,3 +66,39 @@ def test_sanitized_strips_header_breaking_bytes():
     assert credential.refresh_token == "rt"
     assert credential.resource_url == "https://x"
     assert credential.account == "a@b.c"
+
+
+@pytest.mark.parametrize("case, body_url, expected_url", [
+    ("login", "https://gw.qwen.ai/", "https://gw.qwen.ai"),  # 有值：去尾斜杠
+    ("login", "", ""),                                       # 缺失：空串不报错
+    ("refresh", "https://gw.qwen.ai/", "https://gw.qwen.ai"),  # 有值：覆盖旧值
+    ("refresh", "", "https://old.qwen.ai"),                  # 缺失：回落旧值
+])
+def test_credential_from_token_inherits_only_when_refreshing(
+        case, body_url, expected_url):
+    """登录（old=None）与刷新（传旧凭证）共用同一份映射，不再各自分叉。"""
+    old = None if case == "login" else QwenCredential(
+        access_token="at0", refresh_token="rt0",
+        resource_url="https://old.qwen.ai", account="a@b.c")
+    body = {"expires_in": 60, "refresh_token": "rt1"}
+    if body_url:
+        body["resource_url"] = body_url
+    credential = credential_from_token(body, "at1", old)
+    assert credential.access_token == "at1"
+    assert credential.refresh_token == "rt1"
+    assert credential.resource_url == expected_url
+    # 刷新沿用旧账号（登录路径响应没有账号字段时为空）
+    assert credential.account == ("" if case == "login" else "a@b.c")
+
+
+def test_credential_from_token_edge_cases():
+    old = QwenCredential(access_token="at0", refresh_token="rt0", account="a@b.c")
+    # 非整数 / 非正 expires_in 不猜 TTL
+    assert credential_from_token({"expires_in": "3600"}, "at", old).expires_at == 0
+    assert credential_from_token({"expires_in": True}, "at", old).expires_at == 0
+    # 刷新响应缺 refresh_token 时沿用旧值（否则下一次刷新拿废票）
+    assert credential_from_token({}, "at", old).refresh_token == "rt0"
+    assert credential_from_token({}, "at", None).refresh_token == ""
+    login = credential_from_token({"email": "n@b.c", "expires_in": 60}, "at")
+    assert login.account == "n@b.c" and login.resource_url == ""
+    assert login.expires_at > 0
