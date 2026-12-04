@@ -241,6 +241,8 @@ async def test_fetch_models_drops_unservable_entries():
 
     models = await _client(handler).fetch_models("cp")
     assert [m.id for m in models] == ["gpt-4o", "chat-ok"]
+    # 本渠道不登记向量模型：入表项类型恒为 chat
+    assert {m.model_type for m in models} == {"chat"}
 
 
 def test_servable_chat_rules():
@@ -278,10 +280,11 @@ def test_model_from_item_reads_nested_capabilities():
     assert model.supports_tool_call is True
     assert model.supports_reasoning is True
     assert model.model_type == "chat"
-    # embeddings 类型映射为 model_type=embedding（供 /v1/models 区分）
+    # 类型不做透传：即便直接喂 embeddings 项也只产出 chat（公网路径已在
+    # `_servable_chat` 剔除，这里仅为锁定「本渠道不登记向量模型」）
     emb = _model_from_item(
         {"id": "e", "capabilities": {"type": "embeddings"}}, "e")
-    assert emb.model_type == "embedding"
+    assert emb.model_type == "chat"
     # reasoning_effort 非列表 → None（不把缺失量化成 False）
     none_reasoning = _model_from_item(
         {"id": "x", "capabilities": {"supports": {"reasoning_effort": "junk"}}},
