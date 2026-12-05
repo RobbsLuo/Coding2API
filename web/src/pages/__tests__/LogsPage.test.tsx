@@ -19,8 +19,10 @@ const SNAPSHOT = {
   capacity: 500,
   limit: 500,
   lines: [
-    line({ seq: 1, message: "启动预热完成" }),
-    line({ seq: 2, level: "WARNING", logger: "src.provider.trae", message: "上游 500" }),
+    // 归因两列（v46）：页面用它生成渠道 / 凭证筛选项
+    line({ seq: 1, message: "启动预热完成", provider: "trae", credential_id: "cred_a" }),
+    line({ seq: 2, level: "WARNING", logger: "src.provider.trae", message: "上游 500",
+           provider: "qoder", credential_id: "cred_b" }),
   ],
 };
 
@@ -264,5 +266,55 @@ describe("LogsPage", () => {
     expect(rendered[0]).toContain("请求完成");
     expect(rendered[1]).toContain("中间序号");
     expect(rendered[2]).toContain("后到的更小序号");
+  });
+});
+
+describe("LogsPage 渠道 / 凭证筛选（v46）", () => {
+  it("filterLines 按渠道与凭证精确匹配，未标注的行不命中", () => {
+    const lines = [
+      line({ seq: 1, provider: "trae", credential_id: "cred_a", message: "甲" }),
+      line({ seq: 2, provider: "qoder", credential_id: "cred_b", message: "乙" }),
+      line({ seq: 3, message: "启动期（无上下文）" }),
+    ];
+    const all = new Set(["INFO"]);
+    expect(filterLines(lines, all, "", { provider: "trae", credentialId: "" })
+      .map((item) => item.seq)).toEqual([1]);
+    expect(filterLines(lines, all, "", { provider: "", credentialId: "cred_b" })
+      .map((item) => item.seq)).toEqual([2]);
+    // 两条件 AND；未标注行在任何归因条件下都不出现
+    expect(filterLines(lines, all, "", { provider: "trae", credentialId: "cred_b" })).toEqual([]);
+    expect(filterLines(lines, all, "", { provider: "trae", credentialId: "" })
+      .some((item) => item.seq === 3)).toBe(false);
+    // 清空归因 = 全量，原有级别 / 关键字过滤仍然生效
+    expect(filterLines(lines, all, "", { provider: "", credentialId: "" })).toHaveLength(3);
+    expect(filterLines(lines, all, "甲", { provider: "", credentialId: "" })
+      .map((item) => item.seq)).toEqual([1]);
+  });
+
+  it("选择渠道后带 provider 参数重新请求，清空后恢复全量", async () => {
+    const fetchSpy = mockFetch({
+      "/api/logs": (url: string) => jsonResponse({
+        ...SNAPSHOT,
+        // 服务端只回 trae 的行；客户端对实时行按同一语义再筛一遍
+        lines: url.includes("provider=trae")
+          ? [line({ seq: 1, message: "启动预热完成", provider: "trae", credential_id: "cred_a" })]
+          : SNAPSHOT.lines,
+      }),
+    });
+    renderPage(<LogsPage />, { username: "root", is_admin: true });
+    await settle();
+    expect(screen.getAllByTestId("log-row")).toHaveLength(2);
+
+    await userEvent.selectOptions(screen.getByTestId("logs-provider"), "trae");
+    await waitFor(() => {
+      expect(fetchSpy.mock.calls.some(([url]) => String(url).includes("provider=trae"))).toBe(true);
+    });
+    await settle();
+    expect(screen.getAllByTestId("log-row")).toHaveLength(1);
+    expect(screen.getByTestId("log-provider")).toHaveTextContent("TRAE");
+
+    await userEvent.selectOptions(screen.getByTestId("logs-provider"), "");
+    await settle();
+    expect(screen.getAllByTestId("log-row").length).toBeGreaterThan(1);
   });
 });

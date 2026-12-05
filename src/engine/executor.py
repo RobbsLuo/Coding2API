@@ -47,7 +47,12 @@ from ..provider.base import (
     supports_embeddings,
 )
 from ..provider.naming import normalize_model_key
-from ..request_context import credential_scope, get_api_key_id, set_credential_id
+from ..request_context import (
+    credential_scope,
+    get_api_key_id,
+    set_credential_id,
+    set_provider,
+)
 from . import privacy
 from .continuation import ContinuationStream
 from .model_resolver import (
@@ -1968,6 +1973,9 @@ class Executor:
         换号重试时每次调用都会重设，不会沿用上一个凭证的出口。
         """
         set_credential_id(credential_id)
+        # 渠道一并进上下文：日志由统一封装处读它落 `log_events.provider`，
+        # 换号重试每次重设，故日志里的渠道就是**这一轮**实际服务的渠道。
+        set_provider(provider_id)
         upstream_model = self._upstream_model(provider_id, model)
         stream = self._deps.providers[provider_id].stream_chat(
             credential_data, payload, upstream_model)

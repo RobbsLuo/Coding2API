@@ -326,3 +326,23 @@ def test_handler_truncation_never_splits_cjk_or_emoji():
     assert message[:MAX_LINE_CHARS] == text[:MAX_LINE_CHARS]
     # 重新编码回去也必须成功（半个码点在这里会抛 UnicodeEncodeError）
     assert message.encode("utf-8").decode("utf-8") == message
+
+
+def test_handler_reads_provider_and_credential_from_record_then_contextvar():
+    """v46 归因：记录自带优先，否则回落 contextvar；无上下文两列为空。"""
+    from src.request_context import set_credential_id, set_provider
+
+    buffer = LogBuffer(capacity=lambda: 5)
+    handler = LogBufferHandler(buffer)
+    handler.emit(_record("记录自带归因", provider="trae", credential_id="cred_r"))
+    set_provider("qoder")
+    set_credential_id("cred_c")
+    try:
+        handler.emit(_record("上下文归因"))
+    finally:
+        set_provider(None)
+        set_credential_id(None)
+    handler.emit(_record("后台任务无归因"))
+    lines = buffer.snapshot()
+    assert [(line.get("provider"), line.get("credential_id")) for line in lines] == [
+        ("trae", "cred_r"), ("qoder", "cred_c"), (None, None)]

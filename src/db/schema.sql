@@ -475,7 +475,15 @@ CREATE TABLE IF NOT EXISTS log_events (
     level      TEXT NOT NULL,              -- DEBUG / INFO / WARNING / ERROR
     logger     TEXT NOT NULL,
     message    TEXT NOT NULL,
-    request_id TEXT                        -- 无请求上下文（后台任务）时为 NULL
+    request_id TEXT,                       -- 无请求上下文（后台任务）时为 NULL
+    -- 归因两列（v46）：这一行来自哪个渠道、哪个凭证。由日志写入的统一封装处
+    -- （`webapp/log_buffer.LogBufferHandler`）从请求上下文自动带出，不在各调用点
+    -- 手工传参；无请求上下文的日志（启动期、后台任务）为 NULL。**不建外键**：
+    -- 凭证删除后日志保留原始 id，供事后追责。NULL 不匹配任何筛选条件（历史行
+    -- 按「未标注」处理，不回溯）。索引见 migrate.py 的 `_MIGRATION_INDEXES`
+    -- （补列后才能建，写进本脚本会让老库在 executescript 阶段就撞 no such column）。
+    provider      TEXT,
+    credential_id TEXT
 );
 
 -- 按 request_id 回溯一次请求的全部日志（`GET /api/logs?request_id=…`）

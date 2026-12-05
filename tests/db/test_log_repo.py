@@ -369,7 +369,8 @@ def test_buffer_persists_lines_before_publishing(db):
     buffer.append(level="INFO", logger_name="src.x", message="hello",
                   request_id="req-9")
     assert calls == [{"ts": 5.0, "level": "INFO", "logger_name": "src.x",
-                      "message": "hello", "request_id": "req-9"}]
+                      "message": "hello", "request_id": "req-9",
+                      "provider": None, "credential_id": None}]
 
 
 def test_endpoint_reads_persisted_rows_and_filters_request_id(tmp_path):
@@ -468,7 +469,8 @@ def test_append_inside_outer_transaction_does_not_commit_it(tmp_path):
         conn.executescript(
             "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT);"
             "CREATE TABLE log_events(seq INTEGER PRIMARY KEY, ts INTEGER, level TEXT,"
-            " logger TEXT, message TEXT, request_id TEXT);")
+            " logger TEXT, message TEXT, request_id TEXT, provider TEXT,"
+            " credential_id TEXT);")
         logs = LogRepository(db, capacity=lambda: 100, flush_interval=0.01)
         conn.execute("INSERT INTO t(id, v) VALUES (1, 'first')")
         conn.commit()
@@ -497,7 +499,8 @@ def test_purge_inside_outer_transaction_does_not_commit_it(tmp_path):
         conn.executescript(
             "CREATE TABLE t(id INTEGER PRIMARY KEY);"
             "CREATE TABLE log_events(seq INTEGER PRIMARY KEY, ts INTEGER, level TEXT,"
-            " logger TEXT, message TEXT, request_id TEXT);")
+            " logger TEXT, message TEXT, request_id TEXT, provider TEXT,"
+            " credential_id TEXT);")
         logs = LogRepository(db, capacity=lambda: 100, flush_interval=0.01)
         conn.execute("INSERT INTO t(id) VALUES (1)")
         conn.commit()
@@ -512,3 +515,93 @@ def test_purge_inside_outer_transaction_does_not_commit_it(tmp_path):
         logs.close()
     finally:
         db.close()
+
+def test_attribution_columns_roundtrip_and_filters(db):
+    """v46 日志归因：渠道 / 凭证随行落库，查询按 AND 精确匹配。
+
+    未标注的行（无请求上下文）两列为 NULL，不匹配任何 provider / credential_id
+    条件——历史行按「未标注」处理，不回溯。
+    """
+    repo = _repo(db, capacity=100)
+    repo.append(ts=10.0, level="ERROR", logger_name="src.x", message="渠道报错",
+                provider="trae", credential_id="cred_a")
+    repo.append(ts=20.0, level="ERROR", logger_name="src.x", message="另一号报错",
+                provider="trae", credential_id="cred_b")
+    repo.append(ts=30.0, level="INFO", logger_name="src.x", message="启动期日志")
+    assert repo.flush(2)
+
+    def messages(**kwargs) -> list[str]:
+        return [row["message"] for row in repo.query(**kwargs)]
+
+    assert messages(provider="trae") == ["渠道报错", "另一号报错"]
+    assert messages(credential_id="cred_b") == ["另一号报错"]
+    # 与既有条件 AND：级别不匹配即为空
+    assert messages(provider="trae", level="INFO") == []
+    # 未知值返回空列表（不是报错）；未标注行不命中任何归因条件
+    assert messages(provider="未知渠道") == []
+    assert messages(credential_id="cred_x") == []
+    assert repo.query(credential_id="cred_a")[0]["provider"] == "trae"
+    assert repo.query(since=25)[0]["provider"] is None
+
+
+def test_endpoint_filters_by_provider_and_credential_id(tmp_path):
+    """`GET /api/logs?provider=&credential_id=`：落库路径按 AND 精确筛选。"""
+    from fastapi.testclient import TestClient
+
+    from src.auth.session import create_session_token
+    from src.main import build_app
+
+    settings = Settings(_env_file=None, APP_SECRET=SECRET, DATA_DIR=str(tmp_path),
+                        ADMIN_USERNAMES="root", LOG_PERSIST_LINES="50")
+    app = build_app(settings)
+    repo = app.state.services.log_repo
+    with TestClient(app) as client:
+        repo.append(ts=1.0, level="ERROR", logger_name="src.x", message="渠道甲报错",
+                    provider="trae", credential_id="cred_a", request_id="req-p")
+        repo.append(ts=2.0, level="INFO", logger_name="src.x", message="渠道乙正常",
+                    provider="qoder", credential_id="cred_b", request_id="req-p")
+        assert repo.flush(2)
+        client.cookies.set("coding2api_session",
+                           create_session_token("root", SECRET))
+        by_provider = client.get("/api/logs", params={"provider": "trae"}).json()
+        by_credential = client.get(
+            "/api/logs", params={"credential_id": "cred_b"}).json()
+        combined = client.get("/api/logs", params={"provider": "trae",
+                                                   "level": "INFO"}).json()
+        unknown = client.get("/api/logs", params={"provider": "nope"}).json()
+        with_request = client.get("/api/logs", params={"request_id": "req-p",
+                                                       "provider": "qoder"}).json()
+    assert [line["message"] for line in by_provider["lines"]] == ["渠道甲报错"]
+    assert [line["provider"] for line in by_provider["lines"]] == ["trae"]
+    assert [line["message"] for line in by_credential["lines"]] == ["渠道乙正常"]
+    assert combined["lines"] == []                 # 与 level 按 AND 组合
+    assert unknown["lines"] == []                  # 未知值返回空列表而非 4xx
+    assert [line["message"] for line in with_request["lines"]] == ["渠道乙正常"]
+
+
+def test_endpoint_memory_ring_filters_by_provider_and_credential(tmp_path):
+    """落库关闭时内存环路径同样支持归因筛选（未标注行不命中）。"""
+    from fastapi.testclient import TestClient
+
+    from src.auth.session import create_session_token
+    from src.main import build_app
+
+    settings = Settings(_env_file=None, APP_SECRET=SECRET, DATA_DIR=str(tmp_path),
+                        ADMIN_USERNAMES="root", LOG_PERSIST_LINES="0")
+    app = build_app(settings)
+    app.state.log_buffer.append(level="ERROR", logger_name="src.x",
+                               message="渠道报错", provider="trae",
+                               credential_id="cred_a")
+    app.state.log_buffer.append(level="ERROR", logger_name="src.x",
+                               message="启动期日志")
+    with TestClient(app) as client:
+        client.cookies.set("coding2api_session",
+                           create_session_token("root", SECRET))
+        by_provider = client.get("/api/logs", params={"provider": "trae"}).json()
+        by_credential = client.get(
+            "/api/logs", params={"credential_id": "cred_a"}).json()
+        none = client.get("/api/logs", params={"provider": "qoder"}).json()
+    assert [line["message"] for line in by_provider["lines"]] == ["渠道报错"]
+    assert [line["message"] for line in by_credential["lines"]] == ["渠道报错"]
+    assert all(line["message"] != "启动期日志" for line in by_provider["lines"])
+    assert none["lines"] == []

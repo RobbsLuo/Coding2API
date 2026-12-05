@@ -96,8 +96,15 @@ def create_router(services: Services) -> APIRouter:
                         limit: int = DEFAULT_LOG_LIMIT,
                         request_id: str | None = None,
                         since: int | None = None,
-                        level: str | None = None):
-        """最近 N 行（旧→新）；可按 `request_id` / 时间窗 / 级别过滤。
+                        level: str | None = None,
+                        provider: str | None = None,
+                        credential_id: str | None = None):
+        """最近 N 行（旧→新）；可按 `request_id` / 时间窗 / 级别 / 渠道 / 凭证过滤。
+
+        `provider`（渠道内部标识）与 `credential_id`（凭证 id）是精确匹配，
+        与其余条件一律 AND：多账号池下「这条错误来自哪个渠道 / 哪个凭证」是
+        最高频的排障问题。历史行两列为 NULL，不匹配任何值；未知值返回空列表
+        而不是 4xx（筛选框允许自由输入）。
 
         三条数据路径，按优先级：
 
@@ -116,7 +123,9 @@ def create_router(services: Services) -> APIRouter:
             capacity = repo.capacity()
             clamped = max(1, min(limit, capacity))
             return {"lines": repo.query(limit=clamped, request_id=request_id,
-                                        since=since, level=level),
+                                        since=since, level=level,
+                                        provider=provider,
+                                        credential_id=credential_id),
                     "capacity": capacity, "limit": clamped,
                     "persisted": True}
         if not buffer.enabled:
@@ -124,9 +133,15 @@ def create_router(services: Services) -> APIRouter:
         capacity = buffer.capacity()
         clamped = max(1, min(limit, capacity))
         lines = buffer.snapshot(limit=clamped)
+        # 内存环路径同样按归因筛选（未标注的行没有该键，故读 None）。
         if request_id:
             lines = [line for line in lines
                      if line.get("request_id") == request_id]
+        if provider:
+            lines = [line for line in lines if line.get("provider") == provider]
+        if credential_id:
+            lines = [line for line in lines
+                     if line.get("credential_id") == credential_id]
         return {"lines": lines, "capacity": capacity, "limit": clamped,
                 "persisted": False}
 

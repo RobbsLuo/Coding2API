@@ -387,6 +387,7 @@ export const TEXT_EN: Record<string, string> = {
   // ===== 统计页 - 主页面 =====
   "指标趋势": "Metric trend",
   "全部渠道": "All channels",
+  "全部凭证": "All credentials",
   "该范围内没有小时汇总数据": "No hourly aggregate data in this range",
   "渠道构成": "Channel breakdown",
   "按请求数占比": "Share by requests",

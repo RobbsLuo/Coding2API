@@ -960,3 +960,42 @@ def test_schema_v45_creates_hourly_dim_on_old_db(tmp_path):
     # 幂等：再跑一次不报错
     apply_schema(db.connect())
     db.close()
+
+
+def test_migrate_adds_log_attribution_columns_to_legacy_db(tmp_path):
+    """老库升级：log_events 补 provider / credential_id，历史行为 NULL，重复启动不报错。
+
+    日志归因（v46）：多账号池下「这条错误来自哪个渠道 / 哪个凭证」是最高频的
+    排障问题。补列前写入的行没有这两个事实，只能为 NULL（不回溯），NULL 不
+    匹配任何筛选条件——读路径按「未标注」处理。
+    """
+    from src.db.migrate import SCHEMA_VERSION
+
+    db = Database(tmp_path / "legacy.sqlite3")
+    conn = sqlite3.connect(db.path)
+    conn.execute(
+        "CREATE TABLE log_events ("
+        " seq INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL,"
+        " level TEXT NOT NULL, logger TEXT NOT NULL, message TEXT NOT NULL,"
+        " request_id TEXT)")
+    conn.execute(
+        "INSERT INTO log_events (ts, level, logger, message, request_id)"
+        " VALUES (1, 'INFO', 'src.x', '升级前写入', 'req-old')")
+    conn.commit()
+
+    for _ in range(2):                    # 幂等：重复启动不报错
+        with sqlite3.connect(db.path) as raw:
+            apply_schema(raw)
+
+    with sqlite3.connect(db.path) as raw:
+        columns = {row[1] for row in raw.execute("PRAGMA table_info(log_events)")}
+        names = {row[1] for row in raw.execute("PRAGMA index_list(log_events)")}
+        row = raw.execute(
+            "SELECT provider, credential_id FROM log_events").fetchone()
+        version = raw.execute("PRAGMA user_version").fetchone()[0]
+    assert {"provider", "credential_id"} <= columns
+    # 历史行两列为 NULL（不回溯），读路径按「未标注」处理
+    assert row == (None, None)
+    # 筛选索引由迁移循环在补列之后建（schema.sql 里没有，否则老库会 no such column）
+    assert {"idx_log_events_provider", "idx_log_events_credential"} <= names
+    assert version == SCHEMA_VERSION

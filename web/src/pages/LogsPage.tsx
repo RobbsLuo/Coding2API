@@ -10,9 +10,10 @@ import {
   type LogLine,
 } from "../api/logs";
 import { errorText } from "../lib/errors";
+import { providerLabel } from "../api/providers";
 import { PageHeader } from "../components/PageHeader";
 import { PageSkeleton } from "../components/PageSkeleton";
-import { Badge, Button, Checkbox, EmptyState, Field, Input, Notice, Panel } from "../ui";
+import { Badge, Button, Checkbox, EmptyState, Field, Input, Notice, Panel, Select } from "../ui";
 import type { Tone } from "../ui";
 
 /** 首次加载 / 订阅回放的保留行数：与缓冲上限无关，页面只看最近这些。 */
@@ -41,18 +42,34 @@ const LEVEL_TONE: Record<string, Tone> = {
   CRITICAL: "danger",
 };
 
+/** 渠道 / 凭证筛选（v46）：选中即按精确值收窄，空串 = 全部。 */
+export interface LogAttributionFilter {
+  provider: string;
+  credentialId: string;
+}
+
+export const ALL_ATTRIBUTION: LogAttributionFilter = { provider: "", credentialId: "" };
+
 /** 按级别集合与关键字过滤（纯函数，页面与测试共用）。
  *
  * 关键字同时匹配 message / logger / request_id：排查一条请求跨渠道重试时，
  * 直接把响应头的 `X-Request-ID`（或页面上显示的 8 位前缀）贴进来，就能收起
  * 该请求的全部服务端日志——executor 每次换号、冷却、降级都带同一个上下文。
+ *
+ * 渠道 / 凭证是**精确匹配**（与后端 `GET /api/logs` 同语义）：未标注的行
+ * （无请求上下文）没有这两个字段，任何归因条件都不命中它们。
  */
 export function filterLines(lines: LogLine[], levels: ReadonlySet<string>,
-                             keyword: string): LogLine[] {
+                             keyword: string,
+                             attribution: LogAttributionFilter = ALL_ATTRIBUTION): LogLine[] {
   const needle = keyword.trim().toLowerCase();
   const bare = needle.replace(/^#/, "");
   return lines.filter((line) => {
     if (!levels.has(line.level)) return false;
+    if (attribution.provider && (line.provider ?? "") !== attribution.provider) return false;
+    if (attribution.credentialId && (line.credential_id ?? "") !== attribution.credentialId) {
+      return false;
+    }
     if (!needle) return true;
     return line.message.toLowerCase().includes(needle)
       || line.logger.toLowerCase().includes(needle)
@@ -117,6 +134,10 @@ export function LogsPage() {
   const [follow, setFollow] = useState(true);
   const [levels, setLevels] = useState<Set<LogLevel>>(new Set(LOG_LEVELS));
   const [keyword, setKeyword] = useState("");
+  // 渠道 / 凭证筛选（v46）：选中后重新请求快照（带 query 参数），实时行在客户端
+  // 按同一语义过滤——SSE 流不带筛选参数，否则「切换筛选」得重连。
+  const [provider, setProvider] = useState("");
+  const [credentialId, setCredentialId] = useState("");
   const [status, setStatus] = useState<"live" | "error" | "paused">("live");
   const [capacity, setCapacity] = useState<number | null>(null);
   // 合并函数在 SSE 回调的闭包里执行：capacity 到得比订阅晚时读 state 会拿到旧值，
@@ -157,7 +178,7 @@ export function LogsPage() {
     const controller = new AbortController();
     setLoading(true);
     setError(null);
-    fetchLogs(INITIAL_LINES, controller.signal)
+    fetchLogs(INITIAL_LINES, controller.signal, { provider, credentialId })
       .then((response) => {
         if (cancelled) return;
         setAvailable(true);
@@ -181,7 +202,7 @@ export function LogsPage() {
       cancelled = true;
       controller.abort();
     };
-  }, [paused]);
+  }, [paused, provider, credentialId]);
 
   useEffect(() => {
     if (paused || available !== true) {
@@ -201,7 +222,23 @@ export function LogsPage() {
     bottomRef.current?.scrollIntoView?.({ block: "end" });
   }, [lines, follow, paused]);
 
-  const visible = useMemo(() => filterLines(lines, levels, keyword), [lines, levels, keyword]);
+  const visible = useMemo(
+    () => filterLines(lines, levels, keyword, { provider, credentialId }),
+    [lines, levels, keyword, provider, credentialId],
+  );
+
+  // 筛选项来自已加载的行：只列出现过的渠道 / 凭证，省一次凭证列表请求；
+  // 「全部」始终在首位，清空即恢复全量。
+  const providerOptions = useMemo(
+    () => [...new Set(lines.map((line) => line.provider).filter((value): value is string => !!value))]
+      .sort(),
+    [lines],
+  );
+  const credentialOptions = useMemo(
+    () => [...new Set(lines.map((line) => line.credential_id)
+      .filter((value): value is string => !!value))].sort(),
+    [lines],
+  );
 
   const toggleLevel = (level: LogLevel) => {
     setLevels((previous) => {
@@ -262,6 +299,36 @@ export function LogsPage() {
           }
         >
           <div className="mb-3 flex flex-wrap items-end gap-3">
+            <div className="w-44">
+              <Field label={tr("渠道")} htmlFor="logs-provider">
+                <Select
+                  id="logs-provider"
+                  data-testid="logs-provider"
+                  value={provider}
+                  onChange={(event) => setProvider(event.target.value)}
+                >
+                  <option value="">{tr("全部渠道")}</option>
+                  {providerOptions.map((value) => (
+                    <option key={value} value={value}>{providerLabel(value)}</option>
+                  ))}
+                </Select>
+              </Field>
+            </div>
+            <div className="w-48">
+              <Field label={tr("凭证")} htmlFor="logs-credential">
+                <Select
+                  id="logs-credential"
+                  data-testid="logs-credential"
+                  value={credentialId}
+                  onChange={(event) => setCredentialId(event.target.value)}
+                >
+                  <option value="">{tr("全部凭证")}</option>
+                  {credentialOptions.map((value) => (
+                    <option key={value} value={value}>{value}</option>
+                  ))}
+                </Select>
+              </Field>
+            </div>
             {/* 320px：完整显示「Filter by message / logger / request_id」占位符，
                 256px 时被截断。 */}
             <div className="w-80">
@@ -356,6 +423,18 @@ export function LogsPage() {
                       </button>
                     )}
                     <span className="ml-2 text-muted-foreground/70 break-all">{line.logger}</span>
+                    {/* 归因（v46）：哪条渠道 / 哪个凭证产生的这一行，直接可读，
+                        不必再点进统计或按 request_id 反查（未标注的行不显示）。 */}
+                    {line.provider && (
+                      <span className="ml-2 text-muted-foreground/70" data-testid="log-provider">
+                        {providerLabel(line.provider)}
+                      </span>
+                    )}
+                    {line.credential_id && (
+                      <span className="ml-2 text-muted-foreground/50" data-testid="log-credential">
+                        #{line.credential_id}
+                      </span>
+                    )}
                   </span>
                 </li>
               ))}
