@@ -99,6 +99,13 @@ jobs:
           uv run ruff check src tests scripts
           uv run pytest -q --cov=src --cov-report=term --cov-fail-under=100
 
+      # arm64 层靠 QEMU 模拟构建（runner 是 x86_64，无原生 arm 机器）。
+      # 必须先于 buildx 装 binfmt：否则 buildx 拉 arm64 基础镜像后 exec 就报
+      # `exec format error`。后端纯 Python（依赖都有 arm64 wheel），无需原生编译。
+      - name: Setup QEMU
+        if: steps.meta.outputs.tag != 'skip'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+
       - name: Setup buildx
         if: steps.meta.outputs.tag != 'skip'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
@@ -122,11 +129,33 @@ jobs:
           tags: |
             ghcr.io/robbsluo/coding2api:${{ steps.meta.outputs.tag }}
             ghcr.io/robbsluo/coding2api:latest
-          # 层缓存：同 commit 反复 push 直接命中，冷启动也能复用远端 cache
+          # 层缓存：同 commit 反复 push 直接命中，冷启动也能复用远端 cache。
+          # 两个架构共用一条 scope——buildkit 按层内容寻址，amd64/arm64 各自
+          # 的层都存进同一 scope，命中的仍是各自架构的层，不会串味。
           cache-from: type=gha,scope=build
           cache-to: type=gha,scope=build,mode=max
           # provenance 让 GHCR 在 Packages 页面显示构建来源
           provenance: true
-          # 单架构（linux/amd64）够 GitHub Actions ubuntu-latest 跑；
-          # Apple Silicon 用户需要 arm64 时改 platforms: linux/amd64,linux/arm64
-          platforms: linux/amd64
+          # 多架构：buildx 一次构建、一次 push，产出 manifest list（单个 tag
+          # 下同时有 amd64 与 arm64）。不拆两个 job——后完成的单架构 push 会
+          # 把 :latest 覆盖成单平台。Apple Silicon 因此能拉到原生 arm64，
+          # 不再走 Rosetta（SQLite + SSE 长连接都不吃模拟层开销）。
+          platforms: linux/amd64,linux/arm64
+
+      # 推完自查 manifest：两个架构都得在，否则 Apple Silicon 会静默回落
+      # Rosetta（拉取成功但跑模拟层），本地很难察觉。
+      - name: 校验多架构 manifest
+        if: steps.meta.outputs.tag != 'skip'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          IMAGE="ghcr.io/robbsluo/coding2api:$TAG"
+          docker buildx imagetools inspect "$IMAGE" > manifest.txt
+          cat manifest.txt
+          for arch in amd64 arm64; do
+            grep -q "linux/$arch" manifest.txt || {
+              echo "::error::$IMAGE 的 manifest 缺 linux/$arch"
+              exit 1
+            }
+          done
+          echo "镜像已是多架构：linux/amd64 + linux/arm64"
