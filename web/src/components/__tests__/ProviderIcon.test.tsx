@@ -1,28 +1,45 @@
 import { describe, expect, it } from "vitest";
 import { render } from "@testing-library/react";
+import CodeBuddyColor from "@lobehub/icons/es/CodeBuddy/components/Color";
+import GithubCopilotMono from "@lobehub/icons/es/GithubCopilot/components/Mono";
+import HuaweiCloudColor from "@lobehub/icons/es/HuaweiCloud/components/Color";
+import KiloCodeMono from "@lobehub/icons/es/KiloCode/components/Mono";
+import OpenCodeMono from "@lobehub/icons/es/OpenCode/components/Mono";
+import QoderColor from "@lobehub/icons/es/Qoder/components/Color";
+import QwenColor from "@lobehub/icons/es/Qwen/components/Color";
+import SenseNovaMono from "@lobehub/icons/es/SenseNova/components/Mono";
+import TraeColor from "@lobehub/icons/es/Trae/components/Color";
+import type { ComponentType } from "react";
 import { ProviderIcon } from "../ProviderIcon";
 
-/**
- * 断言渲染出的 SVG 确实是目标品牌。@lobehub/icons 每个图标都渲染
- * `<title>品牌名</title>`，用 title 文本分辨品牌；库里若无 title 则回退到
- * viewBox + 首条 path 的 d 前缀。映射指错品牌时这里必然失败。
- */
-export function expectBrand(
-  container: HTMLElement,
-  brand: { title: string; viewBox: string; pathPrefix: string },
-) {
-  const svg = container.querySelector("svg");
-  expect(svg).not.toBeNull();
-  const title = svg?.querySelector("title");
-  if (title) {
-    expect(title.textContent).toBe(brand.title);
-    return;
-  }
-  expect(svg?.getAttribute("viewBox")).toBe(brand.viewBox);
-  expect(svg?.querySelector("path")?.getAttribute("d")?.startsWith(brand.pathPrefix)).toBe(true);
-}
+type BrandComp = ComponentType<{ size?: number | string; className?: string }>;
+
+/** React useId 生成的渐变 id 每次渲染都不同，比对结构时抹平 */
+const normalizeIds = (html: string) => html.replace(/_r_[0-9a-z]+_/g, "_r_ID_");
+
+/** 渠道 → 期望渲染的图标组件（与 ProviderIcon 的 BRAND 表逐条对应，灵犀单独测） */
+const EXPECTED: Record<string, BrandComp> = {
+  codebuddy: CodeBuddyColor,
+  codebuddy_intl: CodeBuddyColor,
+  trae: TraeColor,
+  zen: OpenCodeMono,
+  kilo: KiloCodeMono,
+  qoder: QoderColor,
+  codearts: HuaweiCloudColor,
+  officeace: HuaweiCloudColor,
+  raccoon: SenseNovaMono,
+  copilot: GithubCopilotMono,
+  qwen_code: QwenColor,
+};
 
 describe("ProviderIcon", () => {
+  it.each(Object.entries(EXPECTED))("渠道 %s 渲染其品牌图标", (provider, Icon) => {
+    const { container } = render(<ProviderIcon provider={provider} />);
+    const expected = render(<Icon size={14} />);
+    expect(container.innerHTML).not.toBe("");
+    expect(normalizeIds(container.innerHTML)).toBe(normalizeIds(expected.container.innerHTML));
+  });
+
   it("灵犀用本地打包的官方 logo（CSP 只放行 self）", () => {
     const { container } = render(<ProviderIcon provider="lingxi" size={16} />);
     const img = container.querySelector("img");
@@ -39,45 +56,6 @@ describe("ProviderIcon", () => {
     const { container } = render(<ProviderIcon provider="trae" />);
     expect(container.querySelector("svg")).not.toBeNull();
     expect(container.querySelector("img")).toBeNull();
-  });
-
-  it("GitHub Copilot 用库内 Mono 图标（无 Color 变体）", () => {
-    const { container } = render(<ProviderIcon provider="copilot" />);
-    expect(container.querySelector("img")).toBeNull();
-    expectBrand(container, {
-      title: "GithubCopilot",
-      viewBox: "0 0 24 24",
-      pathPrefix: "M19.245 5.364",
-    });
-    // 无 Color 变体：colored=false 时是同一个 Mono 图标
-    const mono = render(<ProviderIcon provider="copilot" colored={false} />);
-    expectBrand(mono.container, {
-      title: "GithubCopilot",
-      viewBox: "0 0 24 24",
-      pathPrefix: "M19.245 5.364",
-    });
-  });
-
-  it("Qwen Code 用库内 Qwen 品牌图标", () => {
-    const { container } = render(<ProviderIcon provider="qwen_code" />);
-    expect(container.querySelector("img")).toBeNull();
-    expectBrand(container, {
-      title: "Qwen",
-      viewBox: "0 0 24 24",
-      pathPrefix: "M19.713 2.825",
-    });
-    const mono = render(<ProviderIcon provider="qwen_code" colored={false} />);
-    expectBrand(mono.container, {
-      title: "Qwen",
-      viewBox: "0 0 24 24",
-      pathPrefix: "M19.713 2.825",
-    });
-  });
-
-  it("expectBrand 在无 <title> 时回退到 viewBox + 首条 path 前缀", () => {
-    const host = document.createElement("div");
-    host.innerHTML = '<svg viewBox="0 0 24 24"><path d="M19.713 2.825h-5.907z" /></svg>';
-    expectBrand(host, { title: "Qwen", viewBox: "0 0 24 24", pathPrefix: "M19.713 2.825" });
   });
 
   it("未知渠道不渲染", () => {
