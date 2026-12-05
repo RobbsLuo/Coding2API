@@ -274,6 +274,29 @@ def test_select_account_rejects_vanished_credential(admin_client):
         app.state.credentials.credential_data = original  # type: ignore[method-assign]
     assert response.status_code == 400
 
+def test_upstream_auth_start_skips_realm_for_unsupported_channels(admin_client):
+    """不认 `realm` 的渠道照旧单参调用（多传会 TypeError → 500）。"""
+    from src.provider.base import AuthFlow, AuthSession
+
+    app, client = admin_client
+    seen: dict[str, object] = {}
+    oauth = app.state.upstream_auth["codebuddy"]
+
+    async def plain(username: str) -> AuthSession:
+        seen["plain"] = username
+        return AuthSession(flow=AuthFlow.POLL, state="s5", auth_url="https://a")
+
+    original = oauth.start
+    try:
+        oauth.start = plain  # type: ignore[method-assign]
+        response = client.post("/api/auth/upstream/start",
+                               json={"provider": "codebuddy", "realm": "intl"})
+        assert response.status_code == 200
+        assert seen["plain"] == "root"
+    finally:
+        oauth.start = original  # type: ignore[method-assign]
+
+
 def test_upstream_auth_start_forwards_force_login_when_supported(admin_client):
     """`force_login` 只传给支持的渠道，其余渠道仍按单参调用。"""
     from src.provider.base import AuthFlow, AuthSession
@@ -300,6 +323,35 @@ def test_upstream_auth_start_forwards_force_login_when_supported(admin_client):
         client.post("/api/auth/upstream/start",
                     json={"provider": "codebuddy", "force_login": True})
         assert seen["plain"] == "root"
+    finally:
+        oauth.start = original  # type: ignore[method-assign]
+
+
+def test_upstream_auth_start_forwards_realm_when_supported(admin_client):
+    """粘贴凭证的 `realm`/`domain` 透给支持的渠道：登录区域不再只由部署 host 定。"""
+    from src.provider.base import AuthFlow, AuthSession
+
+    app, client = admin_client
+    seen: dict[str, object] = {}
+    oauth = app.state.upstream_auth["codebuddy"]
+
+    async def with_realm(username: str, *, force_login: bool = False,
+                         realm: str | None = None) -> AuthSession:
+        seen["realm"] = (username, realm, force_login)
+        return AuthSession(flow=AuthFlow.POLL, state="s4", auth_url="https://a")
+
+    original = oauth.start
+    try:
+        oauth.start = with_realm  # type: ignore[method-assign]
+        # 显式 realm 与粘贴凭证的 domain 两种写法都透传
+        for payload, expected in (({"realm": "intl"}, "intl"),
+                                  ({"domain": "qoder.sh"}, "qoder.sh")):
+            client.post("/api/auth/upstream/start",
+                        json={"provider": "codebuddy", **payload})
+            assert seen["realm"] == ("root", expected, False)
+        # 都不传时不塞 realm（渠道用自身默认区域）
+        client.post("/api/auth/upstream/start", json={"provider": "codebuddy"})
+        assert seen["realm"] == ("root", None, False)
     finally:
         oauth.start = original  # type: ignore[method-assign]
 
