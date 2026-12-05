@@ -1804,6 +1804,37 @@ def test_publish_workflow_validates_tag_format():
         "必须用锚定的 vX.Y.Z 正则校验（不能用逐行匹配的 grep）"
 
 
+def test_publish_workflow_builds_both_architectures():
+    """发布镜像必须是多架构 manifest：Apple Silicon 拉 arm64，不走 Rosetta。
+
+    单个 tag 下要同时有 amd64 与 arm64，所以只能一次 buildx 构建 + 一次 push
+    （拆两个 job 会让后完成的单架构 push 覆盖 :latest）。arm64 靠 QEMU 模拟，
+    因此 setup-qemu 必须排在 buildx 之前，否则 `exec format error`。
+    """
+    text = PUBLISH_WORKFLOW.read_text(encoding="utf-8")
+    assert re.search(r"^\s+platforms: linux/amd64,linux/arm64$", text, re.MULTILINE), \
+        "platforms 必须是 linux/amd64,linux/arm64（只有 amd64 会让 M 系机器走 Rosetta）"
+    assert re.search(r"^\s+push: true$", text, re.MULTILINE), \
+        "必须仍是单次 push（产出 manifest list）"
+
+    qemu = text.find("docker/setup-qemu-action@")
+    buildx = text.find("docker/setup-buildx-action@")
+    assert qemu != -1, "缺少 setup-qemu-action（arm64 靠 binfmt 模拟构建）"
+    assert qemu < buildx, "setup-qemu 必须排在 setup-buildx 之前"
+    # 本 job 不申请原生 arm runner
+    assert re.search(r"^\s+runs-on: ubuntu-latest$", text, re.MULTILINE)
+    assert "runs-on: ubuntu-latest-arm" not in text
+
+
+def test_publish_workflow_verifies_manifest_has_both_architectures():
+    """推完自查 manifest：缺 arm64 会导致静默回落 Rosetta，本地很难发现。"""
+    text = PUBLISH_WORKFLOW.read_text(encoding="utf-8")
+    assert "docker buildx imagetools inspect" in text, "推完必须校验 manifest 列表"
+    check = text[text.find("docker buildx imagetools inspect"):]
+    assert "linux/$arch" in check and "amd64 arm64" in check, \
+        "manifest 校验必须对 amd64 与 arm64 逐项断言"
+
+
 def test_publish_workflow_checks_out_the_tag_itself():
     """checkout 必须显式 ref 到 tag，否则 dispatch 会检出所选分支的 HEAD。"""
     text = PUBLISH_WORKFLOW.read_text(encoding="utf-8")
