@@ -37,7 +37,9 @@ from .events import (
     DEFAULT_REALM,
     EP_DEVICE_POLL,
     EP_USERINFO,
+    REALM_CONFIGS,
     UpstreamProtocolViolation,
+    detect_realm_from_domain,
     get_realm_config,
 )
 
@@ -118,12 +120,20 @@ def build_auth_url(realm: str, *, challenge: str, nonce: str,
 
 @dataclass
 class _Reservation:
-    """本渠道载荷：PKCE verifier + 设备码 nonce + 组织/机器标识。"""
+    """本渠道载荷：PKCE verifier + 设备码 nonce + 组织/机器标识 + 区域主机。"""
 
     verifier: str
     nonce: str
     realm: str
     machine_id: str
+    openapi: str = ""
+    website: str = ""
+
+    def __post_init__(self) -> None:
+        # 旧式构造（未传主机）按区域配置补齐，避免 polling 时拿到空主机。
+        config = get_realm_config(self.realm)
+        self.openapi = (self.openapi or config.openapi).rstrip("/")
+        self.website = (self.website or config.website).rstrip("/")
 
 
 class AuthStateStore(AuthStateStoreBase[_Reservation]):
@@ -133,22 +143,40 @@ class AuthStateStore(AuthStateStoreBase[_Reservation]):
         super().__init__(ttl_seconds)
 
     def begin(self, username: str, *, verifier: str, nonce: str, realm: str,
-              machine_id: str, now: int | None = None) -> str:
+              machine_id: str, openapi: str = "", website: str = "",
+              now: int | None = None) -> str:
         return super().begin(username, _Reservation(
             verifier=verifier, nonce=nonce, realm=realm,
-            machine_id=machine_id), now)
+            machine_id=machine_id, openapi=openapi, website=website), now)
 
     def reservation(self, auth_state: str, username: str,
                     now: int | None = None) -> _Reservation | None:
         return self.payload(auth_state, username, now)
 
 
+def resolve_realm(value: str | None) -> str | None:
+    """`realm` 名或域名 → 区域名；空值返回 None（用实例默认区域）。
+
+    管理台既能传 `realm=intl`，也能直接传粘贴凭证里的 `domain=qoder.sh`：
+    区域判定不再只由部署配置的 openapi 主机反推。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text in REALM_CONFIGS:
+        return text
+    return detect_realm_from_domain(text)
+
+
 class QoderOAuth:
     """设备码 PKCE 登录（poll 轨道）。
 
-    `realm` 决定 openapi / website；`client` 可注入（测试与 MockTransport）。
-    区域由主线程按 `QODER_API_ENDPOINT` 推导（见交付说明），一个实例服务一个
-    区域；两个区域同时需要登录时用两个实例。
+    `realm` 决定默认的 openapi / website；`client` 可注入（测试与 MockTransport）。
+    默认区域由主线程按 `QODER_API_ENDPOINT` 推导，一个实例服务一个区域；但
+    **发起登录时可用 `start(realm=...)` 覆盖**：国际版账号在国内配置的部署上
+    也要能登录（区域由用户选的登录页/粘贴凭证的 domain 决定，不由部署 host
+    唯一决定）。每次 `start` 都把实际使用的 openapi/website 记进 reservation，
+    `poll` 照 reservation 打，避免同一实例的并发登录互相串区域。
     """
 
     def __init__(
@@ -188,16 +216,39 @@ class QoderOAuth:
     def _machine(self) -> str:
         return self._machine_id or machine_id_for(self.realm)
 
-    async def start(self, username: str) -> AuthSession:
-        """生成 PKCE 与授权 URL 并登记 state（不触达上游，纯本地构造）。"""
+    def _target(self, realm: str | None) -> tuple[str, str, str]:
+        """`(realm, openapi, website)`：本次登录实际要打的主机。
+
+        显式 `realm` 优先（也接受 `domain`，如 `qoder.sh` → intl），其次实例
+        默认区域。实例构造时传入的 `openapi` / `website` 只覆盖**默认区域**
+        （测试/私有部署注入点），覆盖区域仍走区域配置——否则 intl 登录会被实例
+        上的国内主机拖回国。
+        """
+        chosen = resolve_realm(realm) or self.realm
+        if chosen == self.realm:
+            return chosen, self.openapi, self.website
+        config = get_realm_config(chosen)
+        return chosen, config.openapi.rstrip("/"), config.website.rstrip("/")
+
+    async def start(self, username: str, *, realm: str | None = None,
+                    force_login: bool = False) -> AuthSession:
+        """生成 PKCE 与授权 URL 并登记 state（不触达上游，纯本地构造）。
+
+        `realm`：本次登录的区域（`cn` / `intl`），缺省用实例默认区域。
+        `force_login`：与其它渠道同签名，Qoder 无上游会话概念，忽略。
+        """
+        del force_login                                     # 仅接口对齐
+        realm, _openapi, _website = self._target(realm)
         verifier, challenge = pkce_pair()
-        config = get_realm_config(self.realm)
+        config = get_realm_config(realm)
         nonce = str(uuid.uuid4()) if config.nonce_dashed else uuid.uuid4().hex
         machine_id = self._machine()
-        auth_url = build_auth_url(self.realm, challenge=challenge, nonce=nonce,
+        auth_url = build_auth_url(realm, challenge=challenge, nonce=nonce,
                                   machine_id=machine_id)
+        realm, openapi, website = self._target(realm)
         reservation = self.store.begin(username, verifier=verifier, nonce=nonce,
-                                       realm=self.realm, machine_id=machine_id)
+                                       realm=realm, machine_id=machine_id,
+                                       openapi=openapi, website=website)
         return AuthSession(flow=AuthFlow.POLL, state=reservation, auth_url=auth_url,
                            interval=5, callback_url=None)
 
@@ -210,7 +261,7 @@ class QoderOAuth:
         if data is None:
             return None                                    # 用户还没完成授权
         userinfo = await self._fetch_userinfo(
-            credential_from_device(data, realm=reservation.realm))
+            credential_from_device(data, realm=reservation.realm), reservation)
         credential = credential_from_device(data, realm=reservation.realm,
                                             userinfo=userinfo)
         if not credential.access_token:
@@ -227,7 +278,7 @@ class QoderOAuth:
     async def _fetch_device_token(self, reservation: _Reservation,
                                   ) -> dict[str, Any] | None:
         response = await self._http.get(
-            f"{self.openapi}{EP_DEVICE_POLL}",
+            f"{reservation.openapi}{EP_DEVICE_POLL}",
             params={"nonce": reservation.nonce, "verifier": reservation.verifier,
                     "challenge_method": CHALLENGE_METHOD},
             headers={"Accept": "application/json", "User-Agent": CLIENT_UA})
@@ -246,13 +297,16 @@ class QoderOAuth:
             return None                                    # 授权完成但 token 未就绪
         return body
 
-    async def _fetch_userinfo(self, credential: QoderCredential) -> dict[str, Any]:
+    async def _fetch_userinfo(self, credential: QoderCredential,
+                              reservation: _Reservation | None = None,
+                              ) -> dict[str, Any]:
         """尽力补身份：失败只记日志（uid 缺失已由 poll 兜底）。"""
         if not credential.access_token:
             return {}
+        openapi = reservation.openapi if reservation is not None else self.openapi
         try:
             response = await self._http.get(
-                f"{self.openapi}{EP_USERINFO}",
+                f"{openapi}{EP_USERINFO}",
                 headers={"Accept": "application/json", "User-Agent": CLIENT_UA,
                          "Authorization": f"Bearer {credential.access_token}"})
         except httpx.HTTPError as error:

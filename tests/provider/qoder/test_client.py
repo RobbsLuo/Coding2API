@@ -22,7 +22,16 @@ from src.provider.qoder.client import (
 )
 from src.provider.qoder.cosy import derive_id, qoder_decode, qoder_encode, sign_path
 from src.provider.qoder.events import UpstreamProtocolViolation
-from tests.provider.qoder._support import OPENAPI, cred, envelope, handler_for, inner, sse
+from tests.provider.qoder._support import (
+    OPENAPI,
+    campaign,
+    campaigns,
+    cred,
+    envelope,
+    handler_for,
+    inner,
+    sse,
+)
 
 
 def test_build_chat_body_maps_fields_and_is_stream_only():
@@ -974,3 +983,98 @@ async def test_probe_quota_skips_web_endpoint_without_cookie():
 
     quota = await handler_for(handler).probe_quota(cred())
     assert quota.remaining == 999
+
+# ------------------------------------------------ realm → openapi 业务主机
+# intl 凭证的额度/签到/userinfo/刷新必须打 `openapi.qoder.sh`，不能沿用
+# 部署默认（国内）的 `client.host`；缺失/异常 realm 配置回退 host 且不抛。
+
+INTL_OPENAPI = "https://openapi.qoder.sh"
+
+def test_openapi_host_prefers_realm_and_falls_back(monkeypatch, caplog):
+    client = QoderClient(host=OPENAPI, gateway="https://gw.test")
+    assert qoder_client.openapi_host(cred(realm="intl"), OPENAPI) == INTL_OPENAPI
+    # realm 缺失（未知区域回落国内）与 cn 都是 client.host 语义的国内主机
+    assert qoder_client.openapi_host(cred(realm="cn"), OPENAPI) == "https://openapi.qoder.com.cn"
+    assert qoder_client.openapi_host(cred(realm="nope"), OPENAPI) == "https://openapi.qoder.com.cn"
+    # 只给 domain 的手工凭证：按 domain 推断出国际版主机
+    assert qoder_client.openapi_host(
+        qoder_client.QoderCredential(access_token="t", realm="", domain="qoder.sh"),
+        OPENAPI) == INTL_OPENAPI
+    # realm/domain 都没声明（老凭证）：用部署默认主机，不擅自改区域
+    assert qoder_client.openapi_host(
+        qoder_client.QoderCredential(access_token="t", realm=""), OPENAPI) == OPENAPI
+
+    # realm_config 抛异常 → 回退 fallback 并记 warning，不中断探测
+    def boom(_self):
+        raise RuntimeError("dirty realm")
+
+    monkeypatch.setattr(qoder_client.QoderCredential, "realm_config", boom)
+    with caplog.at_level("WARNING", logger=qoder_client.__name__):
+        assert client._openapi(cred()) == OPENAPI          # noqa: SLF001
+    assert "回退" in caplog.text
+
+    # realm 配置存在但没有 openapi → 同样回退 + warning
+    class _NoOpenapi:
+        openapi = ""
+
+    monkeypatch.setattr(qoder_client.QoderCredential, "realm_config",
+                        lambda _self: _NoOpenapi())
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=qoder_client.__name__):
+        assert qoder_client.openapi_host(cred(), OPENAPI) == OPENAPI
+    assert "缺少 openapi" in caplog.text
+
+async def test_intl_credential_business_endpoints_use_intl_openapi():
+    seen: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.host, request.url.path))
+        path = request.url.path
+        if path == qoder_events.EP_QUOTA:
+            return httpx.Response(200, json={"userQuota": {"total": 10, "used": 0}})
+        if path == qoder_events.EP_CAMPAIGNS:
+            return httpx.Response(200, json=campaigns(campaign()))
+        if path.endswith("/claim"):
+            return httpx.Response(200, json={"status": "SUCCESS", "rewardCredits": 5})
+        if path == qoder_events.EP_USERINFO:
+            return httpx.Response(200, json={"id": "u-1"})
+        return httpx.Response(200, json={"token": "dt-2", "refresh_token": "drt-2"})
+
+    client = handler_for(handler)
+    intl = cred(realm="intl")
+    await client.probe_quota(intl)
+    result = await client.checkin(intl)
+    assert result.ok is True
+    await client.fetch_userinfo(intl)
+    await client.refresh_token(intl)
+    await client.fetch_checkin_status(intl)
+    await client.aclose()
+
+    assert seen, "no request recorded"
+    assert {host for host, _path in seen} == {"openapi.qoder.sh"}
+    paths = [path for _host, path in seen]
+    assert qoder_events.EP_QUOTA in paths
+    assert qoder_events.EP_CAMPAIGNS in paths
+    assert qoder_events.EP_USERINFO in paths
+    assert qoder_events.EP_DEVICE_REFRESH in paths
+
+async def test_cn_credential_business_endpoints_keep_client_host():
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        if request.url.path == qoder_events.EP_CAMPAIGNS:
+            return httpx.Response(200, json=campaigns(campaign()))
+        if request.url.path.endswith("/claim"):
+            return httpx.Response(200, json={"status": "SUCCESS"})
+        return httpx.Response(200, json={"userQuota": {"total": 1, "used": 0}})
+
+    client = handler_for(handler)
+    await client.probe_quota(cred())
+    await client.checkin(cred())
+    # 未声明区域的凭证（老数据）：用 client.host，不被 realm 逻辑改道
+    await client.probe_quota(cred(realm="", domain=""))
+    await client.aclose()
+    # 国内凭证：区域配置的国内主机（生产里就是部署配置的 openapi.qoder.com.cn）
+    assert seen[:3] == ["openapi.qoder.com.cn"] * 3
+    assert seen[-1] == "openapi.test"
