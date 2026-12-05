@@ -1399,7 +1399,8 @@ def _upstream_auth(registry: dict, settings: Settings,
     """返回支持 poll 轨道的 provider 的 OAuth 实现。
 
     CodeBuddy 走设备码轮询（国内站与国际站各一套：endpoint 不同、登录域名不同）；
-    Qoder 走设备码 PKCE（区域由 openapi 主机推导）；
+    Qoder 走设备码 PKCE（默认区域由 openapi 主机推导，登录时可被
+    `realm`/`domain` 参数覆盖，见 `QoderOAuth.start`）；
     CodeArts 走门户 ticket 轮询（token 响应直接给临时 AK/SK，无本地回调）；
     officeAce 走云端授权码轮询（回调由云端承接，同样无本地回调）。
     """
