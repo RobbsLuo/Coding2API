@@ -98,6 +98,22 @@ def get_credential_id() -> str | None:
     return _credential_id.get()
 
 
+# 当前请求服务的渠道（provider_id）。与凭证 id 同一套机制：executor 每次
+# 调用上游前设置（换号重试可能换渠道），日志落库时读它回答「这条错误来自
+# 哪个渠道」。后台任务没有渠道上下文，读到 None。
+_provider: ContextVar[str | None] = ContextVar("provider", default=None)
+
+
+def set_provider(value: str | None) -> None:
+    """在当前上下文设置渠道标识；None = 复原（无渠道上下文）。"""
+    _provider.set(value)
+
+
+def get_provider() -> str | None:
+    """读当前上下文的渠道标识；无请求上下文（启动期/后台任务）返回 None。"""
+    return _provider.get()
+
+
 @contextmanager
 def credential_scope(credential_id: str | None) -> Iterator[None]:
     """临时把当前凭证设为 `credential_id`，退出时**还原**（不写成 None）。

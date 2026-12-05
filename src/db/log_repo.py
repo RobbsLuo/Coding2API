@@ -62,8 +62,8 @@ FLUSH_INTERVAL = 0.2
 # 下次 `append` 会自动拉起新线程；30s 是「一阵日志打完就收工」的量级。
 IDLE_EXIT = 30.0
 
-# 待写行的五元组（与 INSERT 的列顺序一致，消费者线程直接 executemany）
-_Row = tuple[float, str, str, str, str | None]
+# 待写行的七元组（与 INSERT 的列顺序一致，消费者线程直接 executemany）
+_Row = tuple[float, str, str, str, str | None, str | None, str | None]
 
 
 class LogRepository:
@@ -113,7 +113,8 @@ class LogRepository:
     # ---------------------------------------------------------------- 写入
 
     def append(self, *, ts: float, level: str, logger_name: str, message: str,
-               request_id: str | None = None) -> None:
+               request_id: str | None = None, provider: str | None = None,
+               credential_id: str | None = None) -> None:
         """入队一行；关闭状态下静默跳过。任何异常都不上抛（见模块文档）。"""
         if self._closed or not self.enabled:
             return
@@ -132,7 +133,8 @@ class LogRepository:
                 return
             self._start_worker_locked()
             try:
-                self._queue.put_nowait((ts, level, logger_name, message, request_id))
+                self._queue.put_nowait((ts, level, logger_name, message,
+                                        request_id, provider, credential_id))
             except queue.Full:
                 # 满即丢：日志是尽力而为，反压会把一条慢库变成业务不可用。
                 with self._pending_cond:
@@ -227,10 +229,12 @@ class LogRepository:
                 # 会绕过 `tx_depth` 记账，在同一线程已持有外层事务时把它提前提交
                 # （外层随后的异常回滚只剩后半段，留下半完成写入）。
                 conn.executemany(
-                    "INSERT INTO log_events (ts, level, logger, message, request_id) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    [(int(ts), level, logger, message, request_id)
-                     for ts, level, logger, message, request_id in batch])
+                    "INSERT INTO log_events (ts, level, logger, message, request_id,"
+                    " provider, credential_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [(int(ts), level, logger, message, request_id, provider,
+                      credential_id)
+                     for ts, level, logger, message, request_id, provider,
+                     credential_id in batch])
                 self._prune(conn)
         except Exception:  # noqa: BLE001 - 日志落库故障不得影响业务
             # 只报一次：日志表写不进去通常意味着磁盘满 / 库锁死，重复告警没有
@@ -259,11 +263,14 @@ class LogRepository:
 
     def query(self, *, limit: int = 200, request_id: str | None = None,
               since: int | None = None, level: str | None = None,
-              ) -> list[dict[str, Any]]:
-        """按条件取最近 N 行（旧→新）。
+              provider: str | None = None,
+              credential_id: str | None = None) -> list[dict[str, Any]]:
+        """按条件取最近 N 行（旧→新），全部条件按 AND 组合。
 
         `request_id` 是排障主入口：一次请求的全部日志（含轮换到别的渠道的
-        尝试）都带同一个 id，比按时间翻页快得多。
+        尝试）都带同一个 id，比按时间翻页快得多。`provider` / `credential_id`
+        是精确匹配（走单列索引）：历史行两列为 NULL，不匹配任何值；未知值
+        返回空列表而不是报错（前端筛选框允许自由输入）。
         """
         clauses: list[str] = []
         params: list[Any] = []
@@ -276,9 +283,16 @@ class LogRepository:
         if level:
             clauses.append("level = ?")
             params.append(level.upper())
+        if provider:
+            clauses.append("provider = ?")
+            params.append(provider)
+        if credential_id:
+            clauses.append("credential_id = ?")
+            params.append(credential_id)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = self._db.connect().execute(
-            f"SELECT seq, ts, level, logger, message, request_id FROM log_events"
+            "SELECT seq, ts, level, logger, message, request_id, provider,"
+            " credential_id FROM log_events"
             f"{where} ORDER BY seq DESC LIMIT ?", (*params, max(1, int(limit)))).fetchall()
         return [dict(row) for row in reversed(rows)]
 

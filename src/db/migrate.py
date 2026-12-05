@@ -140,7 +140,11 @@ SCHEMA_NAME = "schema.sql"
 # 这张表让「按凭证统计 /
 # 按 Key 账单与配额 / 失败归因」不再依赖明细保留期，是后续缩短明细保留期的
 # 前置条件。
-SCHEMA_VERSION = 45
+# 46：log_events 新增 provider / credential_id（日志归因：多账号池下「这条错误
+# 是哪个渠道 / 哪个凭证」是最高频的排障问题）。两列由日志写入封装处从请求上下文
+# 自动带出，老库补列后历史行为 NULL ＝「未标注」，NULL 不匹配任何筛选条件；
+# 索引在补列之后建（见 `_MIGRATION_INDEXES`）。
+SCHEMA_VERSION = 46
 
 # (表, 列定义)：历史库升级时逐条补列
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -228,6 +232,12 @@ _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     # 没有命中」，命中率与统计读路径与补列前一致（缓存默认关闭）。
     ("usage_events", "cache_hit INTEGER NOT NULL DEFAULT 0"),
     ("usage_hourly", "cache_hits INTEGER NOT NULL DEFAULT 0"),
+    # 日志归因（渠道 / 凭证）：写入时从请求上下文带出，老库补 NULL ＝「未标注」，
+    # 历史行不回溯；NULL 不匹配任何筛选条件，与补列前「只能按 request_id 查」
+    # 的可用性一致。credential_id 与 credentials.id 同为 TEXT（`cred_<hex>`），
+    # 不建外键：凭证删除后日志保留原值。
+    ("log_events", "provider TEXT"),
+    ("log_events", "credential_id TEXT"),
 )
 
 # 已废弃的表：schema.sql 里已删定义，但老库里可能还留着，必须显式清理。
@@ -263,6 +273,9 @@ _MIGRATION_INDEXES: tuple[tuple[str, str, str], ...] = (
     # 是 46k 次回表（实测 117ms → 79ms，约 1.5x）。这是**而不是**改写
     # `errors()` 的 SQL：改成先聚合成功集全表物化反而更慢（见该函数 docstring）。
     ("idx_usage_request_rescue", "usage_events", "request_id, username, ok"),
+    # 日志按渠道 / 凭证筛选：明细保留 45 天，筛「某渠道最近的报错」不能全表扫。
+    ("idx_log_events_provider", "log_events", "provider"),
+    ("idx_log_events_credential", "log_events", "credential_id"),
 )
 
 # 已废弃的索引：schema.sql / _MIGRATION_INDEXES 里已删定义，但老库里可能还留着。

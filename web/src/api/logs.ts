@@ -1,7 +1,7 @@
 import { ApiError } from "./client";
 import { acceptLanguageHeader } from "../i18n";
 
-/** 一行服务端日志（已脱敏；`request_id` 仅在有请求上下文时下发）。 */
+/** 一行服务端日志（已脱敏；`request_id` / 归因两列仅在上下文存在时下发）。 */
 export interface LogLine {
   seq: number;
   ts: number;
@@ -9,6 +9,10 @@ export interface LogLine {
   logger: string;
   message: string;
   request_id?: string;
+  /** 渠道内部标识（v46）：无请求上下文（启动期/后台任务）时不下发。 */
+  provider?: string;
+  /** 凭证 id（v46）：无请求上下文时不下发；凭证已删仍保留原值，供事后追责。 */
+  credential_id?: string;
 }
 
 export interface LogsResponse {
@@ -25,10 +29,17 @@ export type LogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL";
 
 export const LOG_LEVELS: LogLevel[] = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"];
 
-/** `GET /api/logs?limit=`：页面首次加载 / 不支持 SSE 时的兜底。 */
-export async function fetchLogs(limit?: number, signal?: AbortSignal): Promise<LogsResponse> {
+/** `GET /api/logs?limit=&provider=&credential_id=`：页面首次加载 / 不支持 SSE 时的兜底。 */
+export async function fetchLogs(
+  limit?: number,
+  signal?: AbortSignal,
+  filters: { provider?: string; credentialId?: string } = {},
+): Promise<LogsResponse> {
   const search = new URLSearchParams();
   if (limit !== undefined) search.set("limit", String(limit));
+  // 渠道 / 凭证筛选走服务端（精确匹配；历史行量大，前端只筛已拉到的这些）
+  if (filters.provider) search.set("provider", filters.provider);
+  if (filters.credentialId) search.set("credential_id", filters.credentialId);
   const text = search.toString();
   const response = await fetch(`/api/logs${text ? `?${text}` : ""}`, {
     credentials: "same-origin",
