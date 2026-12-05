@@ -303,6 +303,7 @@ class QoderClient(LazyClients):
         self._proxy = proxy
 
     # --------------------------------------------------------------- 推理流
+
     async def stream_chat(self, credential: QoderCredential, payload: dict[str, Any],
                           model: str) -> AsyncIterator[Event]:
         """COSY 签名 + 信封 SSE 解包。
@@ -362,6 +363,13 @@ class QoderClient(LazyClients):
         区域缺失/未知由 `openapi_base_for` 回落国内版，不抛错、不改签到语义。
         `host` 仍是覆盖点（测试 / 灰度 / 整站固定某区域）：只有它不是默认国内
         base 时才覆盖，否则按凭证区域走——与 `_gateway_hosts` 同口径。
+
+        白名单口径：启动期 `validate_qoder_endpoint_allowed` 只校验
+        `QODER_API_ENDPOINT` / `QODER_GATEWAY_ENDPOINT` 两个配置值，**不校验**
+        这里按凭证区域派生出的主机。故 `QODER_ALLOWED_ENDPOINTS` 默认必须同时
+        含两站 openapi（当前默认已含 `https://openapi.qoder.sh`）；收窄白名单
+        时删掉国际站主机不会在启动期报错，只会让 intl 凭证的签到打向白名单外
+        地址——README「端点」一节已注明。
         """
         default = qoder_events.REALM_CONFIGS[qoder_events.DEFAULT_REALM].openapi
         if self.host != default.rstrip("/"):

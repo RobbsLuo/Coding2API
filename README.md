@@ -206,9 +206,9 @@ curl http://127.0.0.1:8000/v1/embeddings \
 
 [Qoder](https://qoder.com)，需真实账号：点「登录 Qoder」走设备码授权。上游私有 COSY 协议 → 本服务签名 + 解包；对外仍是标准 OpenAI。
 
-- **额度与签到**：`/api/v2/quota/usage`；签到为活动制 `/sash/api/v1/me/campaigns`（积分累积），旧 `daily-check-in` 仅回退。**活动每日 10:00（UTC+8）刷新**，领取后 30 天有效。国际站无签到接口（404）。
+- **额度与签到**：`/api/v2/quota/usage`；签到为活动制 `/sash/api/v1/me/campaigns`（积分累积），旧 `daily-check-in` 仅回退。**活动每日 10:00（UTC+8）刷新**，领取后 30 天有效。签到端点国内/国际同形（`/sash/api/v1/me/campaigns` 与 `.../claim`），base 按**凭证区域**自动选：CN 凭证打 `openapi.qoder.com.cn`、intl 凭证打 `openapi.qoder.sh`（区域缺失/未知回落国内），国际版每日 100 Credits 同一套流程领取，不需要改 `QODER_API_ENDPOINT`。
 - **逐包到期（网页 Cookie）**：`/api/v2/quota/usage` 只给两桶汇总（顶层 `expiresAt` 是周期重置哨兵 `9999-12-31`）。网页账号页 `GET {website}/api/v2/me/usages/big_model_credits` 才有逐包 `expires_at`，但只认网页登录会话（device token 401）。凭证行「更多 → 网页 Cookie」粘贴后改走网页接口：明细按包展开、到期阶梯参与「快过期先用」。Cookie 加密落库、不回显、导出不含；过期（401）时静默回退汇总口径。
-- **端点**：默认国内版（`openapi.qoder.com.cn` + `gateway.qoder.com.cn`）；国际站改 `QODER_API_ENDPOINT=https://openapi.qoder.sh` 并加白名单。
+- **端点**：默认国内版（`openapi.qoder.com.cn` + `gateway.qoder.com.cn`）。`QODER_API_ENDPOINT` 只用于「整站固定某区域」（非默认值时覆盖凭证区域，测试 / 灰度），按区域路由是默认行为；国际站推理网关改 `QODER_GATEWAY_ENDPOINT=https://api1.qoder.sh`。`QODER_ALLOWED_ENDPOINTS` 默认已含两站主机，**收窄时须保留 `https://openapi.qoder.sh`**：启动期白名单只校验配置的端点，不校验按凭证区域派生出的主机，删掉后 intl 凭证的签到会打向白名单外地址。
 - **错误语义**：自身节点故障包成 400（`[FAIL]node:…`）→ 只冷却该模型；流中 `body:"null"` 保活帧跳过；「排队中」包成 403 且标记藏在序列化字符串里 → 等上游点名秒数后原号重开；「每日计费次数用尽」（403 `code 110`）→ 额度类，冷却到次日 04:00，不硬禁用。
 
 ### CodeArts（`codearts`）
