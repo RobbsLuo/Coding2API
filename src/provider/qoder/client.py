@@ -105,6 +105,40 @@ def realm_for(credential: QoderCredential,
     return default
 
 
+def realm_config_for(credential: QoderCredential):
+    """凭证所属区域配置：显式 realm 优先，其次按 `domain` 推断（同 realm_for）。
+
+    只给 `domain=qoder.sh` 的手工凭证也要拿到国际版主机与 website。
+    """
+    realm = realm_for(credential)
+    if realm == credential.realm:
+        return credential.realm_config()
+    return qoder_events.get_realm_config(realm)
+
+
+def openapi_host(credential: QoderCredential, fallback: str) -> str:
+    """业务端点主机：按凭证 realm 解析，解析不到回退 `fallback`（= client.host）。
+
+    `self.host` 只是**部署默认区域**的 openapi 主机；凭证自带 realm/domain 时
+    必须按它解析（否则 intl 凭证的额度/签到/刷新全打到国内主机 → 401/404）。
+    解析异常不打断额度/签到流程：回退并记 warning。
+    """
+    try:
+        if not credential.realm and not credential.domain:
+            return fallback                     # 凭证没声明区域：用部署默认主机
+        config = realm_config_for(credential)
+        host = str(getattr(config, "openapi", "") or "").rstrip("/")
+    except Exception:                                   # noqa: BLE001 - 脏凭证不得中断探测
+        logger.warning("Qoder 凭证 realm 配置解析失败（realm=%r），回退 %s",
+                       getattr(credential, "realm", ""), fallback, exc_info=True)
+        return fallback
+    if not host:
+        logger.warning("Qoder 凭证 realm 配置缺少 openapi（realm=%r），回退 %s",
+                       getattr(credential, "realm", ""), fallback)
+        return fallback
+    return host
+
+
 def build_openapi_headers(credential: QoderCredential) -> dict[str, str]:
     """openapi 业务端点的纯 Bearer 头（无 COSY 签名）。
 
@@ -113,7 +147,7 @@ def build_openapi_headers(credential: QoderCredential) -> dict[str, str]:
     """
     from .cosy import derive_id
 
-    config = credential.realm_config()
+    config = realm_config_for(credential)
     return {
         "Content-Type": "application/json",
         "Accept": "application/json, text/plain, */*",
@@ -462,7 +496,8 @@ class QoderClient(LazyClients):
             web = await self._probe_web_quota(credential)
             if web is not None:
                 return web
-        data = await self._get_json(f"{self.host}{EP_QUOTA}", credential)
+        data = await self._get_json(
+            f"{self._openapi(credential)}{EP_QUOTA}", credential)
         return qoder_events.parse_quota(data, now=self._now())
 
     async def _probe_web_quota(self, credential: QoderCredential) -> Quota | None:
@@ -506,7 +541,7 @@ class QoderClient(LazyClients):
         """
         try:
             data = await self._get_json(
-                f"{self.host}{EP_CAMPAIGNS}", credential,
+                f"{self._openapi(credential)}{EP_CAMPAIGNS}", credential,
                 extra_headers=CAMPAIGN_HEADERS)
         except UpstreamHTTPError as error:
             if error.status not in CHECKIN_UNAVAILABLE_STATUS:
@@ -550,7 +585,7 @@ class QoderClient(LazyClients):
         接口不存在（404/405/410）返回 `(None, 原因)`——国际版实测如此，
         这是「本区域没有该活动」而不是错误。
         """
-        url = f"{self.host}{EP_CHECKIN_STATUS}"
+        url = f"{self._openapi(credential)}{EP_CHECKIN_STATUS}"
         try:
             data = await self._get_json(url, credential)
         except UpstreamHTTPError as error:
@@ -565,7 +600,7 @@ class QoderClient(LazyClients):
         """签到状态；返回 `(status, 不可用原因)`。优先活动制，回退旧接口。"""
         try:
             data = await self._get_json(
-                f"{self.host}{EP_CAMPAIGNS}", credential,
+                f"{self._openapi(credential)}{EP_CAMPAIGNS}", credential,
                 extra_headers=CAMPAIGN_HEADERS)
         except UpstreamHTTPError as error:
             if error.status not in CHECKIN_UNAVAILABLE_STATUS:
@@ -584,7 +619,8 @@ class QoderClient(LazyClients):
         自然人已领——两者归一为「今日已签」，否则 CheckinTask 会每 10 分钟无谓重试。
         """
         campaign_id = str(campaign.get("campaignId") or "")
-        url = f"{self.host}{EP_CAMPAIGN_CLAIM.format(campaign_id=campaign_id)}"
+        url = (f"{self._openapi(credential)}"
+               f"{EP_CAMPAIGN_CLAIM.format(campaign_id=campaign_id)}")
         data = await self._post_json(url, {}, credential,
                                      extra_headers=CAMPAIGN_HEADERS)
         if qoder_events.claim_already_done(data):
@@ -603,7 +639,7 @@ class QoderClient(LazyClients):
 
     async def _claim_legacy_checkin(self, credential: QoderCredential,
                                     status: CheckinStatus | None) -> CheckinResult:
-        url = f"{self.host}{EP_CHECKIN_CLAIM}"
+        url = f"{self._openapi(credential)}{EP_CHECKIN_CLAIM}"
         try:
             data = await self._post_json(url, {}, credential)
         except UpstreamHTTPError as error:
@@ -629,12 +665,16 @@ class QoderClient(LazyClients):
 
     async def fetch_userinfo(self, credential: QoderCredential) -> dict[str, Any]:
         """`GET {openapi}/api/v1/userinfo`（补齐 uid / 昵称 / 组织）。"""
-        return await self._get_json(f"{self.host}{EP_USERINFO}", credential)
+        return await self._get_json(f"{self._openapi(credential)}{EP_USERINFO}",
+                                    credential)
 
     # ---------------------------------------------------------------- 刷新
 
     async def refresh_token(self, credential: QoderCredential) -> dict[str, Any]:
         """`POST {openapi}/api/v1/deviceToken/refresh` → 新凭证 dict。
+
+        `{openapi}` 同样按凭证 realm 解析（额度打国际版而刷新打国内会让
+        intl 凭证永远刷不出 token）。
 
         返回 `dict`（而非凭证对象）以对齐任务层语义：RefreshTask 直接把它写回
         `credential_data`。刷新成功后旧 COSY 会话立即失效（token 变了）。
@@ -643,7 +683,7 @@ class QoderClient(LazyClients):
         if not credential.refresh_token:
             raise UpstreamProtocolViolation("credential missing refresh_token")
         data = await self._post_json(
-            f"{self.host}{qoder_events.EP_DEVICE_REFRESH}",
+            f"{self._openapi(credential)}{qoder_events.EP_DEVICE_REFRESH}",
             {"refresh_token": credential.refresh_token}, credential,
             skip_auth=True)
         refreshed = merge_refreshed(credential, data)
@@ -654,6 +694,10 @@ class QoderClient(LazyClients):
                     config.domain)
         return refreshed.to_dict()
     # --------------------------------------------------------------- 内部
+
+    def _openapi(self, credential: QoderCredential) -> str:
+        """业务端点主机：凭证 realm 优先，`self.host` 兜底（见 openapi_host）。"""
+        return openapi_host(credential, self.host)
 
     async def _get_json(self, url: str, credential: QoderCredential, *,
                         extra_headers: dict[str, str] | None = None,
