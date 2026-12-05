@@ -420,7 +420,7 @@ def _is_blocked_host_address(text: str) -> bool:
     """单个解析结果是否指向禁止出站的地址（SSRF 黑名单）。
 
     这里**复制**了一份 `runtime_settings._is_blocked_webhook_host` 的判定而不
-    直接 import 它：`provider/base.py` 是中立协议层，被九个渠道与测试替身
+    直接 import 它：`provider/base.py` 是中立协议层，被内置渠道与测试替身
     普遍 import；`runtime_settings` 依赖 `config.Settings`（pydantic-settings），
     反向依赖会让协议层拖上配置模块的装载链，也让「provider 不 import config」
     这条分层约定失效。两处口径必须保持一致，改动其一要同步另一处。

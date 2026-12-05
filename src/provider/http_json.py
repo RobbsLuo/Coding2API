@@ -1,6 +1,6 @@
 """上游短请求的统一错误路径：非 2xx → 有界读 body 上抛；2xx → 解析 JSON。
 
-十个渠道客户端里反复出现同一段样板（以 generic 为例）：
+内置渠道客户端里反复出现同一段样板（以 generic 为例）：
 
 ```python
 if response.status_code >= 400:

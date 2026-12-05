@@ -1,6 +1,6 @@
 """通用 OpenAI 兼容上游（自行部署 / 第三方官方 API）。
 
-十渠道都是**协议私有**的订阅池，加一家要改八九处代码；但 Command Code、Kimi
+内置渠道都是**协议私有**的订阅池，加一家要改八九处代码；但 Command Code、Kimi
 Code、MiniMax、智谱、自建 vLLM / LiteLLM 这些**本身就是标准 OpenAI 端点**，
 不需要逆向。这个渠道把它们接进来，一个部署配置一条（`GENERIC_API_ENDPOINT`）。
 
