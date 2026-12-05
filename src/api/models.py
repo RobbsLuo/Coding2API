@@ -39,13 +39,14 @@ import time
 import weakref
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
 from ..auth.access import model_allowed
 from ..benchmarks import BenchmarkTable
 from ..compat.openai.errors import error_payload
 from ..db.crypto import CredentialDecryptError
+from ..engine.model_resolver import ANTHROPIC_MODEL_PREFIX
 from ..engine.reasoning import parse_effort_map
 from ..error_text import error_text
 from ..model_alias import parse_model_aliases
@@ -626,6 +627,57 @@ async def list_models(services: Services,
     return _build_response(services, connected, "", benchmarks)
 
 
+#: Anthropic 官方模型列表 `limit` 的上限（自用规模不做游标分页）。
+ANTHROPIC_MODELS_MAX_LIMIT = 1000
+
+
+def _anthropic_items(services: Services,
+                     entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """定稿条目 → `anthropic/<渠道>/<模型>` 合成条目（按渠道、模型字典序）。
+
+    **一条真实条目展开成多条**：多渠道模型的每个渠道各占一条，因为合成 id
+    里带渠道、且用户回传它时就是要钉死那个渠道（`model@渠道` 语义）。只列
+    当前有可用凭证的渠道——`entries` 已按凭证与白名单滤过（`_served_entries`），
+    故不会出现幽灵模型。
+
+    `created_at` 取该渠道上次拉取列表的时间（`model_list_fetched_at` 记的是
+    `time.monotonic()`，换算回 epoch）；从未拉过（冷启动无快照）则用当前时间，
+    不编造历史。
+    """
+    now_monotonic, now_epoch = time.monotonic(), int(time.time())
+    items: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        display = entry["meta"].get("name") or entry["id"]
+        for provider_id in entry["providers"]:
+            raw_id = entry["raw_ids"].get(provider_id)
+            if not raw_id:
+                continue
+            model_id = f"{ANTHROPIC_MODEL_PREFIX}{provider_id}/{raw_id}"
+            if model_id in items:
+                continue
+            fetched = services.model_list_fetched_at.get(provider_id)
+            items[model_id] = {
+                "type": "model", "id": model_id, "display_name": display,
+                "created_at": (now_epoch - int(now_monotonic - fetched)
+                               if fetched else now_epoch),
+            }
+    return [items[model_id] for model_id in sorted(items)]
+
+
+def _anthropic_response(items: list[dict[str, Any]],
+                        limit: int | None) -> dict[str, Any]:
+    """Anthropic 官方形状（`data` + `has_more` + `first_id`/`last_id`）。
+
+    `limit` 缺省 = 全量，上限 1000（与官方一致）；`after_id` / `before_id` 忽略，
+    `has_more` 恒 false——自用规模不做游标分页。
+    """
+    if limit is not None:
+        items = items[:max(1, min(limit, ANTHROPIC_MODELS_MAX_LIMIT))]
+    return {"data": items, "has_more": False,
+            "first_id": items[0]["id"] if items else None,
+            "last_id": items[-1]["id"] if items else None}
+
+
 def create_router(services: Services) -> APIRouter:
     router = APIRouter()
 
@@ -636,6 +688,26 @@ def create_router(services: Services) -> APIRouter:
                              principal: ApiKeyPrincipal = Depends(api_key_user_anthropic)):
         return await serve_models(services, principal.allowed_models, request,
                                   user_allowed_models=principal.user_allowed_models)
+
+    @router.get("/anthropic/v1/models")
+    async def list_anthropic_models(
+            request: Request, limit: int | None = Query(default=None),
+            principal: ApiKeyPrincipal = Depends(api_key_user_anthropic)):
+        """Anthropic 出口的模型发现（`anthropic/<渠道>/<模型>` 合成 id）。
+
+        Claude Code 只能从 `GET {ANTHROPIC_BASE_URL}/v1/models` 自动发现模型，
+        而那个出口给的是归一键（没有渠道，多渠同模型时执行侧不钉渠道）。这里
+        单开一条**不改 `/v1/models` 响应结构**的视图：每条 id 带渠道，回填到
+        `/v1/messages` 的 `model` 就能钉死该渠道（解析见
+        `engine.model_resolver.strip_anthropic_prefix`）。
+
+        鉴权与白名单完全复用 `/v1/models`（同一 dependency + `_served_entries`）：
+        无凭证渠道、Key 白名单外的模型都不出现。
+        """
+        connected = await _revalidated_providers(services)
+        entries = _served_entries(services, connected, principal.allowed_models,
+                                  principal.user_allowed_models)
+        return _anthropic_response(_anthropic_items(services, entries), limit)
 
     @router.get("/v1/models/{model_id:path}")
     async def get_v1_model(model_id: str, request: Request,

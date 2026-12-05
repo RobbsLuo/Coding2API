@@ -109,11 +109,40 @@ def ordered_fallback_chain(model: str, groups: dict[str, tuple[str, ...]]) -> tu
     return ()
 
 
+#: Anthropic 出口合成模型 id 的命名空间前缀（`anthropic/<渠道>/<模型>`）。
+#: 只作前缀命名空间，解析时剥掉，不参与渠道/模型匹配。
+ANTHROPIC_MODEL_PREFIX = "anthropic/"
+
+
 @dataclass(frozen=True, slots=True)
 class ModelTarget:
     model: str                        # 归一化后的模型名（去掉 @provider）
     providers: tuple[str, ...]        # 候选 provider 顺序
     forced: bool = False              # 是否由 @provider 强制
+
+
+def strip_anthropic_prefix(raw: str,
+                          catalog: ProviderCatalog | None = None) -> str:
+    """剥掉 `GET /anthropic/v1/models` 合成 id 的前导 `anthropic/` 命名空间。
+
+    合成 id 形如 `anthropic/<渠道>/<模型原代号>`（见 `api.models`），客户端会把
+    列表里拿到的那串**原样**回填到 `/v1/messages` 的 `model`，故解析入口必须
+    认它。剥法只有一种：去掉 `anthropic/`，剩下的 `渠道/模型` 按 `模型@渠道`
+    的等价写法（`/` 分隔）命中；剥完仍对不上渠道（模型 id 自己带斜杠，如 kilo
+    的 `dots-studio/dots-3-note-preview:free`）则回落原串，交给原有扁平名逻辑
+    与报错——绝不能把「剥前缀」变成一条新的静默失败路径。
+
+    大小写不敏感（客户端可能把 id 规整过）；`anthropic/` 之外的前缀一律不认。
+    """
+    catalog = catalog if catalog is not None else ProviderCatalog()
+    lowered = raw.lower()
+    if not lowered.startswith(ANTHROPIC_MODEL_PREFIX):
+        return raw
+    rest = raw[len(ANTHROPIC_MODEL_PREFIX):]
+    provider, separator, name = rest.partition("/")
+    if not separator or not name or provider.strip().lower() not in catalog:
+        return raw
+    return f"{name.strip()}@{provider.strip().lower()}"
 
 
 def resolve(model: str | None, default_model: str,
@@ -123,12 +152,14 @@ def resolve(model: str | None, default_model: str,
     "" / "auto" / None → 默认模型，全部 provider 参与
     "glm-5.2"          → 扁平名，全部 provider 参与
     "glm-5.2@trae"     → 强制 trae；未知 provider → UnknownModelError
+    "anthropic/trae/glm-5.3" → 剥掉前导 `anthropic/`，等价于 `trae/glm-5.3`
+                        （见 `strip_anthropic_prefix`）；剥完不认得就按原样走
 
     `catalog` 是**所属 app** 的渠道目录（内置 + 本部署的通用实例）；不传时
     只有内置渠道——动态实例必须显式注入，绝不从进程全局状态里猜。
     """
     catalog = catalog if catalog is not None else ProviderCatalog()
-    raw = (model or "").strip()
+    raw = strip_anthropic_prefix((model or "").strip(), catalog)
     if raw == "" or raw.lower() == "auto":
         raw = default_model
     if "@" in raw:
