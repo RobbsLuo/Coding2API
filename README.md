@@ -376,7 +376,7 @@ claude
 ```
 
 - **鉴权**：`x-api-key` 与 `Authorization: Bearer` 都接受（`/v1/models` 同）。
-- **模型名**：`GET /anthropic/v1/models` 返回 `anthropic/<渠道>/<模型>` 合成 id 列表（Anthropic 形状，`limit` 默认全量）——Claude Code 能从 `ANTHROPIC_BASE_URL` 直接列出来，也可以手填 `ANTHROPIC_MODEL=anthropic/<渠道>/<模型>`；`<渠道>` 即 `模型@渠道` 里的渠道 key（`codebuddy` / `trae` / `kilo` / `generic:xxx` …），id 原样提交给 `/v1/messages` 就会钉死该渠道。
+- **模型名**：`GET /anthropic/v1/models` 返回 `anthropic/<渠道>/<模型>` 合成 id 列表（Anthropic 形状，`limit` 默认全量）——Claude Code 能从 `ANTHROPIC_BASE_URL` 直接列出来，也可以手填 `ANTHROPIC_MODEL=anthropic/<渠道>/<模型>`；`<渠道>` 即 `模型@渠道` 里的渠道 key（`codebuddy` / `trae` / `kilo` / `generic`，或 `GENERIC_CHANNELS` 里配的实例名），id 原样提交给 `/v1/messages` 就会钉死该渠道。
 - **流式**：`message_start` → `content_block_*` → `message_delta` → `message_stop`，无 `[DONE]`；thinking 块在 `content_block_stop` 前补 `signature_delta`。
 - **缓存命中**：usage 拆两笔——`input_tokens` 只计未命中，命中另记 `cache_read_input_tokens`。
 - **`count_tokens`**：本地估算，不转发。**图片**：`image` 块归一为 chat `image_url`。

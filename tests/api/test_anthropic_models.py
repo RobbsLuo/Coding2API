@@ -195,6 +195,23 @@ def test_synthetic_id_routes_back_to_channel_model(tmp_path):
     assert trae.seen == ["glm-5.3"]
 
 
+def test_synthetic_id_passes_key_allowlist(tmp_path):
+    """白名单 Key 拿到合成 id 后原样回传 → 不能被白名单判 400（列表与执行同口径）。"""
+    trae = _Recording("trae", [("glm-5.3", "GLM 5.3")])
+    app = _app(tmp_path, providers={"trae": trae})
+    app.state.credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    key = app.state.api_keys.create("root", allowed_models="glm-*")["api_key"]
+    with TestClient(app) as client:
+        model_id = client.get("/anthropic/v1/models",
+                              headers={"x-api-key": key}).json()["data"][0]["id"]
+        response = client.post("/v1/messages", headers={"x-api-key": key},
+                               json={"model": model_id, "max_tokens": 16,
+                                     "messages": [{"role": "user", "content": "hi"}]})
+    assert model_id == "anthropic/trae/glm-5.3"
+    assert response.status_code == 200
+    assert trae.seen == ["glm-5.3"]
+
+
 def test_strip_anthropic_prefix_branches():
     catalog = ProviderCatalog()
     # 前缀剥离：`anthropic/<渠道>/<模型>` → `模型@渠道`
