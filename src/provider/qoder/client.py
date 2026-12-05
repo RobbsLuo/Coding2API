@@ -303,7 +303,6 @@ class QoderClient(LazyClients):
         self._proxy = proxy
 
     # --------------------------------------------------------------- 推理流
-
     async def stream_chat(self, credential: QoderCredential, payload: dict[str, Any],
                           model: str) -> AsyncIterator[Event]:
         """COSY 签名 + 信封 SSE 解包。
@@ -355,6 +354,19 @@ class QoderClient(LazyClients):
         if configured and configured[0] != self.gateway:
             configured = [self.gateway, *configured[1:]]
         return configured or [self.gateway]
+
+    def _openapi_base(self, credential: QoderCredential) -> str:
+        """业务端点 base：按**凭证区域**选 cn/intl，显式覆盖优先。
+
+        国内 `openapi.qoder.com.cn`、国际 `openapi.qoder.sh`（端点路径同形）。
+        区域缺失/未知由 `openapi_base_for` 回落国内版，不抛错、不改签到语义。
+        `host` 仍是覆盖点（测试 / 灰度 / 整站固定某区域）：只有它不是默认国内
+        base 时才覆盖，否则按凭证区域走——与 `_gateway_hosts` 同口径。
+        """
+        default = qoder_events.REALM_CONFIGS[qoder_events.DEFAULT_REALM].openapi
+        if self.host != default.rstrip("/"):
+            return self.host
+        return qoder_events.openapi_base_for(realm_for(credential))
 
     def _decode_frame(self, frame: Any) -> list[Event]:
         """信封帧 → 中立事件（流内错误归一为带分类的 ERROR 事件）。"""
@@ -462,7 +474,8 @@ class QoderClient(LazyClients):
             web = await self._probe_web_quota(credential)
             if web is not None:
                 return web
-        data = await self._get_json(f"{self.host}{EP_QUOTA}", credential)
+        base = self._openapi_base(credential)
+        data = await self._get_json(f"{base}{EP_QUOTA}", credential)
         return qoder_events.parse_quota(data, now=self._now())
 
     async def _probe_web_quota(self, credential: QoderCredential) -> Quota | None:
@@ -506,7 +519,7 @@ class QoderClient(LazyClients):
         """
         try:
             data = await self._get_json(
-                f"{self.host}{EP_CAMPAIGNS}", credential,
+                f"{self._openapi_base(credential)}{EP_CAMPAIGNS}", credential,
                 extra_headers=CAMPAIGN_HEADERS)
         except UpstreamHTTPError as error:
             if error.status not in CHECKIN_UNAVAILABLE_STATUS:
@@ -550,7 +563,7 @@ class QoderClient(LazyClients):
         接口不存在（404/405/410）返回 `(None, 原因)`——国际版实测如此，
         这是「本区域没有该活动」而不是错误。
         """
-        url = f"{self.host}{EP_CHECKIN_STATUS}"
+        url = f"{self._openapi_base(credential)}{EP_CHECKIN_STATUS}"
         try:
             data = await self._get_json(url, credential)
         except UpstreamHTTPError as error:
@@ -565,7 +578,7 @@ class QoderClient(LazyClients):
         """签到状态；返回 `(status, 不可用原因)`。优先活动制，回退旧接口。"""
         try:
             data = await self._get_json(
-                f"{self.host}{EP_CAMPAIGNS}", credential,
+                f"{self._openapi_base(credential)}{EP_CAMPAIGNS}", credential,
                 extra_headers=CAMPAIGN_HEADERS)
         except UpstreamHTTPError as error:
             if error.status not in CHECKIN_UNAVAILABLE_STATUS:
@@ -584,7 +597,8 @@ class QoderClient(LazyClients):
         自然人已领——两者归一为「今日已签」，否则 CheckinTask 会每 10 分钟无谓重试。
         """
         campaign_id = str(campaign.get("campaignId") or "")
-        url = f"{self.host}{EP_CAMPAIGN_CLAIM.format(campaign_id=campaign_id)}"
+        path = EP_CAMPAIGN_CLAIM.format(campaign_id=campaign_id)
+        url = f"{self._openapi_base(credential)}{path}"
         data = await self._post_json(url, {}, credential,
                                      extra_headers=CAMPAIGN_HEADERS)
         if qoder_events.claim_already_done(data):
@@ -603,7 +617,7 @@ class QoderClient(LazyClients):
 
     async def _claim_legacy_checkin(self, credential: QoderCredential,
                                     status: CheckinStatus | None) -> CheckinResult:
-        url = f"{self.host}{EP_CHECKIN_CLAIM}"
+        url = f"{self._openapi_base(credential)}{EP_CHECKIN_CLAIM}"
         try:
             data = await self._post_json(url, {}, credential)
         except UpstreamHTTPError as error:
@@ -629,7 +643,8 @@ class QoderClient(LazyClients):
 
     async def fetch_userinfo(self, credential: QoderCredential) -> dict[str, Any]:
         """`GET {openapi}/api/v1/userinfo`（补齐 uid / 昵称 / 组织）。"""
-        return await self._get_json(f"{self.host}{EP_USERINFO}", credential)
+        base = self._openapi_base(credential)
+        return await self._get_json(f"{base}{EP_USERINFO}", credential)
 
     # ---------------------------------------------------------------- 刷新
 
@@ -643,7 +658,7 @@ class QoderClient(LazyClients):
         if not credential.refresh_token:
             raise UpstreamProtocolViolation("credential missing refresh_token")
         data = await self._post_json(
-            f"{self.host}{qoder_events.EP_DEVICE_REFRESH}",
+            f"{self._openapi_base(credential)}{qoder_events.EP_DEVICE_REFRESH}",
             {"refresh_token": credential.refresh_token}, credential,
             skip_auth=True)
         refreshed = merge_refreshed(credential, data)

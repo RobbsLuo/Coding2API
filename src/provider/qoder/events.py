@@ -188,6 +188,16 @@ def detect_realm_from_domain(domain: str) -> str:
     return "cn"
 
 
+def openapi_base_for(realm: str) -> str:
+    """该区域的 openapi base（业务/签到端点前缀）。
+
+    区域未知或缺失时回落国内版，与 `get_realm_config` 同口径（不抛错、不静默
+    改路由）：签到端点国内/国际同形，只有主机不同，打错主机等于把凭证发给
+    另一区域的网关。
+    """
+    return get_realm_config(realm).openapi.rstrip("/")
+
+
 def gateway_candidates(realm: str) -> list[str]:
     """该区域的推理主机候选（主选 + 官方故障切换域名，去重保序）。"""
     config = get_realm_config(realm)
