@@ -92,6 +92,35 @@ def test_login_throttle_success_clears_user_window(app):
     )
 
 
+def test_login_cross_ip_username_window_blocks_other_users_ok(app):
+    """跨 IP 打同一用户名 → 429；其他用户名在任意 IP 下仍能正常尝试。
+
+    `max_per_ip` / `max_per_user` 放到很大，只留跨 IP 用户名窗口生效，
+    确保 429 来自新维度而不是既有两级。
+    """
+    _app, client = app
+    _app.state.services.login_throttle = LoginThrottle(
+        limits=ThrottleLimits(max_per_user=100, max_per_ip=100, max_global=100,
+                              max_per_username_global=3))
+    payload = {"username": "root", "password": "wrong"}
+    for _ in range(3):
+        assert client.post("/api/auth/login", json=payload).status_code == 401
+    # 同一 TestClient（同 IP）也用完了 per_user 之外的跨 IP 额度 → 429
+    assert client.post("/api/auth/login", json=payload).status_code == 429
+    # 其他用户名不受牵连（per_ip 已放宽到 100）
+    assert (
+        client.post("/api/auth/login",
+                    json={"username": "other", "password": "wrong"}).status_code
+        == 401
+    )
+    # 成功登录清空该用户名的跨 IP 计数
+    assert (
+        client.post("/api/auth/login",
+                    json={"username": "root", "password": "rootpw"}).status_code
+        == 200
+    )
+
+
 # ------------------------------------------------------------------- CSRF
 
 
