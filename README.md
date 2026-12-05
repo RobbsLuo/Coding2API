@@ -1029,6 +1029,7 @@ pnpm build
 | [`diagrams/coding2api-permission-matrix.html`](diagrams/coding2api-permission-matrix.html) | 三角色权限矩阵 |
 | [`diagrams/coding2api-request-sequence.html`](diagrams/coding2api-request-sequence.html) | 请求主链路时序图 |
 | [`diagrams/coding2api-credential-lifecycle.html`](diagrams/coding2api-credential-lifecycle.html) | 凭证调度状态机 |
+| [`CHANGELOG.md`](CHANGELOG.md) | 版本变更说明（Keep a Changelog）；每个 GitHub Release 正文由发布流水线自动生成 |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 提 issue / PR 的流程与门槛 |
 | [`SECURITY.md`](SECURITY.md) | 漏洞报告渠道与部署方信任边界 |
 | [`CITATION.cff`](CITATION.cff) | 引用信息（GitHub「Cite this repository」） |
