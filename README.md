@@ -206,9 +206,9 @@ curl http://127.0.0.1:8000/v1/embeddings \
 
 [Qoder](https://qoder.com)，需真实账号：点「登录 Qoder」走设备码授权。上游私有 COSY 协议 → 本服务签名 + 解包；对外仍是标准 OpenAI。
 
-- **额度与签到**：`/api/v2/quota/usage`；签到为活动制 `/sash/api/v1/me/campaigns`（积分累积），旧 `daily-check-in` 仅回退。**活动每日 10:00（UTC+8）刷新**，领取后 30 天有效。签到端点国内/国际同形（`/sash/api/v1/me/campaigns` 与 `.../claim`），base 按**凭证区域**自动选：CN 凭证打 `openapi.qoder.com.cn`、intl 凭证打 `openapi.qoder.sh`（区域缺失/未知回落国内），国际版每日 100 Credits 同一套流程领取，不需要改 `QODER_API_ENDPOINT`。
+- **额度与签到**：`/api/v2/quota/usage`；签到为活动制 `/sash/api/v1/me/campaigns`（积分累积），旧 `daily-check-in` 仅回退。**活动每日 10:00（UTC+8）刷新**，领取后 30 天有效。签到端点国内/国际同形（`/sash/api/v1/me/campaigns` 与 `.../claim`），主机按**凭证区域**（realm，缺失时按 `domain` 推断）自动选：CN 凭证打 `openapi.qoder.com.cn`、intl 凭证打 `openapi.qoder.sh`，国际版每日 100 Credits 走同一套流程。区域缺失/未知时回落国内主机。
 - **逐包到期（网页 Cookie）**：`/api/v2/quota/usage` 只给两桶汇总（顶层 `expiresAt` 是周期重置哨兵 `9999-12-31`）。网页账号页 `GET {website}/api/v2/me/usages/big_model_credits` 才有逐包 `expires_at`，但只认网页登录会话（device token 401）。凭证行「更多 → 网页 Cookie」粘贴后改走网页接口：明细按包展开、到期阶梯参与「快过期先用」。Cookie 加密落库、不回显、导出不含；过期（401）时静默回退汇总口径。
-- **端点**：默认国内版（`openapi.qoder.com.cn` + `gateway.qoder.com.cn`）。`QODER_API_ENDPOINT` 只用于「整站固定某区域」（非默认值时覆盖凭证区域，测试 / 灰度），按区域路由是默认行为；国际站推理网关改 `QODER_GATEWAY_ENDPOINT=https://api1.qoder.sh`。`QODER_ALLOWED_ENDPOINTS` 默认已含两站主机，**收窄时须保留 `https://openapi.qoder.sh`**：启动期白名单只校验配置的端点，不校验按凭证区域派生出的主机，删掉后 intl 凭证的签到会打向白名单外地址。
+- **端点**：默认国内版（`openapi.qoder.com.cn` + `gateway.qoder.com.cn`）。业务端点主机以**凭证区域**为准，`QODER_API_ENDPOINT` 只是「凭证没声明区域时」的兜底主机（老数据 / 手工配置），不能用来把国内凭证改道国际站；推理网关同理，国际站改 `QODER_GATEWAY_ENDPOINT=https://api1.qoder.sh`。`QODER_ALLOWED_ENDPOINTS` 默认已含两站主机。
 - **错误语义**：自身节点故障包成 400（`[FAIL]node:…`）→ 只冷却该模型；流中 `body:"null"` 保活帧跳过；「排队中」包成 403 且标记藏在序列化字符串里 → 等上游点名秒数后原号重开；「每日计费次数用尽」（403 `code 110`）→ 额度类，冷却到次日 04:00，不硬禁用。
 
 ### CodeArts（`codearts`）
@@ -722,7 +722,7 @@ uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqli
 | `ZEN_BRIDGE_PROXY` | 空 | 侧车出站代理（如 `http://host.docker.internal:7897`）。免费额度还按**出口 IP** 分桶：本机 IP 耗尽时换出口即可继续 |
 | `KILO_API_ENDPOINT` | `https://api.kilo.ai/api/gateway` | Kilo 上游地址 |
 | `KILO_ALLOWED_ENDPOINTS` | `https://api.kilo.ai/api/gateway` | Kilo 白名单 |
-| `QODER_API_ENDPOINT` | `https://openapi.qoder.com.cn` | Qoder openapi（额度 / 登录）；国际站 `https://openapi.qoder.sh` |
+| `QODER_API_ENDPOINT` | `https://openapi.qoder.com.cn` | Qoder openapi 兜底主机（凭证未声明区域时用）；国际站 `https://openapi.qoder.sh` |
 | `QODER_GATEWAY_ENDPOINT` | `https://gateway.qoder.com.cn` | Qoder 推理网关；国际站 `https://api1.qoder.sh` |
 | `QODER_ALLOWED_ENDPOINTS` | 国内 + 国际站（见 compose） | Qoder 白名单 |
 | `CODEARTS_API_ENDPOINT` | `https://snap-access.cn-north-4.myhuaweicloud.com` | CodeArts snap 引擎 |
