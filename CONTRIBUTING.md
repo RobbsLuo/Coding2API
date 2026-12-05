@@ -32,6 +32,7 @@ pnpm exec tsc --noEmit && pnpm exec vitest run && pnpm build
 - 测试不得依赖本地 `.env`，构造 `Settings` 一律显式传值。
 - **schema 只加不改**；删表要在 `_MIGRATION_DROPS` 补一条并 `SCHEMA_VERSION + 1`，附老库升级测试。
 - 行为变更（API 语义、schema、上游解析）需同步 `PROPOSAL.md` / `README.md`。
+- 打 tag 前在同一个 PR 内更新 [`CHANGELOG.md`](CHANGELOG.md)：版本变化看 CHANGELOG，GitHub Release 正文由发布流水线自动生成并附镜像 tag 与 digest。
 - **推送后确认 CI 全绿**（backend / platform / frontend / security / compose 五个 job；platform 在 `windows-latest` 上验证无 `fcntl` 时导入不炸）。
 
 ## 写文档

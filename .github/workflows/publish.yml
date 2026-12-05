@@ -13,7 +13,7 @@ on:
 # GITHUB_TOKEN 自带 packages:write（README → Packages → GitHub Actions 权限），
 # 无需额外 secret。跨仓库拉私有依赖时再补 PAT。
 permissions:
-  contents: read
+  contents: write  # 创建 / 更新 GitHub Release 需要；用内置 GITHUB_TOKEN
   packages: write
 
 jobs:
@@ -118,7 +118,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build & push
+      - id: build
+        name: Build & push
         if: steps.meta.outputs.tag != 'skip'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
@@ -159,3 +160,32 @@ jobs:
             }
           done
           echo "镜像已是多架构：linux/amd64 + linux/arm64"
+
+      # 镜像推送成功后创建 / 更新对应 tag 的 GitHub Release：
+      # - 正文由 releases/generate-notes 按 .github/release.yml 的标签分类自动生成
+      # - 额外 prepend 一段镜像 tag + digest（digest 取自上面 build 步骤输出）
+      # - 幂等：先 `gh release view` 探测，已存在则 `gh release edit` 覆盖正文，不重复建
+      - name: 创建 / 更新 GitHub Release
+        if: steps.meta.outputs.tag != 'skip'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: ghcr.io/robbsluo/coding2api
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          IMAGE_INFO=$(printf '**镜像**：`%s:%s`\n\n**Digest**：`%s`\n' "$IMAGE" "$TAG" "$DIGEST")
+          # 两个分支共用同一份正文：镜像 tag + digest 在最前，其后是 API 生成的 notes。
+          # 不用 `gh release create --notes`——该参数会覆盖 --generate-notes 的结果，
+          # 实测正文只剩镜像块、整段变更列表丢失；故创建分支也走 --notes-file。
+          GEN=$(gh api "repos/$REPO/releases/generate-notes" -f tag_name="$TAG" --jq .body)
+          printf '%s\n\n%s' "$IMAGE_INFO" "$GEN" > release-notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file release-notes.md
+            echo "已更新 Release $TAG"
+          else
+            gh release create "$TAG" --notes-file release-notes.md --title "$TAG"
+            echo "已创建 Release $TAG"
+          fi
