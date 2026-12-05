@@ -99,7 +99,7 @@ export function Layout({ session }: { session: SessionInfo }) {
                   aria-label={t("layout.repo")}
                   title={t("layout.repo")}
                 >
-                  <GithubMono size={18} />
+                  <GithubMono />
                 </a>
               </Button>
               <LanguageToggle />
