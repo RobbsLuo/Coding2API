@@ -162,7 +162,7 @@ jobs:
           echo "镜像已是多架构：linux/amd64 + linux/arm64"
 
       # 镜像推送成功后创建 / 更新对应 tag 的 GitHub Release：
-      # - 正文由 `--generate-notes` 按 .github/release.yml 的标签分类自动生成
+      # - 正文由 releases/generate-notes 按 .github/release.yml 的标签分类自动生成
       # - 额外 prepend 一段镜像 tag + digest（digest 取自上面 build 步骤输出）
       # - 幂等：先 `gh release view` 探测，已存在则 `gh release edit` 覆盖正文，不重复建
       - name: 创建 / 更新 GitHub Release
@@ -177,14 +177,15 @@ jobs:
         run: |
           set -euo pipefail
           IMAGE_INFO=$(printf '**镜像**：`%s:%s`\n\n**Digest**：`%s`\n' "$IMAGE" "$TAG" "$DIGEST")
+          # 两个分支共用同一份正文：镜像 tag + digest 在最前，其后是 API 生成的 notes。
+          # 不用 `gh release create --notes`——该参数会覆盖 --generate-notes 的结果，
+          # 实测正文只剩镜像块、整段变更列表丢失；故创建分支也走 --notes-file。
+          GEN=$(gh api "repos/$REPO/releases/generate-notes" -f tag_name="$TAG" --jq .body)
+          printf '%s\n\n%s' "$IMAGE_INFO" "$GEN" > release-notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
-            # 已存在：用 API 重新生成 notes（复用 release.yml 分类）后覆盖正文，并补镜像信息
-            # 镜像块同样放在正文最前，与创建分支的 --notes 位置保持一致
-            GEN=$(gh api "repos/$REPO/releases/generate-notes" -f tag_name="$TAG" --jq .body)
-            printf '%s\n\n%s' "$IMAGE_INFO" "$GEN" | gh release edit "$TAG" --notes-file -
+            gh release edit "$TAG" --notes-file release-notes.md
             echo "已更新 Release $TAG"
           else
-            # 不存在：创建时自动生成正文，并 prepend 镜像 tag 与 digest
-            gh release create "$TAG" --generate-notes --notes "$IMAGE_INFO" --title "$TAG"
+            gh release create "$TAG" --notes-file release-notes.md --title "$TAG"
             echo "已创建 Release $TAG"
           fi
