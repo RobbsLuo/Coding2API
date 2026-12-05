@@ -355,15 +355,22 @@ def create_router(services: Services) -> APIRouter:
                                   principal=Depends(principal_from_request)):
         require_admin(principal)
         provider_id = str(payload.get("provider") or "")
+        # `realm`（或 `domain`）：按粘贴凭证的域名 / 用户选的登录区域判定，
+        # 由渠道自己解析（qoder 认 `intl`/`qoder.sh`）。不传则用渠道默认区域
+        # ——国内配置的部署也能登国际版账号。
+        realm = str(payload.get("realm") or payload.get("domain") or "") or None
         if provider_id in services.upstream_auth:
             oauth = services.upstream_auth[provider_id]
             # `force_login`（换账号）只有支持它的渠道认：浏览器里还留着上一个
             # 账号的上游会话时，不先登出就会被云端直接放行成「同一个账号再登
             # 一遍」，用户点了「新增账号」却始终拿不到另一条凭证。
-            session = (await oauth.start(principal.username,
-                                         force_login=bool(payload.get("force_login")))
-                       if "force_login" in inspect.signature(oauth.start).parameters
-                       else await oauth.start(principal.username))
+            extra: dict = {}
+            params = inspect.signature(oauth.start).parameters
+            if "force_login" in params:
+                extra["force_login"] = bool(payload.get("force_login"))
+            if "realm" in params and realm:
+                extra["realm"] = realm
+            session = await oauth.start(principal.username, **extra)
         else:
             provider = services.registry.get(provider_id)
             builder = getattr(provider, "start_auth", None)

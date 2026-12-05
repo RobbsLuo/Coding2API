@@ -356,3 +356,57 @@ async def test_oauth_poll_rejects_empty_token_after_device(monkeypatch):
     with pytest.raises(UpstreamProtocolViolation, match="missing token"):
         await oauth.poll(session.state, "root")
     await oauth.aclose()
+
+async def test_start_realm_override_switches_hosts_and_poll():
+    """国内配置的部署也能登国际版账号：`start(realm="intl")` 覆盖默认区域。"""
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        if request.url.path == qoder_events.EP_DEVICE_POLL:
+            return httpx.Response(200, json={"token": "dt-intl", "user_id": "u-9"})
+        return httpx.Response(200, json={"id": "u-9", "name": "Nick"})
+
+    oauth = QoderOAuth("cn", client=httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), timeout=None), machine_id="m")
+    session = await oauth.start("root", realm="intl")
+    assert "qoder.com/device/selectAccounts?" in session.auth_url
+    result = await oauth.poll(session.state, "root")
+    assert result is not None
+    assert result.credential_data["realm"] == "intl"
+    assert set(seen) == {"openapi.qoder.sh"}          # 登录两条请求都打国际版
+    await oauth.aclose()
+
+async def test_start_realm_override_keeps_explicit_host_overrides_for_default():
+    """实例注入的 openapi/website 只覆盖默认区域，不影响按 realm 覆盖的区域。"""
+    oauth = QoderOAuth("cn", openapi="https://injected.test/",
+                       website="https://injected-web.test/", machine_id="m")
+    default = await oauth.start("root")
+    reservation = oauth.store.reservation(default.state, "root")
+    assert reservation is not None
+    assert reservation.openapi == "https://injected.test"
+
+    intl = await oauth.start("root", realm="intl")
+    intl_reservation = oauth.store.reservation(intl.state, "root")
+    assert intl_reservation is not None
+    assert intl_reservation.openapi == "https://openapi.qoder.sh"
+    assert intl_reservation.website == "https://qoder.com"
+    await oauth.aclose()
+
+async def test_start_accepts_force_login_keyword():
+    """与其它渠道同签名（管理台按 signature 决定是否传），Qoder 忽略它。"""
+    oauth = QoderOAuth("cn", machine_id="m")
+    session = await oauth.start("root", force_login=True)
+    assert session.state
+    await oauth.aclose()
+
+def test_resolve_realm_accepts_name_domain_and_blank():
+    """登录区域判定：区域名 / 粘贴凭证的 domain / 空值（用实例默认）。"""
+    assert qoder_auth.resolve_realm("intl") == "intl"
+    assert qoder_auth.resolve_realm("cn") == "cn"
+    assert qoder_auth.resolve_realm("qoder.sh") == "intl"
+    assert qoder_auth.resolve_realm("https://openapi.qoder.sh") == "intl"
+    assert qoder_auth.resolve_realm("openapi.qoder.com.cn") == "cn"
+    # 空 / 纯空白 → None，调用方回落到实例默认区域
+    assert qoder_auth.resolve_realm(None) is None
+    assert qoder_auth.resolve_realm("   ") is None
