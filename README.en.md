@@ -206,9 +206,9 @@ curl http://127.0.0.1:8000/v1/embeddings \
 
 [Qoder](https://qoder.com), real account required: *Sign in to Qoder* uses device-code authorization. Upstream speaks a private COSY protocol → this service signs and unwraps it; outbound is still standard OpenAI.
 
-- **Quota & check-in**: `/api/v2/quota/usage`; check-in is campaign-based via `/sash/api/v1/me/campaigns` (accumulating credits), legacy `daily-check-in` only as fallback. **Campaigns refresh daily at 10:00 (UTC+8)**, claimed credits valid 30 days. The international site has no check-in endpoint (404).
+- **Quota & check-in**: `/api/v2/quota/usage`; check-in is campaign-based via `/sash/api/v1/me/campaigns` (accumulating credits), legacy `daily-check-in` only as fallback. **Campaigns refresh daily at 10:00 (UTC+8)**, claimed credits valid 30 days. The check-in endpoints are shape-identical across regions (`/sash/api/v1/me/campaigns` and `.../claim`); the host follows the **credential's region** (its realm, or the domain when realm is absent): CN credentials hit `openapi.qoder.com.cn`, intl credentials hit `openapi.qoder.sh`, and the international site's daily 100 Credits claim runs the same flow. A missing/unknown region falls back to the China host.
 - **Per-package expiry (web cookie)**: `/api/v2/quota/usage` only gives two bucket totals (its top-level `expiresAt` is the period-reset sentinel `9999-12-31`). The account page's `GET {website}/api/v2/me/usages/big_model_credits` exposes per-package `expires_at` but only accepts a web session (device tokens get 401). Paste it via *More → Web cookie* and probing switches to the web API: packages expand individually and expiry feeds "expiring first" ordering. The cookie is encrypted, never echoed, excluded from exports; on 401 it silently falls back to the summary view.
-- **Endpoints**: China by default (`openapi.qoder.com.cn` + `gateway.qoder.com.cn`); for international set `QODER_API_ENDPOINT=https://openapi.qoder.sh` and extend the allowlist.
+- **Endpoints**: China by default (`openapi.qoder.com.cn` + `gateway.qoder.com.cn`). Business endpoints follow the **credential's region**; `QODER_API_ENDPOINT` is only the fallback host for credentials that declare no region (legacy rows / manual setup) and cannot reroute CN credentials to the international site. Same for inference: set `QODER_GATEWAY_ENDPOINT=https://api1.qoder.sh` for the international gateway. `QODER_ALLOWED_ENDPOINTS` already ships both regions' hosts.
 - **Error semantics**: node faults wrapped as 400 (`[FAIL]node:…`) cool only that model; `body:"null"` keep-alive frames are skipped; "queued" arrives as 403 with the marker hidden in a serialized string → wait the named seconds and reopen on the same credential; "daily billing count exhausted" (403 `code 110`) is a quota error cooling until 04:00 next day, not a hard disable.
 
 ### CodeArts (`codearts`)
@@ -685,7 +685,7 @@ The authoritative list is `src/config.py`; every item is passed through `docker-
 | `ZEN_BRIDGE_PROXY` | empty | Sidecar outbound proxy (e.g. `http://host.docker.internal:7897`). Free quota is also bucketed by **egress IP**: when the local IP is drained, switching egress continues to work |
 | `KILO_API_ENDPOINT` | `https://api.kilo.ai/api/gateway` | Kilo upstream |
 | `KILO_ALLOWED_ENDPOINTS` | `https://api.kilo.ai/api/gateway` | Kilo allowlist |
-| `QODER_API_ENDPOINT` | `https://openapi.qoder.com.cn` | Qoder openapi (quota / login); international `https://openapi.qoder.sh` |
+| `QODER_API_ENDPOINT` | `https://openapi.qoder.com.cn` | Qoder openapi fallback host (used when the credential declares no region); international `https://openapi.qoder.sh` |
 | `QODER_GATEWAY_ENDPOINT` | `https://gateway.qoder.com.cn` | Qoder inference gateway; international `https://api1.qoder.sh` |
 | `QODER_ALLOWED_ENDPOINTS` | China + international (see compose) | Qoder allowlist |
 | `CODEARTS_API_ENDPOINT` | `https://snap-access.cn-north-4.myhuaweicloud.com` | CodeArts snap engine |
