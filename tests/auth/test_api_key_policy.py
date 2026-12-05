@@ -186,6 +186,22 @@ def test_model_allowed_handles_provider_suffix_and_default_model():
     assert model_allowed("", "glm-*", default_model="") is False
     assert model_allowed("auto", "glm-*") is False
 
+def test_model_allowed_strips_anthropic_synthetic_prefix():
+    """`/anthropic/v1/models` 拿到的合成 id 回填 `/v1/messages` 不能被白名单判 400。"""
+    assert model_allowed("anthropic/trae/glm-5.3", "glm-5.3") is True
+    assert model_allowed("Anthropic/TRAE/GLM-5.3", "glm-*") is True
+    # 白名单也可以直接按合成写法/渠道钉死写
+    assert model_allowed("anthropic/trae/glm-5.3", "glm-5.3@trae") is True
+    # 模型自身带斜杠（kilo 原代号）仍整串保留
+    assert model_allowed("anthropic/kilo/dots-studio/dots-3-note-preview:free",
+                         "dots-studio/dots-3-note-preview:free") is True
+    # 不在白名单内仍旧拒绝（剥前缀不等于放行一切）
+    assert model_allowed("anthropic/trae/glm-5.3", "kimi-k3") is False
+    # 形状不全（缺模型段 / 缺渠道段）不剥，按原有扁平名逻辑走
+    assert model_allowed("anthropic/trae", "anthropic/trae") is True
+    assert model_allowed("anthropic//glm-5.3", "glm-5.3") is False
+
+
 def test_repository_round_trips_policy_columns(keys):
     created = keys.create("alice", "laptop", provider_binding="trae",
                           allowed_ips="10.0.0.0/8",

@@ -346,6 +346,7 @@ claude
 ```
 
 - **Auth**: both `x-api-key` and `Authorization: Bearer` are accepted (`/v1/models` too).
+- **Model names**: `GET /anthropic/v1/models` returns `anthropic/<channel>/<model>` synthetic ids in Anthropic shape (`limit` defaults to the full list) — Claude Code discovers them from `ANTHROPIC_BASE_URL`, or set `ANTHROPIC_MODEL=anthropic/<channel>/<model>` by hand; `<channel>` is the channel key from `model@channel` (`codebuddy` / `trae` / `kilo` / `generic`, or an instance name from `GENERIC_CHANNELS`), and submitting the id unchanged to `/v1/messages` pins that channel.
 - **Streaming**: `message_start` → `content_block_*` → `message_delta` → `message_stop`, no `[DONE]`; thinking blocks get a `signature_delta` before `content_block_stop`.
 - **Cache hits**: usage splits into `input_tokens` (misses only) and `cache_read_input_tokens`.
 - **`count_tokens`**: estimated locally, not forwarded. **Images**: `image` blocks map to chat `image_url`.
