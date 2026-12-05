@@ -150,8 +150,9 @@ jobs:
           IMAGE_INFO=$(printf '**镜像**：`%s:%s`\n\n**Digest**：`%s`\n' "$IMAGE" "$TAG" "$DIGEST")
           if gh release view "$TAG" >/dev/null 2>&1; then
             # 已存在：用 API 重新生成 notes（复用 release.yml 分类）后覆盖正文，并补镜像信息
+            # 镜像块同样放在正文最前，与创建分支的 --notes 位置保持一致
             GEN=$(gh api "repos/$REPO/releases/generate-notes" -f tag_name="$TAG" --jq .body)
-            printf '%s\n\n%s' "$GEN" "$IMAGE_INFO" | gh release edit "$TAG" --notes-file -
+            printf '%s\n\n%s' "$IMAGE_INFO" "$GEN" | gh release edit "$TAG" --notes-file -
             echo "已更新 Release $TAG"
           else
             # 不存在：创建时自动生成正文，并 prepend 镜像 tag 与 digest
