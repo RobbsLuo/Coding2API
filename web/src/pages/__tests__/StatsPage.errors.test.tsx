@@ -63,6 +63,35 @@ describe("StatsPage 失败归因", () => {
       .toHaveTextContent("2");
   });
 
+  it("客户端断连单列为「非上游故障」，不进归因排行、不参与排序", async () => {
+    mockFetch(statsRoutes());
+    renderPage(<StatsPage />, ADMIN);
+    await settle();
+
+    // 独立条目：固定文案 + 失败数，且不在归因表格的行里（不可钻取）
+    const row = screen.getByTestId("client-disconnect-row");
+    expect(row).toHaveTextContent("非上游故障（客户端断连）");
+    expect(row).toHaveTextContent("7");
+    expect(within(screen.getByTestId("error-table")).queryByText("客户端中断"))
+      .not.toBeInTheDocument();
+    // legend 说明已排除（Footnote 默认折叠，先展开）
+    await userEvent.click(within(screen.getByTestId("error-footnote"))
+      .getByRole("button"));
+    expect(screen.getByTestId("error-footnote"))
+      .toHaveTextContent("客户端断连已从失败归因中排除");
+  });
+
+  it("没有真实上游失败、只有客户端断连时，卡片仍显示该条计数", async () => {
+    mockFetch(statsRoutes({ errors: [], client_disconnect: 3 }));
+    renderPage(<StatsPage />, ADMIN);
+    await settle();
+
+    // 归因表为空（没有真实上游失败），但卡片仍因断连计数而渲染
+    const table = screen.getByTestId("error-table");
+    expect(within(table).queryAllByRole("row")).toHaveLength(1);  // 只有表头
+    expect(screen.getByTestId("client-disconnect-row")).toHaveTextContent("3");
+  });
+
   it("点归因行 → 明细按 provider+model+ok=0 重新取数并显示过滤标签", async () => {
     const spy = mockFetch(statsRoutes());
     renderPage(<StatsPage />, ADMIN);

@@ -118,6 +118,8 @@ export const EVENTS_PAGE2 = {
 
 /** 失败归因样例：失败数降序（后端口径），含未上报错误类型（NULL）。 */
 export const ERRORS = {
+  // 非上游故障（客户端断连）：后端不进归因排行，单列下发计数
+  client_disconnect: 7,
   errors: [
     { provider: "trae", model: "glm-5.2", error_type: "rate_limit", failures: 12,
       rescued: 4, last_ts: BASE_TS + 300 },
