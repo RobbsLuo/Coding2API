@@ -3375,8 +3375,10 @@ class Executor:
         self._deps.record(
             username=username, provider=provider_id, credential_id=credential_id,
             model=model, ok=False,
-            # kind 为 None 时 `_failure_type` 落到受控兜底值 `upstream_protocol`
-            # （与「上游响应不符合协议」同一归因口径）。
+            # kind 为 None 时 `_failure_type` 落到受控兜底值 `unclassified_error`：
+            # 与真正的协议违规（`upstream_protocol`）分开——本机未预期异常
+            # （磁盘满、句柄耗尽等 OSError）与「上游响应坏」在归因面板上
+            # 不能同型，否则运维只会一律去查上游。
             error_type=_failure_type(None, error),
             **_usage_fields(usage),
             latency_ms=_elapsed_ms(started))
@@ -3980,6 +3982,10 @@ def _failure_type(kind: ErrKind | None, error: Exception | None = None, *,
     归因面板若都记 `upstream_timeout`，运维会去排查上游（实测 2026-11-05
     睡眠唤醒后六渠道同时 ENOTFOUND，面板全显示「上游超时」）。传输异常随后
     在 SOFT 之前兜住：`upstream_timeout` 而不是 `rate_limit`。
+
+    分类不出（`kind is None`）时落 `unclassified_error`，**不**复用
+    `upstream_protocol`：后者是「上游响应不符合协议」的明确归因，混用会把
+    本机侧意外（磁盘满 / 句柄耗尽等 `OSError`）指向上游。
     """
     if _is_network_error(error):
         return "network_error"
@@ -3987,7 +3993,7 @@ def _failure_type(kind: ErrKind | None, error: Exception | None = None, *,
         return "upstream_timeout"
     if kind is ErrKind.DEAD:
         kind = _dead_as_credit(quota_exhausted=quota_exhausted)
-    return _error_type_for(kind) if kind else "upstream_protocol"
+    return _error_type_for(kind) if kind else "unclassified_error"
 
 
 def _is_network_error(error: Exception | None) -> bool:

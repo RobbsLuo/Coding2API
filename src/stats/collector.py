@@ -81,6 +81,9 @@ CONTROLLED_ERROR_TYPES = frozenset({
     #   upstream_timeout   — 链路层瞬态（连接超时 / 读超时 / TLS 中断；只看异常类型）
     #   network_error      — 本机 DNS/连接失败（ConnectError/gaierror，连上游之前）
     #   upstream_error / upstream_protocol — 其它上游失败
+    #   unclassified_error — 未归类异常（`_classify` 返回 None 的逃逸异常，
+    #                        含本机 OSError 等）：零冷却只留痕，与
+    #                        「上游响应不符合协议」分开归因
     #   upstream_first_event_timeout — 出帧前上游不吐首个数据事件（A1）
     #   upstream_idle_timeout        — 已出帧后上游停止吐数据（A1）
     #   truncated_stream             — 流正常关闭但没走到终态（不冷却凭证，只留痕）
@@ -92,6 +95,7 @@ CONTROLLED_ERROR_TYPES = frozenset({
     "network_error",
     "upstream_first_event_timeout", "upstream_idle_timeout",
     "truncated_stream",
+    "unclassified_error",
     # 上游收下请求、走到终态却没有任何正文 / 思考 / 工具调用 / 用量
     # （executor `_record_empty_output` / 非流式 `empty` 分支）。零冷却。
     "empty_output",
@@ -110,8 +114,26 @@ def _safe_model(model: Any) -> str:
     return model
 
 
-def _normalize_error_type(value: Any) -> str | None:
-    return value if isinstance(value, str) and value in CONTROLLED_ERROR_TYPES else None
+#: 非白名单 `error_type` 的告警去重集合，按 `(provider, value)` 每进程只告警一次：
+#: 命中白名单外的值说明调用点拼错了枚举词（COD-106），需要看得见但不必刷爆
+#: 日志。无锁：只做 `add` / `in`，重复告警最多多打一条，不影响正确性。
+_UNCONTROLLED_ERROR_TYPE_WARNED: set[tuple[Any, Any]] = set()
+
+
+def _normalize_error_type(value: Any, *, provider: Any = None) -> str | None:
+    """白名单外的取值归一为 None（fail-open，统计口径不变），并告警一次。"""
+    if isinstance(value, str) and value in CONTROLLED_ERROR_TYPES:
+        return value
+    # `None` 是合法的「无类型」（成功、缓存命中、未分类失败），不算拼错
+    if value is not None:
+        key = (provider, value)
+        if key not in _UNCONTROLLED_ERROR_TYPE_WARNED:
+            _UNCONTROLLED_ERROR_TYPE_WARNED.add(key)
+            logger.warning(
+                "非白名单 error_type 已归一为 None（provider=%r, value=%r）；"
+                "调用点可能拼错了 CONTROLLED_ERROR_TYPES 里的枚举词",
+                provider, value)
+    return None
 
 
 #: 两张小时汇总表的列清单**唯一**定义处：`INSERT ... ON CONFLICT` 的列名、冲突键
@@ -478,7 +500,7 @@ class StatsCollector:
             credential_id=credential_id,
             model=safe_model,
             ok=bool(ok),
-            error_type=_normalize_error_type(error_type),
+            error_type=_normalize_error_type(error_type, provider=provider),
             input_tokens=_int_or_none(input_tokens),
             output_tokens=_int_or_none(output_tokens),
             reasoning_tokens=_int_or_none(reasoning_tokens),

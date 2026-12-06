@@ -5,8 +5,11 @@
 * operator 门槛（admin / operator 可读，viewer 403，未登录 401）；
 * 窗口默认 7 天、钳到 `[1, 30]`，`limit` 钳到 `[1, 200]`——看板端点不该被
   前端缓存里的越界参数打成 400；
-* 只认 `upstream_blocked` / `invalid_request` 两类 `error_type`（前者是协议
-  预留值，后者是当前 executor 对「上游不认这个模型」的归类）；
+* 口径只有一处真源（`stats.query.FAILURE_ERROR_TYPES`）：SQL 按它拼 `IN (?,…)`，
+  接口下发的 `error_types` 也从同一个常量取——改常量后聚合与响应同步变化；
+* 「上游不认模型」（`upstream_blocked` / `model_not_found` / `model_capability`）
+  与「请求被拒」（`invalid_request`）分列。`invalid_request` 单独出现**不计入**
+  疑似下线（客户端参数写错也会落这里），只有与上游不认模型的类型同时出现才并入；
 * `blocked` 现算：拿当前 `MODEL_BLOCKLIST` 做 glob 匹配，热更后立即反映；
 * 聚合走 `idx_usage_ts`（窗口是绝对时刻 `since`）并限行数，超出截断。
 """
@@ -19,6 +22,7 @@ from fastapi.testclient import TestClient
 
 from src.auth.session import create_session_token
 from src.main import build_app
+from src.stats import query as stats_query
 from tests.helpers.constants import SECRET
 
 PATH = "/api/models/availability"
@@ -211,11 +215,96 @@ def test_blocked_matches_normalized_key_and_display_name(admin_client):
     assert row["blocked"] is True
 
 
-def test_error_types_reported(admin_client):
-    """响应里带口径说明，前端不必硬编码「哪几类算下线」。"""
-    _app, client = admin_client
-    assert _rows(client)["error_types"] == [
-        "upstream_blocked", "model_not_found", "model_capability", "invalid_request"]
+def test_error_types_and_aggregation_share_one_constant(admin_client, monkeypatch):
+    """改 `FAILURE_ERROR_TYPES` 一处：聚合 SQL 与响应 `error_types` 同步变化。
+
+    这是「唯一真源」的回归测试——SQL 若再写一份字面量列表，往常量里加一类
+    错误后聚合不会变，这条用例立刻红。
+    """
+    app, client = admin_client
+    _insert(app, provider="trae", model="glm-5.3", error_type="brand_new")
+    assert _rows(client)["rows"] == []       # 不在口径内 → 不聚合
+
+    monkeypatch.setattr(stats_query, "FAILURE_ERROR_TYPES",
+                        stats_query.FAILURE_ERROR_TYPES + ("brand_new",))
+    body = _rows(client)
+    assert body["error_types"] == list(stats_query.FAILURE_ERROR_TYPES)
+    assert [(row["model"], row["failures"]) for row in body["rows"]] == [("glm-5.3", 1)]
+    # 未知类型保守归「请求被拒」，不推进疑似下线
+    assert body["rows"][0]["class"] == "request_rejected"
+    assert body["rows"][0]["suspected"] is False
+
+
+def test_error_groups_split_upstream_and_rejected(admin_client):
+    """响应把「上游不认模型」与「请求被拒」分两列返回（口径 + 计数）。"""
+    app, client = admin_client
+    _insert(app, provider="trae", model="gone", error_type="model_not_found")
+    _insert(app, provider="trae", model="typo", error_type="invalid_request")
+    body = _rows(client)
+    assert body["error_groups"] == [
+        {"class": "upstream_model",
+         "error_types": ["upstream_blocked", "model_not_found", "model_capability"],
+         "failures": 1},
+        {"class": "request_rejected", "error_types": ["invalid_request"],
+         "failures": 1},
+    ]
+    rows = {row["model"]: row for row in body["rows"]}
+    assert rows["gone"]["class"] == "upstream_model"
+    assert rows["gone"]["suspected"] is True
+    assert (rows["gone"]["upstream_failures"], rows["gone"]["rejected_failures"]) == (1, 0)
+    assert rows["typo"]["class"] == "request_rejected"
+    assert rows["typo"]["suspected"] is False
+    assert (rows["typo"]["upstream_failures"], rows["typo"]["rejected_failures"]) == (0, 1)
+
+
+def test_suspected_index_keeps_worst_row_and_skips_rejected():
+    """`suspected_index`：只收上游不认模型的行，同一候选键取失败最多的一条。"""
+    from src.api.admin_model_availability import suspected_index
+
+    def row(provider: str, model: str, failures: int, cls: str) -> dict:
+        return {"provider": provider, "model": model, "failures": failures,
+                "last_failed_at": 7, "blocked": False, "class": cls,
+                "keys": ["glm-5.3"]}
+
+    index = suspected_index([
+        row("kilo", "glm-5.3", 2, "upstream_model"),
+        row("trae", "glm-5.3", 5, "upstream_model"),    # 更多失败 → 顶掉
+        row("zen", "glm-5.3", 3, "upstream_model"),     # 更少 → 保留（比较分支）
+        row("typo", "glm-5.3", 99, "request_rejected"),  # 请求被拒 → 整行跳过
+    ])
+    assert list(index) == ["glm-5.3"]
+    assert index["glm-5.3"]["provider"] == "trae"
+    assert index["glm-5.3"]["failures"] == 5
+
+
+def test_invalid_request_alone_does_not_mark_model_suspected(admin_client):
+    """只有 `invalid_request` 的模型不算疑似下线（参数写错能刷出来的假信号）。"""
+    app, client = admin_client
+    for offset in (10, 20):
+        _insert(app, provider="trae", model="glm-5.3", error_type="invalid_request",
+                ts=int(time.time()) - offset)
+    row = _rows(client)["rows"][0]
+    assert row["failures"] == 2
+    assert row["error_types"] == ["invalid_request"]
+    assert row["type_failures"] == {"invalid_request": 2}
+    assert row["suspected"] is False
+    assert (row["upstream_failures"], row["rejected_failures"]) == (0, 2)
+
+
+def test_invalid_request_counts_when_model_not_found_present(admin_client):
+    """同组叠加 `model_not_found` 后，`invalid_request` 一并计入疑似下线。"""
+    app, client = admin_client
+    now = int(time.time())
+    _insert(app, provider="trae", model="glm-5.3", error_type="model_not_found",
+            ts=now - 5)
+    for offset in (10, 20):
+        _insert(app, provider="trae", model="glm-5.3", error_type="invalid_request",
+                ts=now - offset)
+    row = _rows(client)["rows"][0]
+    assert row["class"] == "upstream_model"
+    assert row["suspected"] is True
+    assert row["error_types"] == ["model_not_found", "invalid_request"]
+    assert (row["upstream_failures"], row["rejected_failures"]) == (3, 0)
 
 
 # ------------------------------------------------------- 探活结论与人工接管

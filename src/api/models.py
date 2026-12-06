@@ -46,10 +46,10 @@ from ..auth.access import model_allowed
 from ..benchmarks import BenchmarkTable
 from ..compat.openai.errors import error_payload
 from ..db.crypto import CredentialDecryptError
-from ..engine.model_resolver import ANTHROPIC_MODEL_PREFIX
 from ..engine.reasoning import parse_effort_map
 from ..error_text import error_text
 from ..model_alias import parse_model_aliases
+from ..model_naming import ANTHROPIC_MODEL_PREFIX
 from ..pricing import PriceTable
 from ..provider.base import Model
 from ..provider.naming import normalize_model_key
@@ -668,12 +668,15 @@ def _anthropic_response(items: list[dict[str, Any]],
                         limit: int | None) -> dict[str, Any]:
     """Anthropic 官方形状（`data` + `has_more` + `first_id`/`last_id`）。
 
-    `limit` 缺省 = 全量，上限 1000（与官方一致）；`after_id` / `before_id` 忽略，
-    `has_more` 恒 false——自用规模不做游标分页。
+    `limit` 缺省 = 全量，上限 1000（与官方一致）；`after_id` / `before_id` 忽略。
+    `has_more` = 截断前总数 > 返回条数（官方语义「还有下一页」），仍不做游标分页。
     """
+    has_more = False
     if limit is not None:
-        items = items[:max(1, min(limit, ANTHROPIC_MODELS_MAX_LIMIT))]
-    return {"data": items, "has_more": False,
+        page = items[:max(1, min(limit, ANTHROPIC_MODELS_MAX_LIMIT))]
+        has_more = len(items) > len(page)
+        items = page
+    return {"data": items, "has_more": has_more,
             "first_id": items[0]["id"] if items else None,
             "last_id": items[-1]["id"] if items else None}
 
