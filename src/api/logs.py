@@ -43,6 +43,26 @@ DEFAULT_LOG_LIMIT = 200
 _DISABLED = error_payload("log page disabled", "not_found", 404)
 
 
+def _matches(line: dict[str, Any], *, request_id: str | None,
+             since: int | None, level: str | None, provider: str | None,
+             credential_id: str | None) -> bool:
+    """单条记录级过滤谓词：内存环路径用，语义与落库 SQL 严格同口径。
+
+    空条件不参与过滤（与 `LogRepository.query` 的 `if xxx:` 一致）；`since`
+    含边界（`ts >= since`，落库侧是 `ts >= ?`），`level` 精确匹配但把入参
+    折成大写（落库侧存的是 `record.levelname`，也是大写）。
+    """
+    if request_id and line.get("request_id") != request_id:
+        return False
+    if provider and line.get("provider") != provider:
+        return False
+    if credential_id and line.get("credential_id") != credential_id:
+        return False
+    if since is not None and line.get("ts", 0) < since:
+        return False
+    return not (level and line.get("level") != level.upper())
+
+
 def _sse_frame(line: dict[str, Any]) -> str:
     """一帧 SSE：与统计实时流同格式（单行 `data:` + 空行）。"""
     return f"data: {json.dumps(line, ensure_ascii=False, separators=(',', ':'))}\n\n"
@@ -95,11 +115,18 @@ def create_router(services: Services) -> APIRouter:
     async def list_logs(principal=Depends(principal_from_request),
                         limit: int = DEFAULT_LOG_LIMIT,
                         request_id: str | None = None,
-                        since: int | None = None,
+                        since: str | None = None,
                         level: str | None = None,
                         provider: str | None = None,
                         credential_id: str | None = None):
         """最近 N 行（旧→新）；可按 `request_id` / 时间窗 / 级别 / 渠道 / 凭证过滤。
+
+        全部条件按 AND 组合，两条数据路径（落库 / 内存环）返回集合同口径：
+
+        - `since`：epoch 秒整数，**含边界**（`ts >= since`）；无法解析为整数
+          时两条路径一律 400（不再静默忽略）。
+        - `level`：严格等值（大小写不敏感，两侧都折大写），未知取值返回空
+          列表而不是 4xx。
 
         `provider`（渠道内部标识）与 `credential_id`（凭证 id）是精确匹配，
         与其余条件一律 AND：多账号池下「这条错误来自哪个渠道 / 哪个凭证」是
@@ -111,19 +138,29 @@ def create_router(services: Services) -> APIRouter:
         1. **带 `request_id`** → 直接查落库表（`log_events`）。一次请求的全部
            日志（含轮换到别的渠道的尝试）都带同一个 id，这是排障主入口。
         2. **落库开启** → 查落库表（重启后仍有历史），内存环只用于 SSE。
-        3. **落库关闭** → 退回内存环（与旧行为逐字节一致）。
+        3. **落库关闭** → 退回内存环，过滤条件与路径 2 同口径（`since` / `level`
+           补齐后不再被静默忽略），只有保留期不同。
 
         为什么 2 不合并内存环：两边是同一份数据的两种保留期，合并要去重 `seq`
         且顺序会交错；页面只需要一份稳定的历史。
         """
         require_admin(principal)
         sync_root_handler(buffer)          # 热更从 0 打开后无需重启即可挂上
+        # `since` 收原始字符串自行解析：两条路径共用这一处校验，坏值统一 400。
+        try:
+            since_ts = int(since) if since not in (None, "") else None
+        except ValueError:
+            return JSONResponse(
+                status_code=400,
+                content=error_payload(
+                    f"since 必须是 epoch 秒整数，收到 {since!r}",
+                    "invalid_request", 400))
         repo = services.log_repo
         if repo is not None and repo.enabled:
             capacity = repo.capacity()
             clamped = max(1, min(limit, capacity))
             return {"lines": repo.query(limit=clamped, request_id=request_id,
-                                        since=since, level=level,
+                                        since=since_ts, level=level,
                                         provider=provider,
                                         credential_id=credential_id),
                     "capacity": capacity, "limit": clamped,
@@ -132,16 +169,11 @@ def create_router(services: Services) -> APIRouter:
             return JSONResponse(status_code=404, content=_DISABLED)
         capacity = buffer.capacity()
         clamped = max(1, min(limit, capacity))
-        lines = buffer.snapshot(limit=clamped)
-        # 内存环路径同样按归因筛选（未标注的行没有该键，故读 None）。
-        if request_id:
-            lines = [line for line in lines
-                     if line.get("request_id") == request_id]
-        if provider:
-            lines = [line for line in lines if line.get("provider") == provider]
-        if credential_id:
-            lines = [line for line in lines
-                     if line.get("credential_id") == credential_id]
+        # 内存环路径与落库路径同口径过滤（未标注的行该键为 None，不命中归因条件）。
+        lines = [line for line in buffer.snapshot(limit=clamped)
+                 if _matches(line, request_id=request_id, since=since_ts,
+                             level=level, provider=provider,
+                             credential_id=credential_id)]
         return {"lines": lines, "capacity": capacity, "limit": clamped,
                 "persisted": False}
 
