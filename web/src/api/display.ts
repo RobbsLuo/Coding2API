@@ -748,6 +748,7 @@ export type UsageErrorType =
   | "no_healthy_credential"
   | "rate_limit"
   | "truncated_stream"
+  | "unclassified_error"
   | "upstream_error"
   | "upstream_protocol"
   | "upstream_timeout"
@@ -771,6 +772,7 @@ export const USAGE_ERROR_LABEL: Record<UsageErrorType, string> = {
   no_healthy_credential: "无可用凭证",
   rate_limit: "额度耗尽",
   truncated_stream: "上游截断",
+  unclassified_error: "未归类异常",
   upstream_error: "渠道错误",
   upstream_protocol: "渠道响应异常",
   upstream_timeout: "上游超时",

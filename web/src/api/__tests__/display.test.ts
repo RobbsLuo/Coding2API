@@ -517,6 +517,8 @@ describe("display helpers", () => {
     expect(usageErrorLabel("truncated_stream")).toBe("上游截断");
     // 零输出：收下请求、走到终态却无正文/思考/工具调用（2026-11-30 新增）
     expect(usageErrorLabel("empty_output")).toBe("上游零输出");
+    // 未归类异常：与本机/上游协议违规分开（2026-12 新增）
+    expect(usageErrorLabel("unclassified_error")).toBe("未归类异常");
     expect(usageErrorLabel(null)).toBe("失败");
     expect(usageErrorLabel(undefined)).toBe("失败");
     // 后端新增枚举时前端不能显示空白：兜底文案带原值便于对照排查
