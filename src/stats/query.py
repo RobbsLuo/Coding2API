@@ -38,6 +38,33 @@ def _cache_denominator() -> str:
             "WHEN cached_known > 0 THEN input_tokens ELSE 0 END")
 
 
+# 模型级失败口径（**唯一真源**：`model_failures()` 的 SQL 与管理接口的响应都从这里
+# 取，禁止再写第二份字面量列表）。
+#
+# `UPSTREAM_MODEL_ERROR_TYPES` = 「上游不认这个模型」：换号无用、换模型/渠道才有解，
+# 计入疑似下线。`upstream_blocked` 是协议预留值（provider 直接上报时自动纳入）；
+# `model_not_found` 是 executor 对 `ErrKind.BLOCKED` 的归类（2026-10-26 从
+# `invalid_request` 独立）；`model_capability` 是「这个 (渠道, 模型) 服务不了这次
+# 请求形态」（2026-11-03 从 INVALID 独立）。
+UPSTREAM_MODEL_ERROR_TYPES: tuple[str, ...] = (
+    "upstream_blocked", "model_not_found", "model_capability")
+
+# `REQUEST_REJECTED_ERROR_TYPES` = 「请求被拒」：`invalid_request` 覆盖
+# `ErrKind.INVALID` / `ErrKind.REQUEST`（上游 400 拒绝、客户端参数写错都落这里），
+# 单独出现**证明不了**模型下线——客户端写错一个字段就能刷出来。因此它只在同一个
+# (渠道, 模型) 里**同时**出现上游不认模型的类型时才并入疑似下线判定，单独出现
+# 归入「请求被拒」分组。
+REQUEST_REJECTED_ERROR_TYPES: tuple[str, ...] = ("invalid_request",)
+
+# 计入口径的全集（聚合 SQL 的 `IN (...)` 与接口 `error_types` 同源）。
+FAILURE_ERROR_TYPES: tuple[str, ...] = (
+    UPSTREAM_MODEL_ERROR_TYPES + REQUEST_REJECTED_ERROR_TYPES)
+
+# 分组键：行级归类（`model_failures()` 输出、看板分列）。
+FAILURE_CLASS_UPSTREAM = "upstream_model"
+FAILURE_CLASS_REJECTED = "request_rejected"
+
+
 # 三个图表查询（timeline / model_timeline）共用的聚合列。
 #
 # 为什么一次取全：派生指标要的是**多个 sum 相除**，只选 `SUM(expr)` 一个值就
@@ -742,21 +769,52 @@ class StatsQuery:
 
         `last_failed_at` 取该组内最大 `ts`；排序按失败次数降序，同次数按
         (provider, model) 升序，保证分页 / 快照稳定。
+
+        口径列表**只有一个真源**（`FAILURE_ERROR_TYPES`），SQL 的 `IN (...)` 由它
+        拼占位符，管理与聚合不可能分叉。SQL 按 `(provider, model, error_type)` 先
+        分组（再按类型计数），Python 里合行并归类：`class` 是
+        `upstream_model`（含 `upstream_failures`）或 `request_rejected`
+        （只有请求被拒的样本，`rejected_failures`）。
         """
+        placeholders = ",".join("?" * len(FAILURE_ERROR_TYPES))
         rows = self._db.connect().execute(
-            """
-            SELECT provider, model, COUNT(*) AS failures, MAX(ts) AS last_failed_at
-            FROM usage_events
-            WHERE ts >= ? AND error_type IN
-                  ('upstream_blocked', 'model_not_found', 'model_capability',
-                   'invalid_request')
-            GROUP BY provider, model
-            ORDER BY failures DESC, provider ASC, model ASC
-            LIMIT ?
-            """, (since, max(1, limit))).fetchall()
-        return [{"provider": row["provider"], "model": row["model"],
-                 "failures": int(row["failures"]),
-                 "last_failed_at": int(row["last_failed_at"])} for row in rows]
+            "SELECT provider, model, error_type, COUNT(*) AS failures, "
+            "MAX(ts) AS last_failed_at "
+            "FROM usage_events "
+            f"WHERE ts >= ? AND error_type IN ({placeholders}) "
+            "GROUP BY provider, model, error_type",
+            (since, *FAILURE_ERROR_TYPES)).fetchall()
+        groups: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in rows:
+            entry = groups.setdefault(
+                (row["provider"], row["model"]),
+                {"provider": row["provider"], "model": row["model"],
+                 "failures": 0, "last_failed_at": 0, "type_failures": {}})
+            count = int(row["failures"])
+            entry["failures"] += count
+            entry["last_failed_at"] = max(entry["last_failed_at"],
+                                          int(row["last_failed_at"]))
+            entry["type_failures"][row["error_type"]] = count
+        return sorted(groups.values(), key=lambda item: (
+            -item["failures"], item["provider"], item["model"]
+        ))[:max(1, limit)]
+
+    @staticmethod
+    def classify_failure(type_failures: dict[str, int]) -> tuple[str, int, int]:
+        """失败分组 → `(class, upstream_failures, rejected_failures)`。
+
+        `request_rejected` 里的类型只在同组**已有**上游不认模型的样本时才并入
+        `upstream_failures`（客户端参数错与模型下线同时出现在同一 (渠道, 模型)
+        时，后者才是主因）；否则整组归「请求被拒」，不计入疑似下线。
+        返回的两个计数是**互斥划分**，相加等于该组 `failures`：没归进上游不认
+        模型的一切样本都算「请求被拒」（保守方向——宁可少报下线）。
+        """
+        upstream = sum(type_failures.get(name, 0)
+                       for name in UPSTREAM_MODEL_ERROR_TYPES)
+        rejected = sum(type_failures.values()) - upstream
+        if upstream:
+            return FAILURE_CLASS_UPSTREAM, upstream + rejected, 0
+        return FAILURE_CLASS_REJECTED, 0, rejected
 
     @staticmethod
     def _group_row(row: Any, key: str, extra: tuple[str, ...] = ()) -> dict[str, Any]:

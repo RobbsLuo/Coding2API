@@ -10,14 +10,18 @@
   `since` 绝对时刻限定，走 `idx_usage_ts`；`days` 默认 7、上限 30，`limit`
   上限 200——聚合必须限窗口与行数，否则一张跑了一年的库会被这一个只读端点
   拖垮。
-* 只认 `error_type in ('upstream_blocked', 'model_not_found',
-  'model_capability', 'invalid_request')`：
+* 口径由 `stats.query.FAILURE_ERROR_TYPES` **单一真源**给出（这里的 SQL 只是
+  按它拼 `IN (?,?,…)`，接口响应也从同一个常量导出，两处不可能分叉）：
   `model_not_found` 是 executor 对「上游明确说没有这个模型」（`ErrKind.BLOCKED`，
   2026-10-26 从 `invalid_request` 里独立出来）的归类，`model_capability` 是
   「这个 (渠道, 模型) 服务不了这次请求形态」（CodeArts 001001020 not multimodal，
   2026-11-03 从 INVALID 里独立出来），`upstream_blocked` 是协议预留值
-  （provider 直接上报时自动纳入），`invalid_request` 是请求无效
-  （`ErrKind.INVALID` / `ErrKind.REQUEST`，上游 400 拒绝也落这里）。
+  （provider 直接上报时自动纳入）。
+* 分列：前三条 = 「上游不认模型」（行 `class=upstream_model`，计入疑似下线）；
+  `invalid_request`（`ErrKind.INVALID` / `ErrKind.REQUEST`，上游 400 拒绝也落
+  这里）单独出现时是「请求被拒」（`class=request_rejected`）——客户端写错一个
+  字段就能刷出来，不能拿来证明模型下线；它只在同一 (渠道, 模型) 里**同时**有
+  上游不认模型的样本时才并入疑似下线。
 * `blocked` 是**现算**的：拿 `MODEL_BLOCKLIST`（热更）与记录里的模型名
   做 glob 匹配，与 `/v1/models` 的过滤同口径（归一键 / 展示名任一命中即算）。
   不在服务端缓存，改完黑名单下一次请求立即反映。
@@ -54,6 +58,10 @@ from ..auth.rbac import require_operator
 from ..compat.openai.request import InvalidRequest
 from ..model_match import match_keys
 from ..provider.naming import name_matches, normalize_model_key
+
+# 按**模块**取口径常量（不 `from ... import 名字`）：测试改 `stats.query` 里的
+# 常量时，聚合 SQL 与这里下发的 `error_types` 必须同步变化，而不是各留一份快照。
+from ..stats import query as stats_queries
 from ..tasks.model_probe import ModelProbeTask
 from .deps import Services, csrf_protected, principal_from_request
 
@@ -68,12 +76,10 @@ DEFAULT_LIMIT = 100
 MAX_LIMIT = 200
 
 # 计入「模型级失败」的 error_type（见模块 docstring）。
-# `model_capability`（001001020 not multimodal）也是「这个 (渠道, 模型) 服务不了
-# 这次请求形态」——换号无用、换模型/渠道才有解，与 `model_not_found` 同属
-# 模型级可用性问题，纳入看板；`context_overflow` 是客户端上下文太长，与本视图
-# 的问题（上游不认这个模型）无关，不纳入。
-FAILURE_ERROR_TYPES = ("upstream_blocked", "model_not_found", "model_capability",
-                       "invalid_request")
+# 口径的唯一真源在 `stats.query`（`FAILURE_ERROR_TYPES` / `UPSTREAM_MODEL_ERROR_TYPES`
+# / `REQUEST_REJECTED_ERROR_TYPES`），本模块只引用，不再自己写一份列表。
+# `context_overflow` 是客户端上下文太长，与本视图的问题（上游不认这个模型）
+# 无关，不在口径内。
 
 
 def _blocked(model: str, patterns: tuple[str, ...]) -> bool:
@@ -104,11 +110,22 @@ def failure_rows(services: Services, *, days: int, limit: int = DEFAULT_LIMIT,
     truncated = len(raw) > limit
     rows: list[dict[str, Any]] = []
     for item in raw[:limit]:
+        failure_class, upstream, rejected = services.stats_query.classify_failure(
+            item["type_failures"])
         rows.append({
             "provider": item["provider"],
             "model": item["model"],
             "failures": item["failures"],
             "last_failed_at": item["last_failed_at"],
+            # 分列：`class` 决定这行归「上游不认模型」还是「请求被拒」；
+            # 两个计数互斥，相加等于 failures。
+            "class": failure_class,
+            "upstream_failures": upstream,
+            "rejected_failures": rejected,
+            "error_types": [name for name in stats_queries.FAILURE_ERROR_TYPES
+                            if name in item["type_failures"]],
+            "type_failures": item["type_failures"],
+            "suspected": failure_class == stats_queries.FAILURE_CLASS_UPSTREAM,
             "blocked": _blocked(item["model"], patterns),
             "keys": sorted(match_keys(item["model"])),
         })
@@ -121,9 +138,15 @@ def suspected_index(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     目录页用候选键求交集，因此这里把每行的 `keys` 摊平成索引。同一键对应多条
     (渠道, 模型) 时只保留失败最多的一条：页面只需要「这条 OpenRouter 模型有
     问题、最坏是哪个渠道」，逐渠道明细留给 `/api/models/availability`。
+
+    只收 `class == upstream_model` 的行：「只剩 `invalid_request`」是客户端参数
+    写错（上游 400 拒绝也落这里），把参数错误刷出来的健康模型标成疑似下线正是
+    本视图要避免的误判。
     """
     index: dict[str, dict[str, Any]] = {}
     for row in rows:
+        if row["class"] != stats_queries.FAILURE_CLASS_UPSTREAM:
+            continue
         info = {"provider": row["provider"], "model": row["model"],
                 "failures": row["failures"], "last_failed_at": row["last_failed_at"],
                 "blocked": row["blocked"]}
@@ -150,13 +173,25 @@ def create_router(services: Services) -> APIRouter:
         window = max(1, min(MAX_WINDOW_DAYS, int(days)))
         capped = max(1, min(MAX_LIMIT, int(limit)))
         result = failure_rows(services, days=window, limit=capped)
+        # 「上游不认模型」与「请求被拒」分列：`error_groups` 给口径 + 计数（只
+        # 统计本次返回的行，`truncated=true` 时页面应提示不是全量），每行再用
+        # `class` / `upstream_failures` / `rejected_failures` 落到具体分组。
+        rows = [{key: value for key, value in row.items() if key != "keys"}
+                for row in result["rows"]]
         return {
             "window_days": result["days"],
             "since": result["since"],
-            "rows": [{key: value for key, value in row.items() if key != "keys"}
-                     for row in result["rows"]],
+            "rows": rows,
             "truncated": result["truncated"],
-            "error_types": list(FAILURE_ERROR_TYPES),
+            "error_types": list(stats_queries.FAILURE_ERROR_TYPES),
+            "error_groups": [
+                {"class": stats_queries.FAILURE_CLASS_UPSTREAM,
+                 "error_types": list(stats_queries.UPSTREAM_MODEL_ERROR_TYPES),
+                 "failures": sum(row["upstream_failures"] for row in rows)},
+                {"class": stats_queries.FAILURE_CLASS_REJECTED,
+                 "error_types": list(stats_queries.REQUEST_REJECTED_ERROR_TYPES),
+                 "failures": sum(row["rejected_failures"] for row in rows)},
+            ],
         }
 
     @router.get("/api/models/probes")
