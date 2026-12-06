@@ -502,7 +502,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 - **stale-while-revalidate**：有缓存立刻回旧列表，TTL 到期后台刷新；连续失败按 2^(n-1)×TTL 退避（封顶 2 小时），日志只在首次失败打 WARNING。
 - **静态表兜底是可见的降级**：TRAE / CodeBuddy 在动态拉取失败时会回退内置静态表并照常返回。该渠道会被记为失败（带原因），`/metrics` 出 `coding2api_model_list_degraded{provider}`，`GET /api/models/probes` 的 `degraded` 字段列出渠道与原因——否则「这个渠道一直没拿到上游真值」只能靠翻日志发现。
 - **管理台「模型列表」页**（`GET /api/model-catalog`）：只读展示 OpenRouter 公开目录（刊例价、上下文 / 输出上限、模态、能力、知识截止、AA 三项指数，非本服务实测），带 `available` 与「只看当前渠道」开关。浮动别名取同族最新快照的分（按 `canonical_slug` 日期）。
-- **疑似下线视图**（`GET /api/models/availability`，operator）：最近 N 天（默认 7）的 `upstream_blocked` / `model_not_found` / `invalid_request` 按 `(渠道, 模型)` 聚合，行内可「加入黑名单」→ `model_blocklist` + 审计。
+- **疑似下线视图**（`GET /api/models/availability`，operator）：最近 N 天（默认 7）按 `(渠道, 模型)` 聚合。失败口径只有一处真源（`stats.query.FAILURE_ERROR_TYPES`，SQL 按它拼 `IN (?,…)`，响应 `error_types` 同源下发，不会分叉），并分列两组：**上游不认模型**（`upstream_blocked` / `model_not_found` / `model_capability`，计入疑似下线）与**请求被拒**（`invalid_request`：客户端参数写错与上游 400 拒绝都落这里，单独出现只进这一列，不把健康模型标成疑似下线；与上游不认模型的类型同时出现才并入）。响应每行带 `class` / `upstream_failures` / `rejected_failures` / `type_failures`，`error_groups` 给两组的口径与计数；行内可「加入黑名单」→ `model_blocklist` + 审计。
 - **主动探活**（`GET /api/models/probes`，operator）：探「仍被 `blocked` 负缓存锁住」与「已判死（`state='failed'`）」两类。**成功** → 清负缓存、回列表（唯一恢复入口）；**`failed`** → 留负缓存 + 累加；**`inconclusive`**（额度 / 限流 / 网络 / 超时 / 空流）→ 绝不禁用，连续失败归零。探活直连 `provider.stream_chat`，不写 `usage_events`、不动冷却表。判死模型只从该 (渠道, 模型) 摘掉，**隐藏没有到期时间**——恢复只靠复探成功（周期 `MODEL_PROBE_MINUTES` 默认 0 = 关）。**人工接管**（`POST /api/models/probes/manual`）让自动探活跳过该行但不改负缓存。
 - **token 到期展示**：凭证列表「token 剩余」列，低于 `TOKEN_EXPIRY_WARNING_SECONDS`（默认 1 小时）标红。优先 `expires_at`，缺失回落 JWT `exp`，都取不到 → `—`。
 
