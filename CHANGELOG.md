@@ -10,6 +10,8 @@
 
 ### Added
 
+- 统计护栏（COD-106）：`error_type` 落到白名单 `CONTROLLED_ERROR_TYPES` 之外时记一条 `warning`（按 `(provider, value)` 每进程去重，带上原值），并新增 pytest 静态扫描断言 `src/` 下 `error_type=` 字面量 ⊆ 白名单——拼错枚举词不再静默降级成「失败（无类型）」。
+
 ### Changed
 
 ### Fixed
