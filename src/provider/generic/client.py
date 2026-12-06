@@ -36,8 +36,10 @@ from ...provider.openai_chunk import openai_events, payload_of, usage_from_opena
 from ...tasks.pacer import paced
 from ..http_json import json_or_raise
 from ..lazy_clients import LazyClients
+from .protocol import ANTHROPIC_VERSION, AnthropicStreamParser, anthropic_body
 
 EP_CHAT = "/chat/completions"
+EP_MESSAGES = "/v1/messages"
 EP_MODELS = "/models"
 EP_EMBEDDINGS = "/embeddings"
 
@@ -179,23 +181,37 @@ def parse_all_events(frame) -> list[Event]:
 class GenericClient(LazyClients):
     """标准 OpenAI 兼容客户端：`chat/completions` + `models` + `embeddings`。"""
 
-    def __init__(self, *, endpoint: str, api_key: str = "",
+    def __init__(self, *, endpoint: str, protocol: str = "openai",
+                 api_key: str = "",
                  user_agent: str = "",
                  stream_client: httpx.AsyncClient | None = None,
                  short_client: httpx.AsyncClient | None = None,
                  proxy: str | None = None) -> None:
         self.endpoint = endpoint.rstrip("/")
+        # 出站协议：`openai`（默认）/ `anthropic`（`GENERIC_CHANNELS` 的
+        # `#anthropic` 后缀）。白名单与解析在配置层，这里只管分支。
+        self.protocol = protocol
         self.api_key = api_key
         self.user_agent = user_agent
         self._stream_client = stream_client
         self._short_client = short_client
         self._proxy = proxy
 
-    def headers(self) -> dict[str, str]:
+    def headers(self, api_key: str = "") -> dict[str, str]:
+        """出站请求头；`anthropic` 协议换 `x-api-key` + `anthropic-version`。
+
+        Anthropic 原生端点不认 `Authorization: Bearer`（会 401）：鉴权头必须
+        整条替换，而不是「多带一个也无妨」——多带的那条会进日志与代理。
+        """
         headers = {"Content-Type": "application/json",
                    "Accept": "text/event-stream"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
+        key = api_key or self.api_key
+        if self.protocol == "anthropic":
+            headers["anthropic-version"] = ANTHROPIC_VERSION
+            if key:
+                headers["x-api-key"] = key
+        elif key:
+            headers["Authorization"] = f"Bearer {key}"
         if self.user_agent:
             headers["User-Agent"] = self.user_agent
         return headers
@@ -203,28 +219,29 @@ class GenericClient(LazyClients):
     async def stream_chat(self, payload: dict[str, Any], model: str,
                           api_key: str = "") -> AsyncIterator[Event]:
         """逐帧产出中立事件；非 2xx 抛 `UpstreamHTTPError`。"""
-        key = api_key or self.api_key
-        headers = self.headers()
-        if key and "Authorization" not in headers:
-            headers["Authorization"] = f"Bearer {key}"
-        body = prepare_body(payload, model)
+        headers = self.headers(api_key)
+        if self.protocol == "anthropic":
+            url = f"{self.endpoint}{EP_MESSAGES}"
+            body = anthropic_body(payload, model)
+            parser = AnthropicStreamParser().parse
+        else:
+            url = f"{self.endpoint}{EP_CHAT}"
+            body = prepare_body(payload, model)
+            parser = parse_all_events
         async with self._stream.stream(
-            "POST", f"{self.endpoint}{EP_CHAT}", json=body, headers=headers,
+            "POST", url, json=body, headers=headers,
         ) as response:
             if response.status_code >= 400:
                 raise UpstreamHTTPError(response.status_code,
                                         await base.read_body_bounded(response),
                                         **base.retry_hints(response.headers))
             async for frame in iter_frames(response.aiter_bytes()):
-                for event in parse_all_events(frame):
+                for event in parser(frame):
                     yield event
 
     async def fetch_models(self, api_key: str = "") -> list[Model]:
         """`GET /models`；拿不到就抛，由上层用缓存兜底。"""
-        headers = self.headers()
-        key = api_key or self.api_key
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
+        headers = self.headers(api_key)
         headers.pop("Accept", None)
         response = await self._short.get(f"{self.endpoint}{EP_MODELS}",
                                         headers=headers)
@@ -258,11 +275,14 @@ class GenericClient(LazyClients):
         `UpstreamHTTPError`（分类见 `classify_status`，含 `Retry-After`），由
         executor 按 429 / 5xx / 401 各自冷却或轮换；2xx 但不是 OpenAI 形状
         （缺 `data` 数组）按协议违规，绝不当成成功透传。
+
+        `#anthropic` 实例没有向量端点（Messages API 不提供），直接报协议违规，
+        而不是往 `/embeddings` 打一发必 404 的请求。
         """
-        headers = self.headers()
-        key = api_key or self.api_key
-        if key and "Authorization" not in headers:
-            headers["Authorization"] = f"Bearer {key}"
+        if self.protocol != "openai":
+            raise UpstreamProtocolViolation(
+                f"{self.protocol} 协议上游没有 /embeddings 端点")
+        headers = self.headers(api_key)
         # 向量端点是普通 JSON，别把 SSE 的 Accept 发过去（严格网关会 406）
         headers.pop("Accept", None)
         body = dict(payload)
@@ -312,6 +332,8 @@ class GenericProvider:
 
     # 可选能力标记：标准 OpenAI 端点自带 `/embeddings`，`create_embeddings`
     # 直接透传（含多实例）。路由只看这个标记（见 `base.supports_embeddings`）。
+    # `#anthropic` 实例没有向量端点，由 `create_embeddings` 显式报协议违规
+    # （标记是**类**级声明，改不成实例级：见 `tests/provider/test_embeddings_capability.py`）。
     supports_embeddings: ClassVar[bool] = True
 
     def import_credential(self, raw: dict) -> dict:
