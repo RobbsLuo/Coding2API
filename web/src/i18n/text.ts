@@ -1003,6 +1003,7 @@ export const TEXT_EN: Record<string, string> = {
   "上游超时": "Upstream timeout",
   "上游零输出": "Empty upstream output",
   "上游首字超时": "Upstream first-token timeout",
+  "未归类异常": "Unclassified error",
   "下载": "Download",
   "不发送": "Not sent",
   "两次探测间净变化": "Net change between probes",

@@ -137,6 +137,25 @@ def test_protocol_kind_maps_to_controlled_error_type():
     assert _error_type_for(ErrKind.UPSTREAM_PROTOCOL) == "upstream_protocol"
 
 
+def test_unclassified_falls_back_to_its_own_error_type():
+    """分类不出的异常落 `unclassified_error`，不复用「上游协议坏」的归因。
+
+    本机未预期异常（磁盘满 `ENOSPC`、句柄耗尽 `EMFILE` 等 `OSError`）与真正的
+    协议违规在归因面板不能同型，否则运维只会一律去查上游。
+    """
+    from src.engine.executor import _failure_type
+    from src.stats.collector import CONTROLLED_ERROR_TYPES
+
+    assert _failure_type(None) == "unclassified_error"
+    assert _failure_type(None, OSError(28, "No space left on device")) == \
+        "unclassified_error"
+    assert _failure_type(None, OSError(24, "Too many open files")) == \
+        "unclassified_error"
+    assert "unclassified_error" in CONTROLLED_ERROR_TYPES
+    # 真正的协议违规仍是原归因（两者不再同型）
+    assert _failure_type(ErrKind.UPSTREAM_PROTOCOL) == "upstream_protocol"
+
+
 def test_protocol_kind_is_zero_penalty():
     """不罚号：即使此前已累计错误数，本次也不冷却、不累计。"""
     assert ErrKind.UPSTREAM_PROTOCOL in NO_PENALTY_KINDS
@@ -232,7 +251,8 @@ async def test_stream_unknown_error_after_frames_records_row(repo):
     assert len(rows) == 1
     row = rows[0]
     assert row["ok"] == 0
-    assert row["error_type"] == "upstream_protocol"
+    # 未归类 ≠ 上游协议违规：本机侧未预期异常独立归因，避免运维一律去查上游
+    assert row["error_type"] == "unclassified_error"
     assert (row["input_tokens"], row["output_tokens"],
             row["reasoning_tokens"]) == (5, 2, 1)
 
@@ -277,7 +297,7 @@ async def test_complete_unknown_error_records_row_before_raise(repo):
     rows = _rows(db)
     assert len(rows) == 1
     assert rows[0]["ok"] == 0
-    assert rows[0]["error_type"] == "upstream_protocol"
+    assert rows[0]["error_type"] == "unclassified_error"
     db.close()
 
 

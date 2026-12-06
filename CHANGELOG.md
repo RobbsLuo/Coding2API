@@ -10,13 +10,22 @@
 
 ### Added
 
+- 日志页支持按渠道 / 账号筛选，排障不再只能全表 grep。
+- Anthropic 出口提供 `anthropic/<channel>/<model>` 合成模型列表，客户端可直接点名渠道模型。
+- 登录限流新增跨 IP 的用户名维度窗口，换 IP 撞库同样受控。
+- 发布镜像改为 `amd64` + `arm64` 多架构构建。
+- 新增本变更日志与 Release 正文生成，发布时附带可读的变更摘要。
+
 ### Changed
+
+- Copilot 额度缺失改判「未知」，不再用 completions 兜底估算。
 
 ### Fixed
 
+- Qoder 业务端点按凭证区域（realm）选 openapi 主机，国际版每日 100 Credits 签到与国内走同一套流程。
+- 懒加载 chunk 失效后自动整页刷新一次（同会话限流），发版后不再白屏。
+- 删除 GitHub 图标失效的尺寸属性，图标恢复正常渲染。
 - `/anthropic/v1/models` 被 `limit` 截断时 `has_more` 不再恒为 `false`，改为按截断前总数判定（仍不做游标分页，`after_id` / `before_id` 继续忽略）。
-
-### Security
 
 ## [0.15.1] - 2026-11-27
 

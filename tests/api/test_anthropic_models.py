@@ -13,12 +13,12 @@ from fastapi.testclient import TestClient
 
 from src.config import Settings
 from src.engine.model_resolver import (
-    ANTHROPIC_MODEL_PREFIX,
     ProviderCatalog,
     resolve,
     strip_anthropic_prefix,
 )
 from src.main import build_app
+from src.model_naming import ANTHROPIC_MODEL_PREFIX
 from tests.helpers.constants import SECRET
 
 

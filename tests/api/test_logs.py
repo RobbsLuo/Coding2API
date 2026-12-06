@@ -291,3 +291,114 @@ async def test_stream_dedups_by_seq_not_counts(capacity):
         FakeRequest(disconnect_after=1), buffer, subscription, limit=1)]
     assert [frame for frame in frames if frame.startswith("data: ")] \
         == [_sse_frame(payload)]
+
+
+# ------------------------------------------------------------------ 过滤：since / level
+
+
+class _TS:
+    """固定基准时间戳：远大于真实时钟，便于把启动期日志排除在断言外。"""
+
+    BASE = 1_900_000_000
+
+
+def test_logs_memory_ring_filters_by_since_inclusive(tmp_path):
+    """落库关闭时 `since` 生效且含边界（`ts >= since`，与落库 SQL 同口径）。"""
+    app = _app(tmp_path)
+    buffer = app.state.log_buffer
+    buffer.append(level="INFO", logger_name="src.x", message="早",
+                  ts=_TS.BASE)
+    buffer.append(level="INFO", logger_name="src.x", message="边界",
+                  ts=_TS.BASE + 100)
+    buffer.append(level="INFO", logger_name="src.x", message="晚",
+                  ts=_TS.BASE + 200)
+    with TestClient(app) as client:
+        _admin(client)
+        body = client.get("/api/logs", params={"since": _TS.BASE + 100}).json()
+        # 空串按「没给」处理（前端清空筛选框），不是 400
+        unfiltered = client.get("/api/logs", params={"since": ""}).json()
+    assert body["persisted"] is False
+    assert [line["message"] for line in body["lines"]] == ["边界", "晚"]
+    assert [line["message"] for line in unfiltered["lines"]
+            if line["ts"] >= _TS.BASE] == ["早", "边界", "晚"]
+
+
+def test_logs_memory_ring_filters_by_level_and_unknown_level(tmp_path):
+    """`level` 严格等值（两侧折大写）；未知取值返回空列表而非全部记录。"""
+    app = _app(tmp_path)
+    buffer = app.state.log_buffer
+    buffer.append(level="ERROR", logger_name="src.x", message="错误行",
+                  ts=_TS.BASE)
+    buffer.append(level="INFO", logger_name="src.x", message="信息行",
+                  ts=_TS.BASE + 1)
+    with TestClient(app) as client:
+        _admin(client)
+        errors = client.get("/api/logs", params={"level": "error"}).json()
+        unknown = client.get("/api/logs", params={"level": "TRACE"}).json()
+    assert [line["message"] for line in errors["lines"]] == ["错误行"]
+    assert unknown["lines"] == []
+
+
+def test_logs_memory_ring_filters_combine_with_and(tmp_path):
+    """since + level + request_id + provider + credential_id 同时生效。"""
+    app = _app(tmp_path)
+    buffer = app.state.log_buffer
+    common = {"logger_name": "src.x", "provider": "trae",
+              "credential_id": "cred_a", "request_id": "req-1"}
+    buffer.append(level="ERROR", message="命中", ts=_TS.BASE + 50, **common)
+    buffer.append(level="INFO", message="级别不符", ts=_TS.BASE + 60, **common)
+    buffer.append(level="ERROR", message="太早", ts=_TS.BASE - 50, **common)
+    buffer.append(level="ERROR", message="别的号", ts=_TS.BASE + 70,
+                  **{**common, "credential_id": "cred_b"})
+    with TestClient(app) as client:
+        _admin(client)
+        body = client.get("/api/logs", params={
+            "since": _TS.BASE, "level": "ERROR", "request_id": "req-1",
+            "provider": "trae", "credential_id": "cred_a"}).json()
+    assert [line["message"] for line in body["lines"]] == ["命中"]
+
+
+@pytest.mark.parametrize("persist_lines", [0, 50])
+def test_logs_invalid_since_returns_400_on_both_paths(tmp_path, persist_lines):
+    """`since` 无法解析：两条数据路径统一 400 且带可读错误，不静默忽略。"""
+    app = _app(tmp_path, persist_lines=persist_lines)
+    with TestClient(app) as client:
+        _admin(client)
+        response = client.get("/api/logs", params={"since": "昨天"})
+    assert response.status_code == 400
+    body = response.json()
+    assert body["error"]["code"] == "invalid_request"
+    assert "epoch" in body["error"]["message"]
+
+
+def test_logs_memory_and_persisted_paths_return_same_set(tmp_path):
+    """同一固定数据集：落库开/关两条路径对 `since` + `level` 返回同一集合。"""
+    rows = [(level, f"第{index}行", _TS.BASE + index * 10)
+            for index, level in enumerate(["INFO", "ERROR", "WARNING", "ERROR"])]
+
+    def _app_with(persist_lines: int):
+        app = _app(tmp_path / f"p{persist_lines}", persist_lines=persist_lines)
+        if persist_lines:
+            repo = app.state.services.log_repo
+            for level, message, ts in rows:
+                repo.append(ts=ts, level=level, logger_name="src.x",
+                            message=message)
+            assert repo.flush(10)
+        else:
+            for level, message, ts in rows:
+                app.state.log_buffer.append(level=level, logger_name="src.x",
+                                            message=message, ts=ts)
+        return app
+
+    params = {"since": _TS.BASE + 10, "level": "ERROR", "limit": 50}
+    bodies = []
+    for persist_lines in (0, 50):
+        with TestClient(_app_with(persist_lines)) as client:
+            _admin(client)
+            bodies.append(client.get("/api/logs", params=params).json())
+    memory, persisted = bodies
+    assert memory["persisted"] is False
+    assert persisted["persisted"] is True
+    assert [line["message"] for line in memory["lines"]] == ["第1行", "第3行"]
+    assert [line["message"] for line in persisted["lines"]] \
+        == [line["message"] for line in memory["lines"]]

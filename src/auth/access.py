@@ -18,13 +18,8 @@ from __future__ import annotations
 
 import ipaddress
 
+from ..model_naming import split_anthropic_prefix
 from ..provider.naming import model_key_variants, name_matches
-
-#: Anthropic 出口合成模型 id 的命名空间前缀（`anthropic/<渠道>/<模型>`）。
-#: 与 `engine.model_resolver.ANTHROPIC_MODEL_PREFIX` 同一个串，但这里**不校验
-#: 渠道是否存在**：部署自己的通用实例（`GENERIC_CHANNELS`）不在内置常量里，
-#: 白名单判定只做纯字符串剥前缀（路由合法性由执行层负责）。
-_ANTHROPIC_PREFIX = "anthropic/"
 
 # glob 元字符：带这些字符的模式只按原样匹配（与 `provider.naming.name_matches`
 # 同一口径）。这里显式列出，避免 import 私有常量。
@@ -175,22 +170,6 @@ def normalize_allowed_models(raw: str | None) -> str:
     return ",".join(normalized)
 
 
-def _synthetic_alias(name: str) -> str | None:
-    """`anthropic/<渠道>/<模型>` → `<模型>@<渠道>`；不是合成 id 时返回 None。
-
-    列表里发出去的 id 客户端会原样回填，而白名单里写的是模型名（`glm-*`），
-    不剥前缀就「列表看得见、回传即 400」。剥法只认一种：去掉 `anthropic/`
-    后前两段分别是渠道与模型（模型自身可带斜杠）；形状不全就返回 None，
-    交给原有扁平名逻辑，不造新的放行路径。
-    """
-    if not name.startswith(_ANTHROPIC_PREFIX):
-        return None
-    provider, _, model = name[len(_ANTHROPIC_PREFIX):].partition("/")
-    if not provider.strip() or not model.strip():
-        return None
-    return f"{model.strip()}@{provider.strip()}"
-
-
 def model_allowed(model: str | None, allowed_models: str | None, *,
                   default_model: str = "") -> bool:
     """请求模型是否被该 Key 的模型白名单放行；白名单为空 = 不限制（放行）。
@@ -200,7 +179,9 @@ def model_allowed(model: str | None, allowed_models: str | None, *,
     不参与匹配（渠道由 provider_binding 管），但整体写法也允许被 glob 命中。
     `anthropic/<渠道>/<模型>` 合成 id 另外剥掉命名空间前缀再判一次：用户是从
     `GET /anthropic/v1/models` 拿到的串，白名单里写的是模型名，不剥就一律 400
-    ——「列表能看见、回传即拒绝」。剥法与执行侧同一份（`strip_anthropic_prefix`）。
+    ——「列表能看见、回传即拒绝」。剥法与执行侧同一份
+    （`model_naming.split_anthropic_prefix`）；渠道是否合法由执行层校验，这里
+    不查 catalog（部署自己的通用实例不在内置常量里）。
     """
     patterns = [item.lower() for item in split_entries(allowed_models)]
     if not patterns:
@@ -214,7 +195,7 @@ def model_allowed(model: str | None, allowed_models: str | None, *,
         return False
     # 合成 id 的别名（`<模型>@<渠道>`）：与请求名一起参与匹配，先按渠道钉死再
     # 退回扁平名——白名单写 `glm-*` 或 `glm-5.3@trae` 都应放行同一模型。
-    alias = _synthetic_alias(name)
+    alias = split_anthropic_prefix(name)
     names = (name,) if alias is None else (name, alias)
     base = names[-1].split("@", 1)[0]
     # glob 模式只对**真实请求名**匹配：若把 `model_key_variants` 的变体也喂给
