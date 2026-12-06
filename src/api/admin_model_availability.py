@@ -15,8 +15,9 @@
   `model_not_found` 是 executor 对「上游明确说没有这个模型」（`ErrKind.BLOCKED`，
   2026-10-26 从 `invalid_request` 里独立出来）的归类，`model_capability` 是
   「这个 (渠道, 模型) 服务不了这次请求形态」（CodeArts 001001020 not multimodal，
-  2026-11-03 从 INVALID 里独立出来），`upstream_blocked` 是协议预留值
-  （provider 直接上报时自动纳入）。
+  2026-11-03 从 INVALID 里独立出来），`upstream_blocked` 是 provider 直接
+  上报的「上游不认这个模型」（在 `stats.collector.CONTROLLED_ERROR_TYPES`
+  白名单里，`record()` 原样落库）。
 * 分列：前三条 = 「上游不认模型」（行 `class=upstream_model`，计入疑似下线）；
   `invalid_request`（`ErrKind.INVALID` / `ErrKind.REQUEST`，上游 400 拒绝也落
   这里）单独出现时是「请求被拒」（`class=request_rejected`）——客户端写错一个
