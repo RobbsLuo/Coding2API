@@ -81,6 +81,9 @@ CONTROLLED_ERROR_TYPES = frozenset({
     #   upstream_timeout   — 链路层瞬态（连接超时 / 读超时 / TLS 中断；只看异常类型）
     #   network_error      — 本机 DNS/连接失败（ConnectError/gaierror，连上游之前）
     #   upstream_error / upstream_protocol — 其它上游失败
+    #   unclassified_error — 未归类异常（`_classify` 返回 None 的逃逸异常，
+    #                        含本机 OSError 等）：零冷却只留痕，与
+    #                        「上游响应不符合协议」分开归因
     #   upstream_first_event_timeout — 出帧前上游不吐首个数据事件（A1）
     #   upstream_idle_timeout        — 已出帧后上游停止吐数据（A1）
     #   truncated_stream             — 流正常关闭但没走到终态（不冷却凭证，只留痕）
@@ -92,6 +95,7 @@ CONTROLLED_ERROR_TYPES = frozenset({
     "network_error",
     "upstream_first_event_timeout", "upstream_idle_timeout",
     "truncated_stream",
+    "unclassified_error",
     # 上游收下请求、走到终态却没有任何正文 / 思考 / 工具调用 / 用量
     # （executor `_record_empty_output` / 非流式 `empty` 分支）。零冷却。
     "empty_output",

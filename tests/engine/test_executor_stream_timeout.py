@@ -515,4 +515,4 @@ def test_error_type_for_stream_timeout_is_controlled():
 
     assert _stream_error_type(_StreamTimeout(1, "first_event")) in CONTROLLED_ERROR_TYPES
     assert _stream_error_type(_StreamTimeout(1, "idle")) in CONTROLLED_ERROR_TYPES
-    assert _stream_error_type(None) == "upstream_protocol"
+    assert _stream_error_type(None) == "unclassified_error"
