@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { tr } from "../i18n";
-import { FileTerminal, Pause, Play, Trash2 } from "lucide-react";
+import { Download, FileTerminal, Pause, Play, Trash2 } from "lucide-react";
 import { ApiError } from "../api/client";
 import {
   LOG_LEVELS,
   fetchLogs,
+  fetchLogsExport,
   subscribeLogs,
   type LogLevel,
   type LogLine,
+  type LogsExportFormat,
 } from "../api/logs";
 import { errorText } from "../lib/errors";
 import { providerLabel } from "../api/providers";
@@ -174,6 +176,9 @@ export function LogsPage() {
   const [attributionOptions, setAttributionOptions] = useState<AttributionOptions>(
     EMPTY_ATTRIBUTION_OPTIONS,
   );
+  // 导出（CSV / JSONL）：一次拉走命中筛选的全部行，服务端上限 5000 行。
+  const [exporting, setExporting] = useState<LogsExportFormat | null>(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
   // 合并函数在 SSE 回调的闭包里执行：capacity 到得比订阅晚时读 state 会拿到旧值，
   // 故另存一份 ref，截断始终按最新容量。
   const capacityRef = useRef<number | null>(null);
@@ -283,6 +288,37 @@ export function LogsPage() {
 
   const pausedLabel = paused ? tr("已暂停") : status === "error" ? tr("实时连接已断开") : tr("实时");
 
+  /**
+   * 导出：带上当前渠道 / 凭证筛选（服务端精确匹配），浏览器直接落盘。
+   *
+   * 级别勾选与关键字是**客户端**过滤，服务端不知道，所以导出的是「该筛选条件下
+   * 服务端命中的全部行」——提示文案里说清楚，免得以为导出的就是屏幕上这些。
+   */
+  const exportFile = async (format: LogsExportFormat) => {
+    setExporting(format);
+    setExportNotice(null);
+    try {
+      const result = await fetchLogsExport(format, { provider, credentialId });
+      const url = URL.createObjectURL(result.blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = result.filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      setExportNotice(
+        result.truncated
+          ? tr("已导出 {0} 行，达到上限被截断；请加筛选后重试。", [result.rowCount])
+          : tr("已导出 {0} 行日志。", [result.rowCount]),
+      );
+    } catch (caught) {
+      setExportNotice(caught instanceof Error ? tr("导出失败：{0}", [caught.message]) : tr("导出失败。"));
+    } finally {
+      setExporting(null);
+    }
+  };
+
   return (
     <div className="space-y-6" data-testid="logs-page">
       <PageHeader
@@ -317,6 +353,26 @@ export function LogsPage() {
               >
                 {paused ? <Play className="mr-1 size-3.5" /> : <Pause className="mr-1 size-3.5" />}
                 {paused ? tr("继续") : tr("暂停")}
+              </Button>
+              <Button
+                size="sm"
+                variant="default"
+                data-testid="logs-export-csv"
+                disabled={exporting !== null}
+                onClick={() => void exportFile("csv")}
+              >
+                <Download className="mr-1 size-3.5" />
+                {tr("导出 CSV")}
+              </Button>
+              <Button
+                size="sm"
+                variant="default"
+                data-testid="logs-export-jsonl"
+                disabled={exporting !== null}
+                onClick={() => void exportFile("jsonl")}
+              >
+                <Download className="mr-1 size-3.5" />
+                {tr("导出 JSONL")}
               </Button>
               <Button
                 size="sm"
@@ -403,6 +459,12 @@ export function LogsPage() {
           {error && (
             <div className="mb-3" data-testid="logs-error" role="alert">
               <Notice tone="danger">{error}</Notice>
+            </div>
+          )}
+
+          {exportNotice && (
+            <div className="mb-3" data-testid="logs-export-notice">
+              <Notice tone="muted">{exportNotice}</Notice>
             </div>
           )}
 
