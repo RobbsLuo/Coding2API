@@ -121,7 +121,8 @@ CACHE_HIT_ERROR_TYPE = "cache_hit"
 # 命中 97–99% → 0–12%），而这些错误下一轮大概率不再出现，搬走等于白丢缓存。
 # NETWORK 刻意不在此列：本仓按凭证分配出口代理，网络失败可能是该号出口挂了，
 # 继续粘它会让每条请求都先白撞一次。
-STICKY_KEEP_KINDS = frozenset({ErrKind.REQUEST, ErrKind.CONTEXT})
+STICKY_KEEP_KINDS = frozenset({
+    ErrKind.REQUEST, ErrKind.CONTEXT, ErrKind.IMAGE_FORMAT})
 
 
 class StreamSink(Protocol):
@@ -1466,6 +1467,13 @@ class Executor:
             payload = self._map_effort(provider_id, payload)
             payload = self._clamp_effort(payload, effort_cap)
             payload = self._redact_payload(payload, provider_id)
+            # 图片 mime 白名单（CodeBuddy 11133）：上游不收的格式在出站前拦下，
+            # 直接 400 说清，不发一次必被拒的请求、也不污染凭证健康度。
+            image_error = self._unsupported_image_error(payload, provider_id)
+            if image_error is not None:
+                # 未出帧：抛信号交外层，出口据此把这次请求改判 400
+                # （`_ModelExhausted` 的 code 就是对外错误码）。
+                raise _ModelExhausted(str(image_error), "invalid_request")
             # 前缀诊断报告压缩后的载荷（见 _debug_prefix）：压缩每轮裁一条
             # 就会让上游只能命中 system 段，这里记录的就是上游实际看到的前缀
             self._debug_prefix(credential_id, provider_id, target.model, payload)
@@ -1857,6 +1865,31 @@ class Executor:
         if self._deps.context_compress is None:
             return request.raw
         return self._deps.context_compress(provider_id or "-", model, request.raw)
+
+    def _unsupported_image_error(self, payload: dict[str, Any],
+                                 provider_id: str | None) -> InvalidRequest | None:
+        """出站前拦掉渠道不收的图片格式（`InvalidRequest` → 400）。
+
+        上游 CodeBuddy 的 11133「带图/带 tools 的请求形态被拒」实测与图片格式
+        强相关（`misakano7545/workbuddy2api-panel` 先试 tiff→png 转码、实测后
+        revert）。转码不做，改成**在发请求之前**按渠道声明的白名单拦下：发出去
+        只会换回一次请求级拒绝 + 一次换号，多打一次上游、多一条失败统计，客户端
+        拿到的仍是 400——但错误信息说得清「支持哪几种」。
+
+        白名单由渠道声明（`provider.image_mime_whitelist`，缺省不拦），避免
+        executor 写死一份渠道私有协议细节。只认 `data:` URL 的 mime：裸链接的
+        格式本地不可知，交上游裁决。
+        """
+        provider = self._deps.providers.get(provider_id) if provider_id else None
+        allowed = getattr(provider, "image_mime_whitelist", None)
+        if not allowed:
+            return None
+        mime = _first_image_mime(payload)
+        if mime is None or mime in allowed:
+            return None
+        return InvalidRequest(
+            f"unsupported image format {mime!r}: this upstream only accepts "
+            f"{', '.join(sorted(allowed))}")
 
     def _redact_payload(self, payload: dict[str, Any],
                         provider_id: str | None) -> dict[str, Any]:
@@ -2393,6 +2426,10 @@ class Executor:
             payload = self._map_effort(provider_id, payload)
             payload = self._clamp_effort(payload, effort_cap)
             payload = self._redact_payload(payload, provider_id)
+            image_error = self._unsupported_image_error(payload, provider_id)
+            if image_error is not None:
+                # 非流式：`complete()` 会把它当 400 上抛（与 preflight 同一出口）
+                raise image_error
             self._debug_prefix(credential_id, provider_id, target.model, payload)
             events: list[Event] = []
             # 上游自报模型名（首个带 model 的事件）：只用于静默替换观测
@@ -3580,6 +3617,40 @@ def _is_data_event(event: Event) -> bool:
     return event.kind is EventKind.FINISH
 
 
+# data URL 的 mime 段：`data:image/png;base64,...`。大小写不敏感（上游/客户端
+# 两种写法都见过），`;` 前的部分才是 mime。
+_DATA_URL_MIME = re.compile(r"^data:([^;,]+)", re.IGNORECASE)
+
+
+def _first_image_mime(payload: dict[str, Any]) -> str | None:
+    """载荷里第一个 `image_url` 的 data URL mime（小写）；没有图片返回 None。
+
+    只看 `messages[].content[]` 的 `image_url` 块：那是三个入站协议（chat /
+    anthropic / responses）归一后的唯一图片形态。`tools` 侧不看——11133 的
+    tools 语义由上游 schema 裁决，本仓不复制一份校验。
+    """
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return None
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") != "image_url":
+                continue
+            image = part.get("image_url")
+            url = image.get("url") if isinstance(image, dict) else None
+            if not isinstance(url, str):
+                continue
+            match = _DATA_URL_MIME.match(url)
+            if match is not None:
+                return match.group(1).strip().lower()
+    return None
+
+
 def _event_kind(event: Event) -> ErrKind:
     """流内 error 事件的业务分类：provider 解析时已定（Event.error_kind）。
 
@@ -4067,6 +4138,10 @@ def _error_type_for(kind: ErrKind) -> str:
         # 上下文超限（11115）：动作是「精简上下文 / 换长窗口模型」，
         # 与「请求写错了」分开，否则运维会去查参数写法。
         return "context_overflow"
+    if kind is ErrKind.IMAGE_FORMAT:
+        # 带图/带 tools 的请求形态被拒（11133）：动作是「换图片格式（png/jpeg/
+        # webp）或修工具 schema」，不是「参数写错了」也不是渠道故障。
+        return "image_format"
     if kind is ErrKind.CAPABILITY:
         # 模型能力不匹配（001001020 not multimodal）：动作是「换支持该形态的
         # 模型 / 渠道」，同样不能混进「请求无效」。

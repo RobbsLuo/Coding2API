@@ -64,6 +64,7 @@ class Usage:
 | `CONCURRENCY` | 并发 / 频率打满 | 只冷却 `(凭证, 模型)`：首枪 60s，同链翻倍，封顶 5m / 30m |
 | `BLOCKED` | `400/404+11102` | `(凭证, 模型)` 负缓存，6h 起翻倍封顶 24h |
 | `REQUEST` | `11101/11128/11135` | 零动作：不冷却、不累计，仅换号 |
+| `IMAGE_FORMAT` | `11133` 带图 / 带 tools 形态被拒 | 同 REQUEST，统计独立成 `image_format` |
 | `CONTEXT` | `11115 prompt is too long` | 同 REQUEST，统计独立成类 |
 | `CAPABILITY` | CodeArts `001001020` | 同 INVALID，统计独立成类 |
 | `NETWORK` | 本机网络 / DNS 失败 | 零动作，不惩罚凭证 |
@@ -80,6 +81,7 @@ class Usage:
 | 并发打满 | — | — | — | CONCURRENCY（CodeArts `TM.00001041`） |
 | 无此模型 | 400/404 + `11102` | 400/404 + `11102` | — | BLOCKED |
 | 请求级错误 | 400 + 11101/11128/11135 | — | 403 | REQUEST |
+| 图片 / tools 形态被拒 | 400 + `11133` | — | — | IMAGE_FORMAT（同 REQUEST 处置） |
 | 工具 schema 拒收 | 400/403 + `11129` | — | — | INVALID |
 | 上下文超限 | 400 + `11115` | — | — | CONTEXT |
 | 限流 / 不存在 | 429 / 404 | 429 / 404 | — | SOFT |
@@ -87,7 +89,8 @@ class Usage:
 | 服务端错误 | 5xx | 5xx | 500 | OTHER |
 | 请求自身无效 | 400 | 400（含 4001） | 400/404/422 | INVALID |
 
-- 回退链未出帧就用尽 → `invalid_request` 改判 400 JSON，含 11128 / 11115 / 11135 / 11129 / 4001 语义。
+- 回退链未出帧就用尽 → `invalid_request` 改判 400 JSON，含 11128 / 11115 / 11133 / 11135 / 11129 / 4001 语义。
+- **图片 mime 白名单**：CodeBuddy 渠道声明 `image_mime_whitelist`（`image/png`、`image/jpeg`、`image/jpg`、`image/webp`）；出站前检查 `messages[].content[].image_url` 的 data URL mime，白名单外直接 400（`unsupported image format 'image/tiff': this upstream only accepts …`），不发上游、不冷却凭证、不换号。不做 tiff→png 转码（上游试过又 revert）。
 - 业务码只从 `"code": N` 键值形态提取；`429+6004` 先于 429，`402/14018` 先于状态码兜底。`11158`（套餐不允许）与 `11102` 共用 `MODEL_BLOCKED_CODES`。
 - **RESTRICTED 拦在 `401/403 → DEAD` 之前**：否则写不可逆 `disabled=1`。`Retry-After` 夹在 `[now + 本次时长, now + 24h]`；窗口内**全部**凭证都命中受限 → 渠道级暂停（`cool_provider`，不写 disabled），时长按渠道分档：默认 24h，raccoon 1h（它的风控是账号级，实测第三个号照常 200）。
 - **QUEUE 不换号**：`pinned` 记住被点名凭证；`QUEUE_MAX_ROUNDS = 3`、单轮封顶 `QUEUE_MAX_WAIT_SECONDS = 60s`；`queueCount == 0` 不等，`null` 是未上报；已出帧不重开。
@@ -220,7 +223,7 @@ UNKNOWN = None; EXHAUSTED = -1   # 0-100 已知；None 未知；-1 已耗尽
 ### 3.13 内置检索工具与 503 拆解
 
 - 检索 `/agenttool/v1/search` 与 `/agenttool/v1/webfetch`（官方 CLI 2.185.0 解包）。搜索 `{query, type:"text2text", max_results:5, allowed_domains?, freshness?}`；抓取 `{url, format:"markdown", prompt, timeout, max_length}`；**不落 `usage_events`**。
-- 私有信封 `code == 0` 取 `data`；`11101/11128/11135` → 400、`14018/1005` → 429、`11140` → 403、其余 → 502。选号 `pick_aux` 不做模型级冷却，但账号级冷却 / 禁用 / 限额 / 在途生效。
+- 私有信封 `code == 0` 取 `data`；`11101/11128/11133/11135` → 400、`14018/1005` → 429、`11140` → 403、其余 → 502。选号 `pick_aux` 不做模型级冷却，但账号级冷却 / 禁用 / 限额 / 在途生效。
 - 全池耗尽按 `disabled → paused → cooling → model_cooled → limits → inflight → tried → selectable` 归类计数，拼进 503 文案与 WARN 日志；只列非零项。
 
 ## 4. Provider 接口
@@ -339,7 +342,7 @@ WPS 账号 cookie + 一次对话三条请求。凭据接受整段 Cookie / 裸 `
 - 端点 `https://copilot.tencent.com`；`POST /v2/chat/completions` **只支持流式**（非流式本地聚合）。头 `Authorization` + `X-User-Id` + `X-Domain` + `X-Enterprise-Id` + `X-Department-Info`（部门名 UTF-8 百分号编码）。设备码认证：`POST /v2/plugin/auth/state?platform=CLI` → 轮询 `POST /v2/plugin/auth/token?state=`；账号切换 `/v2/plugin/login/account`、`/v2/plugin/accounts`。
 - 额度：个人版 `POST /v2/billing/meter/get-user-resource`（`CycleCapacity*Precise`）；企业版 `POST /v2/billing/meter/get-enterprise-user-usage`（`credit` 已用、`limitNum` 总额）。签到 `POST /billing/meter/daily-checkin`。成长中心 `/v2/activity/growth`：只读 `buddy/travel/status|config`、`tasks`、`streak`、`redeem/summary`、`lottery/chances`、`buddy/quota`、`energy`；写入 `claim|depart`、`tasks/accept`、`/tasks/{code}/claim`、`makeup-cards/use`、`redeem`、`lottery/draw`、`buddy/open`。五态 `accept_status`，接单 body 复数数组，`*_granted` 实发。
 - OAuth 路径可能不回填 `account_uid`/`user_id` → 同账号隔离回落 `credential_id`；活跃上报 `POST /v2/report`（默认关），`userId` 缺失回 200 `code:0` 但静默丢弃。
-- 错误码：`6004` / `14003` 模型级；`11102` / `11158` 无此模型 / 套餐不允许（负缓存）；`11129` 工具 schema 拒收；`14018` 积分耗尽；`1005` 权益耗尽；`11140` 账号风控；`11101/11115/11128/11135` 请求级。`6004` 不给 `Retry-After`，恢复时刻只在 `msg` 正文。
+- 错误码：`6004` / `14003` 模型级；`11102` / `11158` 无此模型 / 套餐不允许（负缓存）；`11129` 工具 schema 拒收；`14018` 积分耗尽；`1005` 权益耗尽；`11140` 账号风控；`11101/11115/11128/11133/11135` 请求级（`11133` 统计单列 `image_format`）。`6004` 不给 `Retry-After`，恢复时刻只在 `msg` 正文。
 
 ### 5.10 TRAE SOLO（`trae`）
 

@@ -990,6 +990,7 @@ export const TEXT_EN: Record<string, string> = {
   "「{0}」超过 4MB，请压缩后再试": "“{0}” is over 4MB; compress it and try again",
   "上一步": "Back",
   "上下文超限": "Context limit exceeded",
+  "图片格式不支持": "Unsupported image format",
   "上传并恢复": "Upload and restore",
   "上次失败": "Last failure",
   "上次成功": "Last success",

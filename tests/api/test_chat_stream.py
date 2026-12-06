@@ -9,6 +9,7 @@ import time
 import httpx
 import pytest
 
+from src.compat.openai.request import InvalidRequest, parse_chat_request
 from src.engine.executor import Executor, ExecutorDeps, NoHealthyCredential
 from src.engine.scheduler import Scheduler
 from src.provider.base import ErrKind, Event, EventKind
@@ -517,6 +518,202 @@ async def test_stream_11101_request_error_does_not_touch_credential(dual_repo):
         "SELECT cooling_until, err_count FROM credentials").fetchall()
     assert [tuple(row) for row in rows] == [(None, 2)] * 3   # 原样保留：没冷却也没累计
     assert _model_cooldown_rows(db) == []
+
+async def test_stream_11133_rotates_instead_of_skipping_provider(dual_repo):
+    """11133（带图/带 tools 形态被拒）→ IMAGE_FORMAT：换号重试，不是跳过整家。
+
+    修复前 11133 落 400 兜底 INVALID：`_skip_provider` 把该上游全部凭证塞进
+    tried，一次坏图请求就以 400 收尾并让整条 CodeBuddy 判成不可用。上游
+    （`misakano7545/workbuddy2api-panel` b329a01/585185c）确认该码与图片格式、
+    tools schema 强相关，属**请求形态**而非账号问题。
+    """
+    from src.engine.scheduler import ErrorOutcome
+    from src.provider.base import Event
+
+    repo, db = dual_repo
+    for token in ("a", "b"):
+        cred_id = repo.add(provider="codebuddy", credential_data={"bearer_token": token})
+        repo.save_error(cred_id, ErrorOutcome(err_count=2))   # 阈值 3：误累计即冷却
+
+    calls = {"n": 0}
+
+    class P:
+        id = "codebuddy"
+
+        async def stream_chat(self, _cred, _payload, _model):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                yield Event(kind=EventKind.ERROR, error_code=11133,
+                            error_message="invalid image", error_kind=ErrKind.IMAGE_FORMAT)
+                return
+            for event in GOOD:
+                yield event
+
+    executor = Executor(ExecutorDeps(
+        providers={"codebuddy": P()}, credentials=repo,
+        scheduler=Scheduler(max_rotate=3), default_model="glm-5.2"))
+    frames = [f async for f in executor.stream(_request(), username="u")]
+    assert any(b"ok" in f for f in frames)          # 第二个凭证接住，不是直接 400
+    assert calls["n"] == 2
+
+    # 第一个凭证零惩罚（没冷却、err_count 保持 2 未累计到阈值），
+    # 第二个成功接住 → err_count 按成功路径归零。
+    rows = db.connect().execute(
+        "SELECT cooling_until, err_count, disabled FROM credentials").fetchall()
+    assert sorted(tuple(row) for row in rows) == [(None, 0, 0), (None, 2, 0)]
+    assert _model_cooldown_rows(db) == []
+
+
+async def test_complete_11133_exhaustion_records_image_format(dual_repo):
+    """11133 轮换耗尽 → 收尾行归因 `image_format`（与 invalid_request 分开）。"""
+    from src.provider.base import Event
+
+    repo, _db = dual_repo
+    repo.add(provider="codebuddy", credential_data={"bearer_token": "a"})
+
+    class P:
+        id = "codebuddy"
+
+        async def stream_chat(self, _cred, _payload, _model):
+            yield Event(kind=EventKind.ERROR, error_code=11133,
+                        error_message="invalid image", error_kind=ErrKind.IMAGE_FORMAT)
+
+    class Recorder:
+        def __init__(self) -> None:
+            self.events: list[dict] = []
+
+        def record(self, **fields):
+            self.events.append(fields)
+
+    recorder = Recorder()
+    executor = Executor(ExecutorDeps(
+        providers={"codebuddy": P()}, credentials=repo,
+        scheduler=Scheduler(max_rotate=1), default_model="glm-5.2",
+        stats=recorder))
+    with pytest.raises(NoHealthyCredential):
+        await executor.complete(_request(), username="u")
+    assert recorder.events[-1]["error_type"] == "image_format"
+
+
+async def test_unsupported_image_mime_is_rejected_before_upstream(dual_repo):
+    """白名单外的图片 mime 在出站前拦下：400 + 支持列表，上游零请求。"""
+    from src.provider.codebuddy.client import CodeBuddyProvider
+
+    repo, _db = dual_repo
+    repo.add(provider="codebuddy", credential_data={"bearer_token": "a"})
+
+    calls = {"n": 0}
+
+    class P:
+        id = "codebuddy"
+        image_mime_whitelist = CodeBuddyProvider.image_mime_whitelist
+
+        async def stream_chat(self, _cred, _payload, _model):
+            calls["n"] += 1
+            for event in GOOD:
+                yield event
+
+    executor = Executor(ExecutorDeps(
+        providers={"codebuddy": P()}, credentials=repo,
+        scheduler=Scheduler(), default_model="glm-5.2"))
+    request = parse_chat_request({"model": "glm-5.2", "messages": [
+        {"role": "user", "content": [
+            {"type": "image_url",
+             "image_url": {"url": "data:image/tiff;base64,QUJD"}}]}]})
+
+    with pytest.raises(InvalidRequest) as failure:
+        await executor.complete(request, username="u")
+    message = str(failure.value)
+    assert "image/tiff" in message
+    assert "image/png" in message and "image/webp" in message
+    assert calls["n"] == 0                    # 上游零请求
+
+    frames = [f async for f in executor.stream(request, username="u")]
+    assert frames and b"invalid_request" in frames[0]
+    assert calls["n"] == 0
+
+
+def test_first_image_mime_skips_malformed_payload_shapes():
+    """`_first_image_mime` 对畸形载荷一律返回 None（宽松透传，交上游裁决）。"""
+    from src.engine.executor import _first_image_mime
+
+    assert _first_image_mime({}) is None                       # 无 messages
+    assert _first_image_mime({"messages": "x"}) is None        # messages 非数组
+    assert _first_image_mime({"messages": ["x"]}) is None      # 消息非对象
+    assert _first_image_mime(
+        {"messages": [{"content": "x"}]}) is None              # content 非数组
+    assert _first_image_mime(
+        {"messages": [{"content": ["x"]}]}) is None            # part 非对象
+    assert _first_image_mime(
+        {"messages": [{"content": [{"type": "text", "text": "hi"}]}]}) is None
+    assert _first_image_mime(
+        {"messages": [{"content": [{"type": "image_url", "image_url": "x"}]}]}) is None
+    assert _first_image_mime(
+        {"messages": [{"content": [{"type": "image_url", "image_url": {"url": 5}}]}]}) is None
+    # 裸链接没有可解析的 mime → 不拦
+    assert _first_image_mime(
+        {"messages": [{"content": [{"type": "image_url",
+                                    "image_url": {"url": "https://x/y.png"}}]}]}) is None
+    assert _first_image_mime(
+        {"messages": [{"content": [{"type": "image_url",
+                                    "image_url": {"url": "data:image/PNG;base64,QQ=="}}]}]}
+    ) == "image/png"
+
+
+async def test_whitelisted_image_mime_passes_through(dual_repo):
+    """白名单内（png/jpeg/jpg/webp）与非 data URL 一律放行，不误拦。"""
+    from src.provider.codebuddy.client import CodeBuddyProvider
+
+    repo, _db = dual_repo
+    repo.add(provider="codebuddy", credential_data={"bearer_token": "a"})
+
+    seen: list[dict] = []
+
+    class P:
+        id = "codebuddy"
+        image_mime_whitelist = CodeBuddyProvider.image_mime_whitelist
+
+        async def stream_chat(self, _cred, payload, _model):
+            seen.append(payload)
+            for event in GOOD:
+                yield event
+
+    executor = Executor(ExecutorDeps(
+        providers={"codebuddy": P()}, credentials=repo,
+        scheduler=Scheduler(), default_model="glm-5.2"))
+    for url in ("data:image/png;base64,QUJD", "data:IMAGE/JPEG;base64,QUJD",
+                "data:image/jpg;base64,QUJD", "data:image/webp;base64,QUJD",
+                "https://example.test/a.tiff"):
+        request = parse_chat_request({"model": "glm-5.2", "messages": [
+            {"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": url}}]}]})
+        result = await executor.complete(request, username="u")
+        assert result["choices"][0]["message"]["content"] == "ok"
+    assert len(seen) == 5
+
+
+async def test_image_mime_check_skips_providers_without_whitelist(dual_repo):
+    """渠道没声明白名单就不拦（渠道私有协议细节不在 executor 里写死）。"""
+    repo, _db = dual_repo
+    repo.add(provider="codebuddy", credential_data={"bearer_token": "a"})
+
+    class P:
+        id = "codebuddy"
+
+        async def stream_chat(self, _cred, _payload, _model):
+            for event in GOOD:
+                yield event
+
+    executor = Executor(ExecutorDeps(
+        providers={"codebuddy": P()}, credentials=repo,
+        scheduler=Scheduler(), default_model="glm-5.2"))
+    request = parse_chat_request({"model": "glm-5.2", "messages": [
+        {"role": "user", "content": [
+            {"type": "image_url",
+             "image_url": {"url": "data:image/gif;base64,QUJD"}}]}]})
+    result = await executor.complete(request, username="u")
+    assert result["choices"][0]["message"]["content"] == "ok"
+
 
 async def test_http_400_11128_rotates_instead_of_skipping_provider(dual_repo):
     """渠道风控 11128（400）→ REQUEST：换号重试，不是跳过上游直接 400。

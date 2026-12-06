@@ -740,6 +740,7 @@ export type UsageErrorType =
   | "context_overflow"
   | "credential_unavailable"
   | "empty_output"
+  | "image_format"
   | "invalid_request"
   | "model_capability"
   | "model_not_found"
@@ -764,6 +765,7 @@ export const USAGE_ERROR_LABEL: Record<UsageErrorType, string> = {
   context_overflow: "上下文超限",
   credential_unavailable: "凭证失效",
   empty_output: "上游零输出",
+  image_format: "图片格式不支持",
   invalid_request: "请求无效",
   model_capability: "模型不支持该形态",
   model_not_found: "上游无此模型",
