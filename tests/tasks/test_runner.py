@@ -490,21 +490,22 @@ def test_lifespan_starts_task_runner_in_background(monkeypatch, tmp_path):
     from src.main import build_app
     from tests.helpers.auth import isolated_settings
 
-    # 探测预算（远大于一次 /health 往返）：请求返回时首轮探测「仍在跑」
-    SLOW_START_SECONDS = 0.5
-
     class FakeRunner:
         """只实现 lifespan 用到的面：start / stop（与 state 引用）。"""
 
         def __init__(self):
             self.start_entered = asyncio.Event()
+            # 首轮「上游 IO」用事件闸门而不是 sleep：慢 CI 上一次 /health 往返
+            # 就可能超过任何定长 sleep，那样断言会随机变红（见 COD-103 的
+            # CI backend job）。闸门只在用例显式放开时才收尾，与机器快慢无关。
+            self.release = asyncio.Event()
             self.start_completed = False
             self.stopped = False
             self.stop_after_start = False        # stop 必须晚于 start 完成
 
         async def start(self):
             self.start_entered.set()
-            await asyncio.sleep(SLOW_START_SECONDS)   # 模拟首轮上游 IO
+            await self.release.wait()
             self.start_completed = True
 
         async def stop(self):
@@ -520,6 +521,8 @@ def test_lifespan_starts_task_runner_in_background(monkeypatch, tmp_path):
         # start 已被调度（create_task 执行过至少一次调度点），但仍在首轮探测中
         assert fake.start_entered.is_set(), "runner.start 未被调度"
         assert not fake.start_completed, "startup 又变成了内联 await"
+        # 放开闸门：关闭期要等 start 收尾（下面断言顺序），不放开会死等
+        fake.release.set()
 
     # 关闭期：先等 start 收尾，再 stop（顺序即不产生孤儿循环）
     assert fake.start_completed and fake.stopped and fake.stop_after_start

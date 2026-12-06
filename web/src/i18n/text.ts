@@ -999,6 +999,7 @@ export const TEXT_EN: Record<string, string> = {
   "上次成功": "Last success",
   "上次执行 {0}": "Last run {0}",
   "上次抓取：": "Last fetch: ",
+  "上游封禁该模型": "Upstream blocked this model",
   "上游截断": "Upstream truncation",
   "上游概况": "Upstream overview",
   "上游流中断": "Upstream stream interrupted",
