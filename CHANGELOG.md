@@ -25,6 +25,7 @@
 - Qoder 业务端点按凭证区域（realm）选 openapi 主机，国际版每日 100 Credits 签到与国内走同一套流程。
 - 懒加载 chunk 失效后自动整页刷新一次（同会话限流），发版后不再白屏。
 - 删除 GitHub 图标失效的尺寸属性，图标恢复正常渲染。
+- `/anthropic/v1/models` 被 `limit` 截断时 `has_more` 不再恒为 `false`，改为按截断前总数判定（仍不做游标分页，`after_id` / `before_id` 继续忽略）。
 
 ## [0.15.1] - 2026-11-27
 
