@@ -501,3 +501,78 @@ def test_error_trend_default_window_is_7_days(stats):
     wide = query.error_trend(since=0, until=now, now=now)
     assert wide["truncated"] is True
     assert (wide["until"] - wide["since"]) // 3600 == ERROR_TREND_MAX_HOURS
+
+
+def test_errors_excludes_client_disconnect_from_ranking(stats):
+    """客户端断连不进失败归因排行（COD-102）：与 `window_error_rate` 同口径。
+
+    「用户随手关页面」不是「谁最该修」，算进排行会让首个建议变成查上游/凭证而
+    实际无问题。断连计数另由 `client_disconnect_count()` 单列下发。
+    """
+    collector, query = stats
+    now = 1_700_000_000
+    for index in range(5):
+        collector.record(username="u", provider="trae", model="glm", ok=False,
+                         error_type="client_disconnect", now=now - 10 + index)
+    collector.record(username="u", provider="codebuddy", model="kimi", ok=False,
+                     error_type="upstream_error", now=now - 5)
+    collector.record(username="u", provider="qoder", model="qwen", ok=False,
+                     error_type="credential_unavailable", now=now - 4)
+
+    rows = query.errors(since=now - 60, now=now)
+    # 两组都只 1 次，同数时按渠道名排序；真实上游错误排在 5 次断连之上
+    assert [row["error_type"] for row in rows] == ["upstream_error",
+                                                  "credential_unavailable"]
+    assert rows[0]["failures"] == 1  # 真实上游错误排第一，而不是 5 次断连
+    # 断连单列计数：归因合计 + 本计数 = 窗口内全部失败
+    assert query.client_disconnect_count(since=now - 60, now=now) == 5
+    assert sum(row["failures"] for row in rows) + 5 == 7
+
+
+def test_client_disconnect_count_scope_window_and_empty(stats):
+    """单列计数与 `errors()` 同一窗口/用户名口径；无断连时返回 0（不是 NULL）。"""
+    collector, query = stats
+    now = 1_700_000_000
+    assert query.client_disconnect_count(since=now - 60, now=now) == 0
+    collector.record(username="alice", provider="trae", model="glm", ok=False,
+                     error_type="client_disconnect", now=now - 30)
+    collector.record(username="bob", provider="trae", model="glm", ok=False,
+                     error_type="client_disconnect", now=now - 20)
+    # 窗口外的好失败不算
+    collector.record(username="alice", provider="trae", model="glm", ok=False,
+                     error_type="client_disconnect", now=now - 600)
+    assert query.client_disconnect_count(since=now - 60, now=now) == 2
+    assert query.client_disconnect_count(username="alice", since=now - 60,
+                                         now=now) == 1
+    assert query.client_disconnect_count(username="alice", since=now - 60,
+                                         until=now - 25, now=now) == 1
+    # since 缺省 → 默认最近 24h（与 errors() 同一常量）：-600s 那行也进来了
+    assert query.client_disconnect_count(now=now) == 3
+
+
+def test_errors_keeps_null_and_empty_error_type_rows(stats):
+    """`NULL` / `''` 不因口径调整被误排除：它们仍是失败（历史行不能凭空消失）。"""
+    collector, query = stats
+    now = 1_700_000_000
+    collector.record(username="u", provider="trae", model="glm", ok=False, now=now - 3)
+    collector.record(username="u", provider="codebuddy", model="kimi", ok=False,
+                     error_type="", now=now - 2)
+    collector.record(username="u", provider="qoder", model="qwen", ok=False,
+                     error_type="client_disconnect", now=now - 1)
+    rows = query.errors(since=now - 60, now=now)
+    assert sorted(row["error_type"] or "" for row in rows) == ["", ""]
+
+
+def test_errors_and_window_error_rate_agree_on_failed_set(stats):
+    """同一窗口下两处失败集合一致：断连之外的失败计数相等（口径不再漂移）。"""
+    collector, query = stats
+    now = 1_700_000_000
+    window = {"since": now - 3600}
+    collector.record(username="u", provider="trae", model="glm", ok=True, now=now - 50)
+    for error_type in ("client_disconnect", "upstream_error", "rate_limit", None, ""):
+        collector.record(username="u", provider="trae", model="glm", ok=False,
+                         error_type=error_type, now=now - 40)
+    rows = query.errors(now=now, **window)
+    _requests, failed = collector.window_error_rate(**window)
+    assert sum(row["failures"] for row in rows) == failed == 4
+    assert query.client_disconnect_count(now=now, **window) == 1

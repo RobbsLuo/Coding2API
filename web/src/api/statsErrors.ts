@@ -33,6 +33,13 @@ export interface StatsErrorRow {
 
 export interface StatsErrorsResponse {
   errors: StatsErrorRow[];
+  /**
+   * 窗口内的 `client_disconnect` 失败数（**非上游故障**：客户端自己关页面/断连）。
+   *
+   * 与 `window_error_rate` 告警同口径，不计入上面的失败归因排行——「用户随手关
+   * 页面」不是「谁最该修」。前端单独成一条展示，不参与排序。
+   */
+  client_disconnect?: number;
 }
 
 function queryString(params: Record<string, string | number | undefined>): string {

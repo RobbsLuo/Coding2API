@@ -17,6 +17,7 @@ from src.webapp.log_buffer import (
     detach_root_handler,
     redact_or_drop,
     sync_root_handler,
+    truncate_line,
 )
 
 # ------------------------------------------------------------------ 脱敏
@@ -242,11 +243,41 @@ def test_handler_reads_request_id_from_record_then_contextvar():
 
 
 def test_handler_truncates_overlong_message():
+    """超长行截到上限，且不加省略号后缀——仍是原文前缀，长度可直接判断。"""
     buffer = LogBuffer(capacity=lambda: 5)
     LogBufferHandler(buffer).emit(_record("x" * (MAX_LINE_CHARS + 50)))
     message = buffer.snapshot()[0]["message"]
-    assert len(message) == MAX_LINE_CHARS + len("…（已截断）")
-    assert message.endswith("…（已截断）")
+    assert message == "x" * MAX_LINE_CHARS
+    assert len(message.encode("utf-8")) == MAX_LINE_CHARS
+
+
+def test_truncate_line_keeps_short_and_exact_lines():
+    """不超上限的行原样返回（含恰好等于上限，字节与码位都按此判）。"""
+    assert truncate_line("短行") == "短行"
+    assert truncate_line("") == ""
+    exact = "y" * MAX_LINE_CHARS
+    assert truncate_line(exact) == exact
+    # 恰好 MAX_LINE_CHARS 字节的多字节行（1000 个 4 字节 emoji）
+    emoji_exact = "😀" * (MAX_LINE_CHARS // 4)
+    assert truncate_line(emoji_exact) == emoji_exact
+
+
+def test_truncate_line_cuts_on_code_point_boundary():
+    """切点落在多字节序列中间时丢掉残字节，不产生替换符。"""
+    # 4000 不是 3 的倍数：1333 个汉字后剩 1 个残字节，必须丢掉
+    cut = truncate_line("中" * 2000)
+    assert cut == "中" * 1333
+    assert cut.encode("utf-8").decode("utf-8") == cut
+    # 4 字节 emoji：4000 刚好整除，不丢字符但也不能超上限
+    cut_emoji = truncate_line("😀" * 1500)
+    assert cut_emoji == "😀" * 1000
+    # ZWJ 家庭组合（多个码位）允许断在码位之间，但每个码位必须完整
+    family = "👨\u200d👩\u200d👧" * 1000
+    cut_family = truncate_line(family)
+    assert "\ufffd" not in cut_family
+    assert cut_family.encode("utf-8").decode("utf-8") == cut_family
+    assert family.startswith(cut_family)
+    assert 0 < len(cut_family.encode("utf-8")) <= MAX_LINE_CHARS
 
 
 def test_handler_swallows_buffer_errors():
@@ -321,9 +352,11 @@ def test_handler_truncation_never_splits_cjk_or_emoji():
     LogBufferHandler(buffer).emit(_record(text))
     message = buffer.snapshot()[0]["message"]
 
-    assert len(message) == MAX_LINE_CHARS + len("…（已截断）")
+    assert len(message.encode("utf-8")) <= MAX_LINE_CHARS
+    assert len(message) <= MAX_LINE_CHARS              # 码位更不会超
     assert "\ufffd" not in message                     # 没有替换符
-    assert message[:MAX_LINE_CHARS] == text[:MAX_LINE_CHARS]
+    assert text.startswith(message) and len(message) < len(text)
+    assert truncate_line(text) == message              # 与纯函数同一份实现
     # 重新编码回去也必须成功（半个码点在这里会抛 UnicodeEncodeError）
     assert message.encode("utf-8").decode("utf-8") == message
 
