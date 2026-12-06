@@ -231,6 +231,10 @@ export const TEXT_EN: Record<string, string> = {
   "输入 / 输出 token": "Input / output tokens",
   "错误类型": "Error type",
   "失败数": "Failures",
+  "非上游故障（客户端断连）": "Non-upstream failure (client disconnect)",
+  "失败数 {0}": "Failures {0}",
+  "客户端断连已从失败归因中排除：它与上游健康无关，不影响「谁最该修」排行与上游错误率告警。":
+    "Client disconnects are excluded from failure attribution: they say nothing about upstream health, so they do not affect the \u201cwhat to fix first\u201d ranking or the upstream error-rate alert.",
   "最近失败": "Last failure",
   "平均耗时": "Avg latency",
   "平均延迟": "Avg latency",

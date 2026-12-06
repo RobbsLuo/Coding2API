@@ -165,3 +165,21 @@ def test_error_trend_groups_by_error_type_without_rescued(admin_client):
     # 可选下钻：按渠道 / 模型
     assert client.get(TREND_PATH, params={"since": now - 3600, "model": "nope"}
                       ).json()["failures"] == 0
+
+
+def test_errors_excludes_client_disconnect_and_counts_it_separately(admin_client):
+    """失败归因排行不含 `client_disconnect`，另以独立字段下发计数（COD-102）。
+
+    客户端断连与上游健康无关，进了排行会让「谁最该修」被「用户随手关页面」占满，
+    运维按它去查上游/凭证而实际无问题；与 `window_error_rate` 告警同口径。
+    """
+    app, client = admin_client
+    now = _seed_failures(app)
+    collector = app.state.stats_collector
+    for offset in range(5):
+        collector.record(username="root", provider="trae", model="glm", ok=False,
+                         error_type="client_disconnect", now=now - 20 + offset)
+    body = client.get(PATH, params={"since": now - 3600}).json()
+    assert [row["error_type"] for row in body["errors"]] == ["rate_limit",
+                                                             "upstream_error"]
+    assert body["client_disconnect"] == 5

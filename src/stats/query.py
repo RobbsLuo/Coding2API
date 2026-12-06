@@ -261,6 +261,28 @@ EXPORT_MAX_ROWS = 10000
 ERROR_WINDOW_SECONDS = 86400
 ERROR_MAX_GROUPS = 5000
 
+#: 与上游健康无关的失败类型：客户端自己关掉页面 / 断开连接。
+#:
+#: 失败归因排行（`errors()`）与上游错误率告警（`collector.window_error_rate`）
+#: 都排除它——「用户随手关页面」不是「谁最该修」，算进去会让排行榜被客户端中断
+#: 顶到首位、运维去查上游凭证而无问题。**两处只认这一处定义**（配合
+#: `not_non_upstream_sql()`），禁止各自内联字面量，否则口径会再次漂移。
+NON_UPSTREAM_ERROR_TYPES = frozenset({"client_disconnect"})
+
+
+def not_non_upstream_sql(alias: str = "") -> str:
+    """SQL 谓词：只保留「与上游健康相关」的行（剔除 `NON_UPSTREAM_ERROR_TYPES`）。
+
+    `alias` 是 JOIN 时的表前缀（如 `"e."`）。取值全来自上方常量，故直接内联
+    而非绑定参数（调用点都在本仓内，无外部输入）。
+
+    **必须用 `COALESCE(error_type,'')` 而不是 `<>`**：`<>` 对 NULL 求值为 NULL，
+    会把「失败但未上报 error_type」的历史行一起漏掉——口径调整不该让历史失败
+    凭空消失。空串同理（`''` 是 `usage_hourly_dim` 的哨兵）。
+    """
+    types = ", ".join(f"'{item}'" for item in sorted(NON_UPSTREAM_ERROR_TYPES))
+    return f"COALESCE({alias}error_type, '') NOT IN ({types})"
+
 # 失败趋势（`/api/stats/error-trend`）：只读聚合，读 `usage_hourly_dim`。
 # 默认窗口 7 天；上限 `ERROR_TREND_MAX_HOURS` 个整点桶（约 208 天），超出部分
 # 从下界截断并在响应里回传实际覆盖区间——小时汇总本身永不清理，但一次拉几万
@@ -1224,6 +1246,11 @@ class StatsQuery:
         `limit` 按失败数降序取前 N 组：归因卡片是「谁最该修」的排行榜，长尾
         组合（同渠道同模型的不同错误类型各算一组）容易把响应撑大。
 
+        `client_disconnect`（客户端自己关页面 / 断连）**不进排行**：与上游健康
+        无关，与 `collector.window_error_rate` 同一口径（见
+        `NON_UPSTREAM_ERROR_TYPES`）；它的计数由 `client_disconnect_count()` 单列
+        下发，前端显示为「非上游故障」。
+
         **`rescued`（换号救回数）**：同一用户同一 `request_id` 另有成功行的
         失败**行**数。换号重试是常态——`invalid_request` 在每次上游拒绝时都落
         一行，即使随后换了另一个渠道成功（实测 2026-10-23：qoder 53 次失败里
@@ -1265,6 +1292,9 @@ class StatsQuery:
             since = (now if now is not None else int(time.time())) - ERROR_WINDOW_SECONDS
         where, params = self._where(username=username, since=since, since_col="ts",
                                     until=until, until_col="ts", ok=0, alias="e.")
+        # 与告警同口径剔除客户端断连（`<>` 会漏 NULL，见 `not_non_upstream_sql`）
+        upstream_only = not_non_upstream_sql("e.")
+        where = f"{where} AND {upstream_only}" if where else f"WHERE {upstream_only}"
         rows = self._db.connect().execute(
             f"""
             SELECT e.provider, e.model, e.error_type, COUNT(*) AS failures,
@@ -1283,6 +1313,29 @@ class StatsQuery:
                  "error_type": row["error_type"], "failures": int(row["failures"]),
                  "rescued": int(row["rescued"]),
                  "last_ts": int(row["last_ts"])} for row in rows]
+
+    def client_disconnect_count(self, *, username: str | None = None,
+                                since: int | None = None,
+                                until: int | None = None,
+                                now: int | None = None) -> int:
+        """窗口内 `client_disconnect` 的失败数（不进失败归因排行，单列展示）。
+
+        与 `errors()` **同一窗口口径**（同一 `_where` + 同一时间列），只是把过滤
+        反过来取：这样「归因排行合计 + 本计数」正好等于窗口内全部失败，运维能从
+        总量上核对口径没漏。`NON_UPSTREAM_ERROR_TYPES` 只含一个取值，故这里直接
+        按集合取 `IN`；将来扩表时两处仍跟着同一常量走。
+        """
+        if since is None:
+            since = (now if now is not None else int(time.time())) - ERROR_WINDOW_SECONDS
+        where, params = self._where(username=username, since=since, since_col="ts",
+                                    until=until, until_col="ts", ok=0, alias="e.")
+        types = ", ".join(f"'{item}'" for item in sorted(NON_UPSTREAM_ERROR_TYPES))
+        predicate = f"COALESCE(e.error_type, '') IN ({types})"
+        where = f"{where} AND {predicate}" if where else f"WHERE {predicate}"
+        row = self._db.connect().execute(
+            f"SELECT COUNT(*) AS failures FROM usage_events e {where}",
+            params).fetchone()
+        return int(row["failures"] or 0)
 
     def error_trend(self, *, username: str | None = None,
                     provider: str | None = None, model: str | None = None,
