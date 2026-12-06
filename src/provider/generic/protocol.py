@@ -275,8 +275,17 @@ class AnthropicStreamParser:
         self._input_tokens: int | None = None
         self._output_tokens: int | None = None
         self._cached_tokens: int | None = None
-        self._tool: dict[str, Any] | None = None
+        # 按 Anthropic 的 content block index 分槽：并行工具调用会交错下发
+        # `start`/`delta`/`stop`，单槽会在后一块 start 时吞掉前一块。
+        self._tools: dict[int | None, dict[str, Any]] = {}
+        self._tool_seq = 0
         self._finish: str | None = None
+
+    @staticmethod
+    def _block_index(payload: dict[str, Any]) -> int | None:
+        """帧的 `content_block` 序号；缺失/非整数时统一落 `None` 槽。"""
+        index = payload.get("index")
+        return index if isinstance(index, int) and not isinstance(index, bool) else None
 
     def _read_usage(self, raw: Any) -> None:
         """Anthropic usage → 内部口径（`input_tokens` 已含缓存命中，故直接映射）。"""
@@ -304,14 +313,19 @@ class AnthropicStreamParser:
         if kind == "content_block_start":
             block = payload.get("content_block")
             if isinstance(block, dict) and block.get("type") == "tool_use":
-                self._tool = {"id": str(block.get("id") or "call"),
-                              "name": str(block.get("name") or ""),
-                              "arguments": ""}
+                # OpenAI 的 index 是「第几个工具调用」（与正文块编号无关），
+                # 故按出现顺序单独编号，不直接复用 content block index。
+                self._tools[self._block_index(payload)] = {
+                    "id": str(block.get("id") or "call"),
+                    "name": str(block.get("name") or ""),
+                    "arguments": "",
+                    "index": self._tool_seq}
+                self._tool_seq += 1
             return []
         if kind == "content_block_delta":
-            return self._delta(payload.get("delta"))
+            return self._delta(payload.get("delta"), self._block_index(payload))
         if kind == "content_block_stop":
-            return self._flush_tool()
+            return self._flush_tool(self._block_index(payload))
         if kind == "message_delta":
             delta = payload.get("delta")
             reason = delta.get("stop_reason") if isinstance(delta, dict) else None
@@ -334,7 +348,7 @@ class AnthropicStreamParser:
                           error_message="" if message is None else str(message))]
         return []
 
-    def _delta(self, delta: Any) -> list[Event]:
+    def _delta(self, delta: Any, index: int | None) -> list[Event]:
         block = delta if isinstance(delta, dict) else {}
         text = block.get("text")
         if isinstance(text, str) and text:
@@ -343,16 +357,17 @@ class AnthropicStreamParser:
         if isinstance(thinking, str) and thinking:
             return [Event(kind=EventKind.REASONING, content=thinking)]
         partial = block.get("partial_json")
-        if isinstance(partial, str) and self._tool is not None:
-            self._tool["arguments"] += partial
+        tool = self._tools.get(index)
+        if isinstance(partial, str) and tool is not None:
+            tool["arguments"] += partial
         return []
 
-    def _flush_tool(self) -> list[Event]:
-        tool, self._tool = self._tool, None
+    def _flush_tool(self, index: int | None) -> list[Event]:
+        tool = self._tools.pop(index, None)
         if tool is None:
             return []
         return [Event(kind=EventKind.TOOL_CALLS, tool_calls=[{
-            "index": 0,
+            "index": tool["index"],
             "id": tool["id"],
             "type": "function",
             "function": {"name": tool["name"],

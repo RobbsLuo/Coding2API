@@ -392,6 +392,44 @@ def test_stream_tool_use_without_arguments_defaults_to_empty_object():
     assert events[0].tool_calls[0]["function"] == {"name": "", "arguments": '{}'}
 
 
+def test_stream_parallel_tool_use_keeps_every_call():
+    """并行工具调用交错下发：各块独立累积、各自 index，不能互相吞掉。"""
+    events = _events(
+        '{"type":"content_block_start","index":1,'
+        '"content_block":{"type":"tool_use","id":"toolu_a","name":"a"}}',
+        '{"type":"content_block_start","index":2,'
+        '"content_block":{"type":"tool_use","id":"toolu_b","name":"b"}}',
+        '{"type":"content_block_delta","index":1,'
+        '"delta":{"type":"input_json_delta","partial_json":"{\\"x\\":"}}',
+        '{"type":"content_block_delta","index":2,'
+        '"delta":{"type":"input_json_delta","partial_json":"{\\"y\\":"}}',
+        '{"type":"content_block_delta","index":1,'
+        '"delta":{"type":"input_json_delta","partial_json":"1}"}}',
+        '{"type":"content_block_delta","index":2,'
+        '"delta":{"type":"input_json_delta","partial_json":"2}"}}',
+        '{"type":"content_block_stop","index":1}',
+        '{"type":"content_block_stop","index":2}',
+    )
+    assert len(events) == 2
+    first, second = (event.tool_calls[0] for event in events)
+    assert (first["index"], first["id"], first["function"]) == (
+        0, "toolu_a", {"name": "a", "arguments": '{"x":1}'})
+    assert (second["index"], second["id"], second["function"]) == (
+        1, "toolu_b", {"name": "b", "arguments": '{"y":2}'})
+
+
+def test_stream_tool_use_without_block_index_uses_shared_slot():
+    """缺 `index` 的帧（非标准上游）仍能累积：落到同一个 `None` 槽。"""
+    events = _events(
+        '{"type":"content_block_start",'
+        '"content_block":{"type":"tool_use","id":"toolu_1","name":"f"}}',
+        '{"type":"content_block_delta",'
+        '"delta":{"type":"input_json_delta","partial_json":"{}"}}',
+        '{"type":"content_block_stop"}',
+    )
+    assert events[0].tool_calls[0]["function"] == {"name": "f", "arguments": "{}"}
+
+
 def test_stream_partial_json_without_tool_is_dropped():
     """`input_json_delta` 出现在没有 tool_use 块的流里：丢掉而不是崩。"""
     assert _events(
