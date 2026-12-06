@@ -32,9 +32,9 @@ def _insert(app, *, provider: str, model: str, error_type: str | None,
             ts: int | None = None, event_id: str | None = None) -> None:
     """直接写一条明细。
 
-    不走 `StatsCollector.record`：`upstream_blocked` 不在
-    `CONTROLLED_ERROR_TYPES` 里，会被 `_normalize_error_type` 置 None，而那
-    正是本端点要收的协议预留值。
+    不走 `StatsCollector.record`：本文件只验聚合 SQL / 响应口径，直接造明细
+    最直白（走 record 的落库路径由 tests/stats/test_collector.py 与
+    `test_upstream_blocked_lands_via_record` 覆盖）。
     """
     stamp = int(time.time()) if ts is None else ts
     with app.state.stats_collector._db.transaction() as conn:
@@ -116,6 +116,27 @@ def test_ignores_other_error_types_and_successes(admin_client):
             " VALUES (?,?,?,?,?,?)",
             ("evt_ok", int(time.time()), "root", "trae", "glm-5.3", 1))
     assert _rows(client)["rows"] == []
+
+
+def test_upstream_blocked_lands_via_record(admin_client):
+    """provider 上报的 `upstream_blocked` 走 `record()` 落库后能被可用性视图统计。
+
+    回归 COD-103：`upstream_blocked` 曾在模型级失败口径里、却不在
+    `CONTROLLED_ERROR_TYPES` 白名单，`record()` 把它静默置 NULL，于是明细
+    `error_type` 为空、疑似下线视图永远收不到——只有绕开 record 直写库的
+    测试能命中。现在必须走真实写入路径。
+    """
+    app, client = admin_client
+    app.state.stats_collector.record(
+        username="root", provider="trae", model="glm-5.3", ok=False,
+        error_type="upstream_blocked")
+    stored = app.state.stats_collector._db.connect().execute(
+        "SELECT error_type FROM usage_events").fetchone()["error_type"]
+    assert stored == "upstream_blocked"
+    rows = _rows(client)["rows"]
+    assert len(rows) == 1
+    assert rows[0]["class"] == "upstream_model"
+    assert rows[0]["failures"] == 1
 
 
 def test_model_not_found_counts_as_model_level_failure(admin_client):
