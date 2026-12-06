@@ -42,7 +42,22 @@ from ..stats.live import LiveEventHub
 
 # 单行上限：异常 traceback / 上游响应片段可能很长，缓冲里 500 行 × 无上限
 # 等于把内存交给日志内容。截断只影响页面可读性，不影响 stdout 的完整输出。
+# 上限按 **UTF-8 字节** 计（见 `truncate_line`）：码位计数对 CJK / emoji 不设防。
 MAX_LINE_CHARS = 4000
+
+
+def truncate_line(text: str, limit: int = MAX_LINE_CHARS) -> str:
+    """把单行日志截到 `limit` 字节以内，且只落在完整码位边界上。
+
+    编码后按字节切、再 `decode(..., "ignore")`：切点落在汉字 / emoji 的
+    多字节序列中间时丢掉那几个残字节，结果永远是合法 UTF-8——宁可少一两个
+    字符，也不能让前端渲染出 U+FFFD 乱码方块。
+    不按字形簇（grapheme cluster）切：允许在 ZWJ 序列中间断开，只保证码位完整。
+    """
+    raw = text.encode("utf-8")
+    if len(raw) <= limit:
+        return text
+    return raw[:limit].decode("utf-8", "ignore")
 
 # 订阅者上限（与统计实时流同一考虑）：每个订阅者占一条长连接 + 一个 deque，
 # 日志页是低频入口，4 个足够，超出直接 429 而不是静默拖垮服务。
@@ -267,8 +282,7 @@ class LogBufferHandler(logging.Handler):
             message = redact_or_drop(self.format(record))
             if message is None:
                 return
-            if len(message) > MAX_LINE_CHARS:
-                message = message[:MAX_LINE_CHARS] + "…（已截断）"
+            message = truncate_line(message)
             self.buffer.append(level=record.levelname, logger_name=record.name,
                                message=message, request_id=_record_request_id(record),
                                provider=_record_provider(record),
