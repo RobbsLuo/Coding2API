@@ -170,12 +170,16 @@ def test_limit_not_truncating_keeps_has_more_false(tmp_path):
 
 
 def test_no_limit_returns_all_with_has_more_false(tmp_path):
-    """未传 `limit` = 全量，`has_more=false`；`after_id` 仍被忽略且不报错。"""
+    """未传 `limit` = 全量，`has_more=false`；`after_id`/`before_id` 仍被忽略且不报错。"""
     app = _app(tmp_path)
     with TestClient(app) as client:
+        full = client.get("/anthropic/v1/models", headers=_key(app)).json()
         body = client.get("/anthropic/v1/models?after_id=anthropic/trae/glm-5.3",
                           headers=_key(app)).json()
+        backward = client.get("/anthropic/v1/models?before_id=anthropic/trae/glm-5.3",
+                              headers=_key(app)).json()
     assert body["has_more"] is False
+    assert body["data"] == full["data"] == backward["data"]
     assert "anthropic/trae/glm-5.3" in [item["id"] for item in body["data"]]
 
 
