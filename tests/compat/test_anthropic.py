@@ -229,3 +229,43 @@ def test_endpoint_count_tokens_respects_allowlist(tmp_path):
         response = client.post("/v1/messages/count_tokens", headers={"x-api-key": token},
                                json=_messages(model="kimi-k3@codebuddy"))
     assert response.status_code == 400
+
+def test_anthropic_prefix_alias_messages_matches_root(tmp_path):
+    """`/anthropic/v1/messages` = `/v1/messages`（base 指 .../anthropic 时用）。"""
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        aliased = client.post("/anthropic/v1/messages", headers=_auth(app),
+                              json=_messages())
+        plain = client.post("/v1/messages", headers=_auth(app), json=_messages())
+    assert aliased.status_code == 200
+    assert aliased.json()["content"][0]["text"] == "hi there"
+    assert aliased.json().keys() == plain.json().keys()
+    assert aliased.json()["type"] == plain.json()["type"] == "message"
+
+def test_anthropic_prefix_alias_messages_streams(tmp_path):
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post("/anthropic/v1/messages", headers=_auth(app),
+                               json=_messages(stream=True))
+    names = [name for name, _ in _events(response.text)]
+    assert names[0] == "message_start"
+    assert names[-1] == "message_stop"
+
+def test_anthropic_prefix_alias_count_tokens(tmp_path):
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        aliased = client.post("/anthropic/v1/messages/count_tokens",
+                              headers=_auth(app), json=_messages())
+        plain = client.post("/v1/messages/count_tokens", headers=_auth(app),
+                            json=_messages())
+    assert aliased.status_code == 200
+    assert isinstance(aliased.json()["input_tokens"], int)
+    assert aliased.json() == plain.json()
+
+def test_anthropic_prefix_alias_requires_api_key(tmp_path):
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        assert client.post("/anthropic/v1/messages",
+                           json=_messages()).status_code == 401
+        assert client.post("/anthropic/v1/messages/count_tokens",
+                           json=_messages()).status_code == 401

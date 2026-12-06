@@ -10,6 +10,8 @@
 
 ### Added
 
+- Anthropic 兼容链路的 `/anthropic` 前缀别名：`/anthropic/v1/messages`、`/anthropic/v1/messages/count_tokens` 复用同一 handler，与既有 `/anthropic/v1/models` 同前缀；`ANTHROPIC_BASE_URL` 指 `.../anthropic` 时列模型、发消息、计 token 全通，根路径 `/v1/*` 行为不变。
+
 ### Changed
 
 ### Fixed

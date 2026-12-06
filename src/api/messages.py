@@ -39,7 +39,11 @@ def create_router(services: Services) -> APIRouter:
     executor = services.executor
     settings = services.settings
 
+    # `/anthropic/v1/*` 是同一 handler 的别名路径：Claude Code 把
+    # `{ANTHROPIC_BASE_URL}/v1/messages` 拼出来，base 指到 `.../anthropic`
+    # （模型发现 `/anthropic/v1/models` 所在前缀）时整条链路才能走通。
     @router.post("/v1/messages")
+    @router.post("/anthropic/v1/messages")
     async def messages(request: Request,
                        principal: ApiKeyPrincipal = Depends(api_key_user_anthropic)):
         return await dispatch_compat(
@@ -51,6 +55,7 @@ def create_router(services: Services) -> APIRouter:
             convert=completion_to_message)
 
     @router.post("/v1/messages/count_tokens")
+    @router.post("/anthropic/v1/messages/count_tokens")
     async def count_tokens(request: Request,
                            principal: ApiKeyPrincipal = Depends(api_key_user_anthropic)):
         """本地估算输入 token（不转发上游）。

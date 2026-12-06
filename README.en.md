@@ -340,13 +340,14 @@ Supports text, streamed body, reasoning summaries, function tools, and `finish_r
 ### Anthropic Messages API (Claude Code)
 
 ```bash
-export ANTHROPIC_BASE_URL=http://127.0.0.1:8000
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8000/anthropic
 export ANTHROPIC_AUTH_TOKEN=sk-your-key     # or ANTHROPIC_API_KEY (x-api-key header)
 claude
 ```
 
+- **Endpoints**: the `/anthropic` prefix mirrors the Anthropic chain (`/v1/models`, `/v1/messages`, `/v1/messages/count_tokens` — same handlers), so point the base at `.../anthropic` and every `{base}/v1/*` Claude Code builds resolves; the root `/v1/*` paths are unchanged.
 - **Auth**: both `x-api-key` and `Authorization: Bearer` are accepted (`/v1/models` too).
-- **Model names**: `GET /anthropic/v1/models` returns `anthropic/<channel>/<model>` synthetic ids in Anthropic shape (`limit` defaults to the full list) — Claude Code discovers them from `ANTHROPIC_BASE_URL`, or set `ANTHROPIC_MODEL=anthropic/<channel>/<model>` by hand; `<channel>` is the channel key from `model@channel` (`codebuddy` / `trae` / `kilo` / `generic`, or an instance name from `GENERIC_CHANNELS`), and submitting the id unchanged to `/v1/messages` pins that channel.
+- **Model names**: `GET /anthropic/v1/models` returns `anthropic/<channel>/<model>` synthetic ids in Anthropic shape (`limit` defaults to the full list) — with the base at `.../anthropic`, Claude Code discovers the synthetic ids, no hand-written `ANTHROPIC_MODEL` needed; set `ANTHROPIC_MODEL=anthropic/<channel>/<model>` only to pin a channel (the root-path `/v1/models` still serves flat names, with no synthetic ids); `<channel>` is the channel key from `model@channel` (`codebuddy` / `trae` / `kilo` / `generic`, or an instance name from `GENERIC_CHANNELS`), and submitting the id unchanged to `/v1/messages` pins that channel.
 - **Streaming**: `message_start` → `content_block_*` → `message_delta` → `message_stop`, no `[DONE]`; thinking blocks get a `signature_delta` before `content_block_stop`.
 - **Cache hits**: usage splits into `input_tokens` (misses only) and `cache_read_input_tokens`.
 - **`count_tokens`**: estimated locally, not forwarded. **Images**: `image` blocks map to chat `image_url`.
