@@ -43,7 +43,7 @@ _UPSTREAM_FIELDS = (
 )
 
 
-def generic_channel_instances(settings: Settings) -> tuple[tuple[str, str], ...]:
+def generic_channel_instances(settings: Settings) -> tuple[tuple[str, str, str], ...]:
     """`GENERIC_CHANNELS` 解析结果；非法配置降级为空（FAIL 由 `collect` 报）。
 
     `Settings.generic_channel_endpoints` 是严格解析的 cached_property：非法段
@@ -70,7 +70,7 @@ def upstream_endpoints(settings: Settings) -> list[tuple[str, str]]:
     # 本部署真实会出网的主机，漏掉等于「doctor 说全通，实际有条渠道连不上」。
     # 额外实例解析失败时降级为只探内置那条（那条 FAIL 由 collect 单独报）。
     for name, url in (("generic", settings.generic_api_endpoint.strip()),
-                      *generic_channel_instances(settings)):
+                      *((name, url) for name, url, _ in generic_channel_instances(settings))):
         if not url or url in seen:
             continue
         seen.add(url)
