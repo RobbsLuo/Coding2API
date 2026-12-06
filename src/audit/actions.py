@@ -45,6 +45,10 @@ ACTION_STATS_HOURLY_BACKFILL = "stats.hourly_backfill"
 ACTION_ALERT_RESOLVE = "alert.resolve"
 ACTION_MODEL_PROBE = "model.probe"
 ACTION_MODEL_PROBE_MANUAL = "model.probe_manual"
+# 按账号单测一个模型（`POST /api/models/availability/probe`）：真出网、消耗该号额度，
+# 与模型级探活（`model.probe`）分开留痕——后者不动凭证，前者专门回答「这个号在这个
+# 模型上到底通不通」。
+ACTION_MODEL_PROBE_ACCOUNT = "model.probe_account"
 ACTION_SETTINGS_UPDATE = "settings.update"
 ACTION_BACKUP_CREATE = "backup.create"
 ACTION_BACKUP_DOWNLOAD = "backup.download"
@@ -70,7 +74,7 @@ ACTIONS: tuple[str, ...] = (
     ACTION_DATA_EXPORT,
     ACTION_STATS_HOURLY_BACKFILL,
     ACTION_ALERT_RESOLVE,
-    ACTION_MODEL_PROBE, ACTION_MODEL_PROBE_MANUAL,
+    ACTION_MODEL_PROBE, ACTION_MODEL_PROBE_MANUAL, ACTION_MODEL_PROBE_ACCOUNT,
     ACTION_SETTINGS_UPDATE,
     ACTION_BACKUP_CREATE, ACTION_BACKUP_DOWNLOAD,
     ACTION_BACKUP_DELETE, ACTION_BACKUP_RESTORE,
@@ -112,6 +116,7 @@ ACTION_LABELS: dict[str, str] = {
     ACTION_ALERT_RESOLVE: "标记告警恢复",
     ACTION_MODEL_PROBE: "探活模型",
     ACTION_MODEL_PROBE_MANUAL: "接管模型探活",
+    ACTION_MODEL_PROBE_ACCOUNT: "单测账号模型",
     ACTION_SETTINGS_UPDATE: "修改运行时配置",
     ACTION_ACCESS_FREEZE_UNFREEZE: "解冻访问",
 }

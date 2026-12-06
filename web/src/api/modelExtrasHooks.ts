@@ -4,6 +4,7 @@ import {
   fetchModelAvailability,
   fetchModelCatalog,
   fetchModelProbes,
+  probeAccountModel,
   probeModel,
   setModelProbeManual,
   withBlocklistPattern,
@@ -99,6 +100,24 @@ export function useSetProbeManual(username?: string) {
       setModelProbeManual(provider, model, on),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: adminKey(username, "model-probes") });
+    },
+  });
+}
+
+/**
+ * 按账号单测一个模型：写完失效可用性视图与目录页（探测行会进失败聚合）。
+ *
+ * 不失效 `model-probes`：那是**模型级**探活结论，本探测刻意不动负缓存与探活表
+ * （见 `src/tasks/account_probe.py`），失效它只会白拉一次。
+ */
+export function useProbeAccountModel(username?: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ credentialId, model }: { credentialId: string; model: string }) =>
+      probeAccountModel(credentialId, model),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: adminKey(username, "model-availability") });
+      void client.invalidateQueries({ queryKey: adminKey(username, "model-catalog-page") });
     },
   });
 }

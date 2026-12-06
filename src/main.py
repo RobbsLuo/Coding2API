@@ -166,6 +166,7 @@ from .stats.collector import StatsCollector
 from .stats.live import LiveEventHub
 from .stats.query import StatsQuery
 from .stats.rollup import HourlyDimBackfill
+from .tasks.account_probe import AccountModelProbe
 from .tasks.backup import BackupTask
 from .tasks.cache_ratio import CacheRatioTask
 from .tasks.model_probe import ModelProbeTask
@@ -1044,6 +1045,12 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
             upstream_model=lambda provider_id, name: (
                 model_aliases.get(provider_id, {}).get(name.lower(), name)))
         app_.state.model_probe_task = model_probe_task
+        # 按账号单测一个模型（`POST /api/models/availability/probe`）：只读模型列表
+        # 缓存做「不在目录」判定，写一行 `username='system'` 的 usage_events。
+        app_.state.account_model_probe = AccountModelProbe(
+            credentials, registry, stats_collector,
+            catalog=lambda provider_id: (app_.state.services.model_list_cache
+                                         .get(provider_id) or {}))
         # OTLP/HTTP JSON 指标出口（默认关）：端点为空时导出器 `enabled=False`，
         # 循环每轮 no-op、一个连接都不建。数据源与 `/metrics` 完全同源。
         services_ = app_.state.services

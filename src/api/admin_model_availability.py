@@ -53,8 +53,13 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 
-from ..audit.actions import ACTION_MODEL_PROBE, ACTION_MODEL_PROBE_MANUAL
+from ..audit.actions import (
+    ACTION_MODEL_PROBE,
+    ACTION_MODEL_PROBE_ACCOUNT,
+    ACTION_MODEL_PROBE_MANUAL,
+)
 from ..auth.rbac import require_operator
+from ..auth.throttle import ThrottledError
 from ..compat.openai.request import InvalidRequest
 from ..model_match import match_keys
 from ..provider.naming import name_matches, normalize_model_key
@@ -294,7 +299,44 @@ def create_router(services: Services) -> APIRouter:
                               target=f"{provider}/{model}", detail=f"manual={manual}")
         return {"provider": provider, "model": model, "manual": manual == "on"}
 
+    @router.post("/api/models/availability/probe")
+    async def probe_account_model(payload: dict, request: Request,
+                                 _csrf: None = Depends(csrf_protected),
+                                 principal=Depends(principal_from_request)):
+        """按账号单测一个模型（operator + CSRF + 审计 + 节流）。
+
+        入参 `credential_id` + `model`：用**这条凭证**真发一次单轮非流式请求
+        （超时 20s、不重试），回答「这个号在这个模型上现在通不通」。结果写一行
+        `usage_events`（`username='system'` = 探测来源，统计与账单按它排除），
+        `error_type` 与生产失败同口径（成功为空）。
+
+        同一 (凭证, 模型) 30s 内重复请求回 429，不再出网。未知凭证 / 解密失败 →
+        400，模型不在该渠道目录 → 404，都是结构化错误码而非 500。
+        """
+        require_operator(principal)
+        credential_id = str(payload.get("credential_id") or "").strip()
+        model = str(payload.get("model") or "").strip()
+        if not credential_id or not model:
+            raise InvalidRequest("credential_id and model are required")
+        probe = _account_probe(request)
+        if not probe.try_acquire(credential_id, model):
+            raise ThrottledError()
+        result = await probe.probe(credential_id, model)
+        services.audit.record(
+            actor=principal.username, action=ACTION_MODEL_PROBE_ACCOUNT,
+            target=f"{credential_id}/{model}",
+            detail=f"ok={result.ok} {result.error_type} {result.latency_ms}ms".strip())
+        return result.as_dict()
+
     return router
+
+
+def _account_probe(request: Request):
+    """取装配好的按账号单测执行器（与后端装配共用一份凭证/统计引用）。"""
+    probe = getattr(request.app.state, "account_model_probe", None)
+    if probe is None:  # pragma: no cover - 生产路径恒装配；测试注入空 registry 时才有
+        raise InvalidRequest("account model probe not configured")
+    return probe
 
 
 def _probe_target(payload: dict) -> tuple[str, str]:

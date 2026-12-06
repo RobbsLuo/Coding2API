@@ -727,4 +727,128 @@ describe("ModelCatalogPage（模型列表）", () => {
     await waitFor(() => expect(screen.getByTestId("model-probe-toast"))
       .toHaveTextContent("切换接管失败：operator only"));
   });
+
+  // ------------------------------------------- 按账号单测一个模型（COD-112）
+
+  const CREDENTIALS = {
+    credentials: [
+      { id: "cred_1", provider: "trae", nickname: "主力号", enabled: 1, disabled: 0 },
+      { id: "cred_2", provider: "trae", nickname: "", enabled: 1, disabled: 0 },
+    ],
+    expiry_window_seconds: 3600,
+    expiry_secondary_window_seconds: 600,
+  };
+
+  /** 目录 + 探活 + 凭证 + 单测写接口一起 mock（单测结果由 `probe` 决定）。 */
+  function stubAccountProbe(probe?: (url: string) => Response | undefined) {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const spy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, init });
+      const custom = probe?.(url);
+      if (custom) return custom;
+      const body = url.includes("/api/credentials") ? CREDENTIALS
+        : url.includes("/api/models/probes") ? PROBES
+          : { models: MODELS, count: 2, total: 2, currency: "USD",
+              usd_cny_rate: 7, saved_at: 1_700_000_000, availability_days: 7 };
+      return new Response(JSON.stringify(body),
+        { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", spy);
+    return calls;
+  }
+
+  it("单测：逐行选号并带上所选账号，请求中按钮禁用", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const spy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, init });
+      if (url.includes("/api/models/availability/probe")) {
+        await gate;
+        return new Response(JSON.stringify({
+          ok: true, error_type: "", latency_ms: 12, upstream_status: null, message: "",
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      const body = url.includes("/api/credentials") ? CREDENTIALS
+        : url.includes("/api/models/probes") ? PROBES
+          : { models: MODELS, count: 2, total: 2, currency: "USD",
+              usd_cny_rate: 7, saved_at: 1_700_000_000, availability_days: 7 };
+      return new Response(JSON.stringify(body),
+        { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", spy);
+    renderPage(<ModelCatalogPage />);
+    await settle();
+
+    const picker = screen.getByTestId("model-probe-credential-a-model");
+    expect(picker).toHaveValue("cred_1");
+    fireEvent.change(picker, { target: { value: "cred_2" } });
+    expect(picker).toHaveValue("cred_2");
+
+    fireEvent.click(screen.getByTestId("model-probe-account-a-model"));
+    // 请求在途：按钮禁用并显示「单测中…」
+    await waitFor(() => expect(screen.getByTestId("model-probe-account-a-model"))
+      .toBeDisabled());
+    expect(screen.getByTestId("model-probe-account-a-model"))
+      .toHaveTextContent("单测中…");
+    const sent = JSON.parse(String(
+      calls.filter((call) => call.url.includes("/availability/probe")).at(-1)!.init!.body,
+    ));
+    expect(sent).toEqual({ credential_id: "cred_2", model: "a-model" });
+
+    release?.();
+    await waitFor(() => expect(screen.getByTestId("model-probe-result-a-model"))
+      .toHaveTextContent("通 · 12ms"));
+    expect(screen.getByTestId("model-probe-account-a-model")).toBeEnabled();
+  });
+
+  it("单测结果就地展示：成功显示延迟，失败显示 error_type 与状态码", async () => {
+    const calls = stubAccountProbe((url) => {
+      if (!url.includes("/api/models/availability/probe")) return undefined;
+      const body = String(url);
+      void body;
+      return new Response(JSON.stringify({
+        ok: false, error_type: "model_not_found", latency_ms: 421,
+        upstream_status: 404, message: "upstream code 11102",
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    renderPage(<ModelCatalogPage />);
+    await settle();
+
+    fireEvent.click(screen.getByTestId("model-probe-account-a-model"));
+    await waitFor(() => expect(screen.getByTestId("model-probe-result-a-model"))
+      .toHaveTextContent("model_not_found · 421ms"));
+    expect(screen.getByTestId("model-probe-result-a-model"))
+      .toHaveTextContent("HTTP 404");
+    expect(screen.getByTestId("model-account-probe-toast"))
+      .toHaveTextContent("单测失败：model_not_found（421ms）");
+    expect(calls.some((call) => call.url.includes("/availability/probe"))).toBe(true);
+  });
+
+  it("单测成功显示「通 · Nms」；429 提示 30 秒后再试", async () => {
+    let attempt = 0;
+    stubAccountProbe((url) => {
+      if (!url.includes("/api/models/availability/probe")) return undefined;
+      attempt += 1;
+      if (attempt > 1) {
+        return new Response(JSON.stringify({
+          error: { code: "rate_limited", message: "too many" },
+        }), { status: 429, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({
+        ok: true, error_type: "", latency_ms: 88, upstream_status: null, message: "",
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    renderPage(<ModelCatalogPage />);
+    await settle();
+
+    fireEvent.click(screen.getByTestId("model-probe-account-a-model"));
+    await waitFor(() => expect(screen.getByTestId("model-probe-result-a-model"))
+      .toHaveTextContent("通 · 88ms"));
+    fireEvent.click(screen.getByTestId("model-probe-account-a-model"));
+    await waitFor(() => expect(screen.getByTestId("model-account-probe-toast"))
+      .toHaveTextContent("30 秒后再试"));
+  });
 });
