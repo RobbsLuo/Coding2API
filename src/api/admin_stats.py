@@ -232,11 +232,18 @@ def create_router(services: Services) -> APIRouter:
 
         窗口缺省为最近 24 小时（明细表几十万行，不给下界等于全表扫）；
         `limit` 夹到 `1..ERROR_MAX_GROUPS`，按失败数降序取前 N 组。
+
+        `client_disconnect`（非上游故障：客户端自己关页面/断连）不进归因排行，
+        与 `window_error_rate` 告警同口径，另以 `client_disconnect` 字段单列下发。
+        不新增端点：面板一次请求就够，也保持响应向后兼容（老前端忽略新字段）。
         """
         require_operator(principal)
+        scope = _scope(principal, username)
         return {"errors": stats_query.errors(
-            username=_scope(principal, username), since=since, until=until,
-            limit=max(1, min(limit, ERROR_MAX_GROUPS)))}
+                    username=scope, since=since, until=until,
+                    limit=max(1, min(limit, ERROR_MAX_GROUPS))),
+                "client_disconnect": stats_query.client_disconnect_count(
+                    username=scope, since=since, until=until)}
 
     @router.get("/api/stats/error-trend")
     async def stats_error_trend(principal=Depends(principal_from_request),
