@@ -1,6 +1,6 @@
 import { screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
-import { LogsPage, filterLines, formatLogTime } from "../LogsPage";
+import { LogsPage, attributionOptionsFrom, filterLines, formatLogTime } from "../LogsPage";
 import { MockEventSource, mockFetch, jsonResponse, renderPage, settle, userEvent } from "@/test-utils";
 import type { LogLine } from "@/api/logs";
 
@@ -51,6 +51,19 @@ describe("LogsPage 纯函数", () => {
       .toEqual([1, 2]);
     expect(filterLines(lines, new Set(["INFO"]), "#AB12CD34").map((item) => item.seq))
       .toEqual([1, 2]);
+  });
+
+  it("选项取样：渠道去重排序，凭证用渠道可读名 + id", () => {
+    const options = attributionOptionsFrom([
+      line({ seq: 1, provider: "qoder", credential_id: "cred_a" }),
+      line({ seq: 2, provider: "qoder", credential_id: "cred_a" }),
+      line({ seq: 3, provider: "trae", credential_id: "cred_b" }),
+      line({ seq: 4 }), // 无归因列的行不产生选项
+    ]);
+    expect(options.providers).toEqual(["qoder", "trae"]);
+    expect(options.credentials.map((item) => item.id)).toEqual(["cred_a", "cred_b"]);
+    expect(options.credentials[0].label).toContain("#cred_a");
+    expect(options.credentials[0].label).not.toBe("cred_a");
   });
 
   it("时间戳格式化到毫秒，非法值给破折号", () => {
@@ -112,6 +125,82 @@ describe("LogsPage", () => {
 
     // 筛选只改本地状态：除首次快照外没有新请求
     expect(spy.mock.calls.length).toBe(callsBefore);
+  });
+
+  it("下拉选项不随筛选收缩：选 trae 后仍可一步切到 qoder", async () => {
+    const urls: string[] = [];
+    mockFetch({
+      "/api/logs": (url: string) => {
+        urls.push(url);
+        const parsed = new URL(url, "http://localhost");
+        const provider = parsed.searchParams.get("provider");
+        const credentialId = parsed.searchParams.get("credential_id");
+        // 模拟服务端：带筛选只回命中行——正是「选项从 lines 派生」会踩的坑
+        const lines = SNAPSHOT.lines.filter((item) => (!provider || item.provider === provider)
+          && (!credentialId || item.credential_id === credentialId));
+        return jsonResponse({ capacity: 500, limit: 500, lines });
+      },
+    });
+    renderPage(<LogsPage />, { username: "root", is_admin: true });
+    await settle();
+
+    const providerSelect = screen.getByTestId("logs-provider") as HTMLSelectElement;
+    const credentialSelect = screen.getByTestId("logs-credential") as HTMLSelectElement;
+    const values = (select: HTMLSelectElement) => [...select.options].map((item) => item.value);
+    expect(values(providerSelect)).toEqual(["", "qoder", "trae"]);
+    expect(values(credentialSelect)).toEqual(["", "cred_a", "cred_b"]);
+    // 用于选项的全量取样只发生一次，且不带筛选参数
+    expect(urls.filter((url) => !url.includes("provider=") && !url.includes("credential_id=")))
+      .toHaveLength(1);
+
+    await userEvent.selectOptions(providerSelect, "trae");
+    await waitFor(() => {
+      expect(urls[urls.length - 1]).toContain("provider=trae");
+    });
+    expect(values(providerSelect)).toEqual(["", "qoder", "trae"]);
+
+    const before = urls.length;
+    await userEvent.selectOptions(providerSelect, "qoder");
+    await waitFor(() => {
+      expect(urls[urls.length - 1]).toContain("provider=qoder");
+    });
+    // 一次操作一次请求（不必先回「全部渠道」）
+    expect(urls.length - before).toBe(1);
+    expect(values(providerSelect)).toEqual(["", "qoder", "trae"]);
+    expect(values(credentialSelect)).toEqual(["", "cred_a", "cred_b"]);
+  });
+
+  it("凭证下拉保留完整列表，可一步切到另一凭证", async () => {
+    const urls: string[] = [];
+    mockFetch({
+      "/api/logs": (url: string) => {
+        urls.push(url);
+        const parsed = new URL(url, "http://localhost");
+        const credentialId = parsed.searchParams.get("credential_id");
+        const lines = SNAPSHOT.lines.filter((item) => !credentialId
+          || item.credential_id === credentialId);
+        return jsonResponse({ capacity: 500, limit: 500, lines });
+      },
+    });
+    renderPage(<LogsPage />, { username: "root", is_admin: true });
+    await settle();
+
+    const credentialSelect = screen.getByTestId("logs-credential") as HTMLSelectElement;
+    await userEvent.selectOptions(credentialSelect, "cred_a");
+    await waitFor(() => {
+      expect(urls[urls.length - 1]).toContain("credential_id=cred_a");
+    });
+    expect([...credentialSelect.options].map((item) => item.value))
+      .toEqual(["", "cred_a", "cred_b"]);
+
+    const before = urls.length;
+    await userEvent.selectOptions(credentialSelect, "cred_b");
+    await waitFor(() => {
+      expect(urls[urls.length - 1]).toContain("credential_id=cred_b");
+    });
+    expect(urls.length - before).toBe(1);
+    expect([...credentialSelect.options].map((item) => item.value))
+      .toEqual(["", "cred_a", "cred_b"]);
   });
 
   it("暂停断开连接，继续后重连并回读快照", async () => {
