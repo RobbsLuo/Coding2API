@@ -1,0 +1,10 @@
+data: {"headers":{},"body":"{\"id\":\"chatcmpl-shape-1\",\"object\":\"chat.completion.chunk\",\"model\":\"qwen3-coder-plus\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"中国\",\"extra_fields\":{},\"refusal\":null},\"finish_reason\":null}]}","statusCodeValue":200,"statusCode":"OK"}
+
+data: {"headers":{},"body":"{\"id\":\"chatcmpl-shape-1\",\"object\":\"chat.completion.chunk\",\"model\":\"qwen3-coder-plus\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"的首都是北京。\",\"reasoning_content\":\"让我想想\"},\"finish_reason\":null}]}","statusCodeValue":200,"statusCode":"OK"}
+
+data: {"headers":{},"body":"null","statusCodeValue":200,"statusCode":"OK"}
+
+data: {"headers":{},"body":"{\"id\":\"chatcmpl-shape-1\",\"object\":\"chat.completion.chunk\",\"model\":\"qwen3-coder-plus\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\"}]}","statusCodeValue":200,"statusCode":"OK"}
+
+data: {"headers":{},"body":"[DONE]","statusCodeValue":200,"statusCode":"OK"}
+

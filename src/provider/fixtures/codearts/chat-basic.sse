@@ -1,0 +1,7 @@
+data: {"id":"chatcmpl-shape-2","object":"chat.completion.chunk","model":"pangu-pro","choices":[{"index":0,"delta":{"role":"assistant","content":"中国","reasoning_content":""},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-shape-2","object":"chat.completion.chunk","model":"pangu-pro","choices":[{"index":0,"delta":{"content":"的首都是北京。"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-shape-2","object":"chat.completion.chunk","model":"pangu-pro","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data:[DONE]
