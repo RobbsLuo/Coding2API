@@ -71,6 +71,10 @@ CONTROLLED_ERROR_TYPES = frozenset({
     #   account_restricted — 账号被上游风控限制（_error_type_for(RESTRICTED)）
     #   invalid_request    — 请求无效（_record_invalid）
     #   model_not_found   — 上游明确说「没有这个模型」（_error_type_for(BLOCKED)）
+    #   upstream_blocked  — provider 直接上报「上游不认这个模型」。模型级失败口径
+    #                        （stats.query.UPSTREAM_MODEL_ERROR_TYPES）把它计入
+    #                        疑似下线视图，因此必须在白名单里，否则 record() 会
+    #                        把它静默置 NULL、可用性视图永远收不到
     #   no_healthy_credential — 无可用凭证（executor 耗尽轮换）
     #   model_unavailable     — 耗尽轮换但候选全部只因**该模型**的模型级
     #                            冷却不可用（_exhaust_error_type；换个模型即可用）
@@ -89,7 +93,7 @@ CONTROLLED_ERROR_TYPES = frozenset({
     #   truncated_stream             — 流正常关闭但没走到终态（不冷却凭证，只留痕）
     "client_disconnect", "credential_unavailable",
     "account_restricted",
-    "invalid_request", "model_not_found", "no_healthy_credential",
+    "invalid_request", "model_not_found", "upstream_blocked", "no_healthy_credential",
     "model_unavailable", "context_overflow", "model_capability",
     "rate_limit", "upstream_error", "upstream_protocol", "upstream_timeout",
     "network_error",

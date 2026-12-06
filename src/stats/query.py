@@ -42,7 +42,9 @@ def _cache_denominator() -> str:
 # 取，禁止再写第二份字面量列表）。
 #
 # `UPSTREAM_MODEL_ERROR_TYPES` = 「上游不认这个模型」：换号无用、换模型/渠道才有解，
-# 计入疑似下线。`upstream_blocked` 是协议预留值（provider 直接上报时自动纳入）；
+# 计入疑似下线。`upstream_blocked` 是 provider 直接上报的「上游不认这个模型」，
+# 已在 `stats.collector.CONTROLLED_ERROR_TYPES` 白名单里（否则 `record()` 会
+# 把它静默置 NULL，这个视图永远收不到）；
 # `model_not_found` 是 executor 对 `ErrKind.BLOCKED` 的归类（2026-10-26 从
 # `invalid_request` 独立）；`model_capability` 是「这个 (渠道, 模型) 服务不了这次
 # 请求形态」（2026-11-03 从 INVALID 独立）。

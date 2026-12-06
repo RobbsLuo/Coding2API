@@ -116,12 +116,33 @@ def test_stats_normalizes_model_and_error_type(stats):
         "SELECT model, error_type, credit FROM usage_events").fetchone()
     assert row["model"] == "unknown" and row["error_type"] is None and row["credit"] is None
 
+
+def test_record_keeps_upstream_blocked(stats):
+    """COD-103：`upstream_blocked` 在受控白名单里，走 record 不被置 NULL。
+
+    该类型已写进 `stats.query.UPSTREAM_MODEL_ERROR_TYPES`（疑似下线视图口径），
+    白名单少它就会“口径承诺了、库里永远没有”。
+    """
+    from src.stats import query as stats_query
+    from src.stats.collector import CONTROLLED_ERROR_TYPES
+
+    assert "upstream_blocked" in CONTROLLED_ERROR_TYPES
+    assert "upstream_blocked" in stats_query.UPSTREAM_MODEL_ERROR_TYPES
+    collector, query = stats
+    collector.record(username="u", provider="trae", model="glm-5.3", ok=False,
+                     error_type="upstream_blocked")
+    row = query._db.connect().execute(
+        "SELECT error_type FROM usage_events").fetchone()
+    assert row["error_type"] == "upstream_blocked"
+
+
 @pytest.mark.parametrize("model", [None, "", "has space", "bad\ncontrol", 5])
 def test_safe_model_rejects_invalid(stats, model):
     collector, query = stats
     collector.record(username="u", provider="trae", model=model, ok=True)
     assert query._db.connect().execute(
         "SELECT model FROM usage_events").fetchone()["model"] == "unknown"
+
 
 def test_purge_keeps_partially_populated_hour_intact(stats):
     """边界小时不得被删一半：否则下一轮 rollup 把汇总行覆盖成缩小值。
