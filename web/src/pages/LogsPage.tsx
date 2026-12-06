@@ -50,6 +50,37 @@ export interface LogAttributionFilter {
 
 export const ALL_ATTRIBUTION: LogAttributionFilter = { provider: "", credentialId: "" };
 
+/** 渠道 / 凭证下拉选项（与列表分离：列表随筛选收缩，选项不收缩）。 */
+export interface AttributionOptions {
+  providers: string[];
+  /** `id` 作为 form value，`label` 是给人看的口径（渠道可读名 + 凭证 id）。 */
+  credentials: { id: string; label: string }[];
+}
+
+export const EMPTY_ATTRIBUTION_OPTIONS: AttributionOptions = { providers: [], credentials: [] };
+
+/** 从**不带筛选**的取样行里收集选项（纯函数，页面与测试共用）。
+ *
+ * 凭证只拿到 id，用同行的 provider 补一个可读前缀；同一凭证出现多次取首行。
+ */
+export function attributionOptionsFrom(lines: LogLine[]): AttributionOptions {
+  const providers = new Set<string>();
+  const credentials = new Map<string, string>();
+  for (const line of lines) {
+    if (line.provider) providers.add(line.provider);
+    const id = line.credential_id;
+    if (id && !credentials.has(id)) {
+      credentials.set(id, line.provider ? `${providerLabel(line.provider)} · #${id}` : `#${id}`);
+    }
+  }
+  return {
+    providers: [...providers].sort(),
+    credentials: [...credentials.entries()]
+      .map(([id, label]) => ({ id, label }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+  };
+}
+
 /** 按级别集合与关键字过滤（纯函数，页面与测试共用）。
  *
  * 关键字同时匹配 message / logger / request_id：排查一条请求跨渠道重试时，
@@ -140,6 +171,9 @@ export function LogsPage() {
   const [credentialId, setCredentialId] = useState("");
   const [status, setStatus] = useState<"live" | "error" | "paused">("live");
   const [capacity, setCapacity] = useState<number | null>(null);
+  const [attributionOptions, setAttributionOptions] = useState<AttributionOptions>(
+    EMPTY_ATTRIBUTION_OPTIONS,
+  );
   // 合并函数在 SSE 回调的闭包里执行：capacity 到得比订阅晚时读 state 会拿到旧值，
   // 故另存一份 ref，截断始终按最新容量。
   const capacityRef = useRef<number | null>(null);
@@ -185,6 +219,11 @@ export function LogsPage() {
         setCapacity(response.capacity);
         capacityRef.current = response.capacity;
         merge(response.lines);
+        // 只有「无筛选」的那次快照可以刷新选项集合；取样失败时保留上次成功的
+        // 选项（catch 分支不动 state），不会因一次失败把下拉清空。
+        if (!provider && !credentialId) {
+          setAttributionOptions(attributionOptionsFrom(response.lines));
+        }
       })
       .catch((caught: unknown) => {
         if (cancelled) return;
@@ -227,18 +266,11 @@ export function LogsPage() {
     [lines, levels, keyword, provider, credentialId],
   );
 
-  // 筛选项来自已加载的行：只列出现过的渠道 / 凭证，省一次凭证列表请求；
-  // 「全部」始终在首位，清空即恢复全量。
-  const providerOptions = useMemo(
-    () => [...new Set(lines.map((line) => line.provider).filter((value): value is string => !!value))]
-      .sort(),
-    [lines],
-  );
-  const credentialOptions = useMemo(
-    () => [...new Set(lines.map((line) => line.credential_id)
-      .filter((value): value is string => !!value))].sort(),
-    [lines],
-  );
+  // 下拉选项**不**从 lines 派生：lines 已被服务端按 provider / credential_id 过滤，
+  // 再派生就会「选中 trae 后下拉只剩 trae」，换渠道得先回「全部」两次操作。
+  // 选项只由不带筛选的取样（首次加载，或清空筛选后的那次快照）填充。
+  const providerOptions = attributionOptions.providers;
+  const credentialOptions = attributionOptions.credentials;
 
   const toggleLevel = (level: LogLevel) => {
     setLevels((previous) => {
@@ -323,8 +355,8 @@ export function LogsPage() {
                   onChange={(event) => setCredentialId(event.target.value)}
                 >
                   <option value="">{tr("全部凭证")}</option>
-                  {credentialOptions.map((value) => (
-                    <option key={value} value={value}>{value}</option>
+                  {credentialOptions.map((item) => (
+                    <option key={item.id} value={item.id}>{item.label}</option>
                   ))}
                 </Select>
               </Field>
