@@ -22,7 +22,7 @@ from ..model_naming import split_anthropic_prefix
 
 KNOWN_PROVIDERS = ("codebuddy", "codebuddy_intl", "trae", "zen", "kilo", "qoder",
                    "codearts", "officeace", "raccoon", "lingxi", "copilot",
-                   "qwen_code", "generic")
+                   "qwen_code", "opencode_go", "generic")
 
 
 @dataclass(frozen=True, slots=True)

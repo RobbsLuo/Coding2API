@@ -31,6 +31,8 @@ const BRAND: Record<string, BrandComp> = {
   trae: TraeColor,
   // Zen 无独立彩色版：OpenCode 品牌 Mono 充当
   zen: OpenCodeMono,
+  // Go 与 Zen 同厂同品牌（不同套餐），沿用同一 logo
+  opencode_go: OpenCodeMono,
   // Kilo 同理，@lobehub/icons 只提供 Mono（无 Color 变体）
   kilo: KiloCodeMono,
   qoder: QoderColor,

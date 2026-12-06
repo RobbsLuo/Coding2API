@@ -178,6 +178,16 @@ class Settings(BaseSettings):
     # Node(undici) 恒 `429 FreeUsageLimitError`。故免费档必须转发给本地 Bun
     # 侧车（`bridge/zen/bridge.ts`），由它出站；空 = 直连上游（仅付费档可用）。
     zen_bridge_url: str = ""
+    # OpenCode Go（$10 订阅档）：与 zen 同厂**不同套餐**，基址是
+    # `/inference/go`（三族各自一个根），认证是 Bearer Go key +
+    # `x-opencode-session` 硬门禁，模型目录是 Go 自己的一份。端点与 zen 各自
+    # 独立配置：两档可同时持有凭证，切档不改另一档。
+    opencode_go_api_endpoint: str = "https://opencode.ai"
+    opencode_go_allowed_endpoints: str = "https://opencode.ai"
+    # 三族根（`openai` / `anthropic` / `gemini`）：Go 同一套 key 三协议都能走，
+    # 这里选**出站**用哪族。默认 OpenAI（形状最简单、chat 载荷可直接发）。
+    opencode_go_protocol: str = "openai"
+    opencode_go_user_agent: str = "opencode/latest/cli"
     # Kilo Gateway 免费层：标准 OpenAI 协议、无门禁、无凭证，端点白名单同样
     # 只为防误配。免费模型由上游 `isFree` 标记识别（见 provider/kilo/client.py）。
     kilo_api_endpoint: str = "https://api.kilo.ai/api/gateway"
@@ -445,6 +455,9 @@ class Settings(BaseSettings):
     # Kilo 聊天最小间隔：同为匿名免费层（网关级 200 req/h/IP），默认 0。
     # 与 zen 各自独立：两条免费渠道互不排队。
     kilo_chat_min_interval: float = 0
+    # OpenCode Go 聊天最小间隔：真实订阅渠道（有账号级风控），默认 0 不节流。
+    # 与 zen 各自独立：两条同厂渠道互不排队。
+    opencode_go_chat_min_interval: float = 0
     # 小浣熊聊天最小间隔：真实账号渠道，上游按**请求频率**限流（实测 6 并发
     # 即 429 `user_model_rate_limited`），并发上限由 pacer 的 max_concurrency
     # 兜住（默认 2），不需要额外的最小间隔。
@@ -760,6 +773,12 @@ class Settings(BaseSettings):
                      if e.strip())
 
     @cached_property
+    def opencode_go_allowed(self) -> tuple[str, ...]:
+        return tuple(e.strip().rstrip("/")
+                     for e in self.opencode_go_allowed_endpoints.split(",")
+                     if e.strip())
+
+    @cached_property
     def generic_enabled(self) -> bool:
         """是否启用通用上游渠道（端点为空的部署不注册这条渠道）。"""
         return bool(self.generic_api_endpoint.strip())
@@ -926,6 +945,11 @@ def validate_zen_endpoint_allowed(endpoint: str, settings: Settings) -> bool:
 def validate_kilo_endpoint_allowed(endpoint: str, settings: Settings) -> bool:
     """Kilo 端点白名单校验（防误配；Kilo 不携带真实 Token，风险面小于 CB）。"""
     return endpoint.strip().rstrip("/") in settings.kilo_allowed
+
+
+def validate_opencode_go_endpoint_allowed(endpoint: str, settings: Settings) -> bool:
+    """OpenCode Go 端点白名单校验（Go key 是真实订阅凭证，发错主机即泄露）。"""
+    return endpoint.strip().rstrip("/") in settings.opencode_go_allowed
 
 
 def validate_generic_endpoint_allowed(endpoint: str, settings: Settings) -> bool:

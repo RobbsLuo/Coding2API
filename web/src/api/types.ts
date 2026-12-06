@@ -26,7 +26,8 @@ export type BuiltinProvider =
   | "raccoon"
   | "lingxi"
   | "copilot"
-  | "qwen_code";
+  | "qwen_code"
+  | "opencode_go";
 import { tr } from "../i18n";
 
 export type Provider = BuiltinProvider | (string & {});
