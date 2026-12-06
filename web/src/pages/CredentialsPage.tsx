@@ -32,6 +32,7 @@ import type { Actions, CheckinLogState, CreditEventsState } from "./credentials/
 import { CredentialDialogs } from "./credentials/dialogs";
 import { BatchActionBar, CredentialFilterBar } from "./credentials/filters";
 import type { BatchButton } from "./credentials/helpers";
+import { BATCH_BUTTONS } from "./credentials/helpers";
 import { CredentialTable } from "./credentials/table";
 
 /**
@@ -295,6 +296,14 @@ export function CredentialsPage() {
     }
   };
 
+  /** 选中项里渠道不支持的动作（当前只有 growth：仅 CodeBuddy）：按钮禁用而非隐藏。 */
+  const blockedBatchKeys = useMemo(
+    () => BATCH_BUTTONS.filter((button) => button.requires
+      && !selectedIds.every((credential) => button.requires!(credential.provider)))
+      .map((button) => button.key),
+    [selectedIds],
+  );
+
   /** 勾选 / 取消勾选一条；用于行内 checkbox 与组头「全选本渠道」。 */
   const toggleSelected = (credentialId: string, checked: boolean) => {
     setSelected((previous) => {
@@ -441,6 +450,7 @@ export function CredentialsPage() {
                 busy={busy}
                 onRun={(button) => void runBatch(button)}
                 onClear={() => setSelected(new Set())}
+                blockedKeys={blockedBatchKeys}
               />
             )}
 

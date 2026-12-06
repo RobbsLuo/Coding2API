@@ -5,6 +5,9 @@ import { Button, Input, Select } from "../../ui";
 import { useI18n } from "../../i18n";
 import { BATCH_BUTTONS, type BatchButton } from "./helpers";
 
+/** 空数组常量：避免每次渲染新建 [] 让 Button 的 props 恒变。 */
+const EMPTY_BLOCKED: readonly string[] = [];
+
 /** 筛选工具条：纯展示层收敛，不改后端排序（后端仍按 sort/order 给全量）。 */
 export function CredentialFilterBar({
   filters,
@@ -140,11 +143,14 @@ export function BatchActionBar({
   busy,
   onRun,
   onClear,
+  blockedKeys = EMPTY_BLOCKED,
 }: {
   selectedCount: number;
   busy: boolean;
   onRun: (button: BatchButton) => void;
   onClear: () => void;
+  /** 选中项里渠道不支持的动作 key：按钮常驻但禁用 + tooltip（如 growth 仅 CodeBuddy）。 */
+  blockedKeys?: readonly string[];
 }) {
   const { t } = useI18n();
   return (
@@ -155,18 +161,22 @@ export function BatchActionBar({
                 <span className="text-xs text-muted-foreground" data-testid="batch-selected-count">
                   {t("filters.selected")} <strong className="tabular-nums text-foreground">{selectedCount}</strong>{t("filters.selectedUnit")}
                 </span>
-                {BATCH_BUTTONS.map((button) => (
-                  <Button
-                    key={button.key}
-                    size="sm"
-                    variant="default"
-                    disabled={busy}
-                    data-testid={`batch-${button.key}`}
-                    onClick={() => onRun(button)}
-                  >
-                    {t(button.verb)}
-                  </Button>
-                ))}
+                {BATCH_BUTTONS.map((button) => {
+                  const blocked = blockedKeys.includes(button.key);
+                  return (
+                    <Button
+                      key={button.key}
+                      size="sm"
+                      variant="default"
+                      disabled={busy || blocked}
+                      title={blocked ? t("batch.unsupportedProvider") : undefined}
+                      data-testid={`batch-${button.key}`}
+                      onClick={() => onRun(button)}
+                    >
+                      {t(button.verb)}
+                    </Button>
+                  );
+                })}
                 <Button
                   size="sm"
                   variant="ghost"

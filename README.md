@@ -468,7 +468,8 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 ### 凭证暂停与批量运维
 
 - **暂停** = 摘出对话 + 签到 / 预刷新跳过；其余后台任务（额度探测、成长、活跃上报）照常。适用「不接聊天、积分继续领」。≠「已禁用」（渠道判定会话失效后的系统禁用）。同一开关 `POST /api/credentials/{id}/toggle`；**`enabled=true` 会一并解除硬禁用**（否则留下 `enabled=1` 且 `disabled=1` 的僵尸态：点了「取消暂停」界面仍显示 session dead）。Zen / Kilo 是虚拟占位行，**暂停是永久停用的唯一方式**；暂停也会把该渠道从模型列表摘掉。
-- **批量**：`POST /api/credentials/batch`，`{action: "probe"|"toggle"|"checkin"|"revive", ids: [...], enabled?, force?}`，一次 ≤200 条，重复 id 去重。
+- **批量**：`POST /api/credentials/batch`，`{action: "probe"|"toggle"|"checkin"|"revive"|"growth", ids: [...], enabled?, force?, allow_irreversible?}`，一次 ≤200 条，重复 id 去重。`growth` 对每条选中凭证各跑一遍单条成长中心逻辑（不新增聚合语义，子动作范围与单条一致），出网调用与 `probe`/`checkin` 同受 `BATCH_CONCURRENCY`（4）约束，逐条隔离：单条失败只记该条 `ok=false` + 受控原因，整批仍 200。
+- **批量 `growth` 默认跳过不可逆动作**（开盲盒 / 连登兑换 / 补登卡 / Buddy 盲盒）：请求体显式 `allow_irreversible: true` 才执行，避免一键多号误消耗。整轮只剩 `skipped`/`idle` 的行带 `skipped: true`，前端据此说明「没改动任何额度」而不是报失败。
 - **批量导入**：`POST /api/credentials/batch-import`，`{items: [{provider, credential, nickname?, tags?}]}`，一次 ≤100 条；坏条目进 `failed`（带 `index` 与原因），同渠道解密后内容一致进 `skipped`。支持粘贴 JSON 数组 / JSONL 或选文件。
 - **单条导出**：`GET /api/credentials/{id}/export` 返回与导入同形的 JSON（含明文凭证，仅 admin / operator，落 `credential.export` 审计）。
 - **「恢复」≠「取消暂停」**：`revive` 解系统硬禁用（需先重新登录），`toggle enabled=true` 才取消暂停（顺带清硬禁用，但不动冷却）。
