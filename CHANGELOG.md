@@ -14,6 +14,8 @@
 
 ### Fixed
 
+- `/anthropic/v1/models` 被 `limit` 截断时 `has_more` 不再恒为 `false`，改为按截断前总数判定（仍不做游标分页，`after_id` / `before_id` 继续忽略）。
+
 ### Security
 
 ## [0.15.1] - 2026-11-27

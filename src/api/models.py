@@ -668,12 +668,15 @@ def _anthropic_response(items: list[dict[str, Any]],
                         limit: int | None) -> dict[str, Any]:
     """Anthropic 官方形状（`data` + `has_more` + `first_id`/`last_id`）。
 
-    `limit` 缺省 = 全量，上限 1000（与官方一致）；`after_id` / `before_id` 忽略，
-    `has_more` 恒 false——自用规模不做游标分页。
+    `limit` 缺省 = 全量，上限 1000（与官方一致）；`after_id` / `before_id` 忽略。
+    `has_more` = 截断前总数 > 返回条数（官方语义「还有下一页」），仍不做游标分页。
     """
+    has_more = False
     if limit is not None:
-        items = items[:max(1, min(limit, ANTHROPIC_MODELS_MAX_LIMIT))]
-    return {"data": items, "has_more": False,
+        page = items[:max(1, min(limit, ANTHROPIC_MODELS_MAX_LIMIT))]
+        has_more = len(items) > len(page)
+        items = page
+    return {"data": items, "has_more": has_more,
             "first_id": items[0]["id"] if items else None,
             "last_id": items[-1]["id"] if items else None}
 
