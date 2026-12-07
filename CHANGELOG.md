@@ -10,6 +10,7 @@
 
 ### Added
 
+- 新增 `POST /v1/responses/compact` 路由（鉴权同 `/v1/responses`）：本服务不做服务端压缩，命中后返回可读 400 `invalid_request`（提示客户端侧压缩或改用 `/v1/responses`），不再裸 404；该路径早退，不选号、不占凭证、不写统计、不参与冷却。
 - 新增第 13 个内置渠道 `opencode_go`（OpenCode Go 订阅档）：与 `zen` 同厂不同套餐，自带客户端与模型目录（`/inference/go`），三协议（OpenAI / Anthropic / Gemini）可选出站，必带 `x-opencode-session`，`401` 按真实 key 口径判 `DEAD`。
 - 日志页支持按渠道 / 账号筛选，排障不再只能全表 grep。
 - Anthropic 出口提供 `anthropic/<channel>/<model>` 合成模型列表，客户端可直接点名渠道模型。

@@ -390,3 +390,48 @@ def test_hosted_search_twice_reuses_created_event():
     second = b"".join(translator.hosted_search("b", []))
     assert b"response.created" not in second
     assert b"web_search_call" in second
+
+
+def _usage_events(app) -> int:
+    """已落库的用量明细条数（副作用断言：压缩降级不该写统计）。"""
+    return app.state.stats_collector._db.connect().execute(
+        "SELECT COUNT(*) AS c FROM usage_events").fetchone()["c"]
+
+
+def test_compact_endpoint_requires_api_key(tmp_path):
+    """`/v1/responses/compact` 鉴权与 `/v1/responses` 一致：无 Key 即 401。"""
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post("/v1/responses/compact", json={"model": "m"})
+    assert response.status_code == 401
+
+
+def test_compact_endpoint_returns_readable_400_without_side_effects(tmp_path):
+    """合法 Key → 400 可读错误（不是 404），且不选号 / 不写统计。"""
+    provider = _Provider()
+    app = _app(tmp_path, provider)
+    before = _usage_events(app)
+    with TestClient(app) as client:
+        response = client.post("/v1/responses/compact", headers=_auth(app), json={
+            "model": "glm-5.2@codebuddy",
+            "input": [{"type": "compaction", "encrypted_content": "x"}],
+        })
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["code"] == "invalid_request"
+    assert error["type"] and error["message"]
+    assert "/v1/responses/compact" in error["message"]
+    assert "client side" in error["message"]
+    assert provider.calls == 0
+    assert _usage_events(app) == before
+
+
+def test_compact_endpoint_malformed_json_is_same_400(tmp_path):
+    """请求体非法 JSON 也归同一 400 形状，不 500、不 404。"""
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post("/v1/responses/compact", headers=_auth(app),
+                               content=b"{not json")
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_request"
+    assert "not valid JSON" in response.json()["error"]["message"]
