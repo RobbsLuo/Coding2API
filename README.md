@@ -102,7 +102,8 @@ uv run python scripts/create_user.py alice --role admin --init   # 库还不存�
 ## 审计与服务端日志
 
 - **审计**（`/audit`，仅 admin）：登录（成败都记）+ 写操作，按操作者 / 动作筛选、分页。每条：时间 / 操作者 / 动作 / 对象 / 说明 / 来源 IP。**不含密码 / 令牌明文**（激活令牌只存 SHA-256）。留 45 天（`RETENTION_DAYS`）。
-- **服务端日志**（`/logs`，仅 admin）：进程内实时日志。`GET /api/logs` 取最近 N 行，`GET /api/logs/stream` SSE 先回放再推新行；级别筛选、渠道 / 凭证筛选（多账号池排障：这条错误来自哪个渠道、哪个凭证）、关键字过滤、跟随、暂停、清空。**无写入入口**。
+- **服务端日志**（`/logs`，仅 admin）：进程内实时日志。`GET /api/logs` 取最近 N 行，`GET /api/logs/stream` SSE 先回放再推新行；级别筛选、渠道 / 凭证筛选（多账号池排障：这条错误来自哪个渠道、哪个凭证）、关键字过滤、跟随、暂停、清空、导出 CSV / JSONL。**无写入入口**。
+  - **导出**（`GET /api/logs/export?format=csv|jsonl`，缺省 csv，operator 及以上）：与列表同一份查询与同一套筛选参数（`request_id` / `since` / `level` / `provider` / `credential_id`），不分页；单次上限 **5000 行**，超出按最近 N 行截断（响应头 `X-Export-Truncated: 1`，`X-Export-Row-Count` 给实际行数）。CSV 带 BOM、时间列是 ISO 8601（UTC），文本列走 `format_cell` 防公式注入；JSONL 一行一个对象。导出前每行再过一次 `redact_or_drop`（落库表可能有老版本 / 手工导入的未过滤行），命中即整行丢弃。成功后写一条 `logs.export` 审计（操作者、format、全部筛选参数、返回行数、是否截断），非法 `format` 返回 422。
   - **脱敏是硬前提**：每行发出前过白名单；命中 `token` / `secret` / `authorization` / `cookie` / `password` / `api_key`、`sk-…` 形状或 `Bearer <值>` → 整行丢弃。
   - 内存缓冲 `LOG_BUFFER_LINES`（默认 500，可热更，`0` 关整页）；**落库** `LOG_PERSIST_LINES`（默认 2000，可热更）写 SQLite `log_events` 环形表，重启后可回看，支持 `?request_id=` / `?since=<epoch>` / `?level=ERROR` / `?provider=<渠道>` / `?credential_id=<凭证 id>`（后两者精确匹配、与其他条件 AND；两列由日志写入时从请求上下文带出，老库历史行 / 无请求上下文的日志为 NULL 且不匹配任何值）。容量按最近 N 行裁剪。写库失败只告警一次，不上抛。
   - 单行 ≤4000 字符；带 `seq` / 时间 / 级别 / logger / `request_id`。点行尾 `#前8位` 即按该 request_id 过滤（一次请求的换号 / 冷却 / 降级都同 ID）；`X-Request-ID` 可直接粘进关键字框。订阅者上限 4，超出 429。
@@ -328,8 +329,8 @@ Qwen Code 的 Qwen Subscription 档（PROPOSAL §8.3 首批）。聊天走 OpenA
 GENERIC_API_ENDPOINT=https://api.example.com/v1
 GENERIC_MODELS=gpt-6.2,kimi-k3.1-pro     # 可选：上游没有 /models 时的静态表
 GENERIC_CHAT_MIN_INTERVAL=0               # 可选：压低 RPM
-# 可选：额外实例（多渠道）——每条一个独立渠道 id
-GENERIC_CHANNELS=groq=https://api.groq.com/openai/v1;nvidia=https://integrate.api.nvidia.com/v1
+# 可选：额外实例（多渠道）——每条一个独立渠道 id，可选 `#协议` 后缀
+GENERIC_CHANNELS=groq=https://api.groq.com/openai/v1;minimax=https://api.minimax.io/anthropic#anthropic
 ```
 
 - **留空 = 不启用**：`GENERIC_API_ENDPOINT` 为空的部署里没有这条渠道（`/v1/models`、凭证页、ToS 提示都不出现）。
@@ -337,7 +338,8 @@ GENERIC_CHANNELS=groq=https://api.groq.com/openai/v1;nvidia=https://integrate.ap
 - **端点校验**：`GENERIC_ALLOWED_ENDPOINTS` 非空只放行名单内；留空放行任意 **https** 端点。`http://` 仅允许回环（`localhost` / `127.0.0.1` / `::1`）——凭证是真实 API key，明文 http 打内网等于把 key 交给同网段任何人。内网自建请配 https（自签可走反代）或只监听回环 + 隧道。任何情况下都拒 `file://` 等非 HTTP scheme。
 - **错误分类与 Zen / Kilo 相反**：那两家无凭证，401 只是「要付费 key」→ 跳过渠道；这里 **401/403 = key 废了 → 硬禁用**；402 → 余额不足，429 → 限流，5xx → 其它。
 - **能力**：聊天、模型列表。无签到 / 成长 / 活跃上报 / 刷新 / 额度查询，对应任务自动跳过。
-- **多渠道**（`GENERIC_CHANNELS`）：`名字=端点` 用 `;` 分隔，每个实例是一条**独立渠道**——独立统计键、独立节流桶、独立 `@名字` 后缀、独立凭证池、独立 `PROVIDER_PROXIES` 条目。名字即渠道 id，须匹配 `[a-z][a-z0-9_-]*`、不得与内置渠道重名、不得叫 `generic`（内置那条请用 `GENERIC_API_ENDPOINT`）。端点走与内置那条**同一份**白名单校验（`GENERIC_ALLOWED_ENDPOINTS` 对全部实例生效），`GENERIC_MODELS` 静态表也共用。ToS 评级沿用 `generic` 的 green。管理台的导入下拉会列出这些名字（后端 `GET /api/credentials` 的 `generic_providers` 下发，前端不穷举）。
+- **多渠道**（`GENERIC_CHANNELS`）：`名字=端点[#协议]` 用 `;` 分隔，每个实例是一条**独立渠道**——独立统计键、独立节流桶、独立 `@名字` 后缀、独立凭证池、独立 `PROVIDER_PROXIES` 条目。名字即渠道 id，须匹配 `[a-z][a-z0-9_-]*`、不得与内置渠道重名、不得叫 `generic`（内置那条请用 `GENERIC_API_ENDPOINT`）。端点走与内置那条**同一份**白名单校验（`GENERIC_ALLOWED_ENDPOINTS` 对全部实例生效，看到的是剥掉后缀的纯端点），`GENERIC_MODELS` 静态表也共用。ToS 评级沿用 `generic` 的 green。管理台的导入下拉会列出这些名字（后端 `GET /api/credentials` 的 `generic_providers` 下发，前端不穷举）。
+- **可选协议后缀**：缺省 `#openai`（存量配置行为不变）。写 `#anthropic` 时出站改打 `{端点}/v1/messages`，鉴权换 `x-api-key` + `anthropic-version: 2023-06-01` 头、体按 Messages 形状（`system` / `max_tokens` 顶层字段），响应折回中立事件后照旧对外发 OpenAI 形状——用于只给 Anthropic 原生出口的官方套餐（MiniMax M Plan 的 `https://api.minimax.io/anthropic`、Command Code 等）。这类实例没有向量端点。非 `openai` / `anthropic` 的后缀在配置解析期就报中文错误、服务不启动。
 
 ### 按渠道出站代理（可选）
 
@@ -468,7 +470,8 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 ### 凭证暂停与批量运维
 
 - **暂停** = 摘出对话 + 签到 / 预刷新跳过；其余后台任务（额度探测、成长、活跃上报）照常。适用「不接聊天、积分继续领」。≠「已禁用」（渠道判定会话失效后的系统禁用）。同一开关 `POST /api/credentials/{id}/toggle`；**`enabled=true` 会一并解除硬禁用**（否则留下 `enabled=1` 且 `disabled=1` 的僵尸态：点了「取消暂停」界面仍显示 session dead）。Zen / Kilo 是虚拟占位行，**暂停是永久停用的唯一方式**；暂停也会把该渠道从模型列表摘掉。
-- **批量**：`POST /api/credentials/batch`，`{action: "probe"|"toggle"|"checkin"|"revive", ids: [...], enabled?, force?}`，一次 ≤200 条，重复 id 去重。
+- **批量**：`POST /api/credentials/batch`，`{action: "probe"|"toggle"|"checkin"|"revive"|"growth", ids: [...], enabled?, force?, allow_irreversible?}`，一次 ≤200 条，重复 id 去重。`growth` 对每条选中凭证各跑一遍单条成长中心逻辑（不新增聚合语义，子动作范围与单条一致），出网调用与 `probe`/`checkin` 同受 `BATCH_CONCURRENCY`（4）约束，逐条隔离：单条失败只记该条 `ok=false` + 受控原因，整批仍 200。
+- **批量 `growth` 默认跳过不可逆动作**（开盲盒 / 连登兑换 / 补登卡 / Buddy 盲盒）：请求体显式 `allow_irreversible: true` 才执行，避免一键多号误消耗。整轮只剩 `skipped`/`idle` 的行带 `skipped: true`，前端据此说明「没改动任何额度」而不是报失败。
 - **批量导入**：`POST /api/credentials/batch-import`，`{items: [{provider, credential, nickname?, tags?}]}`，一次 ≤100 条；坏条目进 `failed`（带 `index` 与原因），同渠道解密后内容一致进 `skipped`。支持粘贴 JSON 数组 / JSONL 或选文件。
 - **单条导出**：`GET /api/credentials/{id}/export` 返回与导入同形的 JSON（含明文凭证，仅 admin / operator，落 `credential.export` 审计）。
 - **「恢复」≠「取消暂停」**：`revive` 解系统硬禁用（需先重新登录），`toggle enabled=true` 才取消暂停（顺带清硬禁用，但不动冷却）。
@@ -732,7 +735,7 @@ uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqli
 | `OFFICEACE_ALLOWED_ENDPOINTS` | `https://agentarts.cn-southwest-2.myhuaweicloud.com` | 只需控制面（模型网关由上游下发） |
 | `OFFICEACE_CHAT_MIN_INTERVAL` | `0` | OfficeAce 聊天最小间隔；可热更 |
 | `GENERIC_API_ENDPOINT` | `""` | 通用 OpenAI 兼容上游；留空 = 不启用该渠道 |
-| `GENERIC_CHANNELS` | `""` | 额外通用上游实例：`名字=端点;名字2=端点2`。每个实例独立渠道 id（独立统计/节流/`@名字`/凭证池），端点沿用 `GENERIC_ALLOWED_ENDPOINTS` 校验；名字须匹配 `[a-z][a-z0-9_-]*` 且不得重名/叫 `generic` |
+| `GENERIC_CHANNELS` | `""` | 额外通用上游实例：`名字=端点[#协议];名字2=端点2`。每个实例独立渠道 id（独立统计/节流/`@名字`/凭证池），端点沿用 `GENERIC_ALLOWED_ENDPOINTS` 校验；`#协议` 可选 `openai`（缺省）/ `anthropic`（出站改打 `/v1/messages`，`x-api-key` + `anthropic-version`）；名字须匹配 `[a-z][a-z0-9_-]*` 且不得重名/叫 `generic` |
 | `GENERIC_ALLOWED_ENDPOINTS` | `""` | 通用上游白名单；留空 = 放行任意 **https**（`http://` 仅回环） |
 | `GENERIC_MODELS` | `""` | 上游无 `/models` 时的静态模型表（逗号分隔） |
 | `GENERIC_USER_AGENT` | `""` | 覆盖出站 UA；空 = 不发自定义 UA |
