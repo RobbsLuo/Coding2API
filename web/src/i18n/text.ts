@@ -134,6 +134,7 @@ export const TEXT_EN: Record<string, string> = {
   "正在回填历史小时汇总（后台执行，期间统计照常展示现有数据）": "Backfilling historical hourly rollups in the background; stats keep showing the data already available",
   "历史小时汇总尚未回填：按凭证统计与按 Key 账单缺少升级前的数据": "Historical hourly rollups are not backfilled yet: per-credential stats and per-key billing are missing pre-upgrade data",
   "只回填仍在 {0} 天明细保留期内的部分；更早的历史无法恢复。": "Only the part still inside the {0}-day detail retention window is backfilled; earlier history cannot be recovered.",
+  "汇总有、明细已无：小时侧 {0} 行 / 全维度侧 {1} 行（重算不会清理）": "In rollups but no longer in details: {0} hourly rows / {1} full-dimension rows (a recompute does not prune them)",
   "重算中…": "Recomputing…",
   "历史重算": "Recompute history",
   "关闭提示": "Dismiss notice",

@@ -1621,7 +1621,9 @@ def test_public_compose_binds_app_port_to_loopback_only():
     allowed_ips，所以这条旁路必须彻底关掉。
     """
     text = PUBLIC_COMPOSE.read_text(encoding="utf-8")
-    assert '"127.0.0.1:${PORT:-8000}:${PORT:-8000}"' in text
+    # 默认值必须是回环；APP_BIND_ADDR 只给「回源进程不在本机」的场景开口子。
+    assert '"${APP_BIND_ADDR:-127.0.0.1}:${PORT:-8000}:${PORT:-8000}"' in text
+    assert "${APP_BIND_ADDR:-0.0.0.0}" not in text, "APP_BIND_ADDR 默认值不得是 0.0.0.0"
     bindings = re.findall(r'^\s+-\s+"?([^"\n]*\$\{PORT[^"\n]*)"?$', text, re.MULTILINE)
     assert bindings, "覆盖文件里应有应用端口映射"
     assert not [b for b in bindings if b.startswith("0.0.0.0:")], \

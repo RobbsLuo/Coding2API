@@ -263,7 +263,8 @@ def test_alpha_search_matches_tools_search_and_exposes_alpha_fields(tmp_path):
     body = alpha_response.json()
     assert [item["title"] for item in body["results"]] == [i["title"] for i in base]
     assert body["results"][0]["text"] == ""
-    assert body["output"] == body["results"]
+    # Codex CLI 要求 output 是字符串，不是数组
+    assert body["output"] == "hello"
     # 同一检索实现被两条路径各调一次
     assert provider.calls == ["t1", "t1"]
 
@@ -285,6 +286,53 @@ def test_alpha_search_keeps_upstream_text_and_skips_non_objects(tmp_path):
     assert response.json()["results"] == [{"title": "a", "snippet": "s", "text": "t"}]
 
 
+def test_alpha_search_accepts_codex_commands_body(tmp_path):
+    """真实 Codex CLI 打的是 `commands[search_query].q`，不是顶层 `query`。"""
+    provider = _ToolProvider()
+    app = _app(tmp_path, provider)
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", headers=_auth(app),
+                               json={"commands": [{"type": "search_query",
+                                                   "q": "codex query"}],
+                                     "max_results": 3})
+    assert response.status_code == 200
+    assert response.json()["results"] == [{"title": "codex query", "text": ""}]
+    assert response.json()["output"] == "codex query"
+    assert provider.calls == ["t1"]
+
+
+def test_alpha_search_commands_query_alias_and_non_list_fallthrough(tmp_path):
+    """`search_query` 也认 `query` 键；`commands` 不是数组时按原生形状解析。"""
+    app = _app(tmp_path, _ToolProvider())
+    with TestClient(app) as client:
+        aliased = client.post("/v1/alpha/search", headers=_auth(app),
+                              json={"commands": [{"type": "search_query",
+                                                  "query": "alias"}]})
+        fallthrough = client.post("/v1/alpha/search", headers=_auth(app),
+                                  json={"commands": "garbage", "query": "native"})
+    assert aliased.status_code == 200
+    assert aliased.json()["results"] == [{"title": "alias", "text": ""}]
+    assert fallthrough.status_code == 200
+    assert fallthrough.json()["results"] == [{"title": "native", "text": ""}]
+
+
+@pytest.mark.parametrize("commands", [
+    [],
+    [{"type": "other", "q": "x"}],
+    [{"type": "search_query", "q": "   "}],
+    [{"type": "search_query"}],
+    ["not-an-object"],
+])
+def test_alpha_search_commands_without_usable_query(tmp_path, commands):
+    """`commands` 里没有可用 search_query → 400（不静默当成空查询）。"""
+    app = _app(tmp_path, _ToolProvider())
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", headers=_auth(app),
+                               json={"commands": commands})
+    assert response.status_code == 400
+    assert "search_query" in response.text
+
+
 def test_alpha_search_without_results_array(tmp_path):
     """上游没给 `results` → 归一成空数组，不 500。"""
 
@@ -298,7 +346,22 @@ def test_alpha_search_without_results_array(tmp_path):
                                json={"query": "q"})
     assert response.status_code == 200
     assert response.json()["results"] == []
-    assert response.json()["output"] == []
+    assert response.json()["output"] == ""
+
+
+def test_alpha_search_output_skips_empty_items(tmp_path):
+    """条目既无 title/url/text → 不进 `output`（不产出空块）。"""
+
+    class SparseProvider(_ToolProvider):
+        async def search_web(self, credential_data, **kwargs):
+            return {"provider": "p", "results": [{"site": "a"}, {"title": "t"}]}
+
+    app = _app(tmp_path, SparseProvider())
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", headers=_auth(app),
+                               json={"query": "q"})
+    assert response.status_code == 200
+    assert response.json()["output"] == "t"
 
 
 def test_alpha_search_requires_api_key(tmp_path):

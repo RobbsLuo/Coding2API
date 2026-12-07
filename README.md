@@ -401,7 +401,7 @@ export GEMINI_API_KEY=sk-你的key
 export GOOGLE_GENAI_BASE_URL=http://127.0.0.1:8000   # SDK 自拼 /v1beta
 ```
 
-- **入口**：`POST /v1beta/models/{model}:generateContent`、`:streamGenerateContent`（`?alt=sse`）、`:countTokens`；`GET /v1beta/models`。鉴权 `x-goog-api-key` → `?key=` → `Authorization: Bearer`。
+- **入口**：`POST /v1beta/models/{model}:generateContent`、`:streamGenerateContent`（`?alt=sse`）、`:countTokens`；`GET /v1beta/models`。鉴权 `x-goog-api-key` → `?key=` → `Authorization: Bearer`。另有 OpenAI 兼容别名 `GET /v1beta/openai/models`（`base_url` 填 `.../v1beta/openai` 时 SDK 调它，返回体与 `/v1/models` 一致，额外收 `x-api-key`）。
 - **入站映射**：`contents[].parts`（`text` / `inlineData` / `functionCall` / `functionResponse`）、`systemInstruction`、`generationConfig`、`tools[].functionDeclarations`、`toolConfig.functionCallingConfig`。
 - **出站**：`candidates[].content.parts`（text / thought / functionCall）+ `finishReason` + `usageMetadata`；流式每帧一个完整响应，终止帧带 `finishReason`（无 `[DONE]`）。
 - **不支持 → 400**：服务端工具（`googleSearch` / `codeExecution` / `retrieval`）、`candidateCount != 1`、非 `text/plain` / `application/json` 的 `responseMimeType`。`thinkingConfig` / `topK` 丢弃。
@@ -421,6 +421,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 ```
 
 - **搜索入参**：`query`（必填，≤1000 字）、`max_results`（默认 5，夹到 1–20）、`allowed_domains`、`blocked_domains`（拼成 `-site:`）、`freshness`；出参 `{provider, results:[{title,url,snippet,site?,favicon?}], total_results, response_time_ms}`。
+- **Alpha 出口**（`/v1/alpha/search`）：入参同时接受 Codex CLI 的真实形状 `{"commands":[{"type":"search_query","q":"…"}]}` 与上面的 `{query}`（外层 `max_results` 等字段照旧生效）；出参在原生字段外补 `results[].text`（缺 `snippet` 时回填）与 `output`——**字符串**，每条按「标题 / URL / 正文」拼成一段，空结果为空串。
 - **抓取入参**：`url`（仅 http/https）、`prompt`、`max_length`（默认 20 万字符）；出参 `{url, content, content_type}`，上游**只接受文本页**。
 - **调度与失败**：走同一凭证池，403 自动换号；上游业务码拒绝 → 400 / 429 / 403，无可用凭证 → 503 + `Retry-After`，上游 5xx → 502。
 - **不落用量明细**（不消耗 token，落库会污染口径）；仅 CodeBuddy（国内 / 国际）实现。
@@ -914,7 +915,7 @@ curl -fsS https://ai-api.example.com/health
 
 | 改动 | 为什么 |
 |---|---|
-| 应用端口改绑 `127.0.0.1:${PORT}` | 不给明文 http 留旁路，入口只能走 Caddy |
+| 应用端口改绑 `${APP_BIND_ADDR:-127.0.0.1}:${PORT}` | 不给明文 http 留旁路，入口只能走 Caddy。默认绑回环（不设 `APP_BIND_ADDR` 即此行为）；只有回源进程不在本机（隧道跑在另一台、必须走局域网地址）时才改成该机地址，别写成 `0.0.0.0` |
 | `TRUST_PROXY=true` | 前面恰好一层 Caddy，Key 的 `allowed_ips` 才看得到真实来源 IP |
 | `ALLOWED_HOSTS` 补域名 + `127.0.0.1` | 非空即完全替换语义：`.env` 已有值会顶掉域名（全站 400）；漏回环会让容器 healthcheck 判 400 |
 | `HOST=0.0.0.0` | `.env.example` 的 `HOST=127.0.0.1` 会让容器只监听回环，Caddy 连不上 |

@@ -87,6 +87,13 @@ export function HourlyBackfillPanel({ username, isOperator }: HourlyBackfillPane
             data.retention_days,
           ])}
         </span>
+        {/* 孤儿行与缺口分开说：重算（REPLACE、不删行）消不掉它们，零值也如实显示 0。 */}
+        <span className="text-xs">
+          {tr("汇总有、明细已无：小时侧 {0} 行 / 全维度侧 {1} 行（重算不会清理）", [
+            data.hourly_orphans,
+            data.dim_orphans,
+          ])}
+        </span>
         <div className="ml-auto flex items-center gap-2">
           {notice ? <span className="text-xs">{notice}</span> : null}
           <Button

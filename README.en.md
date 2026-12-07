@@ -370,7 +370,7 @@ export GEMINI_API_KEY=sk-your-key
 export GOOGLE_GENAI_BASE_URL=http://127.0.0.1:8000   # the SDK appends /v1beta
 ```
 
-- **Endpoints**: `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent` (`?alt=sse`), `:countTokens`; `GET /v1beta/models`. Auth via `x-goog-api-key` → `?key=` → `Authorization: Bearer`.
+- **Endpoints**: `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent` (`?alt=sse`), `:countTokens`; `GET /v1beta/models`. Auth via `x-goog-api-key` → `?key=` → `Authorization: Bearer`. Also an OpenAI-compatible alias `GET /v1beta/openai/models` (what the SDK calls when `base_url` is `.../v1beta/openai`): same body as `/v1/models`, and it also accepts `x-api-key`.
 - **Inbound mapping**: `contents[].parts` (`text` / `inlineData` / `functionCall` / `functionResponse`), `systemInstruction`, `generationConfig`, `tools[].functionDeclarations`, `toolConfig.functionCallingConfig`.
 - **Outbound**: `candidates[].content.parts` (text / thought / functionCall) + `finishReason` + `usageMetadata`; each stream frame is a complete response, the final frame carries `finishReason` (no `[DONE]`).
 - **Unsupported → 400**: server-side tools (`googleSearch` / `codeExecution` / `retrieval`), `candidateCount != 1`, `responseMimeType` other than `text/plain` / `application/json`. `thinkingConfig` / `topK` are dropped.
@@ -390,6 +390,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 ```
 
 - **Search input**: `query` (required, ≤1000 chars), `max_results` (default 5, clamped 1–20), `allowed_domains`, `blocked_domains` (combined into `-site:`), `freshness`; output `{provider, results:[{title,url,snippet,site?,favicon?}], total_results, response_time_ms}`.
+- **Alpha endpoint** (`/v1/alpha/search`): accepts the real Codex CLI body `{"commands":[{"type":"search_query","q":"…"}]}` as well as the `{query}` shape above (outer fields such as `max_results` still apply); the response adds `results[].text` (backfilled from `snippet`) and `output` — a **string**, one block per result with title / URL / text, empty string when there are no results.
 - **Fetch input**: `url` (http/https only), `prompt`, `max_length` (default 200k chars); output `{url, content, content_type}`; **text pages only**.
 - **Scheduling and failures**: same credential pool, 403 rotates; business-code rejection → 400 / 429 / 403, no usable credential → 503 + `Retry-After`, upstream 5xx → 502.
 - **No usage detail rows** (they consume no tokens and would pollute stats); implemented for CodeBuddy (China / international) only.
@@ -862,7 +863,7 @@ What the override (`docker-compose.public.yml`) changes:
 
 | Change | Why |
 |---|---|
-| App port bound to `127.0.0.1:${PORT}` | No plaintext-http bypass; the only entry is Caddy |
+| App port bound to `${APP_BIND_ADDR:-127.0.0.1}:${PORT}` | No plaintext-http bypass; the only entry is Caddy. It binds loopback by default (that is the behaviour when `APP_BIND_ADDR` is unset); set it only when the reverse proxy/tunnel does not run on this host and has to reach a LAN address — never `0.0.0.0` |
 | `TRUST_PROXY=true` | Exactly one proxy (Caddy) in front, so key `allowed_ips` sees the real source IP |
 | `ALLOWED_HOSTS` adds the domain + `127.0.0.1` | Non-empty means full replacement: values in `.env` would drop the domain (site-wide 400); omitting loopback makes the container healthcheck 400 forever |
 | `HOST=0.0.0.0` | `.env.example`'s `HOST=127.0.0.1` would bind loopback only and Caddy could not connect |

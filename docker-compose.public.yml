@@ -4,16 +4,19 @@
 #
 # .env 新增：PUBLIC_DOMAIN（必填，域名或公网 IP；A / AAAA 记录已指向本机）、
 # ACME_EMAIL（域名模式必填，Let's Encrypt 到期通知）、TLS_MODE（可选，
-# acme 默认 / internal 自签）。详见 README「公网部署（Docker）」。
+# acme 默认 / internal 自签）、APP_BIND_ADDR（可选，宿主机绑定地址，默认
+# 127.0.0.1）。详见 README「公网部署（Docker）」。
 #
 # 需要 Docker Compose ≥ 2.24（下方 `!override` 标签；老版本读不了会报错）。
 
 services:
   coding2api:
-    # 应用端口只绑宿主机回环：入口只能走 Caddy。绑 0.0.0.0 会留一条明文 http
-    # 旁路（TRUST_PROXY 已开，直连还能伪造 XFF 绕过 Key 的 allowed_ips）。
+    # 应用端口默认只绑宿主机回环：入口只能走 Caddy。绑 0.0.0.0 会留一条明文
+    # http 旁路（TRUST_PROXY 已开，直连还能伪造 XFF 绕过 Key 的 allowed_ips）。
+    # 回源进程不在本机（frp 隧道跑在另一台、需走局域网地址）时才显式给
+    # APP_BIND_ADDR，默认值保持回环不变。
     ports: !override
-      - "127.0.0.1:${PORT:-8000}:${PORT:-8000}"
+      - "${APP_BIND_ADDR:-127.0.0.1}:${PORT:-8000}:${PORT:-8000}"
     # 只接专用后端网络：固定子网才能把 TRUSTED_PROXIES 收窄到一个 /24。
     networks:
       - backend

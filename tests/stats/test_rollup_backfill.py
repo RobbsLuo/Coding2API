@@ -165,11 +165,12 @@ def test_audit_failure_does_not_undo_backfill(legacy_db, caplog):
 
 
 def test_status_and_dismiss(legacy_db):
-    """状态快照：pending / running / last_result / dismissed / 保留期文案。"""
+    """状态快照：pending / running / last_result / dismissed / 保留期文案 / 孤儿数。"""
     backfill = HourlyDimBackfill(legacy_db, _FakeAudit(), retention_days=7)
     assert backfill.status() == {
         "pending": True, "running": False, "last_result": "idle",
         "dismissed": False, "retention_days": 7,
+        "dim_orphans": 0, "hourly_orphans": 0,
     }
     backfill.dismiss()
     assert backfill.dismissed() is True
@@ -177,6 +178,20 @@ def test_status_and_dismiss(legacy_db):
     backfill.run(actor="root")
     assert backfill.status()["pending"] is False
     assert backfill.status()["last_result"].startswith("done rows=")
+
+
+def test_status_reports_orphans(legacy_db):
+    """汇总有、明细已无的孤儿数进状态快照，且不影响 pending 判定。"""
+    backfill = HourlyDimBackfill(legacy_db, _FakeAudit(), retention_days=3650)
+    backfill.run(actor="root")
+    status = backfill.status()
+    assert status["pending"] is False
+    assert status["dim_orphans"] == 0 and status["hourly_orphans"] == 0
+    with legacy_db.transaction() as conn:   # 明细全删 → 汇总行全成孤儿
+        conn.execute("DELETE FROM usage_events")
+    status = backfill.status()
+    assert status["dim_orphans"] > 0 and status["hourly_orphans"] > 0
+    assert status["pending"] is False
 
 
 @pytest.mark.parametrize("failure", [RuntimeError("boom")])

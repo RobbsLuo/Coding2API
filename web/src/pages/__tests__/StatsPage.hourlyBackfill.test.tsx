@@ -28,6 +28,9 @@ const PENDING = {
   last_result: "idle",
   dismissed: false,
   retention_days: 45,
+  // 孤儿（汇总有、明细已无）：与缺口同屏并列，零值也如实显示 0
+  dim_orphans: 0,
+  hourly_orphans: 0,
 };
 
 const READY = { ...PENDING, pending: false };
@@ -81,12 +84,22 @@ describe("统计页：历史小时汇总回填提示", () => {
     const notice = await panel();
     expect(notice.textContent).toContain("历史小时汇总尚未回填");
     expect(notice.textContent).toContain("45");
+    // 无孤儿时显示 0，而不是缺字段
+    expect(notice.textContent).toContain("小时侧 0 行 / 全维度侧 0 行");
 
     await userEvent.click(screen.getByRole("button", { name: "历史重算" }));
     await waitFor(() =>
       expect(screen.getByTestId("stats-hourly-backfill").textContent).toContain(
         "已重算 12 行小时汇总",
       ));
+  });
+
+  it("有孤儿时同屏报出两侧行数，供运维判断脏汇总规模", async () => {
+    mockFetch(routes({ ...PENDING, dim_orphans: 38, hourly_orphans: 12 }));
+    renderStats();
+    const notice = await panel();
+    expect(notice.textContent).toContain("小时侧 12 行 / 全维度侧 38 行");
+    expect(notice.textContent).toContain("重算不会清理");
   });
 
   it("已回填且不在跑时不渲染任何提示", async () => {

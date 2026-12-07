@@ -183,11 +183,45 @@ async def _search_once(services: Services, principal: ApiKeyPrincipal,
         lease.release()
 
 
+def _alpha_search_body(body: Any) -> dict[str, Any]:
+    """Codex CLI 的独立检索请求体 → `_parsed_search` 认得的形状。
+
+    真实 Codex CLI 打的是 `{"commands": [{"type": "search_query", "q": "…"}]}`；
+    本仓原生形状 `{query: …}` 仍然接受（直连客户端与既有测试）。两种都不给 → 400。
+    """
+    if not isinstance(body, dict):
+        raise InvalidRequest("request body must be a JSON object")
+    commands = body.get("commands")
+    if not isinstance(commands, list):
+        return body
+    for command in commands:
+        if not isinstance(command, dict) or command.get("type") != "search_query":
+            continue
+        query = command.get("q", command.get("query"))
+        if not isinstance(query, str) or not query.strip():
+            continue
+        # 外层其它字段（max_results 等）仍然生效，只把 query 从 commands 提上来。
+        return {**{k: v for k, v in body.items() if k != "commands"}, "query": query}
+    raise InvalidRequest(
+        "commands must contain a search_query with a non-empty q")
+
+
+def _alpha_search_output(items: list[dict[str, Any]]) -> str:
+    """Alpha 形状的 `output` 是**字符串**（Codex CLI 直接拼进上下文）。"""
+    blocks = []
+    for item in items:
+        lines = [str(item[key]) for key in ("title", "url", "text")
+                 if item.get(key)]
+        if lines:
+            blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
 def _alpha_search_result(result: dict[str, Any]) -> dict[str, Any]:
     """上游结果 → OpenAI Alpha Search 形状（`results[].text` 为条目正文）。
 
     new-api 的 `RelayFormatOpenAIAlphaSearch` 不再区分 `snippet`：条目正文统一
-    落在 `text`；这里把 `snippet` 补成 `text`，其余字段原样保留。
+    落在 `text`；`output` 是拼好的字符串而不是数组。其余字段原样保留。
     """
     items = []
     for item in result.get("results") or []:
@@ -196,7 +230,7 @@ def _alpha_search_result(result: dict[str, Any]) -> dict[str, Any]:
         normalized = dict(item)
         normalized.setdefault("text", item.get("snippet", ""))
         items.append(normalized)
-    return {**result, "results": items, "output": items}
+    return {**result, "results": items, "output": _alpha_search_output(items)}
 
 
 def create_router(services: Services) -> APIRouter:
@@ -224,7 +258,8 @@ def create_router(services: Services) -> APIRouter:
         """
         body = await read_json_body(request)
         try:
-            return _alpha_search_result(await _search_once(services, principal, body))
+            return _alpha_search_result(
+                await _search_once(services, principal, _alpha_search_body(body)))
         except QuotaExceeded as error:
             return quota_exceeded_response(error)
         except ToolRejected as error:

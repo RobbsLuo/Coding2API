@@ -44,6 +44,7 @@ from ..provider.base import (
     aclose_stream,
     business_codes,
     event_error_kind,
+    sanitize_tool_patterns,
     supports_embeddings,
 )
 from ..provider.naming import normalize_model_key
@@ -1467,6 +1468,9 @@ class Executor:
             payload = self._map_effort(provider_id, payload)
             payload = self._clamp_effort(payload, effort_cap)
             payload = self._redact_payload(payload, provider_id)
+            # 坏 pattern 会让上游把整个 tools 数组否掉（全渠道失败）：最后一刻
+            # 丢掉该字段，放在诊断之前才反映上游真正看到的体
+            payload = sanitize_tool_patterns(payload, channel=provider_id or "-")
             # 图片 mime 白名单（CodeBuddy 11133）：上游不收的格式在出站前拦下，
             # 直接 400 说清，不发一次必被拒的请求、也不污染凭证健康度。
             image_error = self._unsupported_image_error(payload, provider_id)
@@ -2428,6 +2432,7 @@ class Executor:
             payload = self._map_effort(provider_id, payload)
             payload = self._clamp_effort(payload, effort_cap)
             payload = self._redact_payload(payload, provider_id)
+            payload = sanitize_tool_patterns(payload, channel=provider_id or "-")
             image_error = self._unsupported_image_error(payload, provider_id)
             if image_error is not None:
                 # 非流式：`complete()` 会把它当 400 上抛（与 preflight 同一出口）

@@ -1,0 +1,4 @@
+data: {"response":{"candidates":[{"content":{"parts":[{"text":"让我想想","thought":true},{"text":"中国"}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":2,"totalTokenCount":14,"thoughtsTokenCount":6},"modelVersion":"gemini-2.5-pro"},"traceId":"trace-placeholder-0001"}
+
+data: {"response":{"candidates":[{"content":{"parts":[{"text":"的首都是北京。"}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":12,"totalTokenCount":24},"modelVersion":"gemini-2.5-pro"},"traceId":"trace-placeholder-0002"}
+
