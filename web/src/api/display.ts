@@ -751,6 +751,7 @@ export type UsageErrorType =
   | "truncated_stream"
   | "unclassified_error"
   | "upstream_error"
+  | "upstream_blocked"
   | "upstream_protocol"
   | "upstream_timeout"
   | "upstream_first_event_timeout"
@@ -776,6 +777,7 @@ export const USAGE_ERROR_LABEL: Record<UsageErrorType, string> = {
   truncated_stream: "上游截断",
   unclassified_error: "未归类异常",
   upstream_error: "渠道错误",
+  upstream_blocked: "上游封禁该模型",
   upstream_protocol: "渠道响应异常",
   upstream_timeout: "上游超时",
   upstream_first_event_timeout: "上游首字超时",

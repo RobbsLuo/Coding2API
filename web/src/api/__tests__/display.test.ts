@@ -519,6 +519,8 @@ describe("display helpers", () => {
     expect(usageErrorLabel("empty_output")).toBe("上游零输出");
     // 未归类异常：与本机/上游协议违规分开（2026-12 新增）
     expect(usageErrorLabel("unclassified_error")).toBe("未归类异常");
+    // provider 直接上报的「上游不认这个模型」：白名单里必须有，否则被静默置 NULL
+    expect(usageErrorLabel("upstream_blocked")).toBe("上游封禁该模型");
     expect(usageErrorLabel(null)).toBe("失败");
     expect(usageErrorLabel(undefined)).toBe("失败");
     // 后端新增枚举时前端不能显示空白：兜底文案带原值便于对照排查
