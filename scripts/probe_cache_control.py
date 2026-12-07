@@ -51,6 +51,29 @@ from src.provider.base import EventKind  # noqa: E402
 CACHE_CONTROL = {"type": "ephemeral"}
 TOOL_NAME = "ping"
 
+# 退出码：报告里的 `exit_code` 与进程真实退出语义一一对应，且与三态同构
+# （进程取各渠道最大值，所以「有一家被拒」不会被「其余无法判定」盖住）。
+EXIT_OK = 0             # 已验 / 干跑
+EXIT_UNKNOWN = 1        # 无法判定：无凭证、上游门禁、免费层限制、环境不可用
+EXIT_REJECTED = 2       # 标记被上游拒（passthrough=false）
+EXIT_UNKNOWN_PROVIDER = 3  # --provider 不在已知列表
+
+KNOWN_PROVIDERS = ("codebuddy", "codebuddy_intl", "trae", "qoder", "codearts",
+                   "kilo", "zen", "officeace", "raccoon", "lingxi")
+
+DEFAULT_MODELS = {
+    "codebuddy": "deepseek-v4.1-flash",
+    "codebuddy_intl": "deepseek-v4.1-flash",
+    "trae": "glm-5.2",
+    "qoder": "qmodel",
+    "codearts": "Qwen3-VL-235B",
+    "kilo": "dots-studio/dots-3-note-preview:free",
+    "zen": "space-bunny-free",
+    "officeace": "glm-5",
+    "raccoon": "sn-glm-5-3",
+    "lingxi": "kimi-k3",
+}
+
 
 def cache_payload(model: str, plain: bool = False) -> dict:
     """覆盖出站映射会产生的**全部** cache_control 落点。
@@ -129,22 +152,58 @@ async def consume(stream) -> dict:
     return {"content": content[:80], "error": error, "finish": finish}
 
 
-def verdict(result: dict) -> tuple[str, str]:
+def verdict(result: dict, baseline: dict | None = None) -> tuple[str, str]:
     """把一次探针结果压成 `(passthrough, failure)` 两字段。
 
     `passthrough` 三态：`true` 标记被接受 / `false` 上游因标记报错 /
     `unknown` 无法判定（无凭证、门禁、免费层限制等——不是透传能力问题）。
+
+    `false` 只有拿到 `--plain` 对照才算数：**plain 成功而带标记失败**才是
+    「标记被上游拒」；两者都失败就是渠道本身不可用（门禁/免费层/模型不可用），
+    归 `unknown`。没有 baseline 时无法归因，同样判 `unknown`。
     """
     error = result.get("error") or ""
     if error:
-        return "unknown", f"upstream_rejected:{error[:120]}"
+        if baseline is not None and not (baseline.get("error") or ""):
+            return "false", f"marker_rejected:{error[:120]}"
+        if baseline is not None:
+            return "unknown", f"channel_unavailable:{error[:120]}"
+        return "unknown", f"unclassified:{error[:120]}"
     if not result.get("content"):
         return "unknown", "empty_stream"
     return "true", ""
 
 
-async def probe(provider: str, model: str, db_path: str, secret: str,
-                plain: bool = False, dry_run: bool = False) -> dict:
+def _provider_impl(provider: str, proxy: str | None):
+    """三家「Provider 层带会话/签名」渠道的装配（与 `main.py` 同源导入）。
+
+    `raccoon/__init__.py` 只有模块 docstring、不 re-export，必须走子模块；
+    其余两家 `__init__` 有 re-export，这里统一用子模块路径，避免再次踩坑。
+    """
+    if provider == "officeace":
+        from src.provider.officeace import OfficeAceProvider
+        from src.provider.officeace.client import OfficeAceClient
+        return OfficeAceProvider(client=OfficeAceClient(proxy=proxy))
+    if provider == "raccoon":
+        from src.provider.raccoon.client import RaccoonClient, RaccoonProvider
+        return RaccoonProvider(client=RaccoonClient(proxy=proxy))
+    from src.provider.lingxi import LingxiProvider
+    from src.provider.lingxi.client import LingxiClient
+    return LingxiProvider(client=LingxiClient(proxy=proxy))
+
+
+def _oneline(error: Exception, limit: int = 200) -> str:
+    """把多行异常压成一行可读原因（脚本输出要能直接贴进结论表）。"""
+    text = " ".join(str(error).split())
+    return text[:limit]
+
+
+async def run_once(provider: str, data: dict, payload: dict, model: str,
+                   proxies: dict[str, str]) -> dict:
+    """按渠道发一次最小对话，返回 `{content, error, finish}`。
+
+    新建 client 并在结束时 `aclose`：探针自己持有连接，不借用应用运行时池。
+    """
     from src.provider.codearts.client import CodeArtsClient
     from src.provider.codearts.credential import CodeArtsCredential
     from src.provider.codebuddy.client import CodeBuddyClient
@@ -156,91 +215,104 @@ async def probe(provider: str, model: str, db_path: str, secret: str,
     from src.provider.trae.credential import parse_credential as tr_parse
     from src.provider.zen.client import ZenClient
 
+    proxy = proxies.get(provider)
+    client = None
+    try:
+        if provider == "codebuddy":
+            client = CodeBuddyClient(proxy=proxy)
+            return await consume(client.stream_chat(cb_parse(data), payload, model))
+        if provider == "codebuddy_intl":
+            client = CodeBuddyClient(endpoint="https://www.codebuddy.ai",
+                                     require_leading_system=True, proxy=proxy)
+            return await consume(client.stream_chat(cb_parse(data), payload, model))
+        if provider == "trae":
+            client = TraeClient(proxy=proxy)
+            return await consume(client.stream_chat(tr_parse(data), payload, model))
+        if provider == "qoder":
+            client = QoderClient(proxy=proxy)
+            return await consume(client.stream_chat(qd_parse(data), payload, model))
+        if provider == "codearts":
+            client = CodeArtsClient(proxy=proxy)
+            return await consume(client.stream_chat(
+                CodeArtsCredential.from_dict(data), payload, model))
+        if provider == "kilo":
+            client = KiloClient(proxy=proxy)
+            return await consume(client.stream_chat(payload, model))
+        if provider == "zen":
+            client = ZenClient(proxy=proxy)
+            return await consume(client.stream_chat(payload, model))
+        if provider in ("officeace", "raccoon", "lingxi"):
+            # 这三家的 `stream_chat` 挂在 Provider 上（多步会话 / 签名 / 设备
+            # 指纹），与上面「直接打 client」的渠道不同。
+            client = _provider_impl(provider, proxy)
+            return await consume(client.stream_chat(data, payload, model))
+        raise AssertionError(f"unreachable provider: {provider}")
+    finally:
+        if client is not None:  # pragma: no branch - 构造即赋值
+            close = getattr(client, "aclose", None)
+            if close is not None:
+                await close()
+
+
+async def probe(provider: str, model: str, db_path: str, secret: str,
+                plain: bool = False, dry_run: bool = False) -> dict:
     report: dict = {
         "channel": provider, "model": model,
         "mode": "plain" if plain else "cache_control",
-        "passthrough": "unknown", "failure": "", "exit_code": 0,
+        "passthrough": "unknown", "failure": "", "exit_code": EXIT_OK,
     }
-    settings = load_settings()
-    from src.provider.proxy import parse_provider_proxies
-    proxies = parse_provider_proxies(settings.provider_proxies, (
-        "trae", "codebuddy", "codebuddy_intl", "zen", "kilo", "qoder", "codearts",
-        "officeace", "raccoon", "lingxi"))
-
-    creds = load_credentials(db_path, secret, provider)
-    if provider in ("kilo", "zen") and not creds:
-        creds = [("virtual", {})]
-    if not creds:
-        report["failure"] = "no_credential:库里没有该渠道的可用凭证，无法发起探针"
-        return report
     if dry_run:
+        # 干跑不看配置也不看凭证：只报告「将要发什么」，缺 APP_SECRET /
+        # 库没建表都要能跑通（漏配不该挡住「看一眼载荷」这件事）。
         payload = cache_payload(model, plain=plain)
-        report["failure"] = ""
         report["dry_run"] = True
         print(f"[{provider}] dry-run：将向 {model} 发送 "
               f"{len(payload['messages'])} 条消息 / {len(payload['tools'])} 个工具，"
               f"cache_control={'on' if not plain else 'off'}；未发起任何出站")
         return report
 
+    settings = load_settings()
+    from src.provider.proxy import parse_provider_proxies
+    proxies = parse_provider_proxies(settings.provider_proxies, tuple(KNOWN_PROVIDERS))
+
+    creds = load_credentials(db_path, secret, provider)
+    if provider in ("kilo", "zen") and not creds:
+        # 这两家凭证由网关侧虚拟/本地持有，库里无行也能跑。
+        creds = [("virtual", {})]
+    if not creds:
+        report["failure"] = "no_credential:库里没有该渠道的可用凭证，无法发起探针"
+        report["exit_code"] = EXIT_UNKNOWN
+        return report
+
     payload = cache_payload(model, plain=plain)
     credential_id, data = creds[0]
     print(f"\n=== {provider} / {model} / cred {credential_id} "
           f"/ {'plain' if plain else 'cache_control'} ===", file=sys.stderr)
-    client = None
     try:
-        if provider == "codebuddy":
-            client = CodeBuddyClient(proxy=proxies.get("codebuddy"))
-            result = await consume(client.stream_chat(cb_parse(data), payload, model))
-        elif provider == "codebuddy_intl":
-            client = CodeBuddyClient(
-                endpoint="https://www.codebuddy.ai",
-                require_leading_system=True,
-                proxy=proxies.get("codebuddy_intl"))
-            result = await consume(client.stream_chat(cb_parse(data), payload, model))
-        elif provider == "trae":
-            client = TraeClient(proxy=proxies.get("trae"))
-            result = await consume(client.stream_chat(tr_parse(data), payload, model))
-        elif provider == "qoder":
-            client = QoderClient(proxy=proxies.get("qoder"))
-            result = await consume(client.stream_chat(qd_parse(data), payload, model))
-        elif provider == "codearts":
-            client = CodeArtsClient(proxy=proxies.get("codearts"))
-            result = await consume(client.stream_chat(
-                CodeArtsCredential.from_dict(data), payload, model))
-        elif provider == "kilo":
-            client = KiloClient(proxy=proxies.get("kilo"))
-            result = await consume(client.stream_chat(payload, model))
-        elif provider == "zen":
-            client = ZenClient(proxy=proxies.get("zen"))
-            result = await consume(client.stream_chat(payload, model))
-        elif provider in ("officeace", "raccoon", "lingxi"):
-            from src.provider import lingxi, officeace, raccoon
-            # 这三家的 `stream_chat` 挂在 Provider 上（要处理多步会话 / 签名），
-            # 与上面「直接打 client」的渠道不同：这里用带 proxy 的 client 装配。
-            if provider == "officeace":
-                provider_impl = officeace.OfficeAceProvider(
-                    client=officeace.OfficeAceClient(proxy=proxies.get(provider)))
-            elif provider == "raccoon":
-                provider_impl = raccoon.RaccoonProvider(
-                    client=raccoon.RaccoonClient(proxy=proxies.get(provider)))
-            else:
-                provider_impl = lingxi.LingxiProvider(
-                    client=lingxi.LingxiClient(proxy=proxies.get(provider)))
-            result = await consume(provider_impl.stream_chat(data, payload, model))
-            client = provider_impl.client
-        else:
-            report["failure"] = f"unknown_provider:{provider}"
-            report["exit_code"] = 2
-            return report
+        result = await run_once(provider, data, payload, model, proxies)
         report["raw"] = result
-        report["passthrough"], report["failure"] = verdict(result)
+        baseline = None
+        if not plain and result.get("error"):
+            # 只有「带标记失败」才需要对照：plain 同形状再跑一次。plain 成功
+            # 即证明失败由标记引起（passthrough=false）；plain 也失败说明是
+            # 渠道本身不可用（门禁/免费层/模型不可用），归 unknown。
+            # 对照本身抛错属诊断噪声，不覆盖主结论，只留痕。
+            try:
+                baseline = await run_once(provider, data,
+                                          cache_payload(model, plain=True),
+                                          model, proxies)
+                report["baseline"] = baseline
+            except Exception as error:  # noqa: BLE001
+                report["baseline_error"] = (
+                    f"{type(error).__name__}:{str(error)[:200]}")
+        report["passthrough"], report["failure"] = verdict(result, baseline)
+        # 退出码跟着三态走（不是只认 false）：unknown 也要能从进程码看出来。
+        report["exit_code"] = {"true": EXIT_OK, "false": EXIT_REJECTED,
+                               "unknown": EXIT_UNKNOWN}[report["passthrough"]]
     except Exception as error:  # noqa: BLE001
+        # 探针自身抛错属「无法判定」（凭证解不开 / 网络炸），不是标记被拒。
         report["failure"] = f"exception:{type(error).__name__}:{str(error)[:300]}"
-    finally:
-        if client is not None:
-            close = getattr(client, "aclose", None)
-            if close is not None:
-                await close()
+        report["exit_code"] = EXIT_UNKNOWN
     return report
 
 
@@ -255,37 +327,46 @@ def main() -> None:
                         help="允许真实访问上游（默认干跑，不发请求）")
     parser.add_argument("--dry-run", action="store_true",
                         help="显式干跑（与默认行为一致，用于脚本可读性）")
-    parser.add_argument("--db", default=os.environ.get("DB_PATH", "data/coding2api.sqlite3"))
+    parser.add_argument("--db", default=os.environ.get("DB_PATH",
+                                                       "data/coding2api.sqlite3"))
     args = parser.parse_args()
-    settings = load_settings()
 
-    defaults = {
-        "codebuddy": "deepseek-v4.1-flash",
-        "codebuddy_intl": "deepseek-v4.1-flash",
-        "trae": "glm-5.2",
-        "qoder": "qmodel",
-        "codearts": "Qwen3-VL-235B",
-        "kilo": "dots-studio/dots-3-note-preview:free",
-        "zen": "space-bunny-free",
-        "officeace": "glm-5",
-        "raccoon": "sn-glm-5-3",
-        "lingxi": "kimi-k3",
-    }
-    if args.provider != "all" and args.provider not in defaults:
-        print(f"未知渠道 {args.provider}；可选：{' / '.join(defaults)} / all")
-        raise SystemExit(2)
-    providers = list(defaults) if args.provider == "all" else [args.provider]
+    if args.provider != "all" and args.provider not in DEFAULT_MODELS:
+        # 唯一一处渠道名校验：probe() 里不再重复判 unknown_provider。
+        print(f"未知渠道 {args.provider}；可选：{' / '.join(DEFAULT_MODELS)} / all")
+        raise SystemExit(EXIT_UNKNOWN_PROVIDER)
+
     dry_run = not args.real_upstream
+    secret = ""
+    if not dry_run:
+        try:
+            secret = load_settings().app_secret
+        except Exception as error:  # noqa: BLE001
+            # 缺 APP_SECRET 等必填项时给一行可读原因，不甩 pydantic 整栈。
+            print(f"配置不可用（{type(error).__name__}）：{_oneline(error)}；"
+                  f"需要 APP_SECRET / DB_PATH，见 .env.example")
+            raise SystemExit(EXIT_UNKNOWN) from None
+
+    providers = list(DEFAULT_MODELS) if args.provider == "all" else [args.provider]
     reports = []
     for provider in providers:
-        model = args.model or defaults[provider]
-        reports.append(asyncio.run(probe(provider, model, args.db,
-                                         settings.app_secret, plain=args.plain,
-                                         dry_run=dry_run)))
+        model = args.model or DEFAULT_MODELS[provider]
+        try:
+            report = asyncio.run(probe(provider, model, args.db, secret,
+                                       plain=args.plain, dry_run=dry_run))
+        except Exception as error:  # noqa: BLE001
+            # 库未建表 / 凭证解不开 / 代理配置非法：同样给可读原因。
+            report = {"channel": provider, "model": model,
+                      "mode": "plain" if args.plain else "cache_control",
+                      "passthrough": "unknown",
+                      "failure": f"environment:{type(error).__name__}:{_oneline(error)}",
+                      "exit_code": EXIT_UNKNOWN}
+            print(f"[{provider}] 环境不可用（{type(error).__name__}）：{_oneline(error)}",
+                  file=sys.stderr)
+        reports.append(report)
     print(json.dumps(reports, ensure_ascii=False, indent=2))
-    if any(report["failure"].startswith(("no_credential", "unknown_provider"))
-           for report in reports):
-        raise SystemExit(1)
+    # 进程退出码取「最差结论」：拒 > 无法判定 > 全绿。
+    raise SystemExit(max(report["exit_code"] for report in reports))
 
 
 if __name__ == "__main__":

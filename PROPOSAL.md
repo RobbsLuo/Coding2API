@@ -155,22 +155,32 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 
 ### 7.1 `cache_control` 透传实测覆盖（2026-12-07 口径）
 
-出口映射默认原样透传 `cache_control`（见 §3.4 / TECHNICAL.md §3.8）。上游对未知字段要么忽略、要么严格校验后 4xx，因此按渠道逐条实测，结果只有三态：**已验**（标记被接受）/ **无法验证**（受自身或上游条件限制，不是透传能力问题）/ **不验**（本仓不投）。
+出口映射默认原样透传 `cache_control`（见 §3.4 / TECHNICAL.md §3.8）。上游对未知字段要么忽略、要么严格校验后 4xx，因此按渠道逐条实测，结果只有三态：**已验**（标记被接受）/ **无法验证**（受自身或上游条件限制，不是透传能力问题）/ **不验**（本仓不投）。全节统一用这三个词，不写「未验证」。
+
+探针 `scripts/probe_cache_control.py` 一次跑一家，输出结构化结论字段（`channel` / `model` / `passthrough` / `failure` / `exit_code`），三态直接落在 `passthrough` 上：
+
+| `passthrough` | 含义 | 进程退出码 |
+|---|---|---|
+| `true` | 上游 200 且有正文，标记被接受 | 0 |
+| `false` | 带标记失败而 `--plain` 对照成功 → 失败由标记引起 | 2 |
+| `unknown` | 无凭证 / 上游门禁 / 免费层限制 / 探针环境不可用，**无法判定**透传能力 | 1 |
+
+`false` 只有在拿到 `--plain` 对照时才判：plain 也失败说明是渠道本身不可用，归 `unknown`，避免把门禁记成「透传失败」。
 
 | 渠道 | 样本模型 | 结论 | 依据命令 | 日期（UTC） |
 |---|---|---|---|---|
-| `codebuddy` | `deepseek-v4.1-flash` | 已验：200 有正文，标记被接受 | `uv run python scripts/probe_cache_control.py --provider codebuddy --real-upstream` | 2026-10-17 |
+| `codebuddy` | `deepseek-v4.1-flash` | 已验：`passthrough=true`，200 有正文 | `uv run python scripts/probe_cache_control.py --provider codebuddy --real-upstream` | 2026-10-17 |
 | `codebuddy_intl` | `deepseek-v4.1-flash` | 已验 | 同上，`--provider codebuddy_intl` | 2026-10-17 |
 | `trae` | `glm-5.2` | 已验 | 同上，`--provider trae` | 2026-10-17 |
 | `qoder` | `qmodel` | 已验 | 同上，`--provider qoder` | 2026-10-17 |
 | `codearts` | `Qwen3-VL-235B` | 已验 | 同上，`--provider codearts` | 2026-10-17 |
 | `kilo` | `dots-studio/dots-3-note-preview:free` | 已验 | 同上，`--provider kilo` | 2026-10-17 |
-| `officeace` | `glm-5` | 无法验证：本机凭证池无 officeace 凭证，探针返回 `no_credential`（非 4xx，不判透传失败） | `uv run python scripts/probe_cache_control.py --provider officeace --real-upstream` | 2026-12-07 |
-| `raccoon` | `sn-glm-5-3` | 无法验证：同上，`no_credential` | 同上，`--provider raccoon` | 2026-12-07 |
-| `lingxi` | `kimi-k3` | 无法验证：同上，`no_credential` | 同上，`--provider lingxi` | 2026-12-07 |
+| `officeace` | `glm-5` | 无法验证：`passthrough=unknown` + `failure=no_credential:…`（凭证池里没有 officeace 凭证，未发起出站；不是 4xx，不判透传失败） | `uv run python scripts/probe_cache_control.py --provider officeace --real-upstream` | 2026-12-07 |
+| `raccoon` | `sn-glm-5-3` | 无法验证：同上 `no_credential`（探针环境不带小浣熊会话 JWT） | 同上，`--provider raccoon` | 2026-12-07 |
+| `lingxi` | `kimi-k3` | 无法验证：同上 `no_credential`（灵犀按 run 计费，探针环境不投额度） | 同上，`--provider lingxi` | 2026-12-07 |
 | `zen` | `space-bunny-free` | 无法验证：上游免费层出站指纹限制回 `403 FreeTierError`（**非透传能力问题**），不再重跑 | 同上，`--provider zen` | 2026-10-17 |
 
-补验方式（有凭证时）：在部署环境跑上表「依据命令」，把每行 `passthrough` / `failure` 字段回填本表即可，无需改代码。探针默认**干跑不发请求**，真实出站必须显式 `--real-upstream`；不进 CI（真实出站，手动触发）。
+补验方式（有凭证时）：在部署环境跑上表「依据命令」，把每行 `passthrough` / `failure` / `exit_code` 回填本表即可——三家 Provider 与 `main.py` 走同一子模块导入（`src/provider/raccoon/client.py` 等），无需改代码。探针默认**干跑不发请求**（缺 `APP_SECRET` 也能干跑，只打印载荷摘要），真实出站必须显式 `--real-upstream`；缺凭证 / 缺配置 / 库未建表都只输出一行可读原因，不打堆栈。不进 CI（真实出站，手动触发）。
 
 ## 8. 渠道面对比与候选接入（COD-31）
 
