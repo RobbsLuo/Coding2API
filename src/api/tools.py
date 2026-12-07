@@ -183,27 +183,53 @@ async def _search_once(services: Services, principal: ApiKeyPrincipal,
         lease.release()
 
 
+def _alpha_settings(body: dict[str, Any]) -> dict[str, Any]:
+    """Codex 的 `settings` → 本仓检索入参（目前只有 domain 过滤有对应物）。"""
+    settings = body.get("settings")
+    if not isinstance(settings, dict):
+        return {}
+    filters = settings.get("filters")
+    if not isinstance(filters, dict):
+        return {}
+    mapped = {}
+    for key in ("allowed_domains", "blocked_domains"):
+        value = filters.get(key)
+        if isinstance(value, list):
+            mapped[key] = value
+    return mapped
+
+
 def _alpha_search_body(body: Any) -> dict[str, Any]:
     """Codex CLI 的独立检索请求体 → `_parsed_search` 认得的形状。
 
-    真实 Codex CLI 打的是 `{"commands": [{"type": "search_query", "q": "…"}]}`；
-    本仓原生形状 `{query: …}` 仍然接受（直连客户端与既有测试）。两种都不给 → 400。
+    真实 Codex CLI（`codex-api/src/search.rs` 的 `SearchRequest`）打的是
+    `{"commands": {"search_query": [{"q": "…", "recency"?: 7, "domains"?: [...]}]}}`
+    ——**对象**，不是数组；`type` 字段也不存在。本仓原生形状 `{query: …}` 仍然
+    接受（直连客户端与既有测试）。两种都不给 → 400。
     """
     if not isinstance(body, dict):
         raise InvalidRequest("request body must be a JSON object")
     commands = body.get("commands")
-    if not isinstance(commands, list):
+    if not isinstance(commands, dict):
         return body
-    for command in commands:
-        if not isinstance(command, dict) or command.get("type") != "search_query":
+    queries = commands.get("search_query")
+    if not isinstance(queries, list):
+        return body
+    for entry in queries:
+        if not isinstance(entry, dict):
             continue
-        query = command.get("q", command.get("query"))
+        query = entry.get("q")
         if not isinstance(query, str) or not query.strip():
             continue
-        # 外层其它字段（max_results 等）仍然生效，只把 query 从 commands 提上来。
-        return {**{k: v for k, v in body.items() if k != "commands"}, "query": query}
+        # 外层 `settings.filters` 的 domain 过滤仍然生效；`max_results` 等也照旧。
+        forwarded = {
+            key: value for key, value in body.items()
+            if key not in ("commands", "settings")}
+        forwarded["query"] = query
+        forwarded.update(_alpha_settings(body))
+        return forwarded
     raise InvalidRequest(
-        "commands must contain a search_query with a non-empty q")
+        "commands.search_query must contain a non-empty q")
 
 
 def _alpha_search_output(items: list[dict[str, Any]]) -> str:

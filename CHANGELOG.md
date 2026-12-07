@@ -12,7 +12,7 @@
 
 - 新增 `GET /v1beta/openai/models`（Gemini 的 OpenAI 兼容别名，与 new-api 同款）：`base_url` 指向 `/v1beta/openai` 时 SDK 列模型不再 404，返回体与 `/v1/models` 一字不差（复用 `serve_models`），鉴权额外收 `x-api-key`。
 - 新增第 13 个内置渠道 `opencode_go`（OpenCode Go 订阅档）：与 `zen` 同厂不同套餐，自带客户端与模型目录（`/inference/go`），三协议（OpenAI / Anthropic / Gemini）可选出站，必带 `x-opencode-session`，`401` 按真实 key 口径判 `DEAD`。
-- 新增 `POST /v1/alpha/search`（OpenAI Alpha Search / new-api `RelayFormatOpenAIAlphaSearch` 形状）：复用 `/v1/tools/search` 同一条检索实现与配额口径，入参同时接受 Codex CLI 真实请求体 `{"commands":[{"type":"search_query","q":"…"}]}` 与本仓原生 `{query}`；响应补 `results[].text`，`output` 为拼好的字符串（Codex 要求字符串而非数组），Codex CLI 的独立检索端点不再 404 / 400；一次性 JSON，不流式。
+- 新增 `POST /v1/alpha/search`（OpenAI Alpha Search / new-api `RelayFormatOpenAIAlphaSearch` 形状）：复用 `/v1/tools/search` 同一条检索实现与配额口径，入参同时接受 Codex CLI 真实请求体 `{"commands":{"search_query":[{"q":"…"}]}}`（对象非数组，`settings.filters` 的 allowed/blocked domains 也透传） 与本仓原生 `{query}`；响应补 `results[].text`，`output` 为拼好的字符串（Codex 要求字符串而非数组），Codex CLI 的独立检索端点不再 404 / 400；一次性 JSON，不流式。
 - 日志页支持按渠道 / 账号筛选，排障不再只能全表 grep。
 - Anthropic 出口提供 `anthropic/<channel>/<model>` 合成模型列表，客户端可直接点名渠道模型。
 - `generic` 渠道的 `GENERIC_CHANNELS` 条目支持可选协议后缀 `名字=端点#anthropic`：出站改打 Anthropic 原生 `/v1/messages`（`x-api-key` + `anthropic-version`），接 MiniMax M Plan、Command Code 这类只给 Anthropic 出口的官方套餐；无后缀行为不变，未知后缀启动即报错。

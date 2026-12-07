@@ -287,50 +287,89 @@ def test_alpha_search_keeps_upstream_text_and_skips_non_objects(tmp_path):
 
 
 def test_alpha_search_accepts_codex_commands_body(tmp_path):
-    """真实 Codex CLI 打的是 `commands[search_query].q`，不是顶层 `query`。"""
+    """真实 Codex CLI 打的是 `commands.search_query[].q`（对象，不是数组）。"""
     provider = _ToolProvider()
     app = _app(tmp_path, provider)
     with TestClient(app) as client:
         response = client.post("/v1/alpha/search", headers=_auth(app),
-                               json={"commands": [{"type": "search_query",
-                                                   "q": "codex query"}],
-                                     "max_results": 3})
+                               json={"commands": {"search_query": [
+                                   {"q": "codex query", "recency": 7}]},
+                                   "max_results": 3})
     assert response.status_code == 200
     assert response.json()["results"] == [{"title": "codex query", "text": ""}]
     assert response.json()["output"] == "codex query"
     assert provider.calls == ["t1"]
 
 
-def test_alpha_search_commands_query_alias_and_non_list_fallthrough(tmp_path):
-    """`search_query` 也认 `query` 键；`commands` 不是数组时按原生形状解析。"""
-    app = _app(tmp_path, _ToolProvider())
+def test_alpha_search_commands_skips_unusable_and_maps_settings(tmp_path):
+    """`commands` 非对象 / `search_query` 非数组 → 原生形状；`settings.filters` domain 透传。"""
+    seen: list = []
+
+    class Recording(_ToolProvider):
+        async def search_web(self, credential_data, **kwargs):
+            seen.append(kwargs)
+            return await super().search_web(credential_data, **kwargs)
+
+    app = _app(tmp_path, Recording())
     with TestClient(app) as client:
-        aliased = client.post("/v1/alpha/search", headers=_auth(app),
-                              json={"commands": [{"type": "search_query",
-                                                  "query": "alias"}]})
         fallthrough = client.post("/v1/alpha/search", headers=_auth(app),
                                   json={"commands": "garbage", "query": "native"})
-    assert aliased.status_code == 200
-    assert aliased.json()["results"] == [{"title": "alias", "text": ""}]
-    assert fallthrough.status_code == 200
+        not_list = client.post("/v1/alpha/search", headers=_auth(app),
+                               json={"commands": {"search_query": "x"},
+                                     "query": "native2"})
+        filtered = client.post("/v1/alpha/search", headers=_auth(app), json={
+            "commands": {"search_query": [
+                {"q": "junk"}, "not-an-object", {"q": "kept"}]},
+            "settings": {"filters": {"allowed_domains": ["ok.com"],
+                                     "blocked_domains": ["bad.com"]}}})
+        untyped_settings = client.post("/v1/alpha/search", headers=_auth(app),
+                                       json={"query": "plain", "settings": "x"})
+        untyped_filters = client.post("/v1/alpha/search", headers=_auth(app), json={
+            "commands": {"search_query": [{"q": "plain2"}]},
+            "settings": {"filters": "x"}})
+        untyped_values = client.post("/v1/alpha/search", headers=_auth(app), json={
+            "commands": {"search_query": [{"q": "plain3"}]},
+            "settings": {"filters": {"allowed_domains": "x",
+                                     "blocked_domains": "y"}}})
     assert fallthrough.json()["results"] == [{"title": "native", "text": ""}]
+    assert not_list.json()["results"] == [{"title": "native2", "text": ""}]
+    # 取第一个可用的 search_query（`junk`），非对象条目跳过
+    assert filtered.json()["results"] == [{"title": "junk", "text": ""}]
+    assert seen[2]["allowed_domains"] == ["ok.com"]
+    assert seen[2]["blocked_domains"] == ["bad.com"]
+    assert seen[3]["allowed_domains"] is None   # settings 非对象 → 不过滤
+    assert seen[4]["allowed_domains"] is None   # filters 非对象 → 不过滤
+    assert seen[5]["blocked_domains"] is None   # 值非数组 → 该 key 忽略
+    assert untyped_settings.status_code == 200
+    assert untyped_filters.status_code == 200
+    assert untyped_values.status_code == 200
 
 
 @pytest.mark.parametrize("commands", [
-    [],
-    [{"type": "other", "q": "x"}],
-    [{"type": "search_query", "q": "   "}],
-    [{"type": "search_query"}],
-    ["not-an-object"],
+    {"search_query": []},
+    {"search_query": [{"q": "   "}]},
+    {"search_query": [{"q": 1}]},
+    {"search_query": ["not-an-object"]},
 ])
 def test_alpha_search_commands_without_usable_query(tmp_path, commands):
-    """`commands` 里没有可用 search_query → 400（不静默当成空查询）。"""
+    """`search_query` 是数组但没有可用条目 → 400（不静默当成空查询）。"""
     app = _app(tmp_path, _ToolProvider())
     with TestClient(app) as client:
         response = client.post("/v1/alpha/search", headers=_auth(app),
                                json={"commands": commands})
     assert response.status_code == 400
     assert "search_query" in response.text
+
+
+@pytest.mark.parametrize("commands", [{}, {"other": [{"q": "x"}]}])
+def test_alpha_search_commands_without_search_query_falls_back(tmp_path, commands):
+    """`commands` 对象里没有 `search_query` 数组 → 退回原生形状，仍按缺 `query` 报 400。"""
+    app = _app(tmp_path, _ToolProvider())
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", headers=_auth(app),
+                               json={"commands": commands})
+    assert response.status_code == 400
+    assert "query must be a non-empty string" in response.text
 
 
 def test_alpha_search_without_results_array(tmp_path):
