@@ -323,8 +323,12 @@ async def growth_credential_once(credentials, provider, data, credential_id: str
                        "credit": step.credit} for step in result.steps]}
 
 
-def _growth_all_blocked(steps: list[dict]) -> bool:
-    """整轮一件没成（只剩 skipped/idle）→ 这批等于被闸门挡住，没真执行。"""
+def _growth_nothing_changed(steps: list[dict]) -> bool:
+    """整轮一件没成（只剩 skipped/idle）→ 这批没改动任何额度。
+
+    两种原因都落到这里：不可逆闸门关掉了全部子动作，或当天本来就没有可领的
+    东西（名额用完 / 任务奖已领）。故只声明「未改动」，不断言是被闸门挡的。
+    """
     return bool(steps) and all(step["status"] in ("skipped", "idle") for step in steps)
 
 
@@ -966,9 +970,9 @@ def create_router(services: Services) -> APIRouter:
                             growth_events=services.growth_events)
                         return {"id": credential_id, "ok": bool(detail["ok"]),
                                 "detail": detail,
-                                # 一件没成且全是 skipped/idle = 被不可逆闸门挡住，
+                                # 一件没成且全是 skipped/idle = 本轮没改动任何额度，
                                 # 与「跑了但上游失败」区分开，前端才能说清原因。
-                                "skipped": _growth_all_blocked(detail["steps"])}
+                                "skipped": _growth_nothing_changed(detail["steps"])}
                     provider, data = provider_for(credential_id, "checkin")
                     detail = await checkin_credential_once(
                         credentials, provider, data, credential_id, schedule_probe,
