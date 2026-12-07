@@ -1,0 +1,1 @@
+{"error":{"code":400,"message":"Invalid JSON payload received. Unknown name \"foo\" at 'request.contents[0]': Cannot find field.","status":"INVALID_ARGUMENT"}}
