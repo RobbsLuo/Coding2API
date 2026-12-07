@@ -180,7 +180,19 @@ def test_model_catalog_endpoint_lists_sorted_catalog(tmp_path):
     assert payload["models"][1] == {
         "id": "glm-5.2", "name": "GLM 5.2", "provider": "zhipuai",
         "context": 200000, "input": 1.0, "output": 2.0, "cache_read": 0.1,
-        "available": False}      # 未接入任何渠道：全部标不可用
+        # 未接入任何渠道：全部标不可用，且没有渠道可提供（单测无号可选）
+        "available": False, "providers": []}
+
+def test_model_texts_accepts_dict_str_and_object():
+    """缓存条目形态宽容：Model 对象 / dict / 裸字符串都能取 (id, 名称)。"""
+    from src.api.admin_model_catalog import _model_texts
+    from src.provider.base import Model
+
+    assert _model_texts(Model(id="g", name="G")) == ("g", "G")
+    assert _model_texts({"id": "g", "name": "G"}) == ("g", "G")
+    assert _model_texts("g") == ("g", "")
+    assert _model_texts({"id": None}) == ("", "")
+
 
 def test_model_catalog_marks_availability_from_connected_channels(tmp_path, monkeypatch):
     """`available` 命中当前渠道提供的模型才 true（与 /v1/models 同口径）。
@@ -208,7 +220,10 @@ def test_model_catalog_marks_availability_from_connected_channels(tmp_path, monk
         client.cookies.set("coding2api_session", create_session_token("root", SECRET))
         rows = {row["id"]: row for row in client.get("/api/model-catalog").json()["models"]}
     assert rows["z-ai/glm-5.3"]["available"] is True
+    # `providers` 同口径：单测下拉只列这个渠道的凭证
+    assert rows["z-ai/glm-5.3"]["providers"] == ["trae"]
     assert rows["other/model"]["available"] is False
+    assert rows["other/model"]["providers"] == []
 
 def test_model_catalog_availability_ignores_channel_without_credentials(tmp_path,
                                                                         monkeypatch):
@@ -236,6 +251,7 @@ def test_model_catalog_availability_ignores_channel_without_credentials(tmp_path
         client.cookies.set("coding2api_session", create_session_token("root", SECRET))
         rows = {row["id"]: row for row in client.get("/api/model-catalog").json()["models"]}
     assert rows["z-ai/glm-5.3"]["available"] is False
+    assert rows["z-ai/glm-5.3"]["providers"] == []
 
 def test_model_catalog_filters_and_paginates_server_side(tmp_path, monkeypatch):
     """`q` / `only_available` / `limit` / `offset` 都在服务端生效，`total` 是筛选后条数。

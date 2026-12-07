@@ -32,6 +32,35 @@ METRIC_KINDS: dict[str, str] = {
 # 老库回退：`cached_input_tokens` 是第 40 版补的列，历史小时补 0（迁移不回填）。
 # 这类行若 `cached_known > 0` 说明当时确实统计过命中，旧口径的分母就是
 # `input_tokens`，回退用它保持历史图表口径不变；下次 rollup 会按明细精确重算。
+# 探测行的来源标记（写库方的唯一真源，见 `tasks.account_probe`）。
+#
+# 取带冒号的名字：**任何真实账号都不可能是这个值**——建号的两条入口
+# （`api.admin_users` 与管理台外的 `scripts/create_user.py`）都按
+# `auth.users.FORBIDDEN_USERNAME_CHARS` 拒绝 ":"（冒号会截断 `用户名:hash`
+# 字段），`users.txt` 引导文件也按 ":" 分列。因此不会与真实用户撞名，也就
+# 不会把某个人的真实用量误排除在按人统计与月度账单之外。
+PROBE_USERNAME = "system:account_probe"
+
+
+def _probe_excluded(alias: str = "") -> str:
+    """排除「管理台按账号单测模型」产生的明细（`username = PROBE_USERNAME`）。
+
+    这类探测是运维动作而非用户用量：它真出网、真消耗该号额度，必须落
+    `usage_events`（否则失败聚合看不到它），但**不能**进按人统计与月度账单
+    ——否则一次排障点击会在某个用户名下凭空多一次请求。用专属 `username`
+    作来源标记而不是加列：老库无需迁移，且该名字不可能被真实账号注册
+    （含 ":"，见 `PROBE_USERNAME` 的说明）。`usage_hourly` 按 (小时, 用户,
+    渠道, 模型) 分组，探测行自成一行，排除只影响汇总读数，不影响明细与失败聚合。
+    """
+    return f"{alias}username != '{PROBE_USERNAME}'"
+
+
+def _exclude_probes(where: str) -> str:
+    """把「排除探测行」拼进已有 WHERE 子句（空子句时自己起 WHERE）。"""
+    clause = _probe_excluded()
+    return f"{where} AND {clause}" if where else f"WHERE {clause}"
+
+
 def _cache_denominator() -> str:
     """小时汇总的命中率分母表达式（all call sites read `usage_hourly` unaliased）。"""
     return ("CASE WHEN cached_input_tokens > 0 THEN cached_input_tokens "
@@ -655,6 +684,8 @@ class StatsQuery:
         where, params = self._where(username=username, provider=provider,
                                     since=since, since_col="hour_utc",
                                     until=until, until_col="hour_utc")
+        # 探测行（`username='system'`）不算用户用量（口径见 `_probe_excluded`）。
+        where = _exclude_probes(where)
 
         row = self._db.connect().execute(
             f"""
@@ -681,6 +712,7 @@ class StatsQuery:
         speed_where, speed_params = self._where(
             username=username, provider=provider, ok=1,
             since=since, since_col="ts", until=until, until_col="ts")
+        speed_where = _exclude_probes(speed_where)
         speed = self._db.connect().execute(
             f"""
             SELECT
@@ -735,7 +767,7 @@ class StatsQuery:
         rows = self._db.connect().execute(
             "SELECT provider, model, COALESCE(SUM(requests), 0) AS requests, "
             "COALESCE(SUM(ok_count), 0) AS ok_count "
-            "FROM usage_hourly GROUP BY provider, model "
+            f"FROM usage_hourly WHERE {_probe_excluded()} GROUP BY provider, model "
             "ORDER BY provider, model").fetchall()
         return [(row["provider"], row["model"], int(row["requests"]),
                  int(row["ok_count"])) for row in rows]
@@ -755,7 +787,8 @@ class StatsQuery:
             "SELECT provider, COALESCE(SUM(latency_sum), 0) AS latency_sum, "
             "COALESCE(SUM(ttfb_sum), 0) AS ttfb_sum, "
             "COALESCE(SUM(ok_count), 0) AS ok_count "
-            "FROM usage_hourly GROUP BY provider ORDER BY provider").fetchall()
+            f"FROM usage_hourly WHERE {_probe_excluded()} "
+            "GROUP BY provider ORDER BY provider").fetchall()
         return [(row["provider"],
                  int(row["latency_sum"]) / int(row["ok_count"]),
                  int(row["ttfb_sum"]) / int(row["ok_count"]),
@@ -774,7 +807,8 @@ class StatsQuery:
             "COALESCE(SUM(output_tokens), 0) AS output_tokens, "
             "COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens, "
             "COALESCE(SUM(cached_tokens), 0) AS cached_tokens "
-            "FROM usage_hourly GROUP BY provider ORDER BY provider").fetchall()
+            f"FROM usage_hourly WHERE {_probe_excluded()} "
+            "GROUP BY provider ORDER BY provider").fetchall()
         return [(row["provider"], int(row["input_tokens"]), int(row["output_tokens"]),
                  int(row["reasoning_tokens"]), int(row["cached_tokens"]))
                 for row in rows]
@@ -916,6 +950,8 @@ class StatsQuery:
         # 从小时汇总读数的固有粒度代价，不做额外对齐（对齐会改变既有分组口径）。
         where, params = self._where(username=username, since=since, since_col="hour_utc",
                                     until=until, until_col="hour_utc")
+        # 探测行不进按人 / 按渠道 / 按模型统计（口径见 `_probe_excluded`）。
+        where = _exclude_probes(where)
         if table == "usage_hourly_dim" and key in ("credential_id", "api_key_id"):
             sentinel = f"{key} != ''"
             where = f"{where} AND {sentinel}" if where else f"WHERE {sentinel}"
@@ -1093,6 +1129,7 @@ class StatsQuery:
         """
         where, params = self._where(username=username, since=since, since_col="hour_utc",
                                     until=until, until_col="hour_utc")
+        where = _exclude_probes(where)
         rows = self._db.connect().execute(
             f"""
             SELECT hour_utc, provider,{_METRIC_AGGREGATES}
@@ -1482,6 +1519,7 @@ class StatsQuery:
         """
         where, params = self._where(username=username, since=since, since_col="hour_utc",
                                     until=until, until_col="hour_utc")
+        where = _exclude_probes(where)
         rows = self._db.connect().execute(
             f"""
             SELECT hour_utc, model,{_METRIC_AGGREGATES}

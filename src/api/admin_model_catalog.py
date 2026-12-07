@@ -96,6 +96,50 @@ def _available_keys(services: Services) -> set[str]:
     return keys
 
 
+def _model_texts(model: Any) -> tuple[str, str]:
+    """缓存里的模型条目 → (id, 展示名)；替身可能给 dict / 裸字符串。"""
+    if isinstance(model, dict):
+        return str(model.get("id") or ""), str(model.get("name") or "")
+    if isinstance(model, str):
+        return model, ""
+    return (str(getattr(model, "id", "") or ""),
+            str(getattr(model, "name", "") or ""))
+
+
+def _provider_offers(services: Services) -> dict[str, set[str]]:
+    """渠道 → 该渠道当前提供的模型候选键集合。
+
+    只算「有可用凭证」的渠道（`credential_providers`，与 `/v1/models` 同口径）：
+    没接入的渠道不该出现在「可以拿哪条凭证单测」的候选里。每个渠道的键集
+    **只算一次**（行数几百 × 渠道十余条），不按行重算。
+    """
+    connected = credential_providers(services)
+    offers: dict[str, set[str]] = {}
+    for provider_id, table in services.model_list_cache.items():
+        if provider_id not in connected or not table:
+            continue
+        keys: set[str] = set()
+        for model in table.values():
+            keys |= match_keys(*_model_texts(model))
+        offers[provider_id] = keys
+    return offers
+
+
+def _with_providers(rows: list[dict[str, Any]],
+                    offers: dict[str, set[str]]) -> list[dict[str, Any]]:
+    """给目录行补 `providers`：哪些渠道当前真能提供这个模型。
+
+    前端「按账号单测」用它收窄账号下拉（选了别的渠道的号就必然 404），
+    与 `available` 同一套候选键。没有渠道提供的行给空列表（无号可测）。
+    """
+    enriched: list[dict[str, Any]] = []
+    for row in rows:
+        keys = match_keys(row.get("id"), row.get("name"))
+        enriched.append({**row, "providers": sorted(
+            provider_id for provider_id, offer in offers.items() if keys & offer)})
+    return enriched
+
+
 def _with_availability(rows: list[dict[str, Any]],
                        keys: set[str]) -> list[dict[str, Any]]:
     """给目录行补 `available`：该模型是否命中当前渠道提供的模型集合。
@@ -179,6 +223,8 @@ def create_router(services: Services) -> APIRouter:
         rows = _with_benchmarks([catalog[model] for model in sorted(catalog)],
                                 getattr(state, "model_benchmarks", None))
         rows = _with_availability(rows, _available_keys(services))
+        # 每行带上「哪些渠道能提供它」：前端据此只列该渠道的凭证给「单测」用。
+        rows = _with_providers(rows, _provider_offers(services))
         window = max(1, min(MAX_WINDOW_DAYS, int(availability_days)))
         failures = failure_rows(services, days=window, limit=MAX_LIMIT)
         rows = _with_suspected(rows, suspected_index(failures["rows"]))
