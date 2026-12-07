@@ -92,6 +92,49 @@ def test_sync_hourly_aligns_aggregate(db):
     rows = [tuple(r) for r in conn.execute(
         "SELECT provider, requests, ok_count FROM usage_hourly ORDER BY provider")]
     assert rows == [("qoder", 1, 1), ("zen", 1, 0)]
+    # dim 表同步重算 + 孤儿清理：被删的 qoder/invalid_request 分组不得残留在 dim 里
+    # （否则凭证/Key 维度统计与失败趋势会继续读到已删明细的失败行）。
+    dim = [tuple(r) for r in conn.execute(
+        "SELECT provider, error_type, requests, ok_count FROM usage_hourly_dim "
+        "ORDER BY provider, error_type")]
+    assert dim == [("qoder", "", 1, 1), ("zen", "upstream_error", 1, 0)]
+
+
+_DIM_KEY = ("hour_utc", "username", "provider", "model",
+            "credential_id", "api_key_id", "error_type")
+
+
+def _dim_keys(conn, provider: str, error_type: str) -> list[tuple]:
+    """回读该 (provider, error_type) 在 dim 表里的分组键，不硬编码猜字段。"""
+    return [tuple(r) for r in conn.execute(
+        "SELECT hour_utc, username, provider, model, credential_id, api_key_id, "
+        "error_type FROM usage_hourly_dim WHERE provider = ? AND error_type = ?",
+        (provider, error_type))]
+
+
+def _dim_row(conn, key: tuple) -> tuple | None:
+    where = " AND ".join(f"{column} = ?" for column in _DIM_KEY)
+    row = conn.execute(
+        f"SELECT requests, ok_count FROM usage_hourly_dim WHERE {where}", key).fetchone()
+    return tuple(row) if row is not None else None
+
+
+def test_sync_hourly_deletes_dim_row_when_failure_count_hits_zero(db):
+    """失败分组计数归 0 后 dim 行整行删除：不留 requests=0 的残留行。"""
+    database, collector = db
+    _seed(collector)
+    conn = database.connect()
+    keys = _dim_keys(conn, "qoder", "invalid_request")
+    assert len(keys) == 1, "fixture 的该分组应只有一行 dim 汇总"
+    assert _dim_row(conn, keys[0]) == (2, 0)
+
+    hours = PURGE.hour_range(conn, "ok = 0", [])
+    PURGE.delete_groups(conn, provider="qoder", error_type="invalid_request")
+    conn.commit()
+    PURGE.sync_hourly(conn, hours)
+
+    assert _dim_row(conn, keys[0]) is None, "分组键已无明细 → dim 行必须整行删除"
+    assert _dim_keys(conn, "qoder", "invalid_request") == []
 
 
 def test_sync_hourly_clears_dim_orphans(db):
@@ -156,6 +199,31 @@ def test_sync_hourly_keeps_permanent_hours_outside_deleted_range(db):
     PURGE.sync_hourly(conn, hours)
     assert conn.execute("SELECT COUNT(*) FROM usage_hourly WHERE hour_utc = ?",
                         (old_hour,)).fetchone()[0] == 1
+
+
+def test_sync_hourly_keeps_permanent_dim_hours_outside_deleted_range(db):
+    """dim 表的孤儿清理同样只能碰被删区间：区间外的永久汇总行与计数都不许变。"""
+    database, collector = db
+    _seed(collector)
+    old = int(time.time()) - 200 * 86400
+    collector.record(username="u", provider="qoder", model="m", ok=False,
+                     error_type="invalid_request", now=old)
+    collector.rollup_hourly()
+    conn = database.connect()
+    collector.purge_expired(90)                     # 明细没了，dim 汇总还在
+    old_hour = (old // 3600) * 3600
+    snapshot = tuple(conn.execute(
+        "SELECT requests, ok_count FROM usage_hourly_dim WHERE hour_utc = ?",
+        (old_hour,)).fetchone())
+    assert snapshot == (1, 0)
+
+    hours = PURGE.hour_range(conn, "ok = 0", [])
+    PURGE.delete_groups(conn, provider="qoder")      # 与旧行同分组键，只差小时
+    conn.commit()
+    PURGE.sync_hourly(conn, hours)
+    assert tuple(conn.execute(
+        "SELECT requests, ok_count FROM usage_hourly_dim WHERE hour_utc = ?",
+        (old_hour,)).fetchone()) == snapshot
 
 
 def test_main_preview_and_apply(db, tmp_path, capsys):
