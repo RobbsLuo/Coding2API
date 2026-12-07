@@ -80,8 +80,16 @@ export interface ModelAvailabilityResponse {
 /** 目录页每行附带的「疑似下线」信息（与 `ModelAvailabilityRow` 同形，去掉内部匹配键）。 */
 export type ModelSuspected = ModelAvailabilityRow;
 
-/** 目录行：OpenRouter 条目 + 疑似下线标记。 */
-export type ModelCatalogRow = ModelCatalogEntry & { suspected?: ModelSuspected };
+/** 目录行：OpenRouter 条目 + 疑似下线标记 + 当前提供它的渠道。 */
+export type ModelCatalogRow = ModelCatalogEntry & {
+  suspected?: ModelSuspected;
+  /**
+   * 当前有可用凭证、且模型目录里提供这个模型的渠道（后端 `providers`）。
+   * 「按账号单测」据此只列这些渠道的凭证；空数组 = 没渠道能提供，无号可测。
+   * 老后端不带该字段（`undefined`）时前端退回全量账号。
+   */
+  providers?: string[];
+};
 
 export interface ModelCatalogPageResponse
   extends Omit<ModelCatalogResponse, "models"> {

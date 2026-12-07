@@ -152,7 +152,7 @@ function AvailabilityCell({
   windowDays: number;
   busy: boolean;
   onBlock: () => void;
-  /** 可选账号（探测按凭证决定渠道，故全量列出，标签带渠道前缀）。 */
+  /** 可选账号（已按该模型「哪些渠道能提供」过滤，标签仍带渠道前缀）。 */
   credentials: Credential[];
   probeCredentialId: string;
   onPickCredential: (credentialId: string) => void;
@@ -163,6 +163,16 @@ function AvailabilityCell({
   const suspected = row.suspected;
   // 探测目标名：疑似下线行用网关侧名（聚合里的名），否则用目录 id。
   const probeModel = suspected?.model ?? row.id;
+  // 账号下拉只列「当前渠道真能提供这个模型」的凭证（后端 `providers`）：
+  // 选别的渠道的号必然 404（该渠道目录里没有这个模型），不如直接不列。
+  // 字段缺失（老后端 / 尚未装配目录）时退回全量，保持可用。
+  const credentialsHere = row.providers === undefined
+    ? credentials
+    : credentials.filter((item) => row.providers!.includes(item.provider));
+  // 选中值必须落在候选列表里：换了行 / 换了筛选后不能留住一个不存在的选项。
+  const picked = credentialsHere.some((item) => item.id === probeCredentialId)
+    ? probeCredentialId
+    : credentialsHere[0]?.id ?? "";
   return (
     <div className="space-y-1">
       {suspected ? (
@@ -198,15 +208,15 @@ function AvailabilityCell({
         <select
           className="w-full rounded border bg-transparent px-1 py-0.5 text-xs"
           data-testid={`model-probe-credential-${row.id}`}
-          value={probeCredentialId}
-          disabled={credentials.length === 0}
+          value={picked}
+          disabled={credentialsHere.length === 0}
           title={tr("选择要单测的账号")}
           onChange={(event) => onPickCredential(event.target.value)}
         >
-          {credentials.length === 0 ? (
-            <option value="">{tr("该渠道无凭证")}</option>
+          {credentialsHere.length === 0 ? (
+            <option value="">{tr("该模型暂无可单测渠道")}</option>
           ) : (
-            credentials.map((item) => (
+            credentialsHere.map((item) => (
               <option key={item.id} value={item.id}>
                 {`${item.provider} · ${item.nickname || item.id.slice(0, 8)}`}
               </option>
@@ -217,9 +227,9 @@ function AvailabilityCell({
           variant="default"
           size="sm"
           data-testid={`model-probe-account-${row.id}`}
-          disabled={probing || probeCredentialId === ""}
+          disabled={probing || picked === ""}
           title={tr("用该账号发一次单轮非流式请求（超时 20s、不重试），结果写失败聚合")}
-          onClick={() => onProbe(probeModel, probeCredentialId)}
+          onClick={() => onProbe(probeModel, picked)}
         >
           <RefreshCw className={`size-3 ${probing ? "animate-spin" : ""}`} />
           {probing ? tr("单测中…") : tr("单测")}
@@ -802,8 +812,7 @@ export function ModelCatalogPage() {
                             busy={block.isPending}
                             onBlock={() => void addToBlocklist(row)}
                             credentials={credentialsQuery.data?.credentials ?? []}
-                            probeCredentialId={probeCredential[row.id]
-                              ?? credentialsQuery.data?.credentials?.[0]?.id ?? ""}
+                            probeCredentialId={probeCredential[row.id] ?? ""}
                             onPickCredential={(credentialId) => setProbeCredential(
                               (prev) => ({ ...prev, [row.id]: credentialId }))}
                             probing={probingRow === row.id}

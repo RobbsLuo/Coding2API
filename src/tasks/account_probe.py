@@ -14,10 +14,14 @@
 
 与生产流量的隔离：
 
-* 落库行的 `username` 固定为 `system`（`ACCOUNT_PROBE_USERNAME`）——这是来源标记：
-  统计与账单查询按它排除探测行（见 `stats.query._probe_excluded`），而失败聚合
-  （`stats.query.model_failures`）照常能看见它。不加列/不迁移老库即达成，且该
-  用户名不是合法会话账号，与真实用户天然不交。
+* 落库行的 `username` 固定为 `stats.query.PROBE_USERNAME`
+  （`system:account_probe`）——这是来源标记：统计与账单查询按它排除探测行
+  （见 `stats.query._probe_excluded`），而失败聚合（`stats.query.model_failures`）
+  照常能看见它。不加列/不迁移老库即达成；名字里带 ":"（建号入口的禁用字符），
+  故真实账号不可能撞用、不会让某人的真实用量被当成探测行排除。
+* 模型名先按该渠道的模型目录**解析**（`model_match.match_keys`：目录 id
+  `z-ai/glm-5.3` 与网关侧 `glm-5.3` 是同一个模型），出网用解析后的上游 id；
+  解析不到 / 命中多个 → 404，不猜、不出网。
 * 单轮、非流式、`max_tokens` 取小值、超时固定 20s、不重试：探测是排障动作，不能
   变成消耗额度的批量压测。
 * 同一 (凭证, 模型) 30s 内只出网一次：`try_acquire` 由端点先调，命中则回 429，
@@ -36,7 +40,9 @@ from ..compat.openai.request import InvalidRequest, ModelNotFound
 from ..db.crypto import CredentialDecryptError
 from ..engine.executor import _error_type_for, _failure_type
 from ..error_text import error_text
+from ..model_match import match_keys
 from ..provider.base import ErrKind, EventKind, UpstreamHTTPError, event_error_kind
+from ..stats.query import PROBE_USERNAME
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +55,9 @@ ACCOUNT_PROBE_MIN_INTERVAL_SECONDS = 30.0
 # 1：部分渠道对 1 有校验下限，而 16 的额度代价可忽略。
 ACCOUNT_PROBE_MAX_TOKENS = 16
 ACCOUNT_PROBE_PROMPT = "ping"
-# 探测行的来源标记（见模块 docstring）。
-ACCOUNT_PROBE_USERNAME = "system"
+# 探测行的来源标记（见模块 docstring；单一真源在 `stats.query.PROBE_USERNAME`，
+# 统计/账单的排除口径与这里写库用同一个常量，两处不可能分叉）。
+ACCOUNT_PROBE_USERNAME = PROBE_USERNAME
 
 # 算「这个号认得这个模型」的事件：拿到内容或正常收尾。
 _OK_EVENTS = (EventKind.CONTENT, EventKind.FINISH)
@@ -140,21 +147,35 @@ class AccountModelProbe:
                 "凭证解密失败（APP_SECRET 是否被更换过？）") from error
         if data is None:
             raise InvalidRequest(f"凭证不存在或已删除: {credential_id}")
-        self._check_catalog(provider_id, model)
-        result = await self._probe_once(provider, data, model)
-        self._record(provider_id, credential_id, model, result)
+        # 目录 id（`z-ai/glm-5.3`）→ 该渠道真实调用的上游 id（`glm-5.3`）；
+        # 解析不到就是 404，不出网。
+        upstream_model = self._resolve_model(provider_id, model)
+        result = await self._probe_once(provider, data, upstream_model)
+        self._record(provider_id, credential_id, upstream_model, result)
         return result
 
-    def _check_catalog(self, provider_id: str, model: str) -> None:
-        """模型不在该渠道的目录里 → 404（不出网，省一次必然失败的调用）。
+    def _resolve_model(self, provider_id: str, model: str) -> str:
+        """把调用方给的名字解析成该渠道的上游模型 id；解析不到 → 404。
 
-        目录为空（冷启动尚未拉到 / 该渠道无缓存）时**不做判定**：那时「目录里
-        没有」并不等于「上游没有」，拦下来反而挡住了排障。
+        前端传的是**目录 id**（OpenRouter 写法 `z-ai/glm-5.3`），而请求要发的是
+        网关侧上游 id（`glm-5.3`）。两边靠 `model_match.match_keys` 的候选键
+        求交集对齐（与价表 / 能力分 / 失败聚合同一套口径），否则按目录 id
+        单测会一律 404——这正是本端点的主路径。
+
+        目录为空（冷启动尚未拉到 / 该渠道无缓存）时**不做解析、原样转发**：
+        那时「目录里没有」并不等于「上游没有」，拦下来反而挡住了排障。
+        命中多个不同 id 时也不猜（与 `model_match.lookup` 同纪律）→ 404。
         """
         table = self._model_table(provider_id)
-        if table and model.lower() not in table:
+        if not table:
+            return model
+        resolved = {_entry_id(table[key], key)
+                    for key in match_keys(model) if key in table}
+        if not resolved:
             raise ModelNotFound(f"模型不在 {provider_id} 的目录中: {model}")
-
+        if len(resolved) > 1:
+            raise ModelNotFound(f"模型名在 {provider_id} 的目录中不唯一: {model}")
+        return resolved.pop()
     def _model_table(self, provider_id: str) -> dict[str, Any]:
         """该渠道的模型目录（键为小写模型名）；未注入视为无缓存（不拦）。"""
         return (self._catalog(provider_id) if self._catalog is not None else {}) or {}
@@ -202,7 +223,7 @@ class AccountModelProbe:
 
     def _record(self, provider_id: str, credential_id: str, model: str,
                 result: AccountProbeResult) -> None:
-        """落一行 `usage_events`（`username='system'` 即来源标记）。
+        """落一行 `usage_events`（`username=PROBE_USERNAME` 即来源标记）。
 
         写失败只告警：探测结论已经拿到了，不该因为统计写不进去把 200 变成 500。
         """
@@ -215,6 +236,13 @@ class AccountModelProbe:
                 error_type=result.error_type or None, latency_ms=result.latency_ms)
         except Exception as error:  # noqa: BLE001 - 统计写失败不影响探测结论
             logger.warning("账号单测结果写入 usage_events 失败: %s", error)
+
+
+def _entry_id(entry: Any, key: str) -> str:
+    """目录条目 → 上游模型 id（`Model.id`；测试替身允许给 dict / 裸 key）。"""
+    if isinstance(entry, dict):
+        return str(entry.get("id") or key)
+    return str(getattr(entry, "id", None) or key)
 
 
 def _trim(text: str, limit: int = 200) -> str:

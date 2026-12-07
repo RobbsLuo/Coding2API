@@ -656,8 +656,10 @@ def test_account_probe_requires_session_and_role(tmp_path):
         assert response.status_code == 403
 
 
-def test_account_probe_ok_writes_system_event(tmp_path):
-    """成功：回 200 + 五字段，落一行 `username='system'` 的明细（error_type 空）。"""
+def test_account_probe_ok_writes_probe_event(tmp_path):
+    """成功：回 200 + 五字段，落一行探测标记用户名的明细（error_type 空）。"""
+    from src.stats.query import PROBE_USERNAME
+
     app, client, credential_id, fake = _account_app(tmp_path)
     response = client.post(ACCOUNT_PROBE,
                            json={"credential_id": credential_id, "model": "glm-5.3"})
@@ -676,7 +678,7 @@ def test_account_probe_ok_writes_system_event(tmp_path):
     assert len(payload["messages"]) == 1
     rows = _events(app, "glm-5.3")
     assert len(rows) == 1
-    assert rows[0]["username"] == "system"
+    assert rows[0]["username"] == PROBE_USERNAME
     assert rows[0]["ok"] == 1
     assert rows[0]["error_type"] is None
     assert rows[0]["credential_id"] == credential_id
@@ -703,6 +705,38 @@ def test_account_probe_blocked_upstream_maps_error_type(tmp_path):
     # 与失败聚合同口径：探测行出现在可用性视图里（system 行不参与按人统计）
     listed = _rows(client)["rows"]
     assert any(row["model"] == "glm-5.3" for row in listed)
+
+
+def test_account_probe_resolves_catalog_alias(tmp_path):
+    """按目录 id（`z-ai/glm-5.3`）传模型 → 解析成上游 id（`glm-5.3`）再出网。
+
+    前端传的是目录 id，直接拿它当上游模型名会 404——这是本端点的主路径。
+    """
+    app, client, credential_id, fake = _account_app(
+        tmp_path, catalog={"glm-5.3": {"id": "glm-5.3"}})
+    response = client.post(ACCOUNT_PROBE,
+                           json={"credential_id": credential_id,
+                                 "model": "z-ai/glm-5.3"})
+    assert response.status_code == 200, response.text
+    assert fake.calls[0][0] == "glm-5.3"
+    # 落库用解析后的上游 id（与生产失败聚合同口径）
+    assert _events(app, "glm-5.3")[0]["ok"] == 1
+
+
+def test_account_probe_ambiguous_alias_is_404(tmp_path):
+    """同一候选键在目录里指向两个不同 id → 404，不猜、不出网。"""
+    class Two:
+        def __init__(self, model_id):
+            self.id = model_id
+
+    app, client, credential_id, fake = _account_app(
+        tmp_path, catalog={"glm-5.3": Two("glm-5.3"),
+                           "glm-5-3": Two("glm-5-3-pro")})
+    response = client.post(ACCOUNT_PROBE,
+                           json={"credential_id": credential_id, "model": "glm-5.3"})
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "model_not_found"
+    assert fake.calls == []
 
 
 def test_account_probe_timeout_is_not_500(tmp_path):
@@ -767,6 +801,10 @@ def test_account_probe_throttled_within_30s(tmp_path):
     second = client.post(ACCOUNT_PROBE, json=payload)
     assert second.status_code == 429
     assert second.json()["error"]["code"] == "rate_limited"
+    # 节流文案说明是「刚测过」，不复用登录限流的爆破文案
+    message = second.json()["error"]["message"]
+    assert "30" in message
+    assert "login" not in message
     assert len(fake.calls) == 1
 
 
@@ -818,6 +856,17 @@ def test_account_probe_audit_and_stats_exclusion(tmp_path):
     assert len(_events(app, "glm-5.3")) == 1
     assert not any(row["model"] == "glm-5.3"
                    for row in app.state.services.stats_query.by_model())
+
+
+def test_probe_marker_cannot_be_a_real_account(tmp_path):
+    """真实账号名叫 `system` 也照常计入统计与账单（标记不会被撞用）。"""
+    app, client, credential_id, _ = _account_app(tmp_path)
+    app.state.user_repo.create("system", "hash", role="viewer")
+    app.state.stats_collector.record(
+        username="system", provider="trae", model="glm-5.3", ok=True,
+        input_tokens=3, output_tokens=3)
+    app.state.stats_collector.rollup_hourly()
+    assert app.state.services.stats_query.overview()["requests"] == 1
 
 
 def test_account_probe_only_usage_events_fall_through(tmp_path):

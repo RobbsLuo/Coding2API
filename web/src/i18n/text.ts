@@ -155,6 +155,7 @@ export const TEXT_EN: Record<string, string> = {
   "单测中…": "Testing…",
   "单测失败：{0}": "Test failed: {0}",
   "该渠道无凭证": "No credential for this channel",
+  "该模型暂无可单测渠道": "No channel currently offers this model to test",
   "选择要单测的账号": "Pick the account to test",
   "通 · {0}ms": "OK · {0}ms",
   "{0} · {1}ms": "{0} · {1}ms",

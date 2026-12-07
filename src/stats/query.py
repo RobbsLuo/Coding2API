@@ -32,17 +32,27 @@ METRIC_KINDS: dict[str, str] = {
 # 老库回退：`cached_input_tokens` 是第 40 版补的列，历史小时补 0（迁移不回填）。
 # 这类行若 `cached_known > 0` 说明当时确实统计过命中，旧口径的分母就是
 # `input_tokens`，回退用它保持历史图表口径不变；下次 rollup 会按明细精确重算。
+# 探测行的来源标记（写库方的唯一真源，见 `tasks.account_probe`）。
+#
+# 取带冒号的名字：**任何真实账号都不可能是这个值**——建号的两条入口
+# （`api.admin_users` 与管理台外的 `scripts/create_user.py`）都按
+# `auth.users.FORBIDDEN_USERNAME_CHARS` 拒绝 ":"（冒号会截断 `用户名:hash`
+# 字段），`users.txt` 引导文件也按 ":" 分列。因此不会与真实用户撞名，也就
+# 不会把某个人的真实用量误排除在按人统计与月度账单之外。
+PROBE_USERNAME = "system:account_probe"
+
+
 def _probe_excluded(alias: str = "") -> str:
-    """排除「管理台按账号单测模型」产生的明细（`username = 'system'`）。
+    """排除「管理台按账号单测模型」产生的明细（`username = PROBE_USERNAME`）。
 
     这类探测是运维动作而非用户用量：它真出网、真消耗该号额度，必须落
     `usage_events`（否则失败聚合看不到它），但**不能**进按人统计与月度账单
-    ——否则一次排障点击会在某个用户名下凭空多一次请求。用 `system` 作来源标记
-    而不是加列：老库无需迁移，且该用户名不是合法会话账号（无法登录、无法被
-    分配给 Key），与「真实用户」天然不交。`usage_hourly` 按 (小时, 用户, 渠道,
-    模型) 分组，`system` 自成一行，排除只影响汇总读数，不影响明细与失败聚合。
+    ——否则一次排障点击会在某个用户名下凭空多一次请求。用专属 `username`
+    作来源标记而不是加列：老库无需迁移，且该名字不可能被真实账号注册
+    （含 ":"，见 `PROBE_USERNAME` 的说明）。`usage_hourly` 按 (小时, 用户,
+    渠道, 模型) 分组，探测行自成一行，排除只影响汇总读数，不影响明细与失败聚合。
     """
-    return f"{alias}username != 'system'"
+    return f"{alias}username != '{PROBE_USERNAME}'"
 
 
 def _exclude_probes(where: str) -> str:

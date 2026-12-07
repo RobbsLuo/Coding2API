@@ -207,10 +207,13 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(ThrottledError)
     async def _throttled(request, _error: ThrottledError):
+        # 自带文案优先：登录限流用它自己的「慢一点」，而探测节流不能复用登录
+        # 文案（管理员看到的应是「这个号 + 模型刚测过」）。裸抛时 str() 为空，
+        # 仍落到登录口径，行为不变。
+        message = str(_error) or "too many login attempts, slow down"
         response = JSONResponse(status_code=429,
-                                content=_localized(request,
-                                    "too many login attempts, slow down",
-                                    "rate_limited", 429))
+                                content=_localized(request, message,
+                                                  "rate_limited", 429))
         # OpenAI 客户端按 Retry-After 退避；缺失会立即重试加剧限流
         response.headers.setdefault("Retry-After", "60")
         return response

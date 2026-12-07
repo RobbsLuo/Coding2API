@@ -307,12 +307,15 @@ def create_router(services: Services) -> APIRouter:
         """按账号单测一个模型（operator + CSRF + 审计 + 节流）。
 
         入参 `credential_id` + `model`：用**这条凭证**真发一次单轮非流式请求
-        （超时 20s、不重试），回答「这个号在这个模型上现在通不通」。结果写一行
-        `usage_events`（`username='system'` = 探测来源，统计与账单按它排除），
+        （超时 20s、不重试），回答「这个号在这个模型上现在通不通」。`model`
+        可以是目录 id（`z-ai/glm-5.3`）或网关侧名（`glm-5.3`），执行层按
+        `model_match.match_keys` 解析成该渠道的上游 id。结果写一行
+        `usage_events`（`username=PROBE_USERNAME` = 探测来源，统计与账单按它排除），
         `error_type` 与生产失败同口径（成功为空）。
 
-        同一 (凭证, 模型) 30s 内重复请求回 429，不再出网。未知凭证 / 解密失败 →
-        400，模型不在该渠道目录 → 404，都是结构化错误码而非 500。
+        同一 (凭证, 模型) 30s 内重复请求回 429（文案指明是探测节流，不复用登录
+        限流文案），不再出网。未知凭证 / 解密失败 → 400，模型不在该渠道目录 →
+        404，都是结构化错误码而非 500。
         """
         require_operator(principal)
         credential_id = str(payload.get("credential_id") or "").strip()
@@ -321,7 +324,8 @@ def create_router(services: Services) -> APIRouter:
             raise InvalidRequest("credential_id and model are required")
         probe = _account_probe(request)
         if not probe.try_acquire(credential_id, model):
-            raise ThrottledError()
+            # 自带文案：复用登录限流文案会让管理员以为自己被「登录爆破」限流。
+            raise ThrottledError("这个账号 + 模型刚测过，请 30 秒后再试")
         result = await probe.probe(credential_id, model)
         services.audit.record(
             actor=principal.username, action=ACTION_MODEL_PROBE_ACCOUNT,

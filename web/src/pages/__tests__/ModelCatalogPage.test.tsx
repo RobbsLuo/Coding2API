@@ -82,6 +82,7 @@ const MODELS = [
     cache_read: 0.05,
     cache_write: null,
     available: true,
+    providers: ["trae"],
   },
   {
     id: "glm-5.2",
@@ -104,6 +105,7 @@ const MODELS = [
     cache_read: 0.1,
     cache_write: 1.25,
     available: false,
+    providers: [],
   },
 ];
 
@@ -850,5 +852,44 @@ describe("ModelCatalogPage（模型列表）", () => {
     fireEvent.click(screen.getByTestId("model-probe-account-a-model"));
     await waitFor(() => expect(screen.getByTestId("model-account-probe-toast"))
       .toHaveTextContent("30 秒后再试"));
+  });
+
+  it("账号下拉按渠道收窄：只列该模型能提供的渠道的凭证，无渠道可测则禁用", async () => {
+    const models = [
+      { ...MODELS[0], id: "trae-only", providers: ["trae"] },
+      { ...MODELS[1], id: "cb-only", providers: ["codebuddy"] },
+      { ...MODELS[1], id: "orphan", providers: [] },
+    ];
+    const credentials = {
+      credentials: [
+        { id: "cred_trae", provider: "trae", nickname: "T", enabled: 1, disabled: 0 },
+        { id: "cred_cb", provider: "codebuddy", nickname: "C", enabled: 1, disabled: 0 },
+      ],
+      expiry_window_seconds: 3600,
+      expiry_secondary_window_seconds: 600,
+    };
+    const spy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url.includes("/api/credentials") ? credentials
+        : url.includes("/api/models/probes") ? PROBES
+          : { models, count: 3, total: 3, currency: "USD",
+              usd_cny_rate: 7, saved_at: 1_700_000_000, availability_days: 7 };
+      return new Response(JSON.stringify(body),
+        { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", spy);
+    renderPage(<ModelCatalogPage />);
+    await settle();
+
+    // trae 行只给 trae 的号（默认选中它），codebuddy 的号不出现在列表里
+    const traePicker = screen.getByTestId("model-probe-credential-trae-only");
+    expect(traePicker).toHaveValue("cred_trae");
+    expect(traePicker.querySelectorAll("option")).toHaveLength(1);
+    const cbPicker = screen.getByTestId("model-probe-credential-cb-only");
+    expect(cbPicker).toHaveValue("cred_cb");
+    expect(cbPicker.querySelectorAll("option")).toHaveLength(1);
+    // 没有任何渠道提供该模型 → 无号可测，按钮与下拉都禁用
+    expect(screen.getByTestId("model-probe-credential-orphan")).toBeDisabled();
+    expect(screen.getByTestId("model-probe-account-orphan")).toBeDisabled();
   });
 });
