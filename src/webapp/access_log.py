@@ -22,7 +22,7 @@
   ID 无限分叉。未匹配到路由（404 / 被安全中间件拒掉）时回落为清洗过的
   原始路径：只保留 `[A-Za-z0-9._~/%:@-]`、截断 120 字符，防换行注入。
 
-**只记业务请求**：`/api/*`、`/v1/*`、`/authorize`。探针与静态资源不记结构化
+**只记业务请求**：`/api/*`、`/v1/*`、`/anthropic/*`、`/authorize`。探针与静态资源不记结构化
 日志：探针（`/health`、`/healthz`、`/metrics`）已有 `/healthz` 计数与 metrics
 覆盖，静态资源（每次打开管理台都会拉一堆 `assets/*.js`）量级大且无排障价值，
 记下来只会把业务行挤出视野。
@@ -45,10 +45,11 @@ from ..request_context import get_request_id
 
 logger = logging.getLogger("src.access")
 
-# 记录的前缀（ASGI path 不带前导斜杠，见 `_should_log`）。
-_LOGGED_PREFIXES = ("api/", "v1/")
+# 记录的前缀（ASGI path 不带前导斜杠，见 `_should_log`）。`anthropic/` 是
+# Anthropic 兼容链路的 base 前缀（`/anthropic/v1/messages` 等），同样属于业务请求。
+_LOGGED_PREFIXES = ("api/", "v1/", "anthropic/")
 # 精确匹配的额外路径：`/authorize` 是 TRAE 浏览器回调落点，不在 api/v1 前缀里。
-_LOGGED_EXACT = frozenset({"api", "v1", "authorize"})
+_LOGGED_EXACT = frozenset({"api", "v1", "anthropic", "authorize"})
 # SPA catch-all 的路由模板：命中它说明「没有具体路由」，要回落原始路径。
 _SPA_TEMPLATE = "/{path:path}"
 # 原始路径（未匹配路由时）的清洗白名单与长度上限：防换行/控制字符注入。
