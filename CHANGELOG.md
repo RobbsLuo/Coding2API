@@ -24,7 +24,7 @@
 ### Changed
 
 - Copilot 额度缺失改判「未知」，不再用 completions 兜底估算。
-- 运维：新增 `scripts/watchdog.sh` 可用性看门狗（容器缺失超 90s 自动 `up -d`），日志写 `<repo>/logs/watchdog.log`；脚本每次写日志前超过 5 MiB 就原子自截断（保留末 2000 行做上下文，仍超阈值则按字节封顶到 5 MiB 并对齐整行），`deploy/logrotate/coding2api` 同时新增 `logs/watchdog.log` 的 `copytruncate` 段（`size 5M`、`rotate 3`），宿主没装 logrotate 时也不会有无限增长的日志。
+- 运维：新增 `scripts/watchdog.sh` 可用性看门狗（容器缺失超 90s 自动 `up -d`），配套 `deploy/launchd/com.coding2api.watchdog.plist` 模板与 `./scripts/install-launchd.sh watchdog` 安装/卸载分支（`StartInterval` 30s、`RunAtLoad=false`，日志同上自截断），日志写 `<repo>/logs/watchdog.log`；脚本每次写日志前超过 5 MiB 就原子自截断（保留末 2000 行做上下文，仍超阈值则按字节封顶到 5 MiB 并对齐整行），`deploy/logrotate/coding2api` 同时新增 `logs/watchdog.log` 的 `copytruncate` 段（`size 5M`、`rotate 3`），宿主没装 logrotate 时也不会有无限增长的日志。
 
 ### Fixed
 

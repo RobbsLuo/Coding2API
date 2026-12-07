@@ -1002,6 +1002,19 @@ launchctl print gui/$(id -u)/com.coding2api.frpc | grep -E 'state|pid'
 
 > **macOS 不要用 newsyslog**：它只做 rename 式轮转，launchd 给进程的 fd 仍指向旧 inode——轮转后继续写进已归档文件，新路径直到下次重启才出现（本机实测丢过 21.7h）。`rotate-logs.sh` 走「拷贝 → 压缩 → 截断」，与 Linux 侧 `copytruncate` 同语义。
 
+### 可用性看门狗（macOS，可选）
+
+`scripts/watchdog.sh` 每 30s 探一次 `coding2api` 容器，连续 90s 探不到运行中的实例才 `docker compose up -d`——`restart: unless-stopped` 救不了被 compose 删掉的容器（「容器已删、新容器未建」的中间态），只能靠外部拉起。正常部署的秒级 stop→create 窗口不会被打断。
+
+```bash
+./scripts/install-launchd.sh watchdog              # 装 com.coding2api.watchdog（渲染 plist + 加载）
+launchctl print gui/$(id -u)/com.coding2api.watchdog | grep -E 'state|last exit'
+launchctl bootout gui/$(id -u)/com.coding2api.watchdog   # 停用
+./scripts/install-launchd.sh watchdog --uninstall  # 停用并移除 plist
+```
+
+模板 `deploy/launchd/com.coding2api.watchdog.plist`：`StartInterval` 30s、`RunAtLoad=false`（不打扰主服务冷启动），日志 `logs/watchdog.log`（脚本自身超 5 MiB 原子自截断，`deploy/logrotate/coding2api` 也有对应段）。该任务**不写 `DATA_DIR`**，因此不受 `install-launchd.sh` 的双写防护约束——主服务在容器里跑时，看门狗恰恰是它的兜底。
+
 级别用 `LOG_LEVEL`（默认 `INFO`）；**审计日志 = INFO 级**，调到 `WARNING` 一并关掉。
 
 ### 请求级结构化日志

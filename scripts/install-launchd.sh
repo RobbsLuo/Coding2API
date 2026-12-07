@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
 # 安装 macOS launchd 服务（把仓库模板渲染成本机 plist，无需 sudo）。
 #
-#     ./scripts/install-launchd.sh              # 渲染 + 安装 + 立即启动
-#     ./scripts/install-launchd.sh --uninstall  # 停止并移除
+#     ./scripts/install-launchd.sh                      # 渲染 + 安装 + 立即启动
+#     ./scripts/install-launchd.sh --uninstall          # 停止并移除
+#     ./scripts/install-launchd.sh watchdog             # 装可用性看门狗定时任务
+#     ./scripts/install-launchd.sh watchdog --uninstall # 停用并移除看门狗
+#
+# watchdog 是不落 DB 的旁路巡检（scripts/watchdog.sh），不写 DATA_DIR：
+# 它照常走双写防护的探测，但「查到真实写者」对它是放行（容器在跑正是它
+# 的常态，也是它要兜底的场景）；「查不了」仍然 fail-closed——它本身就要调
+# docker，装上也跑不起来。主服务的口径不变：查到写者一律拒装。
 #
 # 为什么要有这一层，而不是直接 cp 模板：
 #   deploy/launchd/com.coding2api.plist 是**模板**，绝对路径写成
@@ -14,7 +21,29 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LABEL="com.coding2api"
+# 子命令：watchdog = 可用性看门狗（scripts/watchdog.sh）的定时任务，
+# 其余（含无参数）= 主服务。只认这两个 label，其余参数直接报错，
+# 免得 `install-launchd.sh wathdog` 这类笔误静默装成主服务。
+WATCHDOG_MODE=0
+UNINSTALL=0
+case "${1:-}" in
+    "") ;;
+    --uninstall) UNINSTALL=1 ;;
+    watchdog)
+        WATCHDOG_MODE=1
+        [[ "${2:-}" == "--uninstall" ]] && UNINSTALL=1
+        ;;
+    *)
+        echo "未知参数: $1（用法：$0 | $0 --uninstall | $0 watchdog | $0 watchdog --uninstall）" >&2
+        exit 2
+        ;;
+esac
+
+if [[ "$WATCHDOG_MODE" -eq 1 ]]; then
+    LABEL="com.coding2api.watchdog"
+else
+    LABEL="com.coding2api"
+fi
 # 容器名默认由 Compose 项目名推导（缺省 coding2api），INSTALL_LAUNCHD_CONTAINER
 # 可显式覆盖「期望名」。匹配一律用精确等值（grep -xF / -xE），不做子串/前缀匹配。
 PROJECT="${COMPOSE_PROJECT_NAME:-coding2api}"
@@ -24,7 +53,7 @@ TEMPLATE="$ROOT/deploy/launchd/$LABEL.plist"
 DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DOMAIN="gui/$(id -u)"
 
-if [[ "${1:-}" == "--uninstall" ]]; then
+if [[ "$UNINSTALL" -eq 1 ]]; then
     launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
     rm -f "$DEST"
     echo "已卸载 $LABEL 并移除 $DEST"
@@ -144,6 +173,16 @@ _dw_blocked() {
     exit 1
 }
 
+# 查到真实写者时调用。主服务拒装（宿主 + 容器同时写同一份 SQLite 会毁库），
+# 但**看门狗不受限**：它只探容器状态、从不写 DATA_DIR，而「容器在跑」正是它
+# 的常态——此时它要做的本来就是什么都不做。若把防护套到它头上，主服务在容器
+# 里跑（部署常态）就等于永远装不上看门狗。
+# 「查不了」的 fail-closed 仍然对所有分支生效（看门狗要调 docker，查不了也没法跑）。
+_dw_writer_blocked() {
+    [[ "$WATCHDOG_MODE" -eq 1 ]] && return 0
+    _dw_blocked "$1"
+}
+
 # 精确等值命中判定：$1 是 `docker/podman ps` 的名字列表。
 # 除显式/裸容器名外，还要认 Compose 不写 container_name 时生成的
 # 「项目名-服务名-序号」/「项目名_服务名_序号」（docker-compose.yml 刻意去名，
@@ -171,7 +210,7 @@ if ! command -v docker >/dev/null; then
 elif ! _dw_names="$(docker ps --format '{{.Names}}')"; then
     _dw_blocked "无法确认写者：docker daemon 不可达（docker ps 执行失败）"
 elif _dw_names_hit "$_dw_names"; then
-    _dw_blocked "已发现写者：docker 容器 $_DW_MATCHED 正在运行（期望名 $CONTAINER，含 compose 生成名）"
+    _dw_writer_blocked "已发现写者：docker 容器 $_DW_MATCHED 正在运行（期望名 $CONTAINER，含 compose 生成名）"
 fi
 
 # podman：装了就必须查得到。查询失败不能当成「没有写者」，否则改用 podman
@@ -180,7 +219,7 @@ if command -v podman >/dev/null; then
     if ! _dw_names="$(podman ps --format '{{.Names}}')"; then
         _dw_blocked "无法确认写者：podman 不可用（podman ps 执行失败）"
     elif _dw_names_hit "$_dw_names"; then
-        _dw_blocked "已发现写者：podman 容器 $_DW_MATCHED 正在运行（期望名 $CONTAINER）"
+        _dw_writer_blocked "已发现写者：podman 容器 $_DW_MATCHED 正在运行（期望名 $CONTAINER）"
     fi
 fi
 
@@ -213,10 +252,47 @@ _dw_host_writer() {
         fi
     fi
     [[ -n "$_DW_HOST_HINT" ]] || return 1
-    _dw_blocked "已发现写者：$_DW_HOST_HINT"
+    _dw_writer_blocked "已发现写者：$_DW_HOST_HINT"
 }
 
 _dw_host_writer || true
+
+# watchdog 分支：放在双写防护**之后**——容器在跑时主服务属于「查询成功且有写者」，
+# 必须走到这里才不会被拒装；看门狗不写 DATA_DIR，防护对它没有意义。
+# 只做渲染 + 加载，不重复上面的探测。
+if [[ "$WATCHDOG_MODE" -eq 1 ]]; then
+    if [[ ! -f "$TEMPLATE" ]]; then
+        echo "找不到模板: $TEMPLATE" >&2
+        exit 1
+    fi
+    mkdir -p "$(dirname "$DEST")"
+    # LC_ALL=C：模板含中文注释，按字节替换占位符，避免 locale 改坏 UTF-8。
+    LC_ALL=C sed "s|__PROJECT_ROOT__|$ROOT|g" "$TEMPLATE" > "$DEST"
+    if ! plutil -lint "$DEST" >/dev/null; then
+        echo "渲染后的 plist 非法，已保留现场: $DEST" >&2
+        exit 1
+    fi
+    launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+    loaded=1
+    for _ in 1 2 3 4 5; do
+        sleep 1
+        if launchctl bootstrap "$DOMAIN" "$DEST" 2>/dev/null; then
+            loaded=0
+            break
+        fi
+    done
+    if [[ "$loaded" -ne 0 ]]; then
+        echo "bootstrap 失败：launchd 迟迟未释放旧实例，稍后手动重跑本脚本" >&2
+        exit 1
+    fi
+    # RunAtLoad=false，bootstrap 不会立刻跑一轮；kickstart 一次便于当场验证
+    # 渲染结果可用（未加载时 kickstart 失败不影响安装成功）。
+    launchctl kickstart "$DOMAIN/$LABEL" 2>/dev/null || true
+    echo "已安装并加载看门狗: $DEST（每 30s 跑一次 scripts/watchdog.sh）"
+    echo "查看状态: launchctl print $DOMAIN/$LABEL | grep -E 'state|last exit'"
+    echo "停用: launchctl bootout $DOMAIN/$LABEL（或 $0 watchdog --uninstall）"
+    exit 0
+fi
 
 if [[ ! -f "$TEMPLATE" ]]; then
     echo "找不到模板: $TEMPLATE" >&2

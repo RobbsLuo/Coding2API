@@ -421,8 +421,31 @@ def test_launchd_guard_has_no_swallowed_docker_query():
     assert "grep -qxF" in body or "grep -xF" in body, "容器名必须精确等值匹配，不能子串命中"
     # 卸载分支必须先于防护（卸载永远允许），防护必须先于 bootstrap。
     assert body.index("--uninstall") < body.index("docker ps")
-    assert body.index("docker ps") < body.index("launchctl bootstrap")
+    # 主服务（无参数分支）的 bootstrap 在防护之后；文件里更靠前的 bootstrap 属于
+    # watchdog 分支，它不写 DATA_DIR，不走这条防护（见下面 _dw_writer_blocked 用例）。
+    service_bootstrap = body.rindex("launchctl bootstrap")
+    assert body.index("docker ps") < service_bootstrap
+    assert body.index("WATCHDOG_MODE") < body.index("docker ps")
     assert INSTALL_LAUNCHD.stat().st_mode & 0o111, "安装脚本没有执行位"
+
+
+def test_watchdog_branch_bypasses_writer_hit_but_not_fail_closed():
+    """查到写者时主服务拒装、看门狗放行；「查不了」两者都 fail-closed。
+
+    看门狗只探容器状态、不写 DATA_DIR，且「容器在跑」是它的常态——
+    把写者防护套上去等于让它在部署常态下永远装不上。
+    """
+    body = INSTALL_LAUNCHD.read_text(encoding="utf-8")
+    assert "_dw_writer_blocked()" in body
+    assert '[[ "$WATCHDOG_MODE" -eq 1 ]] && return 0' in body
+    # 每一个「已发现写者」都必须走可放行的包装，否则看门狗又被拦死。
+    for line in body.splitlines():
+        if "已发现写者" in line and "_dw_writer_blocked" not in line and "修复" not in line:
+            raise AssertionError(f"写者命中未走 _dw_writer_blocked: {line}")
+    # 「查不了」的文案全部直连 _dw_blocked，不允许被看门狗分支放行。
+    for line in body.splitlines():
+        if "无法确认写者" in line:
+            assert "_dw_writer_blocked" not in line, f"查不了必须 fail-closed: {line}"
 
 
 def test_launchd_install_fails_closed_when_docker_missing(tmp_path):
