@@ -914,7 +914,7 @@ curl -fsS https://ai-api.example.com/health
 
 | 改动 | 为什么 |
 |---|---|
-| 应用端口改绑 `127.0.0.1:${PORT}` | 不给明文 http 留旁路，入口只能走 Caddy |
+| 应用端口改绑 `${APP_BIND_ADDR:-127.0.0.1}:${PORT}` | 不给明文 http 留旁路，入口只能走 Caddy。默认绑回环（不设 `APP_BIND_ADDR` 即此行为）；只有回源进程不在本机（隧道跑在另一台、必须走局域网地址）时才改成该机地址，别写成 `0.0.0.0` |
 | `TRUST_PROXY=true` | 前面恰好一层 Caddy，Key 的 `allowed_ips` 才看得到真实来源 IP |
 | `ALLOWED_HOSTS` 补域名 + `127.0.0.1` | 非空即完全替换语义：`.env` 已有值会顶掉域名（全站 400）；漏回环会让容器 healthcheck 判 400 |
 | `HOST=0.0.0.0` | `.env.example` 的 `HOST=127.0.0.1` 会让容器只监听回环，Caddy 连不上 |
