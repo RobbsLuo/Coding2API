@@ -1,5 +1,4 @@
 """老库升级后 `usage_hourly_dim` 的一次性回填（v45，见 `db/migrate.py`）。
-
 v45 只靠 `CREATE TABLE IF NOT EXISTS` 建表，而周期 rollup 只重算最近 2 小时
 （`tasks.retention.ROLLUP_OVERLAP_SECONDS`）：升级前的历史小时永远不会自己进
 新表，「按凭证统计 / 按 Key 账单」的历史部分因此整段为空，且一旦明细过保留期
@@ -31,6 +30,7 @@ from typing import Any
 
 from ..audit.actions import ACTION_STATS_HOURLY_BACKFILL
 from ..config import live
+from .backfill import orphan_counts
 
 logger = logging.getLogger(__name__)
 
@@ -90,13 +90,20 @@ class HourlyDimBackfill:
         self._dismissed = True
 
     def status(self) -> dict[str, Any]:
-        """管理台读的一份快照：是否还缺、是否在跑、上次结果、提示是否已关。"""
+        """管理台读的一份快照：是否还缺、是否在跑、上次结果、提示是否已关、孤儿数。
+
+        `dim_orphans` / `hourly_orphans`：汇总有、明细已无的孤儿行数（只算明细
+        仍在保留期内的小时）。它们**不参与** `pending` 判定（重算消不掉），只供
+        运维判断脏汇总规模，后端不在本单做自动清理。
+        """
+        conn = self._db.connect()
         return {
-            "pending": self.pending(),
+            "pending": hourly_dim_pending(conn),
             "running": self._running,
             "last_result": self._last,
             "dismissed": self._dismissed,
             "retention_days": int(self._retention_days()),
+            **orphan_counts(conn, retention_days=int(self._retention_days())),
         }
 
     # ----------------------------------------------------------------- 执行
