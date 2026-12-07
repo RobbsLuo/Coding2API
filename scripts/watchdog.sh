@@ -7,7 +7,8 @@
 # 服务永久不可用（2026-12-07 三次：07:36 / 11:26 / 11:47）。`restart: unless-stopped`
 # 救不了被 compose 删除的容器，只能靠外部拉起。
 #
-# 连续 GRACE_SECONDS（默认 90s）检测不到运行中的 coding2api 容器才动手：
+# 连续 GRACE_SECONDS（默认 90s）检测不到运行中的 coding2api 容器才动手（项目名/服务名
+# 走 COMPOSE_PROJECT_NAME / COMPOSE_SERVICE，默认 coding2api）：
 # 正常部署的 stop→create 窗口是秒级，不会被打断；被误杀的部署会在 90s 后自愈。
 #
 # 由 launchd（com.coding2api.watchdog，StartInterval=30）调用。
@@ -17,6 +18,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
 
 GRACE_SECONDS="${WATCHDOG_GRACE_SECONDS:-90}"
+#: 判活用的 compose 标签口径与 install-launchd.sh 同源同名：COMPOSE_PROJECT_NAME /
+#: COMPOSE_SERVICE 未设置时均默认 coding2api（与 scripts/install-launchd.sh:20-24 一致，
+#: 改一处必须同步另一处）。写死会导致部署方改了项目名后永远查不到容器，90s 后每 30s
+#: 反复 up -d，制造重启风暴。匹配一律用精确等值标签过滤，不做子串/前缀匹配。
+PROJECT="${COMPOSE_PROJECT_NAME:-coding2api}"
+SERVICE="${COMPOSE_SERVICE:-coding2api}"
 STATE_FILE="data/.watchdog-down-since"
 LOG_FILE="logs/watchdog.log"
 
@@ -72,8 +79,8 @@ if ! docker info >/dev/null 2>&1; then
 fi
 
 running=$(docker ps \
-    --filter 'label=com.docker.compose.project=coding2api' \
-    --filter 'label=com.docker.compose.service=coding2api' \
+    --filter "label=com.docker.compose.project=$PROJECT" \
+    --filter "label=com.docker.compose.service=$SERVICE" \
     --filter 'status=running' \
     --format '{{.Names}}' 2>/dev/null)
 
