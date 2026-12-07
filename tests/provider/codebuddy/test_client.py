@@ -57,6 +57,12 @@ def test_classify_body_markers():
     (400, b'{"code": 11128, "msg": "Illegal API invocation from an unapproved channel"}',
      ErrKind.REQUEST),
     (400, b'{"code": 11135, "msg": "Invalid image data"}', ErrKind.REQUEST),
+    # 11133「带图 / 带 tools 的请求形态被拒」：请求级（零冷却、仍换号），
+    # 统计单独成 image_format。判 INVALID 会 _skip_provider 跳过整家上游。
+    (400, b'{"code": 11133, "msg": "invalid image"}', ErrKind.IMAGE_FORMAT),
+    (400, b'{"code": "11133"}', ErrKind.IMAGE_FORMAT),
+    # 紧凑子串不误判：111330 不是 11133 → 仍按 400 兜底 INVALID
+    (400, b'{"code": 111330}', ErrKind.INVALID),
     # 工具 schema 拒收（11129）：客户端请求形态错误，跳过整家上游 → INVALID；
     # 403 形态同样必须拦在 DEAD 之前（一次 schema 错误不能硬禁用整池号）
     (400, b'{"code": 11129, "msg": "tool schema rejected"}', ErrKind.INVALID),
