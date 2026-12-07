@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from ..pricing import PriceTable, estimate_cost_usd, to_cny
@@ -165,7 +166,57 @@ def _span(conn, table: str, column: str) -> tuple[int, int] | None:
     return (row["lo"], row["hi"]) if row["lo"] is not None else None
 
 
-def pending_hourly(conn, limit: int = 10) -> dict[str, Any]:
+def retention_cutoff(retention_days: int, now: int | None = None) -> int:
+    """明细保留期切点（epoch 秒），与 `StatsCollector.purge_expired` 同口径。
+
+    切点向上对齐到整小时边界：清理只删「整个小时都已过期」的明细，于是
+    `hour_utc < 切点` 的小时明细必然已被整小时删除，其汇总行是永久历史。
+    """
+    base = int(now if now is not None else time.time())
+    return ((base - retention_days * 86400) // 3600 + 1) * 3600
+
+
+# 反向比对：以汇总表为驱动，找「明细侧聚合不出来的分组键」= 孤儿。
+# 下界 `hour_utc >= 切点` 把已永久化的历史排除在外，避免误报。
+_ORPHAN_HOURLY_SQL = f"""
+    SELECT COUNT(*) AS c
+    FROM usage_hourly h
+    LEFT JOIN ({_EVENT_HOURLY_SQL}) ev
+      ON h.hour_utc = ev.hour_utc AND h.username = ev.username
+     AND h.provider = ev.provider AND h.model = ev.model
+    WHERE ev.hour_utc IS NULL AND h.hour_utc >= ?
+"""
+
+_ORPHAN_DIM_SQL = f"""
+    SELECT COUNT(*) AS c
+    FROM usage_hourly_dim h
+    LEFT JOIN ({_EVENT_HOURLY_DIM_SQL}) ev
+      ON h.hour_utc = ev.hour_utc AND h.username = ev.username
+     AND h.provider = ev.provider AND h.model = ev.model
+     AND h.credential_id = ev.credential_id AND h.api_key_id = ev.api_key_id
+     AND h.error_type = ev.error_type
+    WHERE ev.hour_utc IS NULL AND h.hour_utc >= ?
+"""
+
+
+def orphan_counts(conn, *, retention_days: int = 45,
+                  now: int | None = None) -> dict[str, int]:
+    """汇总有、明细已无的孤儿行数：`{"dim_orphans": n, "hourly_orphans": n}`。
+
+    只计明细仍在保留期内的小时（`retention_days`，默认与清理任务同为 45 天）；
+    更早的汇总行视为已永久化的历史。单独成函数是因为管理台的状态轮询只需要
+    这两个计数，不想付 `pending_hourly` 构造样例的代价。
+    """
+    cutoff = retention_cutoff(retention_days, now)
+    return {
+        "dim_orphans": conn.execute(_ORPHAN_DIM_SQL, (cutoff,)).fetchone()["c"],
+        "hourly_orphans": conn.execute(_ORPHAN_HOURLY_SQL, (cutoff,)).fetchone()["c"],
+    }
+
+
+def pending_hourly(conn, limit: int = 10, *,
+                   retention_days: int = 45,
+                   now: int | None = None) -> dict[str, Any]:
     """诊断明细与小时汇总的缺口，供「历史重新汇总」脚本预览。
 
     返回：
@@ -174,9 +225,17 @@ def pending_hourly(conn, limit: int = 10) -> dict[str, Any]:
     - `mismatched`：汇总行在，但请求数 / 令牌数与明细对不上的分组键数；
     - `dim_gaps`：全维度汇总（`usage_hourly_dim`）的缺口行数（缺行 + 不符），
       它服务按凭证 / 按 Key 统计，粒度是 7 元组，故单独计数；
+    - `dim_orphans` / `hourly_orphans`：**反向**孤儿——汇总里有、明细已聚合不出的
+      分组键数（全维度侧 / 小时侧）。只统计明细仍在保留期内的小时：更早的小时明细
+      已被整小时清理，对应汇总行是已永久化的历史，不是脏汇总。它们不并进
+      `missing` / `mismatched`，也不参与「需要重算」判定（重算走整行 REPLACE、
+      不删行，消不掉孤儿）；
     - `samples`：前 `limit` 个缺口样例（便于人工确认是不是真缺）；
     - `events` / `hourly` / `hourly_dim`：明细条数与两张汇总表的行数；
     - `events_span` / `hourly_span`：两侧各自的时间跨度。
+
+    `retention_days` / `now` 只影响孤儿计数的下界（默认 45 天 / 当前时间），
+    生产调用方传运行时生效的保留期，避免与清理任务静默分叉。
 
     **口径**：明细只保留一个保留期，故「汇总起点晚于明细起点」意味着更早的小时既无
     明细也无汇总，无法还原（由调用方提示，不是本函数的缺口）。同理，老库升级到
@@ -219,6 +278,7 @@ def pending_hourly(conn, limit: int = 10) -> dict[str, Any]:
         "missing": sum(1 for gap in gaps if gap[5]),
         "mismatched": sum(1 for gap in gaps if not gap[5]),
         "dim_gaps": dim_gaps,
+        **orphan_counts(conn, retention_days=retention_days, now=now),
         "samples": gaps[:limit],
         "events": conn.execute("SELECT COUNT(*) c FROM usage_events").fetchone()["c"],
         "hourly": conn.execute("SELECT COUNT(*) c FROM usage_hourly").fetchone()["c"],

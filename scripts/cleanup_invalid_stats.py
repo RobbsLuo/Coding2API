@@ -11,10 +11,11 @@
 时认定为白打，整组删除。两边都没成功过的模型名（如手滑输错的请求）保留；
 本上游有成功记录的（偶发拒绝）保留；非 invalid_request 的错误保留。
 
-汇总同步：`usage_hourly` 与 `usage_hourly_dim` 由明细全量重算（`StatsCollector.rollup_hourly`
-幂等），删除后再清掉**本次删除覆盖的小时**里不再有明细对应的孤儿行（两张表都清），
-保证明细与汇总严格一致。只清这些小时：小时汇总永久保留，超出保留期的明细已被 `purge_expired`
-删掉，无条件清孤儿会把历史汇总一起删掉。
+汇总同步：`usage_hourly` 与 `usage_hourly_dim` 都由明细全量重算
+（`StatsCollector.rollup_hourly` 幂等），删除后再清掉**本次删除覆盖的小时**里
+不再有明细对应的孤儿行（两张表同口径），保证明细与汇总严格一致。只清这些
+小时：小时汇总永久保留，超出保留期的明细已被 `purge_expired` 删掉，无条件清
+孤儿会把历史汇总一起删掉。
 
 用法：
     python3 scripts/cleanup_invalid_stats.py                 # 预览，不写库

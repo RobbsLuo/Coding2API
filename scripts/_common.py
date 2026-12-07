@@ -108,37 +108,37 @@ def hour_range(conn, where: str, params: list[object]) -> tuple[int, int] | None
     return (int(row[0]) // 3600) * 3600, (int(row[1]) // 3600) * 3600
 
 
-def sync_hourly(conn, hours: tuple[int, int] | None) -> None:
-    """全量重算两张小时汇总，并清掉 `hours` 区间内已无明细对应的孤儿行。
+def _hourly_orphan_sql(table: str) -> str:
+    """`table` 的孤儿行清理 SQL（`hours` 两个参数占位）。
 
-    `usage_hourly` 与 `usage_hourly_dim` 由同一条明细重算，删明细后**两张表**
-    都必须清孤儿：只清窄表会留下「dim 表还有该分组失败行、明细已经没了」的
-    不一致（凭证/Key 维度统计与失败趋势都读 dim 表）。
+    分组键与明细侧的取值表达式都取自 `src.stats.collector` 里 rollup 用的
+    **同一份常量**（`_HOURLY_TABLES` 的冲突键 + `_HOURLY_ROLLUP_EXPRESSIONS`）：
+    「重算时按什么分组」与「判定谁成了孤儿」必须同源，否则两套口径会静默分叉
+    （`usage_hourly_dim` 就因为少这一步，删完明细后旧行永远留着重算前的数值）。
+    """
+    from src.stats.collector import _HOURLY_ROLLUP_EXPRESSIONS, _HOURLY_TABLES
+
+    keys = _HOURLY_TABLES[table][1]
+    matches = "\n    AND ".join(
+        f"{_HOURLY_ROLLUP_EXPRESSIONS[column]} = {table}.{column}" for column in keys)
+    return (f"DELETE FROM {table} WHERE hour_utc BETWEEN ? AND ? AND NOT EXISTS ("
+            f"\n  SELECT 1 FROM usage_events\n  WHERE {matches})")
+
+
+def sync_hourly(conn, hours: tuple[int, int] | None) -> None:
+    """全量重算小时汇总，并清掉 `hours` 区间内已无明细对应的孤儿行。
 
     `hours` 必须是**本次删除覆盖**的小时区间（见 `hour_range`）；None = 没有
     待删行，只重算不清孤儿。
+
+    两张小时表都要清：rollup 是 REPLACE 语义的 upsert，已消失的分组不会出现在
+    SELECT 里，不清就永远留着删明细前的数值（`usage_hourly_dim` 是失败趋势
+    `/api/stats/error-trend` 的唯一数据源，漏清等于失败数永久虚高）。
     """
     from src.stats.collector import StatsCollector
 
     StatsCollector(DbAdapter(conn)).rollup_hourly()
     if hours is None:
         return
-    conn.execute(
-        "DELETE FROM usage_hourly WHERE hour_utc BETWEEN ? AND ? AND NOT EXISTS ("
-        "  SELECT 1 FROM usage_events e"
-        "  WHERE (e.ts / 3600) * 3600 = usage_hourly.hour_utc"
-        "    AND e.username = usage_hourly.username"
-        "    AND e.provider = usage_hourly.provider"
-        "    AND e.model = usage_hourly.model)", hours)
-    # dim 表多 3 个维度列，明细里的 NULL 在汇总表是 '' 哨兵（schema 注释），
-    # 匹配时用 COALESCE 归一，否则 NULL 维度行的孤儿永远清不掉。
-    conn.execute(
-        "DELETE FROM usage_hourly_dim WHERE hour_utc BETWEEN ? AND ? AND NOT EXISTS ("
-        "  SELECT 1 FROM usage_events e"
-        "  WHERE (e.ts / 3600) * 3600 = usage_hourly_dim.hour_utc"
-        "    AND e.username = usage_hourly_dim.username"
-        "    AND e.provider = usage_hourly_dim.provider"
-        "    AND e.model = usage_hourly_dim.model"
-        "    AND COALESCE(e.credential_id, '') = usage_hourly_dim.credential_id"
-        "    AND COALESCE(e.api_key_id, '') = usage_hourly_dim.api_key_id"
-        "    AND COALESCE(e.error_type, '') = usage_hourly_dim.error_type)", hours)
+    for table in ("usage_hourly", "usage_hourly_dim"):
+        conn.execute(_hourly_orphan_sql(table), hours)

@@ -15,10 +15,13 @@
                      且不能再叠加 `--provider` / `--error-type` / `--days`）
 成功行（`ok=1`）一律不动。
 
-汇总同步：`usage_hourly` 与 `usage_hourly_dim` 由明细全量重算（`StatsCollector.rollup_hourly`
-幂等），删除后再清掉**本次删除覆盖的小时**里不再有明细对应的孤儿行（两张表都清），保证明细
-与汇总严格一致。只清这些小时是关键：小时汇总永久保留，而超出保留期的明细已被
-`purge_expired` 删掉，无条件清孤儿会把历史汇总一起删掉。注意副作用：失败明细
+汇总同步：`usage_hourly` 与 `usage_hourly_dim` 都由明细全量重算
+（`StatsCollector.rollup_hourly` 幂等），删除后再清掉**本次删除覆盖的小时**里
+不再有明细对应的孤儿行（两张表同口径），保证明细与汇总严格一致。
+`usage_hourly_dim` 是失败趋势 `/api/stats/error-trend` 的唯一数据源，漏清会让
+已删的失败数永久留着。只清这些小时是关键：小时汇总永久保留，而超出保留期的
+明细已被 `purge_expired` 删掉，无条件清孤儿会把历史汇总一起删掉。
+注意副作用：失败明细
 删掉后，该小时的 `requests` 会下降、成功率会「变好」——这是删数据的必然结果，
 不是统计口径变了。
 

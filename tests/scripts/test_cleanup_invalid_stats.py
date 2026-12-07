@@ -66,11 +66,13 @@ def test_delete_and_sync_hourly_aligns_aggregate(db):
     rows = [tuple(r) for r in conn.execute(
         "SELECT provider, model, requests FROM usage_hourly ORDER BY provider")]
     assert rows == [("codebuddy", "solo", 1)]
-    # dim 表同样要重算并清孤儿：删掉的 trae/invalid_request 分组不得残留在 dim 里。
-    dim = [tuple(r) for r in conn.execute(
-        "SELECT provider, model, error_type, requests FROM usage_hourly_dim "
-        "ORDER BY provider")]
-    assert dim == [("codebuddy", "solo", "", 1)]
+    # 全维度表同口径清孤儿：否则失败趋势（/api/stats/error-trend）还报白打的失败。
+    # 断言按删除前回读到的分组键逐行比对，不硬编码字段猜测。
+    assert _dim_keys(conn, "trae", "invalid_request") == []
+    remaining = [tuple(r) for r in conn.execute(
+        "SELECT provider, model, error_type, requests, ok_count FROM usage_hourly_dim"
+        " ORDER BY provider")]
+    assert remaining == [("codebuddy", "solo", "", 1, 1)]
 
 
 _DIM_KEY = ("hour_utc", "username", "provider", "model",

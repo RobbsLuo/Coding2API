@@ -11,6 +11,14 @@
 Responses 协议没有 `[DONE]` 哨兵，终止事件（`response.completed` /
 `response.incomplete` / `response.failed`）本身就是流结束。
 
+**`previous_response_id` 由服务端拼回历史**（`_SessionTurn`）：Codex/ChatGPT
+系客户端默认每轮只发增量 + 上一轮响应 id。本服务按「响应 id + api key + 模型」
+把上一轮的最小前缀（chat messages + 正文，存 `response_sessions` 表）拼到本轮
+`input` 前面，客户端不必重发全文，长会话的 token 成本不再随轮次线性涨。未命中
+（不属于本 Key / 本模型、过期、被条数上限挤掉、上一轮含工具调用）→ 400 并明确
+提示「全量重发」，而不是让客户端盲目重试。`RESPONSES_SESSION_CACHE=false` 可
+关闭该特性（恢复一律 400），便于排查上游差异。
+
 **托管检索工具 `web_search` 由网关自己执行**：客户端（Codex CLI 默认配置）
 下发的 `web_search` 是推理服务端的托管工具，上游 chat 没有对应语义。这里把
 它接到 `/v1/tools/search` 同一条能力（`api/tools.search_web`，同一套选号 /
@@ -38,7 +46,7 @@ from ..compat.responses.response import (
     completion_to_response,
 )
 from ..provider.codebuddy.tools import ToolRejected
-from .deps import ApiKeyPrincipal, Services, api_key_user
+from .deps import ApiKeyPrincipal, Services, api_key_user, read_json_body
 from .endpoints import dispatch_compat
 from .tools import search_web
 
@@ -49,6 +57,23 @@ _WEB_SEARCH_RESULTS = 5
 
 # 检索结果回填到 `web_search_call.results`：只留对客户端有用的三个字段
 _RESULT_FIELDS = ("title", "url", "snippet")
+
+# `POST /v1/responses/compact`：Codex CLI 长会话会请求服务端压缩。本服务不做
+# 服务端压缩（真做要评估摘要成本与语义，另开 issue），但也不能裸 404——那会让
+# 客户端弹无关兜底文案。这里注册路由只为给一条可读 400，指明替代路径。
+_COMPACT_UNSUPPORTED = (
+    "server-side response compaction is not supported: "
+    "/v1/responses/compact is unavailable on this gateway. "
+    "Compact the conversation on the client side, or keep sending the full "
+    "history to /v1/responses.")
+
+# 会话拼接未命中：明确写「为什么没了」与「怎么办」，不让客户端盲目重试
+_SESSION_MISS = ("previous_response_id is not usable for this request (expired, "
+                 "evicted, issued for another api key/model, or the previous turn "
+                 "had tool calls): send the full input each turn")
+_SESSION_DISABLED = ("previous_response_id is not supported: server-side session "
+                     "stitching is disabled (RESPONSES_SESSION_CACHE=false), "
+                     "send the full input each turn")
 
 
 def _sources(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -76,24 +101,109 @@ def _inject_instructions(chat_request: ChatRequest, query: str,
         messages.insert(0, {"role": "system", "content": block})
 
 
+def _split_system(messages: list[dict[str, Any]]
+                  ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """拆出开头的 `system` 消息（instructions 每轮重发，不进会话前缀）。"""
+    head = 0
+    while head < len(messages) and messages[head].get("role") == "system":
+        head += 1
+    return messages[:head], messages[head:]
+
+
+def _assistant_text(output: list[dict[str, Any]]) -> str:
+    """Responses 的 `output` → 正文（只取 message 项里的 `output_text`）。"""
+    parts: list[str] = []
+    for item in output:
+        if item.get("type") != "message":
+            continue
+        for part in item.get("content") or []:
+            if part.get("type") == "output_text":
+                parts.append(str(part.get("text") or ""))
+    return "".join(parts)
+
+
+class _SessionTurn:
+    """一次 `/v1/responses` 请求的会话前缀状态：命中拼接 + 成功后落库。
+
+    隔离键是「api key + 请求里的 model 字符串」：同一 Key 换模型不复用上下文
+    （不同模型的上下文不可互换），跨 Key 更不可能。每请求一个实例，状态不跨
+    请求共享，故无并发问题。
+    """
+
+    def __init__(self, repo: Any, settings: Any,
+                 principal: ApiKeyPrincipal) -> None:
+        self._repo = repo
+        self._enabled = bool(settings.responses_session_cache)
+        self._ttl = int(settings.responses_session_ttl_seconds)
+        self._capacity = int(settings.responses_session_max_per_key)
+        self._key_id = principal.key_id
+        self._request: ChatRequest | None = None
+
+    def attach(self, chat_request: ChatRequest, previous_id: Any) -> None:
+        """把上一轮前缀拼回 `messages`；特性关闭 / 未命中 → 可读 400。"""
+        self._request = chat_request
+        if previous_id is None:
+            return
+        if not self._enabled:
+            raise InvalidRequest(_SESSION_DISABLED)
+        entry = self._repo.get(previous_id, api_key_id=self._key_id,
+                               model=chat_request.model, ttl_seconds=self._ttl)
+        if entry is None:
+            raise InvalidRequest(_SESSION_MISS)
+        head, delta = _split_system(chat_request.messages)
+        assistant = {"role": "assistant", "content": entry["output"]}
+        merged = head + entry["messages"] + [assistant] + delta
+        chat_request.messages = merged
+        # 上游实际发的是 `raw`（executor 用它拼载荷）：不同步就成了「拼了历史
+        # 但没发出去」，客户端以为省了 token、模型却没看到上一轮。
+        chat_request.raw["messages"] = merged
+
+    def record_payload(self, payload: dict[str, Any]) -> None:
+        """非流式：从 Responses 对象取 id / 正文落库（含工具调用则不落）。"""
+        output = payload.get("output") or []
+        for item in output:
+            if item.get("type") == "function_call":
+                return
+        self._record(payload.get("id"), _assistant_text(output))
+
+    def record_stream(self, translator: Any) -> None:
+        """流式：终止帧已发出（`done_sent`）且只有正文时才落库。"""
+        if not translator.done_sent or translator.has_tool_calls:
+            return
+        self._record(translator.response_id, translator.output_text)
+
+    def _record(self, response_id: Any, output: str) -> None:
+        request = self._request
+        if not self._enabled or request is None or not response_id or not output:
+            return
+        _head, prefix = _split_system(request.messages)
+        self._repo.put(response_id, api_key_id=self._key_id, model=request.model,
+                       messages=prefix, output=output, ttl_seconds=self._ttl,
+                       max_per_key=self._capacity)
+
+
 class _SearchSink:
-    """流式出口的检索回填包装：首个 chunk 之前补一条 `web_search_call`。
+    """流式出口的检索回填 + 会话落库包装：首个 chunk 之前补一条 `web_search_call`。
 
     只包 `translate` / `finish`（唯二会产生帧的方法），其余属性（`usage` /
-    `done_sent` / `error_frame` / `keepalive`）原样转给真正的翻译器，这样
-    executor 的记账与终止判断仍作用在翻译器本体上。
+    `done_sent` / `error_frame` / `keepalive` / 会话落库要读的 `response_id` /
+    `output_text` / `has_tool_calls`）原样转给真正的翻译器，这样 executor 的
+    记账与终止判断仍作用在翻译器本体上。会话落库放在 `finish()` 之后：只有
+    真的发完终止帧（`done_sent`）才算这一轮成功。
     """
 
     def __init__(self, delegate: Any,
-                 search: tuple[str, list[dict[str, Any]]] | None) -> None:
+                 search: tuple[str, list[dict[str, Any]]] | None,
+                 turn: _SessionTurn) -> None:
         object.__setattr__(self, "_delegate", delegate)
         object.__setattr__(self, "_search", search)
+        object.__setattr__(self, "_turn", turn)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._delegate, name)
 
     def __setattr__(self, name: str, value: Any) -> None:
-        if name in ("_delegate", "_search"):
+        if name in ("_delegate", "_search", "_turn"):
             object.__setattr__(self, name, value)
         else:
             setattr(self._delegate, name, value)
@@ -110,6 +220,7 @@ class _SearchSink:
     def finish(self) -> Iterator[bytes]:
         yield from self._prelude()
         yield from self._delegate.finish()
+        self._turn.record_stream(self._delegate)
 
 
 def create_router(services: Services) -> APIRouter:
@@ -126,12 +237,19 @@ def create_router(services: Services) -> APIRouter:
         # 里取（那里拿到的是 `dispatch_compat` 要解析的那份 dict），命中内容由
         # `_inject_instructions` 写回同一份 dict，再交给 `parse_responses_request`。
         search: list[tuple[str, list[dict[str, Any]]]] = []
+        turn = _SessionTurn(services.response_sessions, settings, principal)
 
         def parse(body: Any) -> Any:
             query = web_search_query(body)
             if query is not None:
                 search.append((query, []))
-            return parse_responses_request(body)
+            chat_request = parse_responses_request(body)
+            # 历史前缀在解析之后拼：本轮增量已是归一化后的 chat messages，
+            # 拼起来与「客户端全量重发」走同一条下游链路。
+            turn.attach(chat_request,
+                        body.get("previous_response_id") if isinstance(body, dict)
+                        else None)
+            return chat_request
 
         async def before_execute(chat_request: ChatRequest) -> None:
             if not search:
@@ -159,11 +277,14 @@ def create_router(services: Services) -> APIRouter:
                     "status": "completed",
                     "action": {"type": "search", "query": query},
                     "results": sources})
+            # 落库放在检索回填之后，但正文只取 message 项：`web_search_call`
+            # 不是对话内容，不进前缀（`_assistant_text` 只认 message）。
+            turn.record_payload(payload)
             return payload
 
         def translator_for(model: str) -> Any:
             return _SearchSink(ResponsesStreamTranslator(model), search[0]
-                               if search else None)
+                               if search else None, turn)
 
         return await dispatch_compat(
             executor, settings, request, principal,
@@ -171,5 +292,19 @@ def create_router(services: Services) -> APIRouter:
             translator_for=translator_for,
             convert=convert,
             before_execute=before_execute)
+
+    @router.post("/v1/responses/compact")
+    async def responses_compact(
+            request: Request,
+            _principal: ApiKeyPrincipal = Depends(api_key_user)):
+        """服务端压缩不可用 → 可读 400（鉴权与 `/v1/responses` 同一依赖）。
+
+        **早退**：解析完请求体就抛 `InvalidRequest`，不进 `dispatch_compat`，
+        因此不选号、不占凭证、不写 usage / 成本、不碰冷却与在途计数。请求体
+        非法 JSON 与「不解析 compaction 负载」都归同一个 400 形状（`read_json_body`
+        + 全局 `InvalidRequest` 处理器），不是 500。
+        """
+        await read_json_body(request)
+        raise InvalidRequest(_COMPACT_UNSUPPORTED)
 
     return router

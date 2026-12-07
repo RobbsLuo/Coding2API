@@ -11,6 +11,7 @@ import pytest
 from src.db.conn import Database
 from src.db.migrate import apply_schema
 from src.stats.collector import StatsCollector
+from src.stats.query import StatsQuery
 from tests.helpers.paths import load_script
 
 PURGE = load_script("purge_failure_stats")
@@ -134,6 +135,48 @@ def test_sync_hourly_deletes_dim_row_when_failure_count_hits_zero(db):
 
     assert _dim_row(conn, keys[0]) is None, "分组键已无明细 → dim 行必须整行删除"
     assert _dim_keys(conn, "qoder", "invalid_request") == []
+
+
+def test_sync_hourly_clears_dim_orphans(db):
+    """`usage_hourly_dim`（失败趋势数据源）也要清孤儿：失败明细删掉后
+    `/api/stats/error-trend` 不能再报那条已删的失败。"""
+    database, collector = db
+    _seed(collector)
+    conn = database.connect()
+    hours = PURGE.hour_range(conn, "ok = 0", [])
+    PURGE.delete_groups(conn, provider="qoder", error_type="invalid_request")
+    conn.commit()
+    PURGE.sync_hourly(conn, hours)
+    dim = [tuple(r) for r in conn.execute(
+        "SELECT provider, error_type, requests, ok_count FROM usage_hourly_dim"
+        " ORDER BY provider, error_type")]
+    assert dim == [("qoder", "", 1, 1), ("zen", "upstream_error", 1, 0)]
+    trend = StatsQuery(database).error_trend(
+        since=hours[0], until=hours[1] + 3599, now=hours[1] + 3599)
+    assert trend["failures"] == 1                      # 只剩 zen 那条
+    assert trend["error_types"] == [{"error_type": "upstream_error", "failures": 1}]
+
+
+def test_sync_hourly_keeps_dim_rows_outside_range_and_matching(db):
+    """孤儿清理只作用于本次区间且判定基于分组键：区间外的历史小时、以及键与
+    明细完全对得上的行都不能误删。"""
+    database, collector = db
+    _seed(collector)
+    old = int(time.time()) - 200 * 86400
+    old_hour = (old // 3600) * 3600
+    collector.record(username="u", provider="qoder", model="m", ok=True, now=old)
+    collector.rollup_hourly()
+    conn = database.connect()
+    collector.purge_expired(90)                     # 明细没了，汇总还在
+    assert conn.execute("SELECT COUNT(*) FROM usage_hourly_dim WHERE hour_utc = ?",
+                        (old_hour,)).fetchone()[0] == 1
+
+    hours = PURGE.hour_range(conn, "ok = 0", [])
+    PURGE.delete_groups(conn, provider="qoder")
+    conn.commit()
+    PURGE.sync_hourly(conn, hours)
+    assert conn.execute("SELECT COUNT(*) FROM usage_hourly_dim WHERE hour_utc = ?",
+                        (old_hour,)).fetchone()[0] == 1
 
 
 def test_sync_hourly_keeps_permanent_hours_outside_deleted_range(db):

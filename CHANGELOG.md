@@ -10,7 +10,10 @@
 
 ### Added
 
+- 新增 `POST /v1/responses/compact` 路由（鉴权同 `/v1/responses`）：本服务不做服务端压缩，命中后返回可读 400 `invalid_request`（提示客户端侧压缩或改用 `/v1/responses`），不再裸 404；该路径早退，不选号、不占凭证、不写统计、不参与冷却。
+- 新增 `GET /v1beta/openai/models`（Gemini 的 OpenAI 兼容别名，与 new-api 同款）：`base_url` 指向 `/v1beta/openai` 时 SDK 列模型不再 404，返回体与 `/v1/models` 一字不差（复用 `serve_models`），鉴权额外收 `x-api-key`。
 - 新增第 13 个内置渠道 `opencode_go`（OpenCode Go 订阅档）：与 `zen` 同厂不同套餐，自带客户端与模型目录（`/inference/go`），三协议（OpenAI / Anthropic / Gemini）可选出站，必带 `x-opencode-session`，`401` 按真实 key 口径判 `DEAD`。
+- 新增 `POST /v1/alpha/search`（OpenAI Alpha Search / new-api `RelayFormatOpenAIAlphaSearch` 形状）：复用 `/v1/tools/search` 同一条检索实现与配额口径，入参同时接受 Codex CLI 真实请求体 `{"commands":{"search_query":[{"q":"…"}]}}`（对象非数组，`settings.filters` 的 allowed/blocked domains 也透传） 与本仓原生 `{query}`；响应补 `results[].text`，`output` 为拼好的字符串（Codex 要求字符串而非数组），Codex CLI 的独立检索端点不再 404 / 400；一次性 JSON，不流式。
 - 日志页支持按渠道 / 账号筛选，排障不再只能全表 grep。
 - Anthropic 出口提供 `anthropic/<channel>/<model>` 合成模型列表，客户端可直接点名渠道模型。
 - `generic` 渠道的 `GENERIC_CHANNELS` 条目支持可选协议后缀 `名字=端点#anthropic`：出站改打 Anthropic 原生 `/v1/messages`（`x-api-key` + `anthropic-version`），接 MiniMax M Plan、Command Code 这类只给 Anthropic 出口的官方套餐；无后缀行为不变，未知后缀启动即报错。
@@ -23,9 +26,13 @@
 ### Changed
 
 - Copilot 额度缺失改判「未知」，不再用 completions 兜底估算。
+- `cache_control` 透传覆盖口径修正：`PROPOSAL.md` §7.1 改成「渠道 / 样本模型 / 结论 / 依据命令 / 日期」四列一表，三态（已验 / 无法验证 / 不验）措辞统一；zen 的 `403 FreeTierError` 与 officeace / raccoon / lingxi 的「探针环境无凭证」都写明为**无法验证**而非未验证。探针 `scripts/probe_cache_control.py` 补 officeace / raccoon / lingxi 三条路径（与 `main.py` 同源走子模块导入）、输出结构化结论字段（`channel` / `model` / `passthrough` / `failure` / `exit_code`），`false` 仅在 `--plain` 对照成功时成立（plain 也失败归 `unknown`，不把上游门禁记成透传失败）；改为默认干跑（真实出站需显式 `--real-upstream`，干跑不读配置也不看凭证），缺凭证 / 缺 `APP_SECRET` / 库未建表都只打一行可读原因不打堆栈，退出码与三态同构（0 / 1 / 2）。「多 IP 同 Key」告警因不采集客户端 IP 写入非目标。
+- 运维：新增 `scripts/watchdog.sh` 可用性看门狗（容器缺失超 90s 自动 `up -d`），日志写 `<repo>/logs/watchdog.log`；脚本每次写日志前超过 5 MiB 就原子自截断（保留末 2000 行做上下文，仍超阈值则按字节封顶到 5 MiB 并对齐整行），`deploy/logrotate/coding2api` 同时新增 `logs/watchdog.log` 的 `copytruncate` 段（`size 5M`、`rotate 3`），宿主没装 logrotate 时也不会有无限增长的日志。
 
 ### Fixed
 
+- 统一 `APP_BIND_ADDR` 口径：`docker-compose.public.yml` 注释、`.env.example`、README / README.en 都写明「容器内监听固定 `HOST=0.0.0.0`，宿主侧暴露面只由 `ports` 映射的 `APP_BIND_ADDR` 决定（默认 `127.0.0.1`）」，替换掉原先「必须填 LAN IP，不要写 0.0.0.0」与「容器内必须 0.0.0.0」两套互斥说法（COD-130）。
+- 出站前清洗 tools 里含 NUL 码位或编不过的 `pattern`：只丢该字段（工具保留），不再让整个 tools 数组被上游 11133/11129 否掉（COD-110）。
 - Qoder 业务端点按凭证区域（realm）选 openapi 主机，国际版每日 100 Credits 签到与国内走同一套流程。
 - 懒加载 chunk 失效后自动整页刷新一次（同会话限流），发版后不再白屏。
 - 删除 GitHub 图标失效的尺寸属性，图标恢复正常渲染。

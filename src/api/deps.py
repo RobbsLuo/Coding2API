@@ -90,6 +90,9 @@ class Services:
     # CredentialRepository 的状态迁移函数内（同事务），本仓储只读 + 裁剪。
     credential_events: CredentialEventRepository
     api_keys: ApiKeyRepository
+    # Responses 多轮会话前缀缓存（`previous_response_id` 命中拼接）：按
+    # 「响应 id + Key + 模型」存上一轮最小前缀，未命中仍按 400 报错。
+    response_sessions: Any
     executor: Executor
     registry: dict[str, Any]
     users: Any                                  # DbUserStore
@@ -347,6 +350,20 @@ async def api_key_user_gemini(request: Request) -> ApiKeyPrincipal:
     if query_key and query_key.strip():
         return _api_key_principal(get_services(request), request, query_key.strip())
     return await api_key_user(request)
+
+
+async def api_key_user_gemini_openai(request: Request) -> ApiKeyPrincipal:
+    """Gemini 的 OpenAI 兼容别名（`/v1beta/openai/*`）：额外收 `x-api-key`。
+
+    google-genai 走 OpenAI 兼容 base_url 时按 OpenAI SDK 的习惯把 Key 放
+    `x-api-key`，而原生 Gemini 路径用 `x-goog-api-key` / `?key=` / `Bearer`。
+    两套都要认，否则「Base URL 一改就 401」（与 `/v1/models` 收 `x-api-key`
+    同一个理由）。
+    """
+    key = request.headers.get("x-api-key")
+    if key and key.strip():
+        return _api_key_principal(get_services(request), request, key.strip())
+    return await api_key_user_gemini(request)
 
 
 async def csrf_protected(request: Request) -> None:
