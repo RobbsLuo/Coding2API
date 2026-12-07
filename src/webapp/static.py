@@ -16,7 +16,9 @@ from ..compat.openai.errors import error_payload
 # 每个路径前缀对应的 API 错误形状：/v1 走 OpenAI 兼容体，其余走管理台形状。
 # `v1beta/` 是 Gemini 原生出口（`/v1beta/models/{m}:generateContent`）——漏掉它
 # 会让拼错的 Gemini 端点落到 SPA 拿 200 + HTML，SDK 把 HTML 当成功响应解析。
-_API_PREFIXES = ("api/", "v1/", "v1beta/")
+# `anthropic/` 同理：`ANTHROPIC_BASE_URL` 指向 `.../anthropic` 后，Claude Code
+# 拼出的 `{base}/v1/*` 拼错时同样不能在 SPA 拿到 200 + HTML。
+_API_PREFIXES = ("api/", "v1/", "v1beta/", "anthropic/")
 
 # index.html 必须每次回源校验：它引用**内容 hash 化**的 assets，重新构建后
 # 文件名会变，但浏览器若缓存了旧 index.html，就会加载上一版的 bundle——表现是
@@ -47,7 +49,7 @@ h1{font-size:1.25rem}</style></head>
 
 
 def api_not_found(path: str) -> JSONResponse:
-    """未匹配的 /api、/v1 路径返回 JSON 404。
+    """未匹配的 /api、/v1、/v1beta、/anthropic 路径返回 JSON 404。
 
     静态资源是 catch-all 路由（返回 index.html），不排除 API 前缀的话，
     客户端拼错端点会拿到 200 + HTML，看起来“调用成功”，极难排查。
@@ -82,7 +84,7 @@ def register_spa_routes(app: FastAPI) -> None:
     @app.get("/{path:path}", include_in_schema=False)
     async def spa(path: str):
         """生产模式服务前端产物；开发模式由 Vite 代理，不经过此路由。"""
-        if path.startswith(_API_PREFIXES) or path in ("api", "v1", "v1beta"):
+        if path.startswith(_API_PREFIXES) or path in ("api", "v1", "v1beta", "anthropic"):
             return api_not_found(path)
         dist = frontend_dist()
         if dist is None:
@@ -114,7 +116,7 @@ def register_spa_routes(app: FastAPI) -> None:
                    include_in_schema=False)
     async def spa_write(path: str):
         """写方法：/api、/v1 前缀回 JSON 404，其余按 SPA 处理。"""
-        if path.startswith(_API_PREFIXES) or path in ("api", "v1"):
+        if path.startswith(_API_PREFIXES) or path in ("api", "v1", "anthropic"):
             return api_not_found(path)
         dist = frontend_dist()
         if dist is None:

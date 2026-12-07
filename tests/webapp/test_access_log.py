@@ -45,7 +45,7 @@ def _parse(line: str) -> dict[str, str]:
 def test_should_log_only_business_paths():
     """只记业务请求：静态资源与探针交给 uvicorn 的 access log。"""
     for path in ("/api/credentials", "/v1/chat/completions", "/authorize",
-                 "/api", "/v1"):
+                 "/api", "/v1", "/anthropic/v1/messages", "/anthropic"):
         assert _should_log(path) is True
     for path in ("/", "/assets/index-abc.js", "/health", "/healthz",
                  "/metrics", "/favicon.svg"):
