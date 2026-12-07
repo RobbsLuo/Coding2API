@@ -404,6 +404,9 @@ def _openai_body(payload: dict[str, Any], model: str) -> dict[str, Any]:
     body["messages"] = copy.deepcopy(payload.get("messages"))
     body["model"] = model
     body["stream"] = True
+    # Go 的 OpenAI 族只认 system/user/assistant/tool：客户端（PI 等）把 system
+    # 转成 developer 时上游直接判 400，与其余渠道共用同一份归一。
+    base.normalize_developer_role(body["messages"])
     return body
 
 

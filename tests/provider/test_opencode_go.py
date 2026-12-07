@@ -109,6 +109,15 @@ def test_openai_body_forces_stream_and_copies_messages():
     assert body["messages"] is not payload["messages"]
 
 
+def test_openai_body_normalizes_developer_role():
+    """OpenAI 族：`developer` 归一为 `system`（上游只认 system，且不回写 raw）。"""
+    payload = {"messages": [{"role": "developer", "content": "be terse"},
+                            {"role": "user", "content": "hi"}]}
+    body = go_client._openai_body(payload, "kimi-k3")
+    assert [m["role"] for m in body["messages"]] == ["system", "user"]
+    assert payload["messages"][0]["role"] == "developer"
+
+
 def test_anthropic_body_splits_system_and_fills_max_tokens():
     """Anthropic 族：`system` 提到顶层、必填 `max_tokens`、只留非 system 消息。"""
     payload = {
