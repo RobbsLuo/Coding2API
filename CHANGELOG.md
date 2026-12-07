@@ -28,6 +28,7 @@
 
 ### Fixed
 
+- 统一 `APP_BIND_ADDR` 口径：`docker-compose.public.yml` 注释、`.env.example`、README / README.en 都写明「容器内监听固定 `HOST=0.0.0.0`，宿主侧暴露面只由 `ports` 映射的 `APP_BIND_ADDR` 决定（默认 `127.0.0.1`）」，替换掉原先「必须填 LAN IP，不要写 0.0.0.0」与「容器内必须 0.0.0.0」两套互斥说法（COD-130）。
 - 出站前清洗 tools 里含 NUL 码位或编不过的 `pattern`：只丢该字段（工具保留），不再让整个 tools 数组被上游 11133/11129 否掉（COD-110）。
 - Qoder 业务端点按凭证区域（realm）选 openapi 主机，国际版每日 100 Credits 签到与国内走同一套流程。
 - 懒加载 chunk 失效后自动整页刷新一次（同会话限流），发版后不再白屏。

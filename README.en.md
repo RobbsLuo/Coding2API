@@ -864,10 +864,10 @@ What the override (`docker-compose.public.yml`) changes:
 
 | Change | Why |
 |---|---|
-| App port bound to `${APP_BIND_ADDR:-127.0.0.1}:${PORT}` | No plaintext-http bypass; the only entry is Caddy. It binds loopback by default (that is the behaviour when `APP_BIND_ADDR` is unset); set it only when the reverse proxy/tunnel does not run on this host and has to reach a LAN address — never `0.0.0.0` |
+| App port bound to `${APP_BIND_ADDR:-127.0.0.1}:${PORT}` (**host side**) | The exposure surface comes from this mapping alone: loopback by default, so Caddy is the only entry and no plaintext-http bypass exists. Set `APP_BIND_ADDR` to the host NIC IP (e.g. `192.168.31.20`) only when something must reach it over the LAN; binding a host LAN IP inside the Docker Desktop / colima VM often fails with `cannot assign requested address` — then leave it empty, **never `0.0.0.0`** |
 | `TRUST_PROXY=true` | Exactly one proxy (Caddy) in front, so key `allowed_ips` sees the real source IP |
 | `ALLOWED_HOSTS` adds the domain + `127.0.0.1` | Non-empty means full replacement: values in `.env` would drop the domain (site-wide 400); omitting loopback makes the container healthcheck 400 forever |
-| `HOST=0.0.0.0` | `.env.example`'s `HOST=127.0.0.1` would bind loopback only and Caddy could not connect |
+| `HOST=0.0.0.0` (**inside the container**) | The container must bind `0.0.0.0` for Caddy on the same compose network to reach it; `.env.example`'s `HOST=127.0.0.1` only applies when running outside Docker and is overridden here. Do not confuse “in-container listen address” with the host-side mapping above |
 | New Caddy service (`deploy/caddy/`) | Automatic HTTPS + HTTP→HTTPS 308; `flush_interval -1` keeps streaming per-frame; `X-Forwarded-For` overwritten (client spoofing ineffective); no proxy timeout (the app's `STREAM_*` / `UPSTREAM_COMPLETE_TIMEOUT_SECONDS` own that) |
 | `TLS_MODE` | `acme` (default, domains) issues via Let's Encrypt; `internal` (public IP) self-signs with Caddy's CA |
 | `/metrics` returns 404 | The endpoint is unauthenticated by default, so it is removed at the public entry; use `curl 127.0.0.1:${PORT}/metrics` on the host when needed |

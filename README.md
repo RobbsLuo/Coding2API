@@ -916,10 +916,10 @@ curl -fsS https://ai-api.example.com/health
 
 | 改动 | 为什么 |
 |---|---|
-| 应用端口改绑 `${APP_BIND_ADDR:-127.0.0.1}:${PORT}` | 不给明文 http 留旁路，入口只能走 Caddy。默认绑回环（不设 `APP_BIND_ADDR` 即此行为）；只有回源进程不在本机（隧道跑在另一台、必须走局域网地址）时才改成该机地址，别写成 `0.0.0.0` |
+| 应用端口改绑 `${APP_BIND_ADDR:-127.0.0.1}:${PORT}`（**宿主侧**） | 暴露面只由这条映射决定：默认绑回环 → 入口只能走 Caddy，不留明文 http 旁路。需要局域网直连（如回源进程跑在另一台）时才把 `APP_BIND_ADDR` 写成宿主那张网卡的 IP（如 `192.168.31.20`）；Docker Desktop / colima 的 VM 里绑宿主 LAN IP 常报 `cannot assign requested address`，那就退回留空，**别改成 `0.0.0.0`** |
 | `TRUST_PROXY=true` | 前面恰好一层 Caddy，Key 的 `allowed_ips` 才看得到真实来源 IP |
 | `ALLOWED_HOSTS` 补域名 + `127.0.0.1` | 非空即完全替换语义：`.env` 已有值会顶掉域名（全站 400）；漏回环会让容器 healthcheck 判 400 |
-| `HOST=0.0.0.0` | `.env.example` 的 `HOST=127.0.0.1` 会让容器只监听回环，Caddy 连不上 |
+| `HOST=0.0.0.0`（**容器内**） | 容器内只有绑 `0.0.0.0` 才能被同 compose 网络的 Caddy 连上；`.env.example` 的 `HOST=127.0.0.1` 只管非容器直跑，在容器里被覆盖。别把“容器内监听”和上面那条“宿主侧暴露”混为一谈 |
 | 新增 Caddy 服务（`deploy/caddy/`） | 自动 HTTPS + HTTP→HTTPS 308；`flush_interval -1` 保流式逐帧；覆盖式写 `X-Forwarded-For`；反代不设超时（交给应用的 `STREAM_*` / `UPSTREAM_COMPLETE_TIMEOUT_SECONDS`） |
 | `TLS_MODE` | `acme`（默认，域名）自动申请；`internal`（公网 IP）用 Caddy 自带 CA 自签 |
 | `/metrics` 返 404 | 该端点默认无鉴权，公网入口直接摘掉；需要时在宿主 `curl 127.0.0.1:${PORT}/metrics` |
