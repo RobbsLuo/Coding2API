@@ -249,3 +249,35 @@ def test_non_container_data_map_untouched():
     payload = {"tools": [_tool("t", {"properties": "bad", "type": "object"})]}
 
     assert sanitize_tool_patterns(payload) is payload
+
+
+def test_overflow_and_recursion_patterns_dropped_not_raised(caplog):
+    """`re.compile` 抛 OverflowError/RecursionError 的 pattern 同样只丢字段，不冒泡。"""
+    caplog.set_level(logging.DEBUG, logger="src.provider.base")
+    schema = {"properties": {
+        "big": {"type": "string", "pattern": "a{99999999999999999999}"},
+        "deep": {"type": "string", "pattern": "(" * 40000 + ")" * 40000},
+    }}
+    payload = {"tools": [_tool("re", schema)]}
+
+    out = sanitize_tool_patterns(payload, channel="zen")
+
+    assert out["tools"][0]["function"]["parameters"] == {
+        "properties": {"big": {"type": "string"}, "deep": {"type": "string"}}}
+    records = _dropped(caplog)
+    assert len(records) == 2
+    assert all("compile_error" in r.getMessage() for r in records)
+
+
+def test_enum_const_default_values_kept_verbatim():
+    """enum/const/default/examples 是字面数据值：里面的 pattern 键不是 schema 关键字。"""
+    enum_value = {"pattern": "(", "type": "string"}
+    const_value = {"pattern": "\u0000"}
+    default_value = {"pattern": 123}
+    examples = [{"pattern": "("}]
+    schema = {"type": "object",
+              "properties": {"a": {"enum": [enum_value], "const": const_value,
+                                   "default": default_value, "examples": examples}}}
+    payload = {"tools": [_tool("t", schema)]}
+
+    assert sanitize_tool_patterns(payload, channel="x") is payload

@@ -669,6 +669,12 @@ def business_codes(text: str) -> frozenset[int]:
 _PATTERN_DATA_KEYS = frozenset({"properties", "$defs", "definitions",
                                 "dependentSchemas", "patternProperties"})
 
+# 这些键下是**字面数据值**（不是子 schema）：`enum`/`const`/`default`/`examples`
+# 的内容是用户给的常量，里面的 `pattern` 键是数据而非 schema 关键字。往值里
+# 递归会把用户默认值/枚举项洗掉，违反「其余字段不变」，故整块原样保留。
+_PATTERN_VALUE_KEYS = frozenset({"enum", "const", "default",
+                                 "examples", "example"})
+
 
 _PATTERN_DROP_NUL = "nul"
 _PATTERN_DROP_COMPILE = "compile_error"
@@ -688,7 +694,10 @@ def _bad_pattern_reason(value: Any) -> str | None:
         return _PATTERN_DROP_NUL
     try:
         re.compile(value)
-    except re.error:
+    # `re.compile` 除 `re.error` 外还会抛 `OverflowError`（`a{99999999999999999999}`
+    # 这类超大重复次数）与 `RecursionError`（超深嵌套分组）。它们若逃出，出站
+    # 构造处无 try 兜底会变成 500；这里一并按「编译失败」丢弃该字段即可。
+    except (re.error, OverflowError, RecursionError):
         return _PATTERN_DROP_COMPILE
     return None
 
@@ -716,6 +725,9 @@ def _clean_schema_patterns(node: Any, *, tool: str, channel: str) -> Any:
                 channel, tool, reason)
     for key, value in node.items():
         if key == "pattern":
+            continue
+        # enum/const/default 等键下是字面数据值，不递归、原样保留
+        if key in _PATTERN_VALUE_KEYS:
             continue
         # properties/$defs 里的**键**是属性名/定义名，不能当关键字看；值仍是 schema
         clean_child = (_clean_data_map if key in _PATTERN_DATA_KEYS
