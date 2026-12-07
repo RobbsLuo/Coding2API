@@ -70,6 +70,7 @@ const IMPORT_TEMPLATES: Partial<Record<Provider, string>> = {
   lingxi: '{\n  "cookie": "wps_sid=…; uid=…"\n}',
   copilot: '{\n  "github_token": "gho_…"\n}',
   qwen_code: '{\n  "access_token": ""\n}',
+  opencode_go: '{\n  "api_key": "sk-…"\n}',
 };
 
 type TabValue = "login" | "import";

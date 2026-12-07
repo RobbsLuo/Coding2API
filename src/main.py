@@ -79,6 +79,7 @@ from .config import (
     validate_kilo_endpoint_allowed,
     validate_lingxi_endpoint_allowed,
     validate_officeace_endpoint_allowed,
+    validate_opencode_go_endpoint_allowed,
     validate_qoder_endpoint_allowed,
     validate_qwen_code_endpoint_allowed,
     validate_raccoon_endpoint_allowed,
@@ -106,6 +107,7 @@ from .db.repo import (
     RuntimeSettingsRepository,
     UserRepository,
 )
+from .db.response_session_repo import ResponseSessionRepository
 from .engine.affinity import ConversationAffinity
 from .engine.executor import Executor, ExecutorDeps
 from .engine.half_open import HalfOpenGuard
@@ -144,6 +146,7 @@ from .provider.lingxi.client import LingxiClient
 from .provider.officeace import OfficeAceProvider
 from .provider.officeace.client import OfficeAceClient
 from .provider.officeace.oauth import OfficeAceOAuth
+from .provider.opencode_go import OpenCodeGoClient, OpenCodeGoProvider
 from .provider.probe_failure import relogin_reason
 from .provider.proxy import (
     CredentialProxyPool,
@@ -166,6 +169,7 @@ from .stats.collector import StatsCollector
 from .stats.live import LiveEventHub
 from .stats.query import StatsQuery
 from .stats.rollup import HourlyDimBackfill
+from .tasks.account_probe import AccountModelProbe
 from .tasks.backup import BackupTask
 from .tasks.cache_ratio import CacheRatioTask
 from .tasks.model_probe import ModelProbeTask
@@ -273,6 +277,14 @@ def _zen_endpoint(config: Settings) -> str:
                              allowed_name="ZEN_ALLOWED_ENDPOINTS")
 
 
+def _opencode_go_endpoint(config: Settings) -> str:
+    """解析 OpenCode Go 端点并强制白名单校验（Go key 是真实订阅凭证）。"""
+    return _resolve_endpoint(config, attr="opencode_go_api_endpoint",
+                             validator=validate_opencode_go_endpoint_allowed,
+                             env_name="OPENCODE_GO_API_ENDPOINT",
+                             allowed_name="OPENCODE_GO_ALLOWED_ENDPOINTS")
+
+
 def _kilo_endpoint(config: Settings) -> str:
     """解析 Kilo 端点并强制白名单校验（防把请求发往未授权主机）。"""
     return _resolve_endpoint(config, attr="kilo_api_endpoint",
@@ -297,22 +309,23 @@ def _generic_endpoint(config: Settings) -> str:
                              strip_slash=True)
 
 
-def _generic_channel_endpoints(config: Settings) -> list[tuple[str, str]]:
-    """解析 `GENERIC_CHANNELS` 的额外通用上游实例 → `[(名字, 端点), …]`。
+def _generic_channel_endpoints(config: Settings) -> list[tuple[str, str, str]]:
+    """解析 `GENERIC_CHANNELS` 的额外通用上游实例 → `[(名字, 端点, 协议), …]`。
 
     与内置那条同一套端点校验（`validate_generic_endpoint_allowed`，白名单
     `GENERIC_ALLOWED_ENDPOINTS` 对全部实例生效）：凭证同样是真 key，发错主机
-    等于泄密，没有理由因为「名字不同」放宽。解析（形状/重名）在
-    `Settings.generic_channel_endpoints`，这里只做端点合法性校验。
+    等于泄密，没有理由因为「名字不同」放宽。解析（形状/重名/协议后缀）在
+    `Settings.generic_channel_endpoints`，这里只做端点合法性校验（协议后缀已
+    剥离，白名单看到的是纯端点）。
     """
-    resolved: list[tuple[str, str]] = []
-    for name, endpoint in config.generic_channel_endpoints:
+    resolved: list[tuple[str, str, str]] = []
+    for name, endpoint, protocol in config.generic_channel_endpoints:
         validated = endpoint.strip().rstrip("/")
         if not validate_generic_endpoint_allowed(validated, config):
             raise ValueError(
                 f"GENERIC_CHANNELS {name!r} 的端点 {validated!r} 不合法"
                 f"（需 http(s)，非回环强制 https，且须在 GENERIC_ALLOWED_ENDPOINTS 内）")
-        resolved.append((name, validated))
+        resolved.append((name, validated, protocol))
     return resolved
 
 
@@ -615,6 +628,11 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     kilo_pacer = Pacer(lambda: runtime.kilo_chat_min_interval,
                        lambda: runtime.kilo_chat_min_interval,
                        allow_concurrent=True)
+    # OpenCode Go 独立 pacer：真实订阅渠道，与 zen 同厂但不同账号体系，
+    # 共桶会让 Go 请求排在免费层后面空等。
+    opencode_go_pacer = Pacer(lambda: runtime.opencode_go_chat_min_interval,
+                              lambda: runtime.opencode_go_chat_min_interval,
+                              allow_concurrent=True)
     # 小浣熊独立 pacer：真实账号渠道，上游并发上限约 5（实测第 6 个 429），
     # 用 max_concurrency 兜住；与其余渠道互不排队。
     raccoon_pacer = Pacer(lambda: runtime.raccoon_chat_min_interval,
@@ -667,7 +685,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     # app 就会把后建 app 的渠道当成自家合法渠道（串味）。
     # 重名校验在构造里做（先校验后返回，不留下半污染状态）。
     provider_catalog = ProviderCatalog(
-        tuple(name for name, _ in extra_generics))
+        tuple(name for name, _, _ in extra_generics))
     # 按渠道出站代理：启动期解析一次，装配时注入到各 provider 的
     # httpx client；运行中改值需重启（连接池已建立，见 provider/proxy.py）。
     # 用本 app 的 catalog 而非内置常量：否则给 `GENERIC_CHANNELS` 里配的
@@ -723,6 +741,12 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
             client=KiloClient(host=_kilo_endpoint(config),
                               proxy=proxies.get("kilo")),
             pacer=kilo_pacer),
+        "opencode_go": OpenCodeGoProvider(
+            client=OpenCodeGoClient(host=_opencode_go_endpoint(config),
+                                    protocol=config.opencode_go_protocol,
+                                    user_agent=config.opencode_go_user_agent,
+                                    proxy=proxies.get("opencode_go")),
+            pacer=opencode_go_pacer),
         "copilot": CopilotProvider(
             client=CopilotClient(host=_copilot_endpoints(config)[0],
                                  github_host=_copilot_endpoints(config)[1],
@@ -763,12 +787,13 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                 pacer=generic_pacer)}
             if generic_endpoint else {}
         ),
-        # 额外通用实例：与内置那条同构，仅渠道 id / 端点 / 代理不同。
+        # 额外通用实例：与内置那条同构，仅渠道 id / 端点 / 代理 / 协议不同。
         # 节流器各建一个（同渠道同凭证共桶，跨渠道不排队）。
         **{
             name: GenericProvider(
                 client=GenericClient(
                     endpoint=endpoint,
+                    protocol=protocol,
                     user_agent=config.generic_user_agent,
                     proxy=proxies.get(name)),
                 static_models=split_models(config.generic_models),
@@ -777,7 +802,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                             allow_concurrent=True),
                 id=name,
             )
-            for name, endpoint in extra_generics
+            for name, endpoint, protocol in extra_generics
         },
     }
     # 默认装配路径（生产）才种子无凭证渠道的虚拟凭证：测试注入自定义 registry
@@ -1044,6 +1069,12 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
             upstream_model=lambda provider_id, name: (
                 model_aliases.get(provider_id, {}).get(name.lower(), name)))
         app_.state.model_probe_task = model_probe_task
+        # 按账号单测一个模型（`POST /api/models/availability/probe`）：只读模型列表
+        # 缓存做「不在目录」判定，写一行 `username='system'` 的 usage_events。
+        app_.state.account_model_probe = AccountModelProbe(
+            credentials, registry, stats_collector,
+            catalog=lambda provider_id: (app_.state.services.model_list_cache
+                                         .get(provider_id) or {}))
         # OTLP/HTTP JSON 指标出口（默认关）：端点为空时导出器 `enabled=False`，
         # 循环每轮 no-op、一个连接都不建。数据源与 `/metrics` 完全同源。
         services_ = app_.state.services
@@ -1264,6 +1295,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
         access_freezes=access_freezes,
         alerts=alerts,
         limits=limits_repo,
+        response_sessions=ResponseSessionRepository(db),
         model_probes=model_probes,
         limit_guard=limit_guard,
         key_quota=key_quota,

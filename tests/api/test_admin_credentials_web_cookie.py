@@ -20,21 +20,23 @@ def test_set_and_clear_web_cookie_round_trip(admin_client):
     app, client = admin_client
     credential_id = _add_qoder(app)
 
+    # Cookie 值里用 `zz` 这种 hex 之外的字符：审计事件的 id 是随机十六进制，
+    # 用 "abc" 这类短串整条 `str(event)` 比对会偶发误报（`red_a4707babc7e44…`）。
     response = client.put(f"/api/credentials/{credential_id}/web-cookie",
-                          json={"cookie": "  qoder_session_cookie=abc; other=1  "})
+                          json={"cookie": "  qoder_session_cookie=zzsecret; other=1  "})
     assert response.status_code == 200 and response.json() == {"ok": True}
     # 落库的是 trim 后的值；其余凭证字段保持原样
     data = app.state.credentials.credential_data(credential_id)
-    assert data["web_cookie"] == "qoder_session_cookie=abc; other=1"
+    assert data["web_cookie"] == "qoder_session_cookie=zzsecret; other=1"
     assert data["access_token"] == "dt-1" and data["uid"] == "u-1"
     # 返回体不回显 Cookie
-    assert "abc" not in response.text
+    assert "zzsecret" not in response.text
 
     events = app.state.audit.query(action=ACTION_CREDENTIAL_WEB_COOKIE)
     assert len(events) == 1
     assert events[0]["target"] == credential_id
     assert events[0]["detail"] == "已设置"
-    assert "abc" not in str(events[0])
+    assert "zzsecret" not in str(events[0])
 
     # 空串 = 清除，探测回退汇总口径
     cleared = client.put(f"/api/credentials/{credential_id}/web-cookie",
@@ -90,7 +92,7 @@ def test_codearts_web_cookie_and_export_omits_it(admin_client):
     response = client.put(f"/api/credentials/{credential_id}/web-cookie",
                           json={"cookie": "  devclouddevuibjJ_SESSION_ID=abc  "})
     assert response.status_code == 200 and response.json() == {"ok": True}
-    assert "abc" not in response.text
+    assert "devclouddevuibjJ_SESSION_ID" not in response.text
     assert app.state.credentials.credential_data(credential_id)["web_cookie"] == (
         "devclouddevuibjJ_SESSION_ID=abc")
 

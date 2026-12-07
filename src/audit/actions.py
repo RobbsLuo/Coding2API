@@ -39,12 +39,19 @@ ACTION_API_KEY_CREATE = "api_key.create"
 ACTION_API_KEY_UPDATE = "api_key.update"
 ACTION_API_KEY_DELETE = "api_key.delete"
 ACTION_DATA_EXPORT = "data.export"
+# 服务端日志导出：日志已脱敏，但仍是运维视角的全量视图（路由、上游错误、
+# 请求 ID），整份拉走比翻页浏览的暴露面大，单独留痕（含筛选参数与行数）。
+ACTION_LOGS_EXPORT = "logs.export"
 # v45 老库升级后 usage_hourly_dim 的一次性回填（启动自动一次 / 管理台显式重算）：
 # 它决定「按凭证统计 / 按 Key 账单」的历史可见性，属于数据修复，必须留痕。
 ACTION_STATS_HOURLY_BACKFILL = "stats.hourly_backfill"
 ACTION_ALERT_RESOLVE = "alert.resolve"
 ACTION_MODEL_PROBE = "model.probe"
 ACTION_MODEL_PROBE_MANUAL = "model.probe_manual"
+# 按账号单测一个模型（`POST /api/models/availability/probe`）：真出网、消耗该号额度，
+# 与模型级探活（`model.probe`）分开留痕——后者不动凭证，前者专门回答「这个号在这个
+# 模型上到底通不通」。
+ACTION_MODEL_PROBE_ACCOUNT = "model.probe_account"
 ACTION_SETTINGS_UPDATE = "settings.update"
 ACTION_BACKUP_CREATE = "backup.create"
 ACTION_BACKUP_DOWNLOAD = "backup.download"
@@ -68,9 +75,10 @@ ACTIONS: tuple[str, ...] = (
     ACTION_API_KEY_QUOTA,
     ACTION_API_KEY_CREATE, ACTION_API_KEY_UPDATE, ACTION_API_KEY_DELETE,
     ACTION_DATA_EXPORT,
+    ACTION_LOGS_EXPORT,
     ACTION_STATS_HOURLY_BACKFILL,
     ACTION_ALERT_RESOLVE,
-    ACTION_MODEL_PROBE, ACTION_MODEL_PROBE_MANUAL,
+    ACTION_MODEL_PROBE, ACTION_MODEL_PROBE_MANUAL, ACTION_MODEL_PROBE_ACCOUNT,
     ACTION_SETTINGS_UPDATE,
     ACTION_BACKUP_CREATE, ACTION_BACKUP_DOWNLOAD,
     ACTION_BACKUP_DELETE, ACTION_BACKUP_RESTORE,
@@ -108,10 +116,12 @@ ACTION_LABELS: dict[str, str] = {
     ACTION_API_KEY_UPDATE: "编辑 API Key",
     ACTION_API_KEY_DELETE: "删除 API Key",
     ACTION_DATA_EXPORT: "导出数据",
+    ACTION_LOGS_EXPORT: "导出日志",
     ACTION_STATS_HOURLY_BACKFILL: "重算小时汇总",
     ACTION_ALERT_RESOLVE: "标记告警恢复",
     ACTION_MODEL_PROBE: "探活模型",
     ACTION_MODEL_PROBE_MANUAL: "接管模型探活",
+    ACTION_MODEL_PROBE_ACCOUNT: "单测账号模型",
     ACTION_SETTINGS_UPDATE: "修改运行时配置",
     ACTION_ACCESS_FREEZE_UNFREEZE: "解冻访问",
 }

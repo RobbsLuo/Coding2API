@@ -33,7 +33,7 @@ def _allow_fetch_hosts(monkeypatch):
 # ------------------------------------------------------------------ 纯函数
 
 @pytest.mark.parametrize(("code", "status"), [
-    (11101, 400), (11128, 400), (11135, 400),
+    (11101, 400), (11128, 400), (11133, 400), (11135, 400),
     (14018, 429), (1005, 429),
     (11140, 403),
     (99999, 502), ("not-a-number", 502), (None, 502),
@@ -246,6 +246,199 @@ def test_endpoint_search_and_fetch(tmp_path):
     assert searched.json()["results"] == [{"title": "hello"}]
     assert fetched.status_code == 200
     assert fetched.json()["content"] == "sum|100"
+
+
+def test_alpha_search_matches_tools_search_and_exposes_alpha_fields(tmp_path):
+    """Alpha 出口复用同一实现：同查询结果一致，条目正文另给 `text` / `output`。"""
+    provider = _ToolProvider()
+    app = _app(tmp_path, provider)
+    with TestClient(app) as client:
+        headers = _auth(app)
+        tools_response = client.post("/v1/tools/search", headers=headers,
+                                     json={"query": "hello", "max_results": 3})
+        alpha_response = client.post("/v1/alpha/search", headers=headers,
+                                     json={"query": "hello", "max_results": 3})
+    assert alpha_response.status_code == 200
+    base = tools_response.json()["results"]
+    body = alpha_response.json()
+    assert [item["title"] for item in body["results"]] == [i["title"] for i in base]
+    assert body["results"][0]["text"] == ""
+    # Codex CLI 要求 output 是字符串，不是数组
+    assert body["output"] == "hello"
+    # 同一检索实现被两条路径各调一次
+    assert provider.calls == ["t1", "t1"]
+
+
+def test_alpha_search_keeps_upstream_text_and_skips_non_objects(tmp_path):
+    """上游已给 `text` 时不覆盖；非对象条目跳过（防御上游脏数据）。"""
+
+    class TextProvider(_ToolProvider):
+        async def search_web(self, credential_data, **kwargs):
+            return {"provider": "p", "total_results": 2,
+                    "results": [{"title": "a", "snippet": "s", "text": "t"},
+                                "garbage"]}
+
+    app = _app(tmp_path, TextProvider())
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", headers=_auth(app),
+                               json={"query": "q"})
+    assert response.status_code == 200
+    assert response.json()["results"] == [{"title": "a", "snippet": "s", "text": "t"}]
+
+
+def test_alpha_search_accepts_codex_commands_body(tmp_path):
+    """真实 Codex CLI 打的是 `commands.search_query[].q`（对象，不是数组）。"""
+    provider = _ToolProvider()
+    app = _app(tmp_path, provider)
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", headers=_auth(app),
+                               json={"commands": {"search_query": [
+                                   {"q": "codex query", "recency": 7}]},
+                                   "max_results": 3})
+    assert response.status_code == 200
+    assert response.json()["results"] == [{"title": "codex query", "text": ""}]
+    assert response.json()["output"] == "codex query"
+    assert provider.calls == ["t1"]
+
+
+def test_alpha_search_commands_skips_unusable_and_maps_settings(tmp_path):
+    """`commands` 非对象 / `search_query` 非数组 → 原生形状；`settings.filters` domain 透传。"""
+    seen: list = []
+
+    class Recording(_ToolProvider):
+        async def search_web(self, credential_data, **kwargs):
+            seen.append(kwargs)
+            return await super().search_web(credential_data, **kwargs)
+
+    app = _app(tmp_path, Recording())
+    with TestClient(app) as client:
+        fallthrough = client.post("/v1/alpha/search", headers=_auth(app),
+                                  json={"commands": "garbage", "query": "native"})
+        not_list = client.post("/v1/alpha/search", headers=_auth(app),
+                               json={"commands": {"search_query": "x"},
+                                     "query": "native2"})
+        filtered = client.post("/v1/alpha/search", headers=_auth(app), json={
+            "commands": {"search_query": [
+                {"q": "junk"}, "not-an-object", {"q": "kept"}]},
+            "settings": {"filters": {"allowed_domains": ["ok.com"],
+                                     "blocked_domains": ["bad.com"]}}})
+        untyped_settings = client.post("/v1/alpha/search", headers=_auth(app),
+                                       json={"query": "plain", "settings": "x"})
+        untyped_filters = client.post("/v1/alpha/search", headers=_auth(app), json={
+            "commands": {"search_query": [{"q": "plain2"}]},
+            "settings": {"filters": "x"}})
+        untyped_values = client.post("/v1/alpha/search", headers=_auth(app), json={
+            "commands": {"search_query": [{"q": "plain3"}]},
+            "settings": {"filters": {"allowed_domains": "x",
+                                     "blocked_domains": "y"}}})
+    assert fallthrough.json()["results"] == [{"title": "native", "text": ""}]
+    assert not_list.json()["results"] == [{"title": "native2", "text": ""}]
+    # 取第一个可用的 search_query（`junk`），非对象条目跳过
+    assert filtered.json()["results"] == [{"title": "junk", "text": ""}]
+    assert seen[2]["allowed_domains"] == ["ok.com"]
+    assert seen[2]["blocked_domains"] == ["bad.com"]
+    assert seen[3]["allowed_domains"] is None   # settings 非对象 → 不过滤
+    assert seen[4]["allowed_domains"] is None   # filters 非对象 → 不过滤
+    assert seen[5]["blocked_domains"] is None   # 值非数组 → 该 key 忽略
+    assert untyped_settings.status_code == 200
+    assert untyped_filters.status_code == 200
+    assert untyped_values.status_code == 200
+
+
+@pytest.mark.parametrize("commands", [
+    {"search_query": []},
+    {"search_query": [{"q": "   "}]},
+    {"search_query": [{"q": 1}]},
+    {"search_query": ["not-an-object"]},
+])
+def test_alpha_search_commands_without_usable_query(tmp_path, commands):
+    """`search_query` 是数组但没有可用条目 → 400（不静默当成空查询）。"""
+    app = _app(tmp_path, _ToolProvider())
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", headers=_auth(app),
+                               json={"commands": commands})
+    assert response.status_code == 400
+    assert "search_query" in response.text
+
+
+@pytest.mark.parametrize("commands", [{}, {"other": [{"q": "x"}]}])
+def test_alpha_search_commands_without_search_query_falls_back(tmp_path, commands):
+    """`commands` 对象里没有 `search_query` 数组 → 退回原生形状，仍按缺 `query` 报 400。"""
+    app = _app(tmp_path, _ToolProvider())
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", headers=_auth(app),
+                               json={"commands": commands})
+    assert response.status_code == 400
+    assert "query must be a non-empty string" in response.text
+
+
+def test_alpha_search_without_results_array(tmp_path):
+    """上游没给 `results` → 归一成空数组，不 500。"""
+
+    class EmptyProvider(_ToolProvider):
+        async def search_web(self, credential_data, **kwargs):
+            return {"provider": "p"}
+
+    app = _app(tmp_path, EmptyProvider())
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", headers=_auth(app),
+                               json={"query": "q"})
+    assert response.status_code == 200
+    assert response.json()["results"] == []
+    assert response.json()["output"] == ""
+
+
+def test_alpha_search_output_skips_empty_items(tmp_path):
+    """条目既无 title/url/text → 不进 `output`（不产出空块）。"""
+
+    class SparseProvider(_ToolProvider):
+        async def search_web(self, credential_data, **kwargs):
+            return {"provider": "p", "results": [{"site": "a"}, {"title": "t"}]}
+
+    app = _app(tmp_path, SparseProvider())
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", headers=_auth(app),
+                               json={"query": "q"})
+    assert response.status_code == 200
+    assert response.json()["output"] == "t"
+
+
+def test_alpha_search_requires_api_key(tmp_path):
+    """与其它 /v1/* 一致：没 Key 是 401，不是 404。"""
+    app = _app(tmp_path, _ToolProvider())
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", json={"query": "q"})
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize(("body", "match"), [
+    ([1], "JSON object"),
+    ({}, "query must be a non-empty string"),
+    ({"query": "q", "max_results": True}, "max_results must be an integer"),
+    ({"query": "q", "blocked_domains": [1]}, "must be an array of strings"),
+])
+def test_alpha_search_rejects_bad_input(tmp_path, body, match):
+    app = _app(tmp_path, _ToolProvider())
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", headers=_auth(app), json=body)
+    assert response.status_code == 400
+    assert match in response.text
+
+
+@pytest.mark.parametrize(("status", "code"), [
+    (403, "credential_rejected"), (429, "rate_limit_exceeded"),
+])
+def test_alpha_search_maps_tool_rejection(tmp_path, status, code):
+    class Rejecting(_ToolProvider):
+        async def search_web(self, credential_data, **kwargs):
+            raise ToolRejected(status, "nope")
+
+    app = _app(tmp_path, Rejecting())
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", headers=_auth(app),
+                               json={"query": "q"})
+    assert response.status_code == status
+    assert response.json()["error"]["code"] == code
 
 
 @pytest.mark.parametrize(("path", "body", "match"), [
@@ -503,6 +696,20 @@ def test_tools_search_applies_key_rpm_quota(tmp_path):
     assert blocked.json()["error"]["type"] == "quota_exceeded"
     assert "requests per minute" in blocked.json()["error"]["message"]
     assert int(blocked.headers["Retry-After"]) >= 1
+    assert len(provider.calls) == 1
+
+
+def test_alpha_search_applies_key_rpm_quota(tmp_path):
+    """Alpha 出口沿用同一套配额准入：超 RPM 429，且不再打到上游。"""
+    provider = _ToolProvider()
+    app = _quota_app(tmp_path, provider)
+    with TestClient(app) as client:
+        headers = _key_headers(app, quota=json.dumps({"rpm": 1}))
+        first = client.post("/v1/alpha/search", headers=headers, json={"query": "q"})
+        blocked = client.post("/v1/alpha/search", headers=headers, json={"query": "q"})
+    assert first.status_code == 200
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["type"] == "quota_exceeded"
     assert len(provider.calls) == 1
 
 

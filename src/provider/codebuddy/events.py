@@ -61,6 +61,13 @@ _PLAN_EXHAUSTED_CODE = 1005         # 权益/套餐耗尽
 # 内自愈，绝不是凭证或模型的问题。归请求级 → 零动作、仅换号重试。
 # （若归 INVALID，executor 会跳过该上游全部凭证、零重试直接 400）
 _REQUEST_LEVEL_CODES = frozenset({11101, 11128, 11135})
+# 11133「带图 / 带 tools 的请求形态被拒」：上游 2026-12-05/12-06 两个提交
+# （`misakano7545/workbuddy2api-panel` b329a01、585185c）确认该码与**图片格式**
+# 和 tools schema 强相关，先试 tiff→png 转码、实测后又 revert。拒收的是这次
+# 请求的形态，不是凭证或模型：判 INVALID 会 `_skip_provider` 跳过整家上游并以
+# 400 收尾——一次坏图请求就能把整条 CodeBuddy 判成不可用。故归请求级（零冷却、
+# 仍换号），统计单独成 `image_format`（见 `_IMAGE_FORMAT_CODE`）。
+_IMAGE_FORMAT_CODE = 11133
 # 11129「工具 schema 不合规」：上游拒收的是**客户端带来的 JSON Schema**，
 # 与凭证/模型无关。400 形态落 INVALID（跳过整家上游、对外 400、绝不冷却），
 # 403 形态也必须拦在 DEAD 之前——一次 schema 错误不该把整池号硬禁用。
@@ -103,6 +110,15 @@ _ACCOUNT_RESTRICTED_PHRASES: tuple[str, ...] = (
 )
 
 
+# 上游接受的图片 mime（`image_url` 的 data URL 前缀）。白名单外一律在出站前
+# 拦下并回 400：11133 实测与图片格式强相关（tiff 转码方案上游试过又 revert），
+# 发出去只会换来一次请求级拒绝 + 一次换号——多打一次上游、多一条失败统计。
+# 拦截点由 executor 按渠道声明执行（见 `Executor._reject_unsupported_images`），
+# 白名单只在这里定义一次，避免校验与分类两处漂移。
+IMAGE_MIME_WHITELIST = frozenset(
+    {"image/png", "image/jpeg", "image/jpg", "image/webp"})
+
+
 def classify_status(status: int, body: bytes = b"") -> ErrKind:
     """HTTP 状态码 + body 业务码分类。
 
@@ -117,7 +133,9 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
     * 401/403 → session 失效（硬禁用）
     * 404 → 软冷却，不累计错误数
     * 429 + 6004/14003 → 模型级限流（用量超限 / 模型饱和）；429 其他 → 账号级软限流
-    * 400 + 11101/11115/11128/11135 → 请求级错误：不罚号，但仍换号
+    * 400 + 11115 → 上下文超限（统计单独成 CONTEXT）
+    * 400 + 11133 → 带图请求被拒（统计单独成 IMAGE_FORMAT，处置同请求级）
+    * 400 + 11101/11128/11135 → 请求级错误：不罚号，但仍换号
     * 400 其他 → 请求无效（模型不存在等），不冷却凭证
     """
     codes = business_codes(body.decode("utf-8", errors="replace"))
@@ -155,6 +173,11 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
                 if _MODEL_RATE_LIMIT_CODE in codes or _MODEL_SATURATED_CODE in codes
                 else ErrKind.SOFT)
     if status == 400:
+        if _IMAGE_FORMAT_CODE in codes:
+            # 带图/带 tools 的请求形态被拒：不罚号、仍换号，统计单独成类
+            # （归 invalid_request 会让运维去查参数写法，实际是图片格式/工具
+            # schema 的形态问题）。
+            return ErrKind.IMAGE_FORMAT
         if _CONTEXT_OVERFLOW_CODE in codes:
             # 上下文超限：处置同请求级错误（不罚号、仍换号），统计单独成类
             # （见 `_CONTEXT_OVERFLOW_CODE`）。

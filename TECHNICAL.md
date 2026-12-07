@@ -64,6 +64,7 @@ class Usage:
 | `CONCURRENCY` | 并发 / 频率打满 | 只冷却 `(凭证, 模型)`：首枪 60s，同链翻倍，封顶 5m / 30m |
 | `BLOCKED` | `400/404+11102` | `(凭证, 模型)` 负缓存，6h 起翻倍封顶 24h |
 | `REQUEST` | `11101/11128/11135` | 零动作：不冷却、不累计，仅换号 |
+| `IMAGE_FORMAT` | `11133` 带图 / 带 tools 形态被拒 | 同 REQUEST，统计独立成 `image_format` |
 | `CONTEXT` | `11115 prompt is too long` | 同 REQUEST，统计独立成类 |
 | `CAPABILITY` | CodeArts `001001020` | 同 INVALID，统计独立成类 |
 | `NETWORK` | 本机网络 / DNS 失败 | 零动作，不惩罚凭证 |
@@ -80,6 +81,7 @@ class Usage:
 | 并发打满 | — | — | — | CONCURRENCY（CodeArts `TM.00001041`） |
 | 无此模型 | 400/404 + `11102` | 400/404 + `11102` | — | BLOCKED |
 | 请求级错误 | 400 + 11101/11128/11135 | — | 403 | REQUEST |
+| 图片 / tools 形态被拒 | 400 + `11133` | — | — | IMAGE_FORMAT（同 REQUEST 处置） |
 | 工具 schema 拒收 | 400/403 + `11129` | — | — | INVALID |
 | 上下文超限 | 400 + `11115` | — | — | CONTEXT |
 | 限流 / 不存在 | 429 / 404 | 429 / 404 | — | SOFT |
@@ -87,7 +89,8 @@ class Usage:
 | 服务端错误 | 5xx | 5xx | 500 | OTHER |
 | 请求自身无效 | 400 | 400（含 4001） | 400/404/422 | INVALID |
 
-- 回退链未出帧就用尽 → `invalid_request` 改判 400 JSON，含 11128 / 11115 / 11135 / 11129 / 4001 语义。
+- 回退链未出帧就用尽 → `invalid_request` 改判 400 JSON，含 11128 / 11115 / 11133 / 11135 / 11129 / 4001 语义。
+- **图片 mime 白名单**：CodeBuddy 渠道声明 `image_mime_whitelist`（`image/png`、`image/jpeg`、`image/jpg`、`image/webp`）；出站前遍历 `messages[].content[].image_url` **全部**图片的 data URL mime（多图混合载荷里任意一张违规即拦，不是只看第一张），白名单外直接 400（`unsupported image format 'image/tiff': this upstream only accepts …`），不发上游、不冷却凭证、不换号。不做 tiff→png 转码（上游试过又 revert）。
 - 业务码只从 `"code": N` 键值形态提取；`429+6004` 先于 429，`402/14018` 先于状态码兜底。`11158`（套餐不允许）与 `11102` 共用 `MODEL_BLOCKED_CODES`。
 - **RESTRICTED 拦在 `401/403 → DEAD` 之前**：否则写不可逆 `disabled=1`。`Retry-After` 夹在 `[now + 本次时长, now + 24h]`；窗口内**全部**凭证都命中受限 → 渠道级暂停（`cool_provider`，不写 disabled），时长按渠道分档：默认 24h，raccoon 1h（它的风控是账号级，实测第三个号照常 200）。
 - **QUEUE 不换号**：`pinned` 记住被点名凭证；`QUEUE_MAX_ROUNDS = 3`、单轮封顶 `QUEUE_MAX_WAIT_SECONDS = 60s`；`queueCount == 0` 不等，`null` 是未上报；已出帧不重开。
@@ -209,7 +212,9 @@ UNKNOWN = None; EXHAUSTED = -1   # 0-100 已知；None 未知；-1 已耗尽
 - `GENERIC_ALLOWED_ENDPOINTS` 非空只放行名单；留空放行任意 https（`http://` 仅回环），拒绝非 HTTP scheme。请求体深拷 + 强制 `stream=true`；流式复用 `openai_chunk`；`/models` 失败回落 `GENERIC_MODELS`。无签到 / 成长 / 活跃 / 刷新 / 额度探测。
 - 向量：`POST {base}/embeddings` 透传（非流式，`input` 已归一成字符串数组），非 2xx 走 `classify_status` + `Retry-After`，2xx 缺 `data` 数组判协议违规；`/models` 条目按上游 `type == "embedding"` 或 id 含 `embed` / `bge` / `m3e` 推断 `model_type=embedding`（标准 OpenAI `/models` 没有能力字段，不推断则 RAG 客户端在 `/v1/models` 里看不到向量模型）。
 
-**多渠道（`GENERIC_CHANNELS`）**：`main.py::_generic_channel_endpoints` 解析 `名字=端点` 并用**同一套**端点校验，装配成多条 `GenericProvider`（各带 `id=名字` 与独立 pacer）。渠道 id 不是写到代码里的常量，而是配置值，所以消费点必须拿**本次装配**的 `ProviderCatalog`，漏一处就是「功能有但用不了」：
+**多渠道（`GENERIC_CHANNELS`）**：`main.py::_generic_channel_endpoints` 解析 `名字=端点[#协议]`（后缀缺省 `openai`，可写 `anthropic`）并用**同一套**端点校验（看到的是剥掉后缀的纯端点），装配成多条 `GenericProvider`（各带 `id=名字`、独立 pacer 与出站协议）。渠道 id 不是写到代码里的常量，而是配置值，所以消费点必须拿**本次装配**的 `ProviderCatalog`，漏一处就是「功能有但用不了」：
+
+**Anthropic 原生出站（`#anthropic`）**：`provider/generic/protocol.py` 做请求/响应双向转换，`GenericClient` 只多一个端点 + 鉴权头分支。请求打 `{端点}/v1/messages`，头用 `x-api-key` + `anthropic-version: 2023-06-01`（**不**带 `Authorization: Bearer`），体把 chat 的 `system` 消息折成顶层 `system`、`max_tokens` 提到顶层（缺省 8192）、`tools.parameters` 翻成 `input_schema`、连续 `tool` 消息合并成一条 user 的多个 `tool_result`、data URL 图片拆成 `base64` 块。响应侧 `AnthropicStreamParser` 按事件累积（正文逐片发，工具参数攒到 `content_block_stop` 才整块发，因为 `partial_json` 不保证可解析），`message_stop` 补 usage + finish，出口仍是 OpenAI `chat.completion(.chunk)`。错误分类复用 `classify_status`，没有新增异常路径；这类实例没有 `/embeddings`，调用显式报协议违规。
 
 1. `engine/model_resolver.py::ProviderCatalog`——内置渠道静态元组 + 本 app 的 `dynamic` 名字，**不可变值**，`build_app` 构造一次后注入 executor / 路由 / 别名解析；构造即校验动态名与内置重名（直接抛，不留半污染状态）。`@渠道` 与别名解析一律用它，直接读 `KNOWN_PROVIDERS` 会把动态渠道判成未知（同进程第二个 app 也不会串味）。
 2. `provider/tos.py::tos_for(provider_id, catalog)`——未登记名字回落 `_UNKNOWN`（gray）。动态渠道按 `catalog.dynamic` 判定并沿用 `generic` 的 green：同一类凭证（部署者自己的 Bearer key），不因名字不同降级。导入期 `_MISSING` 只校验**内置**渠道。
@@ -220,7 +225,7 @@ UNKNOWN = None; EXHAUSTED = -1   # 0-100 已知；None 未知；-1 已耗尽
 ### 3.13 内置检索工具与 503 拆解
 
 - 检索 `/agenttool/v1/search` 与 `/agenttool/v1/webfetch`（官方 CLI 2.185.0 解包）。搜索 `{query, type:"text2text", max_results:5, allowed_domains?, freshness?}`；抓取 `{url, format:"markdown", prompt, timeout, max_length}`；**不落 `usage_events`**。
-- 私有信封 `code == 0` 取 `data`；`11101/11128/11135` → 400、`14018/1005` → 429、`11140` → 403、其余 → 502。选号 `pick_aux` 不做模型级冷却，但账号级冷却 / 禁用 / 限额 / 在途生效。
+- 私有信封 `code == 0` 取 `data`；`11101/11128/11133/11135` → 400、`14018/1005` → 429、`11140` → 403、其余 → 502。选号 `pick_aux` 不做模型级冷却，但账号级冷却 / 禁用 / 限额 / 在途生效。
 - 全池耗尽按 `disabled → paused → cooling → model_cooled → limits → inflight → tried → selectable` 归类计数，拼进 503 文案与 WARN 日志；只列非零项。
 
 ## 4. Provider 接口
@@ -339,7 +344,7 @@ WPS 账号 cookie + 一次对话三条请求。凭据接受整段 Cookie / 裸 `
 - 端点 `https://copilot.tencent.com`；`POST /v2/chat/completions` **只支持流式**（非流式本地聚合）。头 `Authorization` + `X-User-Id` + `X-Domain` + `X-Enterprise-Id` + `X-Department-Info`（部门名 UTF-8 百分号编码）。设备码认证：`POST /v2/plugin/auth/state?platform=CLI` → 轮询 `POST /v2/plugin/auth/token?state=`；账号切换 `/v2/plugin/login/account`、`/v2/plugin/accounts`。
 - 额度：个人版 `POST /v2/billing/meter/get-user-resource`（`CycleCapacity*Precise`）；企业版 `POST /v2/billing/meter/get-enterprise-user-usage`（`credit` 已用、`limitNum` 总额）。签到 `POST /billing/meter/daily-checkin`。成长中心 `/v2/activity/growth`：只读 `buddy/travel/status|config`、`tasks`、`streak`、`redeem/summary`、`lottery/chances`、`buddy/quota`、`energy`；写入 `claim|depart`、`tasks/accept`、`/tasks/{code}/claim`、`makeup-cards/use`、`redeem`、`lottery/draw`、`buddy/open`。五态 `accept_status`，接单 body 复数数组，`*_granted` 实发。
 - OAuth 路径可能不回填 `account_uid`/`user_id` → 同账号隔离回落 `credential_id`；活跃上报 `POST /v2/report`（默认关），`userId` 缺失回 200 `code:0` 但静默丢弃。
-- 错误码：`6004` / `14003` 模型级；`11102` / `11158` 无此模型 / 套餐不允许（负缓存）；`11129` 工具 schema 拒收；`14018` 积分耗尽；`1005` 权益耗尽；`11140` 账号风控；`11101/11115/11128/11135` 请求级。`6004` 不给 `Retry-After`，恢复时刻只在 `msg` 正文。
+- 错误码：`6004` / `14003` 模型级；`11102` / `11158` 无此模型 / 套餐不允许（负缓存）；`11129` 工具 schema 拒收；`14018` 积分耗尽；`1005` 权益耗尽；`11140` 账号风控；`11101/11115/11128/11133/11135` 请求级（`11133` 统计单列 `image_format`）。`6004` 不给 `Retry-After`，恢复时刻只在 `msg` 正文。
 
 ### 5.10 TRAE SOLO（`trae`）
 
@@ -509,7 +514,7 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 - 双写：`record()` 写明细 + 增量累加当前小时；`rollup_hourly` 每 5 分钟只重算最近 `ROLLUP_OVERLAP_SECONDS`（2h，整点对齐）而非全量，幂等。
 - **老库回填（v45）**：周期 rollup 只覆盖最近 2 小时，升级前的历史小时不会自己进 `usage_hourly_dim`。`stats.rollup.HourlyDimBackfill` 以「表空 + 明细有行」为条件，在启动 lifespan 里跑一次全量 rollup（`asyncio.to_thread`，不阻塞启动，失败只记 WARNING 并在下次启动重试），完成后条件自然不再成立（幂等，无需另写哨兵行）。回填与 `RetentionTask` 的周期 rollup 共用模块级 `ROLLUP_BACKFILL_LOCK`，同一时刻只有一个写者在重算汇总表；已在跑时重复调用返回 `skipped='running'`。管理台 `/api/stats/hourly-backfill`（GET 状态 / POST 重算 / POST dismiss，operator+，重算写审计 `stats.hourly_backfill`）是观测与人工兜底入口。只回填仍在明细保留期内的区间，更早的历史不可恢复、不伪造。
 - 成本 = 刊例价 × token（输入 − 命中 / 命中 / 输出三段），写入时按 `USD_CNY_RATE` 折 CNY，历史不重算；匹配不到不计（`cost_known=0`）。
-- 失败归因：`failures` 是尝试口径，`rescued` 为同用户同 `request_id` 另有成功行，`failures − rescued` 为未救回次数。`BLOCKED` → `model_not_found`；`CONTEXT` → `context_overflow`；`CAPABILITY` → `model_capability`；`NETWORK` → `network_error`；`SOFT` → `rate_limit`。
+- 失败归因：`failures` 是尝试口径，`rescued` 为同用户同 `request_id` 另有成功行，`failures − rescued` 为未救回次数。`client_disconnect`（客户端自己关页面/断连）**是非上游故障**：与 `window_error_rate` 告警共用 `query.NON_UPSTREAM_ERROR_TYPES` / `not_non_upstream_sql()`，从 `failures` 与错误率分子中排除（NULL / 空串仍算失败，不丢历史行），原 `/api/stats/errors` 响应另以 `client_disconnect` 字段单列计数下发，面板显示为「非上游故障（客户端断连）」、不参与「谁最该修」排序；分母仍是全部请求。`BLOCKED` → `model_not_found`；`CONTEXT` → `context_overflow`；`CAPABILITY` → `model_capability`；`NETWORK` → `network_error`；`SOFT` → `rate_limit`。
 - 时序指标在聚合后相除，无样本给 `null`；时间轴补小时（上限 `MAX_DENSE_HOURS` 92 天）。实时流 `GET /api/stats/events/stream`：进程内广播，订阅者有界 200、上限 8，超出 429 + `Retry-After: 10`。列表排序 `sort` 白名单 + `order`，未知键回落默认；分页 `limit` + `offset` + `total`。
 
 ## 10. 后台任务
@@ -542,9 +547,9 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 
 ### 11.0 端点总览
 
-**外部（API Key）**：`POST /v1/chat/completions`（`n` 只接受 1）、`POST /v1/embeddings`（非流式，`input` 收字符串或字符串数组，仅 `encoding_format=float`；未知模型 → 404 `model_not_found`，`stream=true` → 400 `invalid_request`）、`POST /v1/responses`、`POST /v1/messages` + `POST /v1/messages/count_tokens`、`POST /v1beta/models/{model}:{generateContent|streamGenerateContent|countTokens}` + `GET /v1beta/models`、`GET /v1/models` + `GET /v1/models/{id}`（对外 id / 展示名 / 任一渠道原 id 三种写法，不存在或不在 Key 白名单 → 404 `model_not_found`）、`GET /anthropic/v1/models`（Anthropic 形状的 `anthropic/<渠道>/<模型>` 合成列表：按渠道展开、每渠道只列有可用凭证的模型，`limit` 默认全量、上限 1000，`has_more` 恒 false；该合成 id 原样回填 `/v1/messages` 时由 `model_resolver.strip_anthropic_prefix` 剥掉前导 `anthropic/` 后按 `模型@渠道` 解析，剥完对不上渠道则回落原有扁平名逻辑）、`GET /v1/usage?days=1|7|30`（只查本 Key 明细）、`GET /v1/user/balance`、`GET /health`、`GET /healthz`、`GET /metrics`。
+**外部（API Key）**：`POST /v1/chat/completions`（`n` 只接受 1）、`POST /v1/embeddings`（非流式，`input` 收字符串或字符串数组，仅 `encoding_format=float`；未知模型 → 404 `model_not_found`，`stream=true` → 400 `invalid_request`）、`POST /v1/responses`、`POST /v1/messages` + `POST /v1/messages/count_tokens`、`POST /v1beta/models/{model}:{generateContent|streamGenerateContent|countTokens}` + `GET /v1beta/models`、`GET /v1/models` + `GET /v1/models/{id}`（对外 id / 展示名 / 任一渠道原 id 三种写法，不存在或不在 Key 白名单 → 404 `model_not_found`）、`GET /anthropic/v1/models`（Anthropic 形状的 `anthropic/<渠道>/<模型>` 合成列表：按渠道展开、每渠道只列有可用凭证的模型，`limit` 默认全量、上限 1000，`has_more = 截断前总数 > 返回条数`（被 `limit` 截断即 true，不实现游标分页，`after_id` / `before_id` 忽略）；该合成 id 原样回填 `/v1/messages` 时由 `model_resolver.strip_anthropic_prefix` 剥掉前导 `anthropic/` 后按 `模型@渠道` 解析，剥完对不上渠道则回落原有扁平名逻辑）、`GET /v1/usage?days=1|7|30`（只查本 Key 明细）、`GET /v1/user/balance`、`GET /health`、`GET /healthz`、`GET /metrics`。
 
-**管理台（Cookie + RBAC）**：`/api/credentials`（`checkin` / `toggle` / `revive` / `probe` / `activity` / `pin` / `accounts/select` / `export` / `batch` / `batch-import` / `limits` / `tags` / `weight` / `login-secret` / `web-cookie`）、`/api/api-keys`、`/api/users`（`policy` / `disable` / `enable` / `reset-password`，**无 DELETE**）、`/api/model-catalog`、`/api/models/availability`、`/api/settings`、`/api/tasks` + `POST /api/tasks/{key}/run`、`/api/alerts` + `POST /api/alerts/{id}/resolve`、`/api/upstream-status`、`/api/stats/*`、`/api/billing`、`/api/logs` + `/api/logs/stream`、`/api/backups` + `/api/backups/restore`、`/api/nav-badges`、`/api/auth/*`、`/api/audit`、`GET /authorize`。列表端点统一 `sort` + `order`，未知键回落默认。
+**管理台（Cookie + RBAC）**：`/api/credentials`（`checkin` / `toggle` / `revive` / `probe` / `activity` / `pin` / `accounts/select` / `export` / `batch` / `batch-import` / `limits` / `tags` / `weight` / `login-secret` / `web-cookie`）、`/api/api-keys`、`/api/users`（`policy` / `disable` / `enable` / `reset-password`，**无 DELETE**）、`/api/model-catalog`、`/api/models/availability`（含 `POST /api/models/availability/probe` 按账号单测一个模型）、`/api/settings`、`/api/tasks` + `POST /api/tasks/{key}/run`、`/api/alerts` + `POST /api/alerts/{id}/resolve`、`/api/upstream-status`、`/api/stats/*`、`/api/billing`、`/api/logs` + `/api/logs/stream`、`/api/backups` + `/api/backups/restore`、`/api/nav-badges`、`/api/auth/*`、`/api/audit`、`GET /authorize`。列表端点统一 `sort` + `order`，未知键回落默认。
 
 ### 11.1 余额、健康检查与指标
 

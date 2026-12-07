@@ -18,9 +18,11 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from ..model_naming import split_anthropic_prefix
+
 KNOWN_PROVIDERS = ("codebuddy", "codebuddy_intl", "trae", "zen", "kilo", "qoder",
                    "codearts", "officeace", "raccoon", "lingxi", "copilot",
-                   "qwen_code", "generic")
+                   "qwen_code", "opencode_go", "generic")
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,11 +111,6 @@ def ordered_fallback_chain(model: str, groups: dict[str, tuple[str, ...]]) -> tu
     return ()
 
 
-#: Anthropic 出口合成模型 id 的命名空间前缀（`anthropic/<渠道>/<模型>`）。
-#: 只作前缀命名空间，解析时剥掉，不参与渠道/模型匹配。
-ANTHROPIC_MODEL_PREFIX = "anthropic/"
-
-
 @dataclass(frozen=True, slots=True)
 class ModelTarget:
     model: str                        # 归一化后的模型名（去掉 @provider）
@@ -132,17 +129,14 @@ def strip_anthropic_prefix(raw: str,
     的 `dots-studio/dots-3-note-preview:free`）则回落原串，交给原有扁平名逻辑
     与报错——绝不能把「剥前缀」变成一条新的静默失败路径。
 
-    大小写不敏感（客户端可能把 id 规整过）；`anthropic/` 之外的前缀一律不认。
+    剥前缀本身是 `model_naming.split_anthropic_prefix`（与白名单侧同一份）；
+    这里只多做一步 catalog 校验：渠道不认识就回落原串，不造新的失败路径。
     """
     catalog = catalog if catalog is not None else ProviderCatalog()
-    lowered = raw.lower()
-    if not lowered.startswith(ANTHROPIC_MODEL_PREFIX):
+    alias = split_anthropic_prefix(raw)
+    if alias is None or alias.rpartition("@")[2] not in catalog:
         return raw
-    rest = raw[len(ANTHROPIC_MODEL_PREFIX):]
-    provider, separator, name = rest.partition("/")
-    if not separator or not name or provider.strip().lower() not in catalog:
-        return raw
-    return f"{name.strip()}@{provider.strip().lower()}"
+    return alias
 
 
 def resolve(model: str | None, default_model: str,

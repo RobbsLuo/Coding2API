@@ -26,7 +26,8 @@ export type BuiltinProvider =
   | "raccoon"
   | "lingxi"
   | "copilot"
-  | "qwen_code";
+  | "qwen_code"
+  | "opencode_go";
 import { tr } from "../i18n";
 
 export type Provider = BuiltinProvider | (string & {});
@@ -738,21 +739,24 @@ export interface CheckinResult {
 }
 
 /** 批量动作：与后端 `BATCH_ACTIONS` 同口径（只收已有单条端点的动作）。 */
-export type BatchAction = "probe" | "toggle" | "checkin" | "revive";
+export type BatchAction = "probe" | "toggle" | "checkin" | "revive" | "growth";
 
 /**
  * 批量执行结果的一行。
  *
  * `detail` 的形状随动作变化（probe → ProbeResult，checkin → CheckinResult，
- * toggle/revive → 无）。逐条成功与否看 `ok`，失败原因看 `error`——两者分开
- * 是因为「探测完成但上游拒绝」是 ok=false 的**正常结果**（detail 里有 reason），
- * 而 error 表示这条根本没执行到上游（凭证不存在 / 渠道不支持 / 意外异常）。
+ * growth → GrowthRunResult，toggle/revive → 无）。逐条成功与否看 `ok`，失败原因看
+ * `error`——两者分开是因为「探测完成但上游拒绝」是 ok=false 的**正常结果**
+ * （detail 里有 reason），而 error 表示这条根本没执行到上游（凭证不存在 /
+ * 渠道不支持 / 意外异常）。
  */
 export interface BatchResultRow {
   id: string;
   ok: boolean;
   error?: string;
-  detail?: ProbeResult | CheckinResult;
+  detail?: ProbeResult | CheckinResult | GrowthRunResult;
+  /** 仅 growth：整轮只剩 skipped/idle（不可逆闸门挡住），没真执行。 */
+  skipped?: boolean;
 }
 
 export interface BatchResult {
@@ -1149,4 +1153,11 @@ export interface StatsHourlyBackfillStatus {
   dismissed: boolean;
   /** 明细保留期（天）：更早的历史不可恢复，文案要如实说明 */
   retention_days: number;
+  /**
+   * 孤儿行：汇总里有、明细已无的全维度汇总行数。只统计明细仍在保留期内的小时。
+   * 重算（整行 REPLACE、不删行）消不掉它们，故与 `pending` 判定无关，只供诊断。
+   */
+  dim_orphans: number;
+  /** 孤儿行：小时汇总侧同上口径的行数。 */
+  hourly_orphans: number;
 }

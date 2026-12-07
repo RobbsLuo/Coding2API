@@ -34,8 +34,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts._common import backup  # noqa: E402
-from src.config import load_settings  # noqa: E402
+from src.config import Settings, load_settings  # noqa: E402
 from src.db.conn import Database  # noqa: E402
+from src.db.repo import RuntimeSettingsRepository  # noqa: E402
+from src.runtime_settings import load_runtime_settings  # noqa: E402
 from src.stats.backfill import pending_hourly  # noqa: E402
 from src.stats.collector import StatsCollector  # noqa: E402
 
@@ -51,10 +53,31 @@ def _span_text(span: tuple[int, int] | None) -> str:
     return "—" if span is None else f"{_stamp(span[0])} ~ {_stamp(span[1])}"
 
 
+def effective_retention_days(database: Database, override: int | None = None) -> int:
+    """孤儿计数的下界：显式 `--retention-days` > 运行时热更值 > env 默认。
+
+    与清理任务（`RetentionTask` → `purge_expired`）同口径：管理台把保留期改成
+    7 天而脚本仍按 45 天算，会把已永久化的历史误报成脏汇总。`--db` 显式指定时
+    可能不在有 `.env` 的环境里跑，`load_settings()` 失败就退回默认值，不让脚本
+    因为一个非必填配置整体失败。
+    """
+    if override is not None:
+        return override
+    try:
+        base = load_settings()
+    except Exception:  # noqa: BLE001 - 脚本容错：拿不到 env 就用默认值
+        base = Settings(_env_file=None, app_secret="rollup-hourly-script")
+    return int(load_runtime_settings(
+        base, RuntimeSettingsRepository(database)).retention_days)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="按明细重算历史小时汇总（补齐分组统计）")
     parser.add_argument("--db", help="SQLite 路径（默认 DATA_DIR/coding2api.sqlite3）")
     parser.add_argument("--apply", action="store_true", help="实际写库（默认只预览）")
+    parser.add_argument("--retention-days", type=int, default=None,
+                        help="明细保留期（天），孤儿行只统计保留期内的小时"
+                             "（默认读配置 RETENTION_DAYS）")
     args = parser.parse_args(argv)
 
     db_path = Path(args.db) if args.db else Path(load_settings().db_path)
@@ -62,13 +85,22 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"数据库不存在: {db_path}")
 
     database = Database(db_path)
-    report = pending_hourly(database.connect())
+    retention_days = effective_retention_days(database, args.retention_days)
+    conn = database.connect()
+    report = pending_hourly(conn, retention_days=retention_days)
     print(f"明细 {report['events']} 条，时间 {_span_text(report['events_span'])}")
     print(f"汇总 {report['hourly']} 行 / 全维度 {report['hourly_dim']} 行，"
           f"时间 {_span_text(report['hourly_span'])}")
+    # 孤儿（汇总有、明细已无）与缺口分开报：`--apply` 是整行 REPLACE、不删行，
+    # 重算消不掉它们，误导成「重算即修好」比不报更糟。
+    print(f"孤儿行（汇总有、明细已无，仅统计 {retention_days} 天保留期内）："
+          f"小时汇总 {report['hourly_orphans']} 行，"
+          f"全维度汇总 {report['dim_orphans']} 行")
     gaps = report["missing"] + report["mismatched"] + report["dim_gaps"]
     if gaps == 0:
         print("小时汇总与明细一致，无需重算")
+        if report["hourly_orphans"] or report["dim_orphans"]:
+            print("（上面的孤儿行不会被 --apply 清理：重算只整行 REPLACE，不删行）")
         return 0
     print(f"待重算：缺汇总行 {report['missing']} 个分组键，"
           f"数值不符 {report['mismatched']} 个，全维度缺口 {report['dim_gaps']} 行")

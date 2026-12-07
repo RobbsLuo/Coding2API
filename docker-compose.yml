@@ -175,6 +175,12 @@ services:
       # OpenCode Zen 免费层端点与其白名单（Zen 无凭证；白名单仅防误配）
       ZEN_API_ENDPOINT: ${ZEN_API_ENDPOINT:-https://opencode.ai}
       ZEN_ALLOWED_ENDPOINTS: ${ZEN_ALLOWED_ENDPOINTS:-https://opencode.ai}
+      # OpenCode Go（$10 订阅档）：与 zen 同厂不同套餐，端点/白名单各自独立
+      OPENCODE_GO_API_ENDPOINT: ${OPENCODE_GO_API_ENDPOINT:-https://opencode.ai}
+      OPENCODE_GO_ALLOWED_ENDPOINTS: ${OPENCODE_GO_ALLOWED_ENDPOINTS:-https://opencode.ai}
+      # Go 出站协议族：openai（默认）/ anthropic / gemini
+      OPENCODE_GO_PROTOCOL: ${OPENCODE_GO_PROTOCOL:-openai}
+      OPENCODE_GO_USER_AGENT: ${OPENCODE_GO_USER_AGENT:-opencode/latest/cli}
       # Zen 门禁要求的 UA 版本（低于上游阈值会被 426 拒绝）
       ZEN_OPENCODE_VERSION: ${ZEN_OPENCODE_VERSION:-1.18.0}
       # 门禁移动靶：根路径 / 清单根 / 工具集合 / UA 模板 / 客户端档位
@@ -230,6 +236,8 @@ services:
       CODEBUDDY_INTL_CHAT_MIN_INTERVAL: ${CODEBUDDY_INTL_CHAT_MIN_INTERVAL:-5}
       # Zen 聊天最小间隔（秒）：独立节流器，0（默认）关闭
       ZEN_CHAT_MIN_INTERVAL: ${ZEN_CHAT_MIN_INTERVAL:-0}
+      # OpenCode Go 聊天最小间隔（秒）：独立节流器，0（默认）关闭
+      OPENCODE_GO_CHAT_MIN_INTERVAL: ${OPENCODE_GO_CHAT_MIN_INTERVAL:-0}
       # Kilo 聊天最小间隔（秒）：独立节流器，0（默认）关闭
       KILO_CHAT_MIN_INTERVAL: ${KILO_CHAT_MIN_INTERVAL:-0}
       # 小浣熊聊天最小间隔（秒）与每账号并发上限（实测 5 并发放行、第 6 个 429）
@@ -292,6 +300,10 @@ services:
       SHORT_COOLDOWN_WAIT_SECONDS: ${SHORT_COOLDOWN_WAIT_SECONDS:-0}
       # 非流式出口保活（秒）：N 秒内没聚合完就转 chunked 吐空白心跳；0 关闭
       NONSTREAM_KEEPALIVE_SECONDS: ${NONSTREAM_KEEPALIVE_SECONDS:-0}
+      # Responses 多轮会话拼接（previous_response_id）：关掉即恢复「一律 400」
+      RESPONSES_SESSION_CACHE: ${RESPONSES_SESSION_CACHE:-true}
+      RESPONSES_SESSION_TTL_SECONDS: ${RESPONSES_SESSION_TTL_SECONDS:-86400}
+      RESPONSES_SESSION_MAX_PER_KEY: ${RESPONSES_SESSION_MAX_PER_KEY:-200}
       # 单账号在途请求上限（跨渠道全局）；0 = 不限
       MAX_INFLIGHT_PER_CREDENTIAL: ${MAX_INFLIGHT_PER_CREDENTIAL:-0}
       # Prometheus 指标出口（GET /metrics，无鉴权，与 /healthz 同口径）；false 关闭

@@ -6,11 +6,15 @@ import {
   useBlockModel,
   useModelCatalogPage,
   useModelProbes,
+  useProbeAccountModel,
   useProbeModel,
   useSetProbeManual,
 } from "../api/modelExtrasHooks";
+import { useCredentials } from "../api/hooks";
+import { ApiError } from "../api/client";
 import {
   probeStateLabel,
+  type AccountProbeResult,
   type ModelCatalogRow,
   type ModelListDegraded,
   type ModelProbeRow,
@@ -47,7 +51,7 @@ import {
   TableRow,
   Tabs,
 } from "../ui";
-import type { ModelCatalogEntry } from "../api/types";
+import type { Credential, ModelCatalogEntry } from "../api/types";
 
 /** 币种切换：价格原始单位是 USD / 百万 token，成本展示以人民币为主，两者都提供。 */
 type Currency = "USD" | "CNY";
@@ -137,38 +141,119 @@ function AvailabilityCell({
   windowDays,
   busy,
   onBlock,
+  credentials,
+  probeCredentialId,
+  onPickCredential,
+  probing,
+  onProbe,
+  probeResult,
 }: {
   row: ModelCatalogRow;
   windowDays: number;
   busy: boolean;
   onBlock: () => void;
+  /** 可选账号（已按该模型「哪些渠道能提供」过滤，标签仍带渠道前缀）。 */
+  credentials: Credential[];
+  probeCredentialId: string;
+  onPickCredential: (credentialId: string) => void;
+  probing: boolean;
+  onProbe: (model: string, credentialId: string) => void;
+  probeResult?: AccountProbeResult;
 }) {
   const suspected = row.suspected;
-  if (!suspected) return <span className="text-muted-foreground">—</span>;
+  // 探测目标名：疑似下线行用网关侧名（聚合里的名），否则用目录 id。
+  const probeModel = suspected?.model ?? row.id;
+  // 账号下拉只列「当前渠道真能提供这个模型」的凭证（后端 `providers`）：
+  // 选别的渠道的号必然 404（该渠道目录里没有这个模型），不如直接不列。
+  // 字段缺失（老后端 / 尚未装配目录）时退回全量，保持可用。
+  const credentialsHere = row.providers === undefined
+    ? credentials
+    : credentials.filter((item) => row.providers!.includes(item.provider));
+  // 选中值必须落在候选列表里：换了行 / 换了筛选后不能留住一个不存在的选项。
+  const picked = credentialsHere.some((item) => item.id === probeCredentialId)
+    ? probeCredentialId
+    : credentialsHere[0]?.id ?? "";
   return (
-    <div className="space-y-1" data-testid={`model-availability-${row.id}`}>
-      <div className="flex flex-wrap items-center gap-1">
-        <Badge tone="warn" dot>
-          {tr("近 {0} 天失败 {1} 次", [windowDays, suspected.failures])}
-        </Badge>
-        {suspected.blocked && <Badge tone="muted">{tr("已屏蔽")}</Badge>}
+    <div className="space-y-1">
+      {suspected ? (
+        <div data-testid={`model-availability-${row.id}`}>
+          <div className="flex flex-wrap items-center gap-1">
+            <Badge tone="warn" dot>
+              {tr("近 {0} 天失败 {1} 次", [windowDays, suspected.failures])}
+            </Badge>
+            {suspected.blocked && <Badge tone="muted">{tr("已屏蔽")}</Badge>}
+          </div>
+          <div className="text-muted-foreground" title={tr("最后一次失败的请求时刻")}>
+            {suspected.provider} · {formatTime(suspected.last_failed_at)}
+          </div>
+          <Button
+            variant="default"
+            size="sm"
+            data-testid={`model-block-${row.id}`}
+            disabled={busy || suspected.blocked}
+            title={suspected.blocked
+              ? tr("该模型已命中当前黑名单")
+              : tr("把 {0} 追加进 MODEL_BLOCKLIST（走设置写接口，记审计）", [suspected.model])}
+            onClick={onBlock}
+          >
+            <Ban className="size-3" />
+            {tr("加入黑名单")}
+          </Button>
+        </div>
+      ) : (
+        <span className="text-muted-foreground">—</span>
+      )}
+      {/* 单测：逐行选号 + 真出网一次，就地显示 error_type 与延迟。 */}
+      <div className="space-y-1 border-t pt-1">
+        <select
+          className="w-full rounded border bg-transparent px-1 py-0.5 text-xs"
+          data-testid={`model-probe-credential-${row.id}`}
+          value={picked}
+          disabled={credentialsHere.length === 0}
+          title={tr("选择要单测的账号")}
+          onChange={(event) => onPickCredential(event.target.value)}
+        >
+          {credentialsHere.length === 0 ? (
+            <option value="">{tr("该模型暂无可单测渠道")}</option>
+          ) : (
+            credentialsHere.map((item) => (
+              <option key={item.id} value={item.id}>
+                {`${item.provider} · ${item.nickname || item.id.slice(0, 8)}`}
+              </option>
+            ))
+          )}
+        </select>
+        <Button
+          variant="default"
+          size="sm"
+          data-testid={`model-probe-account-${row.id}`}
+          disabled={probing || picked === ""}
+          title={tr("用该账号发一次单轮非流式请求（超时 20s、不重试），结果写失败聚合")}
+          onClick={() => onProbe(probeModel, picked)}
+        >
+          <RefreshCw className={`size-3 ${probing ? "animate-spin" : ""}`} />
+          {probing ? tr("单测中…") : tr("单测")}
+        </Button>
+        {probeResult && (
+          <div
+            className="text-xs break-all"
+            data-testid={`model-probe-result-${row.id}`}
+            title={probeResult.message}
+          >
+            <Badge tone={probeResult.ok ? "ok" : "danger"} dot>
+              {probeResult.ok
+                ? tr("通 · {0}ms", [probeResult.latency_ms])
+                : tr("{0} · {1}ms", [probeResult.error_type || tr("失败"),
+                                      probeResult.latency_ms])}
+            </Badge>
+            {probeResult.upstream_status !== null && (
+              <span className="ml-1 text-muted-foreground">
+                HTTP {probeResult.upstream_status}
+              </span>
+            )}
+          </div>
+        )}
       </div>
-      <div className="text-muted-foreground" title={tr("最后一次失败的请求时刻")}>
-        {suspected.provider} · {formatTime(suspected.last_failed_at)}
-      </div>
-      <Button
-        variant="default"
-        size="sm"
-        data-testid={`model-block-${row.id}`}
-        disabled={busy || suspected.blocked}
-        title={suspected.blocked
-          ? tr("该模型已命中当前黑名单")
-          : tr("把 {0} 追加进 MODEL_BLOCKLIST（走设置写接口，记审计）", [suspected.model])}
-        onClick={onBlock}
-      >
-        <Ban className="size-3" />
-        {tr("加入黑名单")}
-      </Button>
     </div>
   );
 }
@@ -389,6 +474,12 @@ export function ModelCatalogPage() {
   const { toasts, push, dismiss } = useToasts();
   const block = useBlockModel(session.username);
   const probes = useModelProbes(session.username);
+  // 按账号单测一个模型：账号候选 + 逐行选择 + 逐行结果（就地展示，不弹窗）。
+  const credentialsQuery = useCredentials(session.username);
+  const accountProbe = useProbeAccountModel(session.username);
+  const [probeCredential, setProbeCredential] = useState<Record<string, string>>({});
+  const [probeResults, setProbeResults] = useState<Record<string, AccountProbeResult>>({});
+  const [probingRow, setProbingRow] = useState("");
   const probeNow = useProbeModel(session.username);
   const probeManual = useSetProbeManual(session.username);
 
@@ -426,6 +517,36 @@ export function ModelCatalogPage() {
       </div>
     );
   }
+
+  /** 单测一个模型：用该行选中的账号真出网一次，结果就地展示（不弹窗）。 */
+  const runAccountProbe = async (rowId: string, model: string,
+                                 credentialId: string) => {
+    if (credentialId === "") return;
+    setProbingRow(rowId);
+    try {
+      const result = await accountProbe.mutateAsync({ credentialId, model });
+      setProbeResults((prev) => ({ ...prev, [rowId]: result }));
+      push({
+        tone: result.ok ? "ok" : "warn",
+        testId: "model-account-probe-toast",
+        content: result.ok
+          ? tr("{0} 单测通过（{1}ms）", [model, result.latency_ms])
+          : tr("{0} 单测失败：{1}（{2}ms）", [model, result.error_type || tr("失败"),
+                                             result.latency_ms]),
+      });
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : String(caught);
+      push({
+        tone: "danger",
+        testId: "model-account-probe-toast",
+        content: caught instanceof ApiError && caught.code === "rate_limited"
+          ? tr("刚测过这个账号 + 模型，请 30 秒后再试")
+          : tr("单测失败：{0}", [message]),
+      });
+    } finally {
+      setProbingRow("");
+    }
+  };
 
   const addToBlocklist = async (row: ModelCatalogRow) => {
     const pattern = row.id;
@@ -690,6 +811,14 @@ export function ModelCatalogPage() {
                             windowDays={windowDays}
                             busy={block.isPending}
                             onBlock={() => void addToBlocklist(row)}
+                            credentials={credentialsQuery.data?.credentials ?? []}
+                            probeCredentialId={probeCredential[row.id] ?? ""}
+                            onPickCredential={(credentialId) => setProbeCredential(
+                              (prev) => ({ ...prev, [row.id]: credentialId }))}
+                            probing={probingRow === row.id}
+                            onProbe={(model, credentialId) =>
+                              void runAccountProbe(row.id, model, credentialId)}
+                            probeResult={probeResults[row.id]}
                           />
                         </TableCell>
                       </TableRow>

@@ -99,3 +99,66 @@ export function subscribeLogs(options: {
     source.close();
   };
 }
+
+/** 导出筛选（与列表同语义：空串 / undefined 一律按「不过滤」）。 */
+export interface LogsExportFilters {
+  provider?: string;
+  credentialId?: string;
+  level?: string;
+  requestId?: string;
+  since?: number;
+}
+
+export type LogsExportFormat = "csv" | "jsonl";
+
+export interface LogsExport {
+  blob: Blob;
+  rowCount: number;
+  /** 命中 5000 行上限被截断：页面需提示收窄筛选。 */
+  truncated: boolean;
+  filename: string;
+}
+
+/**
+ * `GET /api/logs/export?format=csv|jsonl`：把命中筛选的日志整份拉下来。
+ *
+ * 服务端是 operator 起（viewer 403），文件名由后端给（带时间戳），这里只负责
+ * 把 `Content-Disposition` 里的名字取出来，取不到就按格式兜一个。
+ */
+export async function fetchLogsExport(
+  format: LogsExportFormat,
+  filters: LogsExportFilters = {},
+): Promise<LogsExport> {
+  const search = new URLSearchParams({ format });
+  if (filters.provider) search.set("provider", filters.provider);
+  if (filters.credentialId) search.set("credential_id", filters.credentialId);
+  if (filters.level) search.set("level", filters.level);
+  if (filters.requestId) search.set("request_id", filters.requestId);
+  if (filters.since !== undefined) search.set("since", String(filters.since));
+  const response = await fetch(`/api/logs/export?${search.toString()}`, {
+    credentials: "same-origin",
+    headers: { "Accept-Language": acceptLanguageHeader() },
+  });
+  if (!response.ok) {
+    let code = "export_failed";
+    let message = `导出失败（HTTP ${response.status}）`;
+    try {
+      const body = (await response.json()) as { error?: { code?: string; message?: string } };
+      if (body?.error) {
+        code = body.error.code ?? code;
+        message = body.error.message ?? message;
+      }
+    } catch {
+      // 非 JSON 错误体（反向代理的 HTML）：保留兜底文案
+    }
+    throw new ApiError(response.status, code, message);
+  }
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const matched = /filename="?([^";]+)"?/.exec(disposition);
+  return {
+    blob: await response.blob(),
+    rowCount: Number(response.headers.get("X-Export-Row-Count") ?? 0),
+    truncated: response.headers.get("X-Export-Truncated") === "1",
+    filename: matched?.[1] ?? `logs.${format}`,
+  };
+}

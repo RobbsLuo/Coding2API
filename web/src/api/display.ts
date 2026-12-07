@@ -740,6 +740,7 @@ export type UsageErrorType =
   | "context_overflow"
   | "credential_unavailable"
   | "empty_output"
+  | "image_format"
   | "invalid_request"
   | "model_capability"
   | "model_not_found"
@@ -748,7 +749,9 @@ export type UsageErrorType =
   | "no_healthy_credential"
   | "rate_limit"
   | "truncated_stream"
+  | "unclassified_error"
   | "upstream_error"
+  | "upstream_blocked"
   | "upstream_protocol"
   | "upstream_timeout"
   | "upstream_first_event_timeout"
@@ -763,6 +766,7 @@ export const USAGE_ERROR_LABEL: Record<UsageErrorType, string> = {
   context_overflow: "上下文超限",
   credential_unavailable: "凭证失效",
   empty_output: "上游零输出",
+  image_format: "图片格式不支持",
   invalid_request: "请求无效",
   model_capability: "模型不支持该形态",
   model_not_found: "上游无此模型",
@@ -771,7 +775,9 @@ export const USAGE_ERROR_LABEL: Record<UsageErrorType, string> = {
   no_healthy_credential: "无可用凭证",
   rate_limit: "额度耗尽",
   truncated_stream: "上游截断",
+  unclassified_error: "未归类异常",
   upstream_error: "渠道错误",
+  upstream_blocked: "上游封禁该模型",
   upstream_protocol: "渠道响应异常",
   upstream_timeout: "上游超时",
   upstream_first_event_timeout: "上游首字超时",

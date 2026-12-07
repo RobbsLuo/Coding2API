@@ -1,0 +1,163 @@
+"""离线回放：三家渠道（qoder / codearts / raccoon）的真实报文样本。
+
+`src/provider/fixtures/` 长期只有 codebuddy(6) / trae(4)，其余渠道上游一改
+信封形状或把业务码换成字符串形态（`{"code":"11-128"}`，`base.py` 的
+business_codes 已为此放宽）就只有线上 500 能发现。这里把补上的三家样本
+钉成契约：
+
+* `<渠道>/chat-basic.sse`：成功流（含增量帧、结束语义）；
+* `<渠道>/error-*.json`：业务码错误体 → 期望的中立错误分类。
+
+样本是**脱敏后的线上结构样本**：字段名、帧形状、错误码与文案保真，正文只
+留最小可复现句子，id / request_id 一律占位，无凭证与个人信息。改动
+`src/provider/base.py` 的帧解析或任一渠道的错误分类，这些断言就会挡下。
+
+同时有一条清单测试：谁删掉样本、或把已覆盖渠道回退成「没有样本」，测试红；
+尚未覆盖的渠道以显式 skip 注明待补原因（P2-8 的其余几条按同一模板后续补）。
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from src.engine.model_resolver import KNOWN_PROVIDERS
+from src.provider.base import ErrKind, EventKind, business_codes
+from src.provider.codearts import events as codearts_events
+from src.provider.qoder import events as qoder_events
+from src.provider.raccoon import events as raccoon_events
+from tests.helpers.paths import PROVIDER_FIXTURES, provider_fixture
+from tests.helpers.sse import parse_frames
+
+#: 本轮已补样本的渠道 → 该渠道的错误预期（样本文件, 期望分类, 说明）。
+#: 说明进断言消息，失败时能直接指认是哪个渠道的哪份样本。
+ERROR_CASES: dict[str, tuple[tuple[str, ErrKind, str], ...]] = {
+    "qoder": (("error-billing-daily.json", ErrKind.CREDIT,
+               "403 + Billing daily count exceeded 应判次日自愈的 CREDIT，不能硬禁用"),),
+    "codearts": (("error-param.json", ErrKind.INVALID,
+                  "InferHub.001001005 参数无效属请求侧错误：判 INVALID 跳过上游"),),
+    "raccoon": (("error-rate-limited.json", ErrKind.CONCURRENCY,
+                 "429 + user_model_rate_limited 是账号×模型频率窗口，判 CONCURRENCY"),),
+}
+
+#: 三家成功流共同的期望：增量文本与结束原因。
+EXPECTED_TEXT = "中国的首都是北京。"
+EXPECTED_FINISH = "stop"
+
+#: 早于本任务就有样本、由各自 `test_events.py` 回放的渠道（不在本文件重复断言）。
+LEGACY = ("codebuddy", "trae")
+
+#: 尚未补样本的渠道 → 待补原因（P2-8 的剩余部分，后续轮次按同一模板补）。
+PENDING: dict[str, str] = {
+    "codebuddy_intl": "与 codebuddy 同一信封形状，直接复用 codebuddy/ 下的样本",
+    "zen": "P2-8 剩余渠道：待真号抓包",
+    "kilo": "P2-8 剩余渠道：待真号抓包",
+    "officeace": "P2-8 剩余渠道：待真号抓包",
+    "lingxi": "P2-8 剩余渠道：待真号抓包",
+    "copilot": "P2-8 剩余渠道：待真号抓包",
+    "qwen_code": "P2-8 剩余渠道：待真号抓包",
+    # 三协议报文由 `test_opencode_go.py` 的 `httpx.MockTransport` 桩回放；
+    # 静态样本要真号抓 Go 端点，尚未入库。
+    "opencode_go": "P2-8 剩余渠道：三协议已由 MockTransport 覆盖，待真号补静态样本",
+}
+
+
+def _qoder_events(text: str) -> list:
+    """Qoder 信封流 → 中立事件（跳过保活帧与结束哨兵，与 client 同序）。"""
+    events: list = []
+    for frame in parse_frames(text):
+        envelope = qoder_events.decode_envelope(frame)
+        if envelope is None or envelope.body == "[DONE]":
+            continue
+        if qoder_events.is_keepalive_body(envelope.body):
+            continue
+        events.extend(qoder_events.parse_inner_chunk(envelope.body))
+    return events
+
+
+def _codearts_events(text: str) -> list:
+    """CodeArts 逐行 `data:` 流 → 中立事件（走生产侧同一 `parse_line`）。"""
+    snapshot = codearts_events.TextSnapshot()
+    events: list = []
+    for line in text.split("\n"):
+        payload = codearts_events._data_payload(line)
+        if payload:
+            events.extend(codearts_events.parse_line(payload, snapshot))
+    return events
+
+
+def _raccoon_events(text: str) -> list:
+    """小浣熊标准 OpenAI 流 → 中立事件。"""
+    events: list = []
+    for frame in parse_frames(text):
+        events.extend(raccoon_events.parse_frame(frame))
+    return events
+
+
+#: 渠道 → 成功流的解析入口（每个渠道各自的帧形状）。
+STREAMS = {
+    "qoder": _qoder_events,
+    "codearts": _codearts_events,
+    "raccoon": _raccoon_events,
+}
+
+
+def test_every_builtin_provider_is_covered_or_explicitly_pending():
+    """内置渠道要么有非空样本，要么在 PENDING 里写明待补原因（删样本即红）。"""
+    builtin = [name for name in KNOWN_PROVIDERS if name != "generic"]
+    covered = set(STREAMS) | set(LEGACY)
+    assert covered | set(PENDING) == set(builtin), "新增/改名渠道后须决定有样本还是 skip"
+    assert not covered & set(PENDING)
+    for provider in covered:
+        directory = PROVIDER_FIXTURES / provider
+        assert directory.is_dir(), f"{provider}: 缺样本目录 {directory}"
+        files = sorted(path for path in directory.iterdir() if path.is_file())
+        assert files, f"{provider}: 样本目录为空 {directory}"
+        for path in files:
+            assert path.stat().st_size > 0, f"{provider}: 样本为空文件 {path.name}"
+
+
+@pytest.mark.parametrize("provider", sorted(STREAMS))
+def test_success_sample_replays_to_text_and_finish(provider: str):
+    name = "chat-basic.sse"
+    text = provider_fixture(provider, name)
+    events = STREAMS[provider](text)
+    contents = "".join(e.content or "" for e in events if e.kind is EventKind.CONTENT)
+    assert contents == EXPECTED_TEXT, f"{provider}/{name}: 增量文本被改坏"
+    finishes = [e.finish_reason for e in events if e.kind is EventKind.FINISH]
+    assert EXPECTED_FINISH in finishes, f"{provider}/{name}: 结束语义丢失 {finishes}"
+
+
+@pytest.mark.parametrize(
+    ("provider", "name", "expected", "reason"),
+    [(provider, *case) for provider, cases in ERROR_CASES.items() for case in cases],
+)
+def test_error_sample_classifies_as_expected(provider: str, name: str, expected: ErrKind,
+                                             reason: str):
+    raw = provider_fixture(provider, name)
+    body = raw.encode()
+    # codearts 的错误体是流内 `data:` 行（HTTP 仍是 200），样本保持线上原样。
+    payload = json.loads(raw[5:].strip() if raw.startswith("data:") else raw)
+    if provider == "qoder":
+        # 「每日计费次数用尽」实测走流内信封 403（HTTP 可能仍是 200）。
+        kind = qoder_events.classify_status(403, body)
+    elif provider == "codearts":
+        # 业务码是流内字符串形态，与 HTTP 400 路径必须同判。
+        kind = codearts_events.classify_error_code(payload["error_code"])
+        assert codearts_events.classify_status(400, body) is kind
+    else:
+        kind = raccoon_events.classify_status(429, body)
+    assert kind is expected, f"{provider}/{name}: 期望 {expected}，实得 {kind}——{reason}"
+
+
+def test_hyphen_string_business_code_is_recognized():
+    """`{"code":"11-128"}`（字符串 + 连字符分组）必须还原成 11128。
+
+    `base.business_codes` 为它放宽过引号与连字符；漏认的后果不对称：403 会被
+    会话失效判据误判成 DEAD 而硬禁用整池好号。qoder 这里无会话失效标记，
+    正确分类是可自愈的 SOFT。
+    """
+    text = provider_fixture("qoder", "error-code-hyphen.json")
+    assert business_codes(text) == {11128}, "qoder/error-code-hyphen.json: 连字符码未还原"
+    assert qoder_events.classify_status(403, text.encode()) is ErrKind.SOFT

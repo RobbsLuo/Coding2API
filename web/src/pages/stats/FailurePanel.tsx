@@ -17,11 +17,13 @@ interface FailurePanelProps {
   isOperator: boolean;
   isError: boolean;
   errorRows: StatsErrorRow[];
+  /** 窗口内 `client_disconnect` 计数：非上游故障，单列展示、不进排行 */
+  clientDisconnect?: number;
   onDrill: (next: StatsDrill & { ok?: number }) => void;
 }
 
 export function FailurePanel(props: FailurePanelProps) {
-  const { isOperator, isError, errorRows, onDrill } = props;
+  const { isOperator, isError, errorRows, clientDisconnect = 0, onDrill } = props;
   // 明细保留期读后端实时值（管理台可热更），不在文案里写死天数
   const retentionDays = useRetentionDays();
   // 计数条按本批最大值归一（相对长度才有意义）；全 0 时给 1 避免除零
@@ -37,7 +39,7 @@ export function FailurePanel(props: FailurePanelProps) {
           无失败时整张卡不渲染：一张只有「该范围内没有失败请求」的空卡仍占 239px
           （标题栏 + 空态 + 口径说明），而「没有失败」本身就是好消息，不必占版面。
           错误态仍要显示，否则加载失败会被误读成「零失败」。 */}
-      {isOperator && (isError || errorRows.length > 0) && (
+      {isOperator && (isError || errorRows.length > 0 || clientDisconnect > 0) && (
         <Panel data-testid="error-panel" title={tr("失败归因")} action={
           <span className="text-xs text-muted-foreground">
             {retentionTr("按渠道 / 模型 / 错误类型分组 · 取自逐请求明细（仅 {0} 天）",
@@ -118,11 +120,25 @@ export function FailurePanel(props: FailurePanelProps) {
               </TableBody>
             </Table>
           )}
+          {/* 非上游故障：客户端自己关页面/断连不是「谁最该修」，与错误率告警同口径
+              已排除在归因排行之外，这里单列计数（不参与排序、不可钻取）。 */}
+          {!isError && clientDisconnect > 0 && (
+            <div data-testid="client-disconnect-row"
+                 className="mt-2 flex flex-wrap items-baseline justify-between gap-2 rounded-md border border-dashed border-border px-3 py-2 text-xs">
+              <span className="font-medium">
+                {tr("非上游故障（客户端断连）")}
+              </span>
+              <span className="tabular-nums text-muted-foreground">
+                {tr("失败数 {0}", [formatNumber(clientDisconnect)])}
+              </span>
+            </div>
+          )}
           <Footnote summary={tr("口径说明（失败数按尝试计）")} testId="error-footnote">
             {tr("窗口缺省为最近 24 小时（与上方时间范围一致时按所选范围统计）；")}
             {tr("未上报错误类型的历史行显示为「失败」。失败数是")}<strong>{tr("尝试")}</strong>{tr("口径：")}
             {tr("换号重试每次上游拒绝都记一行，「未救回」是未被救回的失败尝试数")}
             {tr("（同一请求多次失败会算多次；同请求另有成功行即算救回）。点任意一行可钻取到下方「请求明细」（只看失败）。")}
+            {tr("客户端断连已从失败归因中排除：它与上游健康无关，不影响「谁最该修」排行与上游错误率告警。")}
           </Footnote>
         </Panel>
       )}

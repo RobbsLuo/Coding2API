@@ -23,7 +23,7 @@ from typing import Any
 
 from ..pricing import PriceTable, estimate_cost_usd, to_cny
 from ..request_context import get_api_key_id, get_request_id
-from .query import row_speed
+from .query import not_non_upstream_sql, row_speed
 
 logger = logging.getLogger(__name__)
 
@@ -66,32 +66,43 @@ atexit.register(_flush_all_collectors)
 
 CONTROLLED_ERROR_TYPES = frozenset({
     # 实际会写入的取值（与 executor / api 层的 error_type 一一对应）：
-    #   client_disconnect  — 客户端中途断开（executor.stream）
+    #   client_disconnect  — 客户端中途断开（executor.stream）：非上游故障，
+    #                        不计入失败归因排行与上游错误率告警（见 query.
+    #                        NON_UPSTREAM_ERROR_TYPES），明细里照常落库
     #   credential_unavailable — session 失效（_error_type_for(DEAD)）
     #   account_restricted — 账号被上游风控限制（_error_type_for(RESTRICTED)）
     #   invalid_request    — 请求无效（_record_invalid）
     #   model_not_found   — 上游明确说「没有这个模型」（_error_type_for(BLOCKED)）
+    #   upstream_blocked  — provider 直接上报「上游不认这个模型」。模型级失败口径
+    #                        （stats.query.UPSTREAM_MODEL_ERROR_TYPES）把它计入
+    #                        疑似下线视图，因此必须在白名单里，否则 record() 会
+    #                        把它静默置 NULL、可用性视图永远收不到
     #   no_healthy_credential — 无可用凭证（executor 耗尽轮换）
     #   model_unavailable     — 耗尽轮换但候选全部只因**该模型**的模型级
     #                            冷却不可用（_exhaust_error_type；换个模型即可用）
     #   rate_limit         — 权益/额度耗尽（_error_type_for(PLAN/CREDIT/MODEL/
     #                        CONCURRENCY/QUEUE)）或上游限流（SOFT）
     #   context_overflow   — 上下文超限（11115 prompt too long）
+    #   image_format       — 带图请求被拒（11133：图片格式 / tools schema 形态）
     #   model_capability   — 模型不支持该请求形态（CodeArts 001001020 not multimodal）
     #   upstream_timeout   — 链路层瞬态（连接超时 / 读超时 / TLS 中断；只看异常类型）
     #   network_error      — 本机 DNS/连接失败（ConnectError/gaierror，连上游之前）
     #   upstream_error / upstream_protocol — 其它上游失败
+    #   unclassified_error — 未归类异常（`_classify` 返回 None 的逃逸异常，
+    #                        含本机 OSError 等）：零冷却只留痕，与
+    #                        「上游响应不符合协议」分开归因
     #   upstream_first_event_timeout — 出帧前上游不吐首个数据事件（A1）
     #   upstream_idle_timeout        — 已出帧后上游停止吐数据（A1）
     #   truncated_stream             — 流正常关闭但没走到终态（不冷却凭证，只留痕）
     "client_disconnect", "credential_unavailable",
     "account_restricted",
-    "invalid_request", "model_not_found", "no_healthy_credential",
-    "model_unavailable", "context_overflow", "model_capability",
+    "invalid_request", "model_not_found", "upstream_blocked", "no_healthy_credential",
+    "model_unavailable", "context_overflow", "model_capability", "image_format",
     "rate_limit", "upstream_error", "upstream_protocol", "upstream_timeout",
     "network_error",
     "upstream_first_event_timeout", "upstream_idle_timeout",
     "truncated_stream",
+    "unclassified_error",
     # 上游收下请求、走到终态却没有任何正文 / 思考 / 工具调用 / 用量
     # （executor `_record_empty_output` / 非流式 `empty` 分支）。零冷却。
     "empty_output",
@@ -110,8 +121,26 @@ def _safe_model(model: Any) -> str:
     return model
 
 
-def _normalize_error_type(value: Any) -> str | None:
-    return value if isinstance(value, str) and value in CONTROLLED_ERROR_TYPES else None
+#: 非白名单 `error_type` 的告警去重集合，按 `(provider, value)` 每进程只告警一次：
+#: 命中白名单外的值说明调用点拼错了枚举词（COD-106），需要看得见但不必刷爆
+#: 日志。无锁：只做 `add` / `in`，重复告警最多多打一条，不影响正确性。
+_UNCONTROLLED_ERROR_TYPE_WARNED: set[tuple[Any, Any]] = set()
+
+
+def _normalize_error_type(value: Any, *, provider: Any = None) -> str | None:
+    """白名单外的取值归一为 None（fail-open，统计口径不变），并告警一次。"""
+    if isinstance(value, str) and value in CONTROLLED_ERROR_TYPES:
+        return value
+    # `None` 是合法的「无类型」（成功、缓存命中、未分类失败），不算拼错
+    if value is not None:
+        key = (provider, value)
+        if key not in _UNCONTROLLED_ERROR_TYPE_WARNED:
+            _UNCONTROLLED_ERROR_TYPE_WARNED.add(key)
+            logger.warning(
+                "非白名单 error_type 已归一为 None（provider=%r, value=%r）；"
+                "调用点可能拼错了 CONTROLLED_ERROR_TYPES 里的枚举词",
+                provider, value)
+    return None
 
 
 #: 两张小时汇总表的列清单**唯一**定义处：`INSERT ... ON CONFLICT` 的列名、冲突键
@@ -478,7 +507,7 @@ class StatsCollector:
             credential_id=credential_id,
             model=safe_model,
             ok=bool(ok),
-            error_type=_normalize_error_type(error_type),
+            error_type=_normalize_error_type(error_type, provider=provider),
             input_tokens=_int_or_none(input_tokens),
             output_tokens=_int_or_none(output_tokens),
             reasoning_tokens=_int_or_none(reasoning_tokens),
@@ -691,18 +720,18 @@ class StatsCollector:
 
         `failed` **排除** `client_disconnect`：那是客户端自己关掉页面/连接，
         与上游健康无关；算进去会让「用户随手关页面」触发上游错误率告警
-        （文案明确写的是「上游错误率」）。比较用 `COALESCE(error_type,'')`
-        而不是 `<>`：`<>` 对 NULL 求值为 NULL，成功行（error_type 为 NULL，
-        但 ok=1）与「失败但无 error_type」的历史行都会被漏掉。
+        （文案明确写的是「上游错误率」）。谓词与失败归因排行共用
+        `query.not_non_upstream_sql()`（同一 `NON_UPSTREAM_ERROR_TYPES`），
+        禁止在本文件内联字面量——两处漂移正是 COD-102 的成因。
 
         分母仍是**全部请求**（含 client_disconnect）：告警问的是「这窗里有多少
         比例的请求因上游失败掉」，中断请求属于被观测的总体，把它从分母剔掉
         会让样本量凭空变小、更容易被少数上游错误顶过阈值。
         """
+        upstream_only = not_non_upstream_sql()
         row = self._db.connect().execute(
             "SELECT COUNT(*) AS requests, "
-            "COALESCE(SUM(CASE WHEN ok = 0 "
-            "AND COALESCE(error_type, '') <> 'client_disconnect' "
+            f"COALESCE(SUM(CASE WHEN ok = 0 AND {upstream_only} "
             "THEN 1 ELSE 0 END), 0) AS failed "
             "FROM usage_events WHERE ts >= ?", (since,)).fetchone()
         return int(row["requests"] or 0), int(row["failed"] or 0)

@@ -83,7 +83,9 @@ ACCOUNT_SORT_KEYS = {
 # - `refresh`（token 预刷新）没有单条入口，且一次性 refresh_token 由后台任务
 #   按 skew 窗口驱动，批量强刷会白耗票据；
 # - `delete` 破坏性太强，需要单独的二次确认流，不走通用批量通道。
-BATCH_ACTIONS = frozenset({"probe", "toggle", "checkin", "revive"})
+# `growth`（成长中心）也算：它和 checkin 一样是「对每条凭证跑一遍既有单条
+# 逻辑」，不是新的聚合语义（不替操作员挑子动作），且会出网 → 受同一信号量约束。
+BATCH_ACTIONS = frozenset({"probe", "toggle", "checkin", "revive", "growth"})
 
 # 单次批量的上限：一次点「全部探测」最多打多少个上游。上限存在的原因是
 # 探测/签到都会真的出网，没有上限时前端一个「全选」就能把整池凭证的请求
@@ -301,6 +303,33 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
             "already_checked_in": result.already_checked_in,
             # 渠道可选的活动状态（连续天数/今日积分）；无此能力的渠道为 None
             "status": result.status}
+
+
+async def growth_credential_once(credentials, provider, data, credential_id: str, *,
+                                 allow_irreversible: bool, growth_events) -> dict:
+    """跑一轮成长中心，返回对外响应体（单条与批量共用）。
+
+    `allow_irreversible` 由调用方给：单条端点跟随配置开关，批量端点默认 False
+    （多号一键领不能顺手把盲盒/兑换一起开掉），只有请求显式开启才执行。
+    结果照旧落 growth_events（trigger=manual），批量与单条同口径。
+    """
+    result = await provider.growth(data, allow_irreversible=allow_irreversible)
+    credentials.save_growth_result(credential_id, result.report)
+    growth_events.record(credential_id=credential_id, result=result, trigger="manual")
+    return {"ok": result.ok, "report": result.report, "credit": result.credit,
+            "energy": result.energy, "streak_days": result.streak_days,
+            "session_dead": result.session_dead,
+            "steps": [{"name": step.name, "status": step.status, "detail": step.detail,
+                       "credit": step.credit} for step in result.steps]}
+
+
+def _growth_nothing_changed(steps: list[dict]) -> bool:
+    """整轮一件没成（只剩 skipped/idle）→ 这批没改动任何额度。
+
+    两种原因都落到这里：不可逆闸门关掉了全部子动作，或当天本来就没有可领的
+    东西（名额用完 / 任务奖已领）。故只声明「未改动」，不断言是被闸门挡的。
+    """
+    return bool(steps) and all(step["status"] in ("skipped", "idle") for step in steps)
 
 
 def _zen_slot_target(credentials) -> str | None:
@@ -907,6 +936,9 @@ def create_router(services: Services) -> APIRouter:
         enabled = bool(payload.get("enabled", True))
         # force 只对 revive 有效：清掉「上游点名恢复时刻」的冷却（见 repo.revive）
         force_revive = bool(payload.get("force"))
+        # growth 的不可逆闸门：批量默认关（一键领不该顺手开盲盒/兑换），
+        # 只有请求体显式 `allow_irreversible: true` 才执行；单条端点不受影响。
+        allow_irreversible = payload.get("allow_irreversible") is True
         semaphore = asyncio.Semaphore(BATCH_CONCURRENCY)
 
         async def run_one(credential_id: str) -> dict:
@@ -919,7 +951,7 @@ def create_router(services: Services) -> APIRouter:
                     if not credentials.revive(credential_id, force=force_revive):
                         return {"id": credential_id, "ok": False, "error": "credential not found"}
                     return {"id": credential_id, "ok": True}
-                # probe / checkin 会真的出网：在途上限只约束这两类动作。
+                # probe / checkin / growth 会真的出网：在途上限只约束这几类动作。
                 # toggle / revive 是本地 DB 写，无上游压力，不受信号量限制。
                 async with semaphore:
                     if action == "probe":
@@ -928,6 +960,19 @@ def create_router(services: Services) -> APIRouter:
                             credentials, provider, data, credential_id)
                         return {"id": credential_id, "ok": bool(detail["probed"]),
                                 "detail": detail}
+                    if action == "growth":
+                        provider, data = provider_for(
+                            credential_id, "growth",
+                            error="credential does not support growth center")
+                        detail = await growth_credential_once(
+                            credentials, provider, data, credential_id,
+                            allow_irreversible=allow_irreversible,
+                            growth_events=services.growth_events)
+                        return {"id": credential_id, "ok": bool(detail["ok"]),
+                                "detail": detail,
+                                # 一件没成且全是 skipped/idle = 本轮没改动任何额度，
+                                # 与「跑了但上游失败」区分开，前端才能说清原因。
+                                "skipped": _growth_nothing_changed(detail["steps"])}
                     provider, data = provider_for(credential_id, "checkin")
                     detail = await checkin_credential_once(
                         credentials, provider, data, credential_id, schedule_probe,
@@ -1135,19 +1180,13 @@ def create_router(services: Services) -> APIRouter:
         provider, data = provider_for(
             credential_id, "growth",
             error="credential does not support growth center")
-        growth = provider.growth
-        result = await growth(
-            data, allow_irreversible=services.settings.growth_irreversible_actions)
-        credentials.save_growth_result(credential_id, result.report)
-        services.growth_events.record(credential_id=credential_id, result=result,
-                                      trigger="manual")
+        body = await growth_credential_once(
+            credentials, provider, data, credential_id,
+            allow_irreversible=services.settings.growth_irreversible_actions,
+            growth_events=services.growth_events)
         logger.info("管理员 %s 手动执行成长中心 %s（ok=%s）", principal.username,
-                    credential_id, result.ok)
-        return {"ok": result.ok, "report": result.report, "credit": result.credit,
-                "energy": result.energy, "streak_days": result.streak_days,
-                "session_dead": result.session_dead,
-                "steps": [{"name": step.name, "status": step.status, "detail": step.detail,
-                           "credit": step.credit} for step in result.steps]}
+                    credential_id, body["ok"])
+        return body
 
     @router.post("/api/credentials/{credential_id}/activity")
     async def run_activity(credential_id: str, request: Request,

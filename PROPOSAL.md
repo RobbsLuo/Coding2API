@@ -1,6 +1,6 @@
 # Coding2API 设计文档
 
-> 结论：12 个内置渠道（CodeBuddy 国内 / 国际、TRAE SOLO、OpenCode Zen、Kilo、Qoder、CodeArts、OfficeAce、小浣熊、灵犀、GitHub Copilot、Qwen Code）与可选通用上游统一为一条 OpenAI 兼容出口，公共凭证池 + 统一模型名 + 自动调度 + 按人用量统计；实现见 [TECHNICAL.md](TECHNICAL.md)，使用与部署见 [README.md](README.md)。
+> 结论：13 个内置渠道（CodeBuddy 国内 / 国际、TRAE SOLO、OpenCode Zen、OpenCode Go、Kilo、Qoder、CodeArts、OfficeAce、小浣熊、灵犀、GitHub Copilot、Qwen Code）与可选通用上游统一为一条 OpenAI 兼容出口，公共凭证池 + 统一模型名 + 自动调度 + 按人用量统计；实现见 [TECHNICAL.md](TECHNICAL.md)，使用与部署见 [README.md](README.md)。
 
 本文只记仍成立的目标、上游事实、架构与约束。
 
@@ -14,6 +14,7 @@
 - 不做通用 provider 网关——硬编码内置渠道 + 一个可选的通用标准端点渠道 `generic`（部署者填 base_url）；窄的海外 / IDE 系渠道按 §8 的优先级**逐条显式接入**，不做「任意 provider」抽象，也不引入 gRPC / protobuf / 客户端侧车。
 - 不做**上游积分 → 货币**换算——各渠道积分互不通用，分开记流水；成本只按刊例价估算，USD 落库并按可配汇率另记 CNY 展示值。
 - 不做数据迁移、自更新、mTLS；不做管理台与端口的 IP 限制（交给反向代理）；不做全量请求审计。
+- 不做**「多 IP 同 Key」告警**——本仓请求面不落库客户端 IP（隐私取向，越权定位与跨会话关联都从「不采集」处断掉），因此该告警规则缺少数据源，不补采集、不实现。将来若要做，须另开 issue 单独立项评估 IP 采集的合规成本。
 - 不做 **images / audio / rerank / video / realtime** 出口——本轮只补 `/v1/embeddings`（RAG / 知识库客户端的第一个必需端点），其余模态的模型即使在上游清单里也不注册、不展示，留给后续 issue。
 
 ## 2. 上游事实与协议要点
@@ -105,6 +106,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 | effort 映射默认不做，只 `setdefault` 补 `medium` | 内置渠道默认矩阵 | 未实测即编造；改为默认关闭的三项机制 |
 | 批量运维只收已存在的单条动作 | 批量 `refresh` / `delete` | `refresh` 强刷白耗一次性票据；`delete` 需二次确认。批量 `toggle` 传显式 `enabled` 而非取反（混选会让一半号反向） |
 | 统计以 `usage_hourly` 为准 | 全部读明细 | 小时汇总永久、明细 45 天（`RETENTION_DAYS`）；代价是最近 ≤5 分钟未汇总不计入 |
+| 模型可用性视图读明细、口径单一真源 | 每处各写一份 `error_type` 列表 | 视图要 `error_type`（小时汇总没有），口诀径只存在 `stats.query.FAILURE_ERROR_TYPES`，SQL 按它拼 `IN (?,…)`、接口从同一常量下发，改一处两处同步；`invalid_request` 单出算「请求被拒」（客户端参数错也能刷出来），不算疑似下线 |
 | 成本估算为下限 | 拿 0 冒充免费 / 猜价 | 匹配不到价表或未上报输入 token 就不计，`null` 显示 `—` |
 | TRAE 不报缓存时用可校准假定命中率（默认 0.95）估算积分，报表仍记 NULL | 把未上报当 0 / 直接标 0 命中 | 上游 2026-10 起 `cache_read_input_tokens` 恒 0 但缓存折扣仍生效；当 0 会把成本高估约一倍。比例由后台任务用 `credit_events` 余额差对 token 反解回写，既有实测依据又能随上游调价自愈 |
 | 批量审计只记一条汇总 | 逐条审计 | 50 个号是一次操作、一个意图 |
@@ -112,7 +114,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 | 凭证页一个渠道一个组，后端不拆行 | 每条 token 一行 | `refresh_token` 一次性且绑定 `client_id` + DPoP 私钥，拆行会二次刷新并烧票 |
 | 登录后只对 officeAce 额外校验聊天凭据；`toggle enabled=true` 一并清硬禁用 | 所有渠道都在登录后探聊天 / 让启用与恢复严格分离 | officeAce 的额度/签到走控制面（临时 AK/SK）、聊天走不可续期的网关 Basic key，额度探测通过会掩盖网关 401；其他渠道登录下发的就是聊天凭据。硬禁用与软开关分两列易留 `enabled=1` 且 `disabled=1` 僵尸态，启用需让两列自洽（冷却仍归「恢复」） |
 | 响应缓存只做精确匹配、默认关闭、命中即免单 | LiteLLM 式 exact + semantic cache 全开 | 免费额度池里重复 prompt 确实白烧配额，但语义缓存判错就是把 A 的回答给 B（含 system prompt 里的私有上下文，且 B 的统计记成命中而没真实调用）；故只做同 Key + 同模型 + 同请求体的精确缓存，键含 API Key id，不跨凭证/跨用户共享，带工具调用与已出首帧的流式响应不缓存。命中行记 `error_type=cache_hit`、token/credit/成本留 NULL——上游没被调用就不该进账单与 Key 配额（`usage_events.cache_hit` / `usage_hourly.cache_hits` 只用于数命中率）。默认关，由管理台开关 + TTL + 容量控制 |
-| 内置检索工具独立出口 | 只在 Responses 里映射 `web_search` | 先有可直连的出口（`/v1/tools/search` + `/v1/fetch`），再把 Responses 的 `web_search` 托管工具接到同一条能力上（已完成：网关代执行 + `web_search_call` 回填） |
+| 内置检索工具独立出口 | 只在 Responses 里映射 `web_search` | 先有可直连的出口（`/v1/tools/search` + `/v1/fetch`），再把 Responses 的 `web_search` 托管工具接到同一条能力上（已完成：网关代执行 + `web_search_call` 回填）；`/v1/alpha/search` 提供 new-api `RelayFormatOpenAIAlphaSearch` 形状的薄适配（复用同一条实现，补 `text` / `output` 字段别名） |
 
 ## 5. 安全边界（审查结论）
 
@@ -147,11 +149,38 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 - **`generic` 多渠道** ✅：`GENERIC_CHANNELS=名字=端点;…` 每个实例一条独立渠道（独立统计/节流/`@名字`/凭证池），渠道目录由 `engine/model_resolver.ProviderCatalog` 在 `build_app` 装配期构造一次（不可变值，注入各消费点）。
 - **Zen 客户端档位**：`ZEN_CLIENT_PROFILE=v2`（复刻官方 2.x 指纹）已实现但默认不切——2026-11-19 上游免费额度耗尽，两档均无法端到端复验，待额度恢复后 A/B。
 - **Responses / Anthropic 出口验证**：仅按官方 SDK 做契约验证，**未经真实 Codex CLI 端到端**。
-- **`cache_control` 透传实测覆盖**：6 家已验证；zen 因 `FreeTierError` 不能验证、OfficeAce 未跑探针，小浣熊与灵犀未验证。
-- **内置检索工具**：国际站是否同样挂载 `/agenttool/*`、搜索 / 抓取是否消耗积分，均未核实；Responses 的 `web_search` 已接到本仓内置检索（网关代执行，结果以 `web_search_call` 回填），但**未经真实 Codex CLI 端到端**。
-- **告警「多 IP 同 Key」**：不存 IP，故该规则未实现。
+- **内置检索工具**：CodeBuddy 的 `/agenttool/*` 只在国内站确证挂载（`src/provider/codebuddy/tools.py`，解包官方 CLI 2.185.0 得到）；**是否消耗积分：无法核实**——该端点响应不带 `code`/`usage` 字段、账号积分余额只有每日快照粒度，缺少「单次调用 → 余额变化」的可见性，无法把差额归因到检索。国际站是否同样挂载 `/agenttool/*` 同样无法核实（无国际站可用凭证做 200/404 判别）。Responses 的 `web_search` 已接到本仓内置检索（网关代执行，结果以 `web_search_call` 回填），但**未经真实 Codex CLI 端到端**。
 - **CodeArts 签到之外的活动操作**：未接入。
 - **上游状态聚合**：只做解释不做决策，不进选号 / 熔断（不是缺陷，是边界）。
+
+### 7.1 `cache_control` 透传实测覆盖（2026-12-07 口径）
+
+出口映射默认原样透传 `cache_control`（见 §3.4 / TECHNICAL.md §3.8）。上游对未知字段要么忽略、要么严格校验后 4xx，因此按渠道逐条实测，结果只有三态：**已验**（标记被接受）/ **无法验证**（受自身或上游条件限制，不是透传能力问题）/ **不验**（本仓不投）。全节统一用这三个词，不写「未验证」。
+
+探针 `scripts/probe_cache_control.py` 一次跑一家，输出结构化结论字段（`channel` / `model` / `passthrough` / `failure` / `exit_code`），三态直接落在 `passthrough` 上：
+
+| `passthrough` | 含义 | 进程退出码 |
+|---|---|---|
+| `true` | 上游 200 且有正文，标记被接受 | 0 |
+| `false` | 带标记失败而 `--plain` 对照成功 → 失败由标记引起 | 2 |
+| `unknown` | 无凭证 / 上游门禁 / 免费层限制 / 探针环境不可用，**无法判定**透传能力 | 1 |
+
+`false` 只有在拿到 `--plain` 对照时才判：plain 也失败说明是渠道本身不可用，归 `unknown`，避免把门禁记成「透传失败」。
+
+| 渠道 | 样本模型 | 结论 | 依据命令 | 日期（UTC） |
+|---|---|---|---|---|
+| `codebuddy` | `deepseek-v4.1-flash` | 已验：`passthrough=true`，200 有正文 | `uv run python scripts/probe_cache_control.py --provider codebuddy --real-upstream` | 2026-10-17 |
+| `codebuddy_intl` | `deepseek-v4.1-flash` | 已验 | 同上，`--provider codebuddy_intl` | 2026-10-17 |
+| `trae` | `glm-5.2` | 已验 | 同上，`--provider trae` | 2026-10-17 |
+| `qoder` | `qmodel` | 已验 | 同上，`--provider qoder` | 2026-10-17 |
+| `codearts` | `Qwen3-VL-235B` | 已验 | 同上，`--provider codearts` | 2026-10-17 |
+| `kilo` | `dots-studio/dots-3-note-preview:free` | 已验 | 同上，`--provider kilo` | 2026-10-17 |
+| `officeace` | `glm-5` | 无法验证：`passthrough=unknown` + `failure=no_credential:…`（凭证池里没有 officeace 凭证，未发起出站；不是 4xx，不判透传失败） | `uv run python scripts/probe_cache_control.py --provider officeace --real-upstream` | 2026-12-07 |
+| `raccoon` | `sn-glm-5-3` | 无法验证：同上 `no_credential`（探针环境不带小浣熊会话 JWT） | 同上，`--provider raccoon` | 2026-12-07 |
+| `lingxi` | `kimi-k3` | 无法验证：同上 `no_credential`（灵犀按 run 计费，探针环境不投额度） | 同上，`--provider lingxi` | 2026-12-07 |
+| `zen` | `space-bunny-free` | 无法验证：上游免费层出站指纹限制回 `403 FreeTierError`（**非透传能力问题**），不再重跑 | 同上，`--provider zen` | 2026-10-17 |
+
+补验方式（有凭证时）：在部署环境跑上表「依据命令」，把每行 `passthrough` / `failure` / `exit_code` 回填本表即可——三家 Provider 与 `main.py` 走同一子模块导入（`src/provider/raccoon/client.py` 等），无需改代码。探针默认**干跑不发请求**（缺 `APP_SECRET` 也能干跑，只打印载荷摘要），真实出站必须显式 `--real-upstream`；缺凭证 / 缺配置 / 库未建表都只输出一行可读原因，不打堆栈。不进 CI（真实出站，手动触发）。
 
 ## 8. 渠道面对比与候选接入（COD-31）
 
@@ -166,6 +195,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 | CodeBuddy 国内 / 国际 | ✅ | — | — | — | — | 私有信封 + 设备码 |
 | TRAE SOLO | ✅ | — | — | — | — | 私有 + 签到 |
 | OpenCode Zen | ✅ | — | — | — | — | OpenAI 兼容 + 门禁伪装 |
+| OpenCode Go | ✅ | — | — | — | — | 三协议（OpenAI / Anthropic / Gemini）+ 会话头 |
 | Kilo | ✅ | — | — | — | — | OpenAI 兼容 |
 | Qoder | ✅ | — | — | — | — | 私有 COSY 签名 |
 | CodeArts | ✅ | — | — | — | — | HMAC + DPoP |
@@ -208,6 +238,6 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 | 渠道 / 档位 | 理由 |
 |---|---|
 | Cursor、Windsurf | 私有 protobuf + 版本相关请求签名，只有浏览器会话 cookie；接入等于长期跟版本逆向，且条款明文禁止第三方客户端 |
-| Kiro、Gemini CLI 免费 OAuth | 协议本身可做（设备码 / callback），但风控按账号 + IP，共享池等于批量封号；先等 P0 两条跑稳再评估 |
+| Kiro、Gemini CLI 免费 OAuth | 协议本身可做（设备码 / callback），但风控按账号 + IP，共享池等于批量封号；先等 P0 两条跑稳再评估。cloudcode-pa 的报文形状与错误分类已先钉成 fixture 契约（`src/provider/fixtures/gemini_cli/` + `src/provider/gemini_cli/events.py`，只有解析层、无 client / 登录轨），接渠道时只补 OAuth + project 发现 |
 | Copilot 企业版 / 微软 365 Copilot / 各 IDE 插件档 | 无个人 OAuth，需租户管理员同意 |
 | Gemini / 通义 / Kimi 等 **API-key** 档 | 不属于缺口：`generic`（含 `GENERIC_CHANNELS` 多实例）已覆盖 |

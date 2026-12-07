@@ -17,7 +17,7 @@ from src.api.admin_credentials import BATCH_MAX_IDS
 from src.auth.session import create_session_token
 from src.config import Settings
 from src.main import build_app
-from src.provider.base import Quota
+from src.provider.base import GrowthResult, GrowthStep, Quota, StepStatus
 from src.provider.codebuddy.checkin import CheckinResult
 from tests.helpers.constants import SECRET
 
@@ -466,3 +466,143 @@ def test_batch_rejects_viewer(tmp_path):
         response = client.post("/api/credentials/batch",
                                json={"action": "probe", "ids": ["cred_1"]})
         assert response.status_code == 403
+
+
+# ---------------------------------------------------------------- growth（成长中心）
+
+
+class _GrowthStub:
+    """成长中心桩：记录 allow_irreversible 与在途并发峰值，绝不出网。"""
+
+    id = "codebuddy"
+    endpoint = "https://e"
+
+    def __init__(self, *, report: str = "领旅行礼物：+42 积分",
+                 steps: list | None = None, delay: float = 0.0,
+                 error: Exception | None = None) -> None:
+        self.flags: list[bool] = []
+        self.inflight = 0
+        self.peak = 0
+        self._report = report
+        self._steps = steps
+        self._delay = delay
+        self._error = error
+
+    async def growth(self, _data, *, allow_irreversible: bool = True):
+        self.flags.append(allow_irreversible)
+        self.inflight += 1
+        self.peak = max(self.peak, self.inflight)
+        try:
+            if self._delay:
+                import asyncio
+                await asyncio.sleep(self._delay)
+            if self._error is not None:
+                raise self._error
+            steps = self._steps if self._steps is not None else [
+                GrowthStep("领旅行礼物", StepStatus.DONE, "+42 积分")]
+            return GrowthResult(ok=True, credit=42.0, energy=7, streak_days=3,
+                                report=self._report, steps=steps)
+        finally:
+            self.inflight -= 1
+
+
+def test_batch_growth_runs_per_item_and_records_events(batch_app):
+    """批量成长中心：逐条结果 + 落 growth_events（与单条端点同口径）。"""
+    app, client = batch_app
+    first, second = _add(app), _add(app)
+    stub = _GrowthStub()
+    app.state.executor._deps.providers["codebuddy"] = stub
+
+    body = client.post("/api/credentials/batch",
+                       json={"action": "growth", "ids": [first, second]}).json()
+    assert body["action"] == "growth"
+    assert body["total"] == 2 and body["succeeded"] == 2 and body["failed"] == 0
+    row = body["results"][0]
+    assert row["ok"] is True and row["skipped"] is False
+    assert row["detail"]["credit"] == 42.0 and row["detail"]["streak_days"] == 3
+    assert row["detail"]["steps"] == [
+        {"name": "领旅行礼物", "status": "done", "detail": "+42 积分", "credit": None}]
+    # 批量默认关不可逆动作：一键领不该顺手开盲盒/兑换
+    assert stub.flags == [False, False]
+    events = app.state.growth_events.recent(first)
+    assert len(events) == 1 and events[0]["trigger"] == "manual"
+
+
+def test_batch_growth_allow_irreversible_only_when_explicit(batch_app):
+    """显式传 allow_irreversible=true 才放开；其它真值（"true"/1）不认。"""
+    app, client = batch_app
+    credential_id = _add(app)
+    stub = _GrowthStub()
+    app.state.executor._deps.providers["codebuddy"] = stub
+
+    client.post("/api/credentials/batch",
+                json={"action": "growth", "ids": [credential_id],
+                      "allow_irreversible": True})
+    client.post("/api/credentials/batch",
+                json={"action": "growth", "ids": [credential_id],
+                      "allow_irreversible": "true"})
+    assert stub.flags == [True, False]
+
+
+def test_batch_growth_reports_skipped_when_gate_blocks_everything(batch_app):
+    """不可逆闸门挡住全部子动作：行标 skipped，状态与额度都不改。"""
+    app, client = batch_app
+    credential_id = _add(app)
+    blocked = [GrowthStep("补登", StepStatus.SKIPPED, "不可逆动作已关闭"),
+               GrowthStep("开盲盒", StepStatus.SKIPPED, "不可逆动作已关闭")]
+    app.state.executor._deps.providers["codebuddy"] = _GrowthStub(steps=blocked)
+
+    body = client.post("/api/credentials/batch",
+                       json={"action": "growth", "ids": [credential_id]}).json()
+    row = body["results"][0]
+    assert row["ok"] is True and row["skipped"] is True
+    listed = next(item for item in client.get("/api/credentials").json()["credentials"]
+                  if item["id"] == credential_id)
+    assert bool(listed["enabled"]) is True
+
+
+def test_batch_growth_mixed_providers_isolated_per_item(batch_app):
+    """混选非 CodeBuddy：该条 failed，CodeBuddy 条照常成功，整批仍 200。"""
+    app, client = batch_app
+    supported = _add(app)
+    unsupported = _add(app, provider="trae")
+    app.state.executor._deps.providers["codebuddy"] = _GrowthStub()
+
+    response = client.post("/api/credentials/batch",
+                           json={"action": "growth", "ids": [supported, unsupported]})
+    assert response.status_code == 200
+    by_id = {row["id"]: row for row in response.json()["results"]}
+    assert by_id[supported]["ok"] is True
+    assert by_id[unsupported]["ok"] is False
+    assert by_id[unsupported]["error"] == "credential does not support growth center"
+
+
+def test_batch_growth_upstream_exception_is_contained(batch_app):
+    """上游抛错：该条回受控 action_failed，不回显原文。"""
+    app, client = batch_app
+    credential_id = _add(app)
+    app.state.executor._deps.providers["codebuddy"] = _GrowthStub(
+        error=RuntimeError("leaked token abc123"))
+
+    response = client.post("/api/credentials/batch",
+                           json={"action": "growth", "ids": [credential_id]})
+    body = response.json()
+    assert body["failed"] == 1
+    assert body["results"][0] == {"id": credential_id, "ok": False,
+                                 "error": "action_failed"}
+    assert "abc123" not in response.text
+
+
+def test_batch_growth_respects_concurrency_limit(batch_app):
+    """成长中心会出网：在途并发峰值不得超过 BATCH_CONCURRENCY。"""
+    from src.api.admin_credentials import BATCH_CONCURRENCY
+
+    app, client = batch_app
+    ids = [_add(app) for _ in range(BATCH_CONCURRENCY * 2)]
+    stub = _GrowthStub(delay=0.02)
+    app.state.executor._deps.providers["codebuddy"] = stub
+
+    body = client.post("/api/credentials/batch",
+                       json={"action": "growth", "ids": ids}).json()
+    assert body["succeeded"] == len(ids)
+    assert 1 <= stub.peak <= BATCH_CONCURRENCY

@@ -1,0 +1,2 @@
+data: {"response":{"candidates":[{"content":{"parts":[{"functionCall":{"name":"get_weather","args":{"city":"北京"}}}],"role":"model"},"finishReason":"STOP","index":0}]},"traceId":"trace-placeholder-0003"}
+

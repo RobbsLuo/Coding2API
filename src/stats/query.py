@@ -32,10 +32,68 @@ METRIC_KINDS: dict[str, str] = {
 # 老库回退：`cached_input_tokens` 是第 40 版补的列，历史小时补 0（迁移不回填）。
 # 这类行若 `cached_known > 0` 说明当时确实统计过命中，旧口径的分母就是
 # `input_tokens`，回退用它保持历史图表口径不变；下次 rollup 会按明细精确重算。
+# 探测行的来源标记（写库方的唯一真源，见 `tasks.account_probe`）。
+#
+# 取带冒号的名字：**任何真实账号都不可能是这个值**——建号的两条入口
+# （`api.admin_users` 与管理台外的 `scripts/create_user.py`）都按
+# `auth.users.FORBIDDEN_USERNAME_CHARS` 拒绝 ":"（冒号会截断 `用户名:hash`
+# 字段），`users.txt` 引导文件也按 ":" 分列。因此不会与真实用户撞名，也就
+# 不会把某个人的真实用量误排除在按人统计与月度账单之外。
+PROBE_USERNAME = "system:account_probe"
+
+
+def _probe_excluded(alias: str = "") -> str:
+    """排除「管理台按账号单测模型」产生的明细（`username = PROBE_USERNAME`）。
+
+    这类探测是运维动作而非用户用量：它真出网、真消耗该号额度，必须落
+    `usage_events`（否则失败聚合看不到它），但**不能**进按人统计与月度账单
+    ——否则一次排障点击会在某个用户名下凭空多一次请求。用专属 `username`
+    作来源标记而不是加列：老库无需迁移，且该名字不可能被真实账号注册
+    （含 ":"，见 `PROBE_USERNAME` 的说明）。`usage_hourly` 按 (小时, 用户,
+    渠道, 模型) 分组，探测行自成一行，排除只影响汇总读数，不影响明细与失败聚合。
+    """
+    return f"{alias}username != '{PROBE_USERNAME}'"
+
+
+def _exclude_probes(where: str) -> str:
+    """把「排除探测行」拼进已有 WHERE 子句（空子句时自己起 WHERE）。"""
+    clause = _probe_excluded()
+    return f"{where} AND {clause}" if where else f"WHERE {clause}"
+
+
 def _cache_denominator() -> str:
     """小时汇总的命中率分母表达式（all call sites read `usage_hourly` unaliased）。"""
     return ("CASE WHEN cached_input_tokens > 0 THEN cached_input_tokens "
             "WHEN cached_known > 0 THEN input_tokens ELSE 0 END")
+
+
+# 模型级失败口径（**唯一真源**：`model_failures()` 的 SQL 与管理接口的响应都从这里
+# 取，禁止再写第二份字面量列表）。
+#
+# `UPSTREAM_MODEL_ERROR_TYPES` = 「上游不认这个模型」：换号无用、换模型/渠道才有解，
+# 计入疑似下线。`upstream_blocked` 是 provider 直接上报的「上游不认这个模型」，
+# 已在 `stats.collector.CONTROLLED_ERROR_TYPES` 白名单里（否则 `record()` 会
+# 把它静默置 NULL，这个视图永远收不到）；
+# `model_not_found` 是 executor 对 `ErrKind.BLOCKED` 的归类（2026-10-26 从
+# `invalid_request` 独立）；`model_capability` 是「这个 (渠道, 模型) 服务不了这次
+# 请求形态」（2026-11-03 从 INVALID 独立）。
+UPSTREAM_MODEL_ERROR_TYPES: tuple[str, ...] = (
+    "upstream_blocked", "model_not_found", "model_capability")
+
+# `REQUEST_REJECTED_ERROR_TYPES` = 「请求被拒」：`invalid_request` 覆盖
+# `ErrKind.INVALID` / `ErrKind.REQUEST`（上游 400 拒绝、客户端参数写错都落这里），
+# 单独出现**证明不了**模型下线——客户端写错一个字段就能刷出来。因此它只在同一个
+# (渠道, 模型) 里**同时**出现上游不认模型的类型时才并入疑似下线判定，单独出现
+# 归入「请求被拒」分组。
+REQUEST_REJECTED_ERROR_TYPES: tuple[str, ...] = ("invalid_request",)
+
+# 计入口径的全集（聚合 SQL 的 `IN (...)` 与接口 `error_types` 同源）。
+FAILURE_ERROR_TYPES: tuple[str, ...] = (
+    UPSTREAM_MODEL_ERROR_TYPES + REQUEST_REJECTED_ERROR_TYPES)
+
+# 分组键：行级归类（`model_failures()` 输出、看板分列）。
+FAILURE_CLASS_UPSTREAM = "upstream_model"
+FAILURE_CLASS_REJECTED = "request_rejected"
 
 
 # 三个图表查询（timeline / model_timeline）共用的聚合列。
@@ -260,6 +318,28 @@ EXPORT_MAX_ROWS = 10000
 # 窗口是硬要求——没有 `ts` 下界就是全表扫（明细留一个保留期，几十万行）。
 ERROR_WINDOW_SECONDS = 86400
 ERROR_MAX_GROUPS = 5000
+
+#: 与上游健康无关的失败类型：客户端自己关掉页面 / 断开连接。
+#:
+#: 失败归因排行（`errors()`）与上游错误率告警（`collector.window_error_rate`）
+#: 都排除它——「用户随手关页面」不是「谁最该修」，算进去会让排行榜被客户端中断
+#: 顶到首位、运维去查上游凭证而无问题。**两处只认这一处定义**（配合
+#: `not_non_upstream_sql()`），禁止各自内联字面量，否则口径会再次漂移。
+NON_UPSTREAM_ERROR_TYPES = frozenset({"client_disconnect"})
+
+
+def not_non_upstream_sql(alias: str = "") -> str:
+    """SQL 谓词：只保留「与上游健康相关」的行（剔除 `NON_UPSTREAM_ERROR_TYPES`）。
+
+    `alias` 是 JOIN 时的表前缀（如 `"e."`）。取值全来自上方常量，故直接内联
+    而非绑定参数（调用点都在本仓内，无外部输入）。
+
+    **必须用 `COALESCE(error_type,'')` 而不是 `<>`**：`<>` 对 NULL 求值为 NULL，
+    会把「失败但未上报 error_type」的历史行一起漏掉——口径调整不该让历史失败
+    凭空消失。空串同理（`''` 是 `usage_hourly_dim` 的哨兵）。
+    """
+    types = ", ".join(f"'{item}'" for item in sorted(NON_UPSTREAM_ERROR_TYPES))
+    return f"COALESCE({alias}error_type, '') NOT IN ({types})"
 
 # 失败趋势（`/api/stats/error-trend`）：只读聚合，读 `usage_hourly_dim`。
 # 默认窗口 7 天；上限 `ERROR_TREND_MAX_HOURS` 个整点桶（约 208 天），超出部分
@@ -604,6 +684,8 @@ class StatsQuery:
         where, params = self._where(username=username, provider=provider,
                                     since=since, since_col="hour_utc",
                                     until=until, until_col="hour_utc")
+        # 探测行（`username='system'`）不算用户用量（口径见 `_probe_excluded`）。
+        where = _exclude_probes(where)
 
         row = self._db.connect().execute(
             f"""
@@ -630,6 +712,7 @@ class StatsQuery:
         speed_where, speed_params = self._where(
             username=username, provider=provider, ok=1,
             since=since, since_col="ts", until=until, until_col="ts")
+        speed_where = _exclude_probes(speed_where)
         speed = self._db.connect().execute(
             f"""
             SELECT
@@ -684,7 +767,7 @@ class StatsQuery:
         rows = self._db.connect().execute(
             "SELECT provider, model, COALESCE(SUM(requests), 0) AS requests, "
             "COALESCE(SUM(ok_count), 0) AS ok_count "
-            "FROM usage_hourly GROUP BY provider, model "
+            f"FROM usage_hourly WHERE {_probe_excluded()} GROUP BY provider, model "
             "ORDER BY provider, model").fetchall()
         return [(row["provider"], row["model"], int(row["requests"]),
                  int(row["ok_count"])) for row in rows]
@@ -704,7 +787,8 @@ class StatsQuery:
             "SELECT provider, COALESCE(SUM(latency_sum), 0) AS latency_sum, "
             "COALESCE(SUM(ttfb_sum), 0) AS ttfb_sum, "
             "COALESCE(SUM(ok_count), 0) AS ok_count "
-            "FROM usage_hourly GROUP BY provider ORDER BY provider").fetchall()
+            f"FROM usage_hourly WHERE {_probe_excluded()} "
+            "GROUP BY provider ORDER BY provider").fetchall()
         return [(row["provider"],
                  int(row["latency_sum"]) / int(row["ok_count"]),
                  int(row["ttfb_sum"]) / int(row["ok_count"]),
@@ -723,7 +807,8 @@ class StatsQuery:
             "COALESCE(SUM(output_tokens), 0) AS output_tokens, "
             "COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens, "
             "COALESCE(SUM(cached_tokens), 0) AS cached_tokens "
-            "FROM usage_hourly GROUP BY provider ORDER BY provider").fetchall()
+            f"FROM usage_hourly WHERE {_probe_excluded()} "
+            "GROUP BY provider ORDER BY provider").fetchall()
         return [(row["provider"], int(row["input_tokens"]), int(row["output_tokens"]),
                  int(row["reasoning_tokens"]), int(row["cached_tokens"]))
                 for row in rows]
@@ -742,21 +827,52 @@ class StatsQuery:
 
         `last_failed_at` 取该组内最大 `ts`；排序按失败次数降序，同次数按
         (provider, model) 升序，保证分页 / 快照稳定。
+
+        口径列表**只有一个真源**（`FAILURE_ERROR_TYPES`），SQL 的 `IN (...)` 由它
+        拼占位符，管理与聚合不可能分叉。SQL 按 `(provider, model, error_type)` 先
+        分组（再按类型计数），Python 里合行并归类：`class` 是
+        `upstream_model`（含 `upstream_failures`）或 `request_rejected`
+        （只有请求被拒的样本，`rejected_failures`）。
         """
+        placeholders = ",".join("?" * len(FAILURE_ERROR_TYPES))
         rows = self._db.connect().execute(
-            """
-            SELECT provider, model, COUNT(*) AS failures, MAX(ts) AS last_failed_at
-            FROM usage_events
-            WHERE ts >= ? AND error_type IN
-                  ('upstream_blocked', 'model_not_found', 'model_capability',
-                   'invalid_request')
-            GROUP BY provider, model
-            ORDER BY failures DESC, provider ASC, model ASC
-            LIMIT ?
-            """, (since, max(1, limit))).fetchall()
-        return [{"provider": row["provider"], "model": row["model"],
-                 "failures": int(row["failures"]),
-                 "last_failed_at": int(row["last_failed_at"])} for row in rows]
+            "SELECT provider, model, error_type, COUNT(*) AS failures, "
+            "MAX(ts) AS last_failed_at "
+            "FROM usage_events "
+            f"WHERE ts >= ? AND error_type IN ({placeholders}) "
+            "GROUP BY provider, model, error_type",
+            (since, *FAILURE_ERROR_TYPES)).fetchall()
+        groups: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in rows:
+            entry = groups.setdefault(
+                (row["provider"], row["model"]),
+                {"provider": row["provider"], "model": row["model"],
+                 "failures": 0, "last_failed_at": 0, "type_failures": {}})
+            count = int(row["failures"])
+            entry["failures"] += count
+            entry["last_failed_at"] = max(entry["last_failed_at"],
+                                          int(row["last_failed_at"]))
+            entry["type_failures"][row["error_type"]] = count
+        return sorted(groups.values(), key=lambda item: (
+            -item["failures"], item["provider"], item["model"]
+        ))[:max(1, limit)]
+
+    @staticmethod
+    def classify_failure(type_failures: dict[str, int]) -> tuple[str, int, int]:
+        """失败分组 → `(class, upstream_failures, rejected_failures)`。
+
+        `request_rejected` 里的类型只在同组**已有**上游不认模型的样本时才并入
+        `upstream_failures`（客户端参数错与模型下线同时出现在同一 (渠道, 模型)
+        时，后者才是主因）；否则整组归「请求被拒」，不计入疑似下线。
+        返回的两个计数是**互斥划分**，相加等于该组 `failures`：没归进上游不认
+        模型的一切样本都算「请求被拒」（保守方向——宁可少报下线）。
+        """
+        upstream = sum(type_failures.get(name, 0)
+                       for name in UPSTREAM_MODEL_ERROR_TYPES)
+        rejected = sum(type_failures.values()) - upstream
+        if upstream:
+            return FAILURE_CLASS_UPSTREAM, upstream + rejected, 0
+        return FAILURE_CLASS_REJECTED, 0, rejected
 
     @staticmethod
     def _group_row(row: Any, key: str, extra: tuple[str, ...] = ()) -> dict[str, Any]:
@@ -834,6 +950,8 @@ class StatsQuery:
         # 从小时汇总读数的固有粒度代价，不做额外对齐（对齐会改变既有分组口径）。
         where, params = self._where(username=username, since=since, since_col="hour_utc",
                                     until=until, until_col="hour_utc")
+        # 探测行不进按人 / 按渠道 / 按模型统计（口径见 `_probe_excluded`）。
+        where = _exclude_probes(where)
         if table == "usage_hourly_dim" and key in ("credential_id", "api_key_id"):
             sentinel = f"{key} != ''"
             where = f"{where} AND {sentinel}" if where else f"WHERE {sentinel}"
@@ -1011,6 +1129,7 @@ class StatsQuery:
         """
         where, params = self._where(username=username, since=since, since_col="hour_utc",
                                     until=until, until_col="hour_utc")
+        where = _exclude_probes(where)
         rows = self._db.connect().execute(
             f"""
             SELECT hour_utc, provider,{_METRIC_AGGREGATES}
@@ -1224,6 +1343,11 @@ class StatsQuery:
         `limit` 按失败数降序取前 N 组：归因卡片是「谁最该修」的排行榜，长尾
         组合（同渠道同模型的不同错误类型各算一组）容易把响应撑大。
 
+        `client_disconnect`（客户端自己关页面 / 断连）**不进排行**：与上游健康
+        无关，与 `collector.window_error_rate` 同一口径（见
+        `NON_UPSTREAM_ERROR_TYPES`）；它的计数由 `client_disconnect_count()` 单列
+        下发，前端显示为「非上游故障」。
+
         **`rescued`（换号救回数）**：同一用户同一 `request_id` 另有成功行的
         失败**行**数。换号重试是常态——`invalid_request` 在每次上游拒绝时都落
         一行，即使随后换了另一个渠道成功（实测 2026-10-23：qoder 53 次失败里
@@ -1265,6 +1389,9 @@ class StatsQuery:
             since = (now if now is not None else int(time.time())) - ERROR_WINDOW_SECONDS
         where, params = self._where(username=username, since=since, since_col="ts",
                                     until=until, until_col="ts", ok=0, alias="e.")
+        # 与告警同口径剔除客户端断连（`<>` 会漏 NULL，见 `not_non_upstream_sql`）
+        upstream_only = not_non_upstream_sql("e.")
+        where = f"{where} AND {upstream_only}" if where else f"WHERE {upstream_only}"
         rows = self._db.connect().execute(
             f"""
             SELECT e.provider, e.model, e.error_type, COUNT(*) AS failures,
@@ -1283,6 +1410,29 @@ class StatsQuery:
                  "error_type": row["error_type"], "failures": int(row["failures"]),
                  "rescued": int(row["rescued"]),
                  "last_ts": int(row["last_ts"])} for row in rows]
+
+    def client_disconnect_count(self, *, username: str | None = None,
+                                since: int | None = None,
+                                until: int | None = None,
+                                now: int | None = None) -> int:
+        """窗口内 `client_disconnect` 的失败数（不进失败归因排行，单列展示）。
+
+        与 `errors()` **同一窗口口径**（同一 `_where` + 同一时间列），只是把过滤
+        反过来取：这样「归因排行合计 + 本计数」正好等于窗口内全部失败，运维能从
+        总量上核对口径没漏。`NON_UPSTREAM_ERROR_TYPES` 只含一个取值，故这里直接
+        按集合取 `IN`；将来扩表时两处仍跟着同一常量走。
+        """
+        if since is None:
+            since = (now if now is not None else int(time.time())) - ERROR_WINDOW_SECONDS
+        where, params = self._where(username=username, since=since, since_col="ts",
+                                    until=until, until_col="ts", ok=0, alias="e.")
+        types = ", ".join(f"'{item}'" for item in sorted(NON_UPSTREAM_ERROR_TYPES))
+        predicate = f"COALESCE(e.error_type, '') IN ({types})"
+        where = f"{where} AND {predicate}" if where else f"WHERE {predicate}"
+        row = self._db.connect().execute(
+            f"SELECT COUNT(*) AS failures FROM usage_events e {where}",
+            params).fetchone()
+        return int(row["failures"] or 0)
 
     def error_trend(self, *, username: str | None = None,
                     provider: str | None = None, model: str | None = None,
@@ -1369,6 +1519,7 @@ class StatsQuery:
         """
         where, params = self._where(username=username, since=since, since_col="hour_utc",
                                     until=until, until_col="hour_utc")
+        where = _exclude_probes(where)
         rows = self._db.connect().execute(
             f"""
             SELECT hour_utc, model,{_METRIC_AGGREGATES}

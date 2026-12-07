@@ -421,8 +421,31 @@ def test_launchd_guard_has_no_swallowed_docker_query():
     assert "grep -qxF" in body or "grep -xF" in body, "容器名必须精确等值匹配，不能子串命中"
     # 卸载分支必须先于防护（卸载永远允许），防护必须先于 bootstrap。
     assert body.index("--uninstall") < body.index("docker ps")
-    assert body.index("docker ps") < body.index("launchctl bootstrap")
+    # 主服务（无参数分支）的 bootstrap 在防护之后；文件里更靠前的 bootstrap 属于
+    # watchdog 分支，它不写 DATA_DIR，不走这条防护（见下面 _dw_writer_blocked 用例）。
+    service_bootstrap = body.rindex("launchctl bootstrap")
+    assert body.index("docker ps") < service_bootstrap
+    assert body.index("WATCHDOG_MODE") < body.index("docker ps")
     assert INSTALL_LAUNCHD.stat().st_mode & 0o111, "安装脚本没有执行位"
+
+
+def test_watchdog_branch_bypasses_writer_hit_but_not_fail_closed():
+    """查到写者时主服务拒装、看门狗放行；「查不了」两者都 fail-closed。
+
+    看门狗只探容器状态、不写 DATA_DIR，且「容器在跑」是它的常态——
+    把写者防护套上去等于让它在部署常态下永远装不上。
+    """
+    body = INSTALL_LAUNCHD.read_text(encoding="utf-8")
+    assert "_dw_writer_blocked()" in body
+    assert '[[ "$WATCHDOG_MODE" -eq 1 ]] && return 0' in body
+    # 每一个「已发现写者」都必须走可放行的包装，否则看门狗又被拦死。
+    for line in body.splitlines():
+        if "已发现写者" in line and "_dw_writer_blocked" not in line and "修复" not in line:
+            raise AssertionError(f"写者命中未走 _dw_writer_blocked: {line}")
+    # 「查不了」的文案全部直连 _dw_blocked，不允许被看门狗分支放行。
+    for line in body.splitlines():
+        if "无法确认写者" in line:
+            assert "_dw_writer_blocked" not in line, f"查不了必须 fail-closed: {line}"
 
 
 def test_launchd_install_fails_closed_when_docker_missing(tmp_path):
@@ -1621,11 +1644,22 @@ def test_public_compose_binds_app_port_to_loopback_only():
     allowed_ips，所以这条旁路必须彻底关掉。
     """
     text = PUBLIC_COMPOSE.read_text(encoding="utf-8")
-    assert '"127.0.0.1:${PORT:-8000}:${PORT:-8000}"' in text
+    # 默认值必须是回环；APP_BIND_ADDR 只给「回源进程不在本机」的场景开口子。
+    # 取 `:-` 后的字面量做等值断言：只查子串拦不住「回退值被改成 0.0.0.0」。
+    fallbacks = re.findall(r"APP_BIND_ADDR:-([^}\"]+)", text)
+    assert fallbacks, "端口映射必须用 ${APP_BIND_ADDR:-<默认地址>} 注入绑定地址"
+    assert set(fallbacks) == {"127.0.0.1"}, \
+        f"APP_BIND_ADDR 默认回退值必须仍是回环（否则明文 http 旁路回归）: {fallbacks}"
+    assert '"${APP_BIND_ADDR:-127.0.0.1}:${PORT:-8000}:${PORT:-8000}"' in text
+    assert "${APP_BIND_ADDR:-0.0.0.0}" not in text, "APP_BIND_ADDR 默认值不得是 0.0.0.0"
     bindings = re.findall(r'^\s+-\s+"?([^"\n]*\$\{PORT[^"\n]*)"?$', text, re.MULTILINE)
     assert bindings, "覆盖文件里应有应用端口映射"
     assert not [b for b in bindings if b.startswith("0.0.0.0:")], \
         f"应用端口不得绑 0.0.0.0（明文旁路）: {bindings}"
+    # 注释必须把「容器内监听」与「宿主侧暴露」拆成两层写，否则又会出现
+    # 「填 LAN IP / 不许 0.0.0.0」与「容器内必须 0.0.0.0」两套互斥口径。
+    assert "容器内" in text and "宿主" in text, "注释要点明容器内 / 宿主侧两层"
+    assert "cannot assign requested address" in text, "保留 VM 里绑宿主 LAN IP 的实测提醒"
 
 
 def test_public_compose_trusts_proxy_and_pins_allowed_hosts():
@@ -1765,8 +1799,25 @@ def test_caddy_tls_snippets_cover_both_modes():
 
 def test_env_example_documents_public_deploy_knobs():
     text = (ROOT / ".env.example").read_text(encoding="utf-8")
-    for name in ("PUBLIC_DOMAIN=", "ACME_EMAIL=", "TLS_MODE="):
+    for name in ("PUBLIC_DOMAIN=", "ACME_EMAIL=", "TLS_MODE=", "APP_BIND_ADDR=",
+                 "PUBLIC_BASE_URL="):
         assert name in text, f".env.example 缺少 {name}"
+    # APP_BIND_ADDR 是宿主侧发布地址，示例得能直接抄，且与 README / compose 同口径
+    assert "APP_BIND_ADDR=192.168.31.20" in text, ".env.example 应给出宿主网卡 IP 示例"
+    assert "APP_BIND_ADDR=0.0.0.0" not in text, "别把宿主侧映射教成 0.0.0.0（明文旁路）"
+    assert "容器内" in text, ".env.example 要点明容器内 HOST 由覆盖文件钉成 0.0.0.0"
+
+
+def test_env_example_app_bind_addr_defaults_to_loopback():
+    """`.env.example` 的 APP_BIND_ADDR 示例值必须与部署产物回退值同口径。
+
+    照抄成 0.0.0.0 的话，照着示例填的人就直接开了明文 http 旁路。
+    """
+    text = (ROOT / ".env.example").read_text(encoding="utf-8")
+    found = re.findall(r"^APP_BIND_ADDR=(.*)$", text, re.MULTILINE)
+    assert found, ".env.example 缺少 APP_BIND_ADDR= 示例"
+    assert set(found) == {"127.0.0.1"}, \
+        f"APP_BIND_ADDR 示例值必须仍是回环（与 compose 默认值同口径）: {found}"
 
 
 def test_ci_validates_public_deploy_in_both_tls_modes():
@@ -1867,6 +1918,35 @@ def test_logrotate_rule_sets_owner_and_mode():
     assert re.search(r"^\s+su \S+ \S+$", text, re.MULTILINE), "必须 su 指定轮转身份"
     # 与 copytruncate 共存：前者负责拷贝+截断，create 负责重建
     assert "copytruncate" in text
+
+
+WATCHDOG = ROOT / "scripts" / "watchdog.sh"
+
+
+def test_watchdog_self_truncates_its_log():
+    """logs/ 在 .gitignore 内、不进 /var/log 轮转：脚本必须自己兜底截断。"""
+    text = WATCHDOG.read_text(encoding="utf-8")
+    assert "WATCHDOG_MAX_LOG_BYTES" in text, "阈值必须可由环境变量覆盖"
+    assert "WATCHDOG_KEEP_LOG_LINES" in text, "保留行数必须可由环境变量覆盖"
+    assert "5242880" in text, "默认阈值 5 MiB，与 logrotate 的 size 5M 同口径"
+    assert "trim_log" in text, "写日志前必须先 trim_log"
+    assert "tail -n" in text, "截断只保留末尾若干行"
+    assert re.search(r"\bmv -f\b", text), "写临时文件再 mv：原子替换，不丢行不留半行"
+
+
+def test_logrotate_covers_repo_watchdog_log():
+    """logs/watchdog.log 不在 /var/log/coding2api 下，必须单列一段才有人轮转。"""
+    text = LOGROTATE.read_text(encoding="utf-8")
+    stanza = re.search(
+        r"^/\S*/logs/watchdog\.log \{(.*?)^\}", text, re.M | re.S
+    )
+    assert stanza, "缺少 logs/watchdog.log 的轮转段"
+    body = stanza.group(1)
+    for keyword in ("copytruncate", "size 5M", "rotate 3", "missingok", "notifempty"):
+        assert keyword in body, f"watchdog 段缺 {keyword}"
+    # /var/log/coding2api 现有段不受影响
+    assert "/var/log/coding2api/*.log {" in text
+    assert "daily" in text and "maxsize 10M" in text
 
 
 def test_nginx_hardening_directives():

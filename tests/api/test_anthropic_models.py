@@ -13,12 +13,12 @@ from fastapi.testclient import TestClient
 
 from src.config import Settings
 from src.engine.model_resolver import (
-    ANTHROPIC_MODEL_PREFIX,
     ProviderCatalog,
     resolve,
     strip_anthropic_prefix,
 )
 from src.main import build_app
+from src.model_naming import ANTHROPIC_MODEL_PREFIX
 from tests.helpers.constants import SECRET
 
 
@@ -149,12 +149,42 @@ def test_respects_key_allowlist(tmp_path):
     assert ids == ["anthropic/trae/glm-5.3"]
 
 
-def test_limit_caps_items_and_keeps_has_more_false(tmp_path):
+def test_limit_caps_items_and_sets_has_more(tmp_path):
+    """被 `limit` 截断时 `has_more=true`（官方语义：还有下一页）。"""
     app = _app(tmp_path)
     with TestClient(app) as client:
         body = client.get("/anthropic/v1/models?limit=1", headers=_key(app)).json()
-    assert len(body["data"]) == 1 and body["has_more"] is False
+    assert len(body["data"]) == 1 and body["has_more"] is True
     assert body["first_id"] == body["last_id"] == body["data"][0]["id"]
+
+
+def test_limit_not_truncating_keeps_has_more_false(tmp_path):
+    """`limit` ≥ 总数时返回全量，`has_more=false`。"""
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        full = client.get("/anthropic/v1/models", headers=_key(app)).json()
+        body = client.get(f"/anthropic/v1/models?limit={len(full['data'])}",
+                          headers=_key(app)).json()
+    assert len(body["data"]) == len(full["data"]) and body["has_more"] is False
+    # `created_at` 是请求时刻的 epoch 秒（从未拉过列表的渠道取当前时间），两次
+    # 请求可能跨秒，故只比对稳定字段。
+    def _stable(items):
+        return [{k: v for k, v in item.items() if k != "created_at"} for item in items]
+    assert _stable(body["data"]) == _stable(full["data"])
+
+
+def test_no_limit_returns_all_with_has_more_false(tmp_path):
+    """未传 `limit` = 全量，`has_more=false`；`after_id`/`before_id` 仍被忽略且不报错。"""
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        full = client.get("/anthropic/v1/models", headers=_key(app)).json()
+        body = client.get("/anthropic/v1/models?after_id=anthropic/trae/glm-5.3",
+                          headers=_key(app)).json()
+        backward = client.get("/anthropic/v1/models?before_id=anthropic/trae/glm-5.3",
+                              headers=_key(app)).json()
+    assert body["has_more"] is False
+    assert body["data"] == full["data"] == backward["data"]
+    assert "anthropic/trae/glm-5.3" in [item["id"] for item in body["data"]]
 
 
 def test_created_at_follows_channel_fetch_time(tmp_path):

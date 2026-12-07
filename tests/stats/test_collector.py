@@ -116,12 +116,33 @@ def test_stats_normalizes_model_and_error_type(stats):
         "SELECT model, error_type, credit FROM usage_events").fetchone()
     assert row["model"] == "unknown" and row["error_type"] is None and row["credit"] is None
 
+
+def test_record_keeps_upstream_blocked(stats):
+    """COD-103：`upstream_blocked` 在受控白名单里，走 record 不被置 NULL。
+
+    该类型已写进 `stats.query.UPSTREAM_MODEL_ERROR_TYPES`（疑似下线视图口径），
+    白名单少它就会“口径承诺了、库里永远没有”。
+    """
+    from src.stats import query as stats_query
+    from src.stats.collector import CONTROLLED_ERROR_TYPES
+
+    assert "upstream_blocked" in CONTROLLED_ERROR_TYPES
+    assert "upstream_blocked" in stats_query.UPSTREAM_MODEL_ERROR_TYPES
+    collector, query = stats
+    collector.record(username="u", provider="trae", model="glm-5.3", ok=False,
+                     error_type="upstream_blocked")
+    row = query._db.connect().execute(
+        "SELECT error_type FROM usage_events").fetchone()
+    assert row["error_type"] == "upstream_blocked"
+
+
 @pytest.mark.parametrize("model", [None, "", "has space", "bad\ncontrol", 5])
 def test_safe_model_rejects_invalid(stats, model):
     collector, query = stats
     collector.record(username="u", provider="trae", model=model, ok=True)
     assert query._db.connect().execute(
         "SELECT model FROM usage_events").fetchone()["model"] == "unknown"
+
 
 def test_purge_keeps_partially_populated_hour_intact(stats):
     """边界小时不得被删一半：否则下一轮 rollup 把汇总行覆盖成缩小值。
@@ -534,3 +555,57 @@ def test_hourly_dim_tracks_cost_unknown(tmp_path):
     assert row["known"] == 1
     assert row["unknown"] == 1
     db.close()
+
+
+# --------------------------------------------- 非白名单 error_type 护栏（COD-106）
+
+
+def test_uncontrolled_error_type_warns_once_and_still_normalizes(stats, caplog):
+    """白名单外的 error_type：仍归一为 None，但告警一次并带上 provider 与原值。"""
+    collector, query = stats
+    with caplog.at_level("WARNING", logger="src.stats.collector"):
+        for _ in range(2):
+            collector.record(username="u", provider="trae", model="m", ok=False,
+                             error_type="rate_limt")  # 拼错：少一个 i
+        # 换 provider 是另一个组合，单独告警
+        collector.record(username="u", provider="codebuddy", model="m", ok=False,
+                         error_type="rate_limt")
+    warnings = [r for r in caplog.records if "非白名单 error_type" in r.getMessage()]
+    assert len(warnings) == 2
+    assert "trae" in warnings[0].getMessage()
+    assert "rate_limt" in warnings[0].getMessage()
+    rows = query._db.connect().execute(
+        "SELECT provider, error_type FROM usage_events ORDER BY provider").fetchall()
+    assert [(row["provider"], row["error_type"]) for row in rows] == [
+        ("codebuddy", None), ("trae", None), ("trae", None)]
+
+
+def test_controlled_and_none_error_type_never_warn(stats, caplog):
+    """白名单取值与 None 走同一条快路径：不产生任何告警。"""
+    collector, _query = stats
+    with caplog.at_level("WARNING", logger="src.stats.collector"):
+        collector.record(username="u", provider="trae", model="m", ok=False,
+                         error_type="rate_limit")
+        collector.record(username="u", provider="trae", model="m", ok=True)
+        collector.record(username="u", provider="trae", model="m", ok=False)
+    assert not [r for r in caplog.records if "非白名单 error_type" in r.getMessage()]
+
+
+def test_src_error_type_literals_are_controlled():
+    """扫描 src/ 下 `error_type=<字面量>`，断言 ⊆ CONTROLLED_ERROR_TYPES。
+
+    与双向同步断言（web/src/api/__tests__/display.test.ts）互补：那边只比
+    枚举与文案，拦不住调用点拼错的字符串，这里在 CI 阶段就失败。
+    """
+    import re
+    from pathlib import Path
+
+    from src.stats.collector import CONTROLLED_ERROR_TYPES
+
+    pattern = re.compile(r"\berror_type\s*=\s*([\"'])(?P<value>[^\"'\n]*)\1")
+    literals: set[str] = set()
+    for path in Path(__file__).resolve().parents[2].joinpath("src").rglob("*.py"):
+        literals.update(match.group("value")
+                        for match in pattern.finditer(path.read_text(encoding="utf-8")))
+    assert literals, "扫描没提取到任何 error_type 字面量，正则或目录可能已失效"
+    assert literals <= CONTROLLED_ERROR_TYPES, sorted(literals - CONTROLLED_ERROR_TYPES)

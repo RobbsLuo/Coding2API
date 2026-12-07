@@ -44,6 +44,7 @@ from ..provider.base import (
     aclose_stream,
     business_codes,
     event_error_kind,
+    sanitize_tool_patterns,
     supports_embeddings,
 )
 from ..provider.naming import normalize_model_key
@@ -121,7 +122,8 @@ CACHE_HIT_ERROR_TYPE = "cache_hit"
 # 命中 97–99% → 0–12%），而这些错误下一轮大概率不再出现，搬走等于白丢缓存。
 # NETWORK 刻意不在此列：本仓按凭证分配出口代理，网络失败可能是该号出口挂了，
 # 继续粘它会让每条请求都先白撞一次。
-STICKY_KEEP_KINDS = frozenset({ErrKind.REQUEST, ErrKind.CONTEXT})
+STICKY_KEEP_KINDS = frozenset({
+    ErrKind.REQUEST, ErrKind.CONTEXT, ErrKind.IMAGE_FORMAT})
 
 
 class StreamSink(Protocol):
@@ -1466,6 +1468,16 @@ class Executor:
             payload = self._map_effort(provider_id, payload)
             payload = self._clamp_effort(payload, effort_cap)
             payload = self._redact_payload(payload, provider_id)
+            # 坏 pattern 会让上游把整个 tools 数组否掉（全渠道失败）：最后一刻
+            # 丢掉该字段，放在诊断之前才反映上游真正看到的体
+            payload = sanitize_tool_patterns(payload, channel=provider_id or "-")
+            # 图片 mime 白名单（CodeBuddy 11133）：上游不收的格式在出站前拦下，
+            # 直接 400 说清，不发一次必被拒的请求、也不污染凭证健康度。
+            image_error = self._unsupported_image_error(payload, provider_id)
+            if image_error is not None:
+                # 未出帧：抛信号交外层，出口据此把这次请求改判 400
+                # （`_ModelExhausted` 的 code 就是对外错误码）。
+                raise _ModelExhausted(str(image_error), "invalid_request")
             # 前缀诊断报告压缩后的载荷（见 _debug_prefix）：压缩每轮裁一条
             # 就会让上游只能命中 system 段，这里记录的就是上游实际看到的前缀
             self._debug_prefix(credential_id, provider_id, target.model, payload)
@@ -1857,6 +1869,33 @@ class Executor:
         if self._deps.context_compress is None:
             return request.raw
         return self._deps.context_compress(provider_id or "-", model, request.raw)
+
+    def _unsupported_image_error(self, payload: dict[str, Any],
+                                 provider_id: str | None) -> InvalidRequest | None:
+        """出站前拦掉渠道不收的图片格式（`InvalidRequest` → 400）。
+
+        上游 CodeBuddy 的 11133「带图/带 tools 的请求形态被拒」实测与图片格式
+        强相关（`misakano7545/workbuddy2api-panel` 先试 tiff→png 转码、实测后
+        revert）。转码不做，改成**在发请求之前**按渠道声明的白名单拦下：发出去
+        只会换回一次请求级拒绝 + 一次换号，多打一次上游、多一条失败统计，客户端
+        拿到的仍是 400——但错误信息说得清「支持哪几种」。
+
+        白名单由渠道声明（`provider.image_mime_whitelist`，缺省不拦），避免
+        executor 写死一份渠道私有协议细节。只认 `data:` URL 的 mime：裸链接的
+        格式本地不可知，交上游裁决。**遍历全部图片**：多图混合载荷（png 在前、
+        tiff 在后）只校验首张就会整体放行，等于没拦。
+        """
+        provider = self._deps.providers.get(provider_id) if provider_id else None
+        allowed = getattr(provider, "image_mime_whitelist", None)
+        if not allowed:
+            return None
+        mimes = _image_mimes(payload)
+        bad = next((m for m in mimes if m not in allowed), None)
+        if bad is None:
+            return None
+        return InvalidRequest(
+            f"unsupported image format {bad!r}: this upstream only accepts "
+            f"{', '.join(sorted(allowed))}")
 
     def _redact_payload(self, payload: dict[str, Any],
                         provider_id: str | None) -> dict[str, Any]:
@@ -2393,6 +2432,11 @@ class Executor:
             payload = self._map_effort(provider_id, payload)
             payload = self._clamp_effort(payload, effort_cap)
             payload = self._redact_payload(payload, provider_id)
+            payload = sanitize_tool_patterns(payload, channel=provider_id or "-")
+            image_error = self._unsupported_image_error(payload, provider_id)
+            if image_error is not None:
+                # 非流式：`complete()` 会把它当 400 上抛（与 preflight 同一出口）
+                raise image_error
             self._debug_prefix(credential_id, provider_id, target.model, payload)
             events: list[Event] = []
             # 上游自报模型名（首个带 model 的事件）：只用于静默替换观测
@@ -3375,8 +3419,10 @@ class Executor:
         self._deps.record(
             username=username, provider=provider_id, credential_id=credential_id,
             model=model, ok=False,
-            # kind 为 None 时 `_failure_type` 落到受控兜底值 `upstream_protocol`
-            # （与「上游响应不符合协议」同一归因口径）。
+            # kind 为 None 时 `_failure_type` 落到受控兜底值 `unclassified_error`：
+            # 与真正的协议违规（`upstream_protocol`）分开——本机未预期异常
+            # （磁盘满、句柄耗尽等 OSError）与「上游响应坏」在归因面板上
+            # 不能同型，否则运维只会一律去查上游。
             error_type=_failure_type(None, error),
             **_usage_fields(usage),
             latency_ms=_elapsed_ms(started))
@@ -3576,6 +3622,45 @@ def _is_data_event(event: Event) -> bool:
     if event.kind is EventKind.USAGE:
         return event.usage is not None
     return event.kind is EventKind.FINISH
+
+
+# data URL 的 mime 段：`data:image/png;base64,...`。大小写不敏感（上游/客户端
+# 两种写法都见过），`;` 前的部分才是 mime。
+_DATA_URL_MIME = re.compile(r"^data:([^;,]+)", re.IGNORECASE)
+
+
+def _image_mimes(payload: dict[str, Any]) -> list[str]:
+    """载荷里所有 `image_url` 的 data URL mime（小写），按出现顺序。
+
+    只看 `messages[].content[]` 的 `image_url` 块：那是三个入站协议（chat /
+    anthropic / responses）归一后的唯一图片形态。`tools` 侧不看——11133 的
+    tools 语义由上游 schema 裁决，本仓不复制一份校验。
+
+    必须遍历**全部**图片：多图混合载荷（如 png 在前、tiff 在后）若只校验第一
+    张就会整体放行，把上游不收的格式放出去。畸形块静默跳过（宽松透传，交
+    上游裁决）。
+    """
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return []
+    mimes: list[str] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") != "image_url":
+                continue
+            image = part.get("image_url")
+            url = image.get("url") if isinstance(image, dict) else None
+            if not isinstance(url, str):
+                continue
+            match = _DATA_URL_MIME.match(url)
+            if match is not None:
+                mimes.append(match.group(1).strip().lower())
+    return mimes
 
 
 def _event_kind(event: Event) -> ErrKind:
@@ -3980,6 +4065,10 @@ def _failure_type(kind: ErrKind | None, error: Exception | None = None, *,
     归因面板若都记 `upstream_timeout`，运维会去排查上游（实测 2026-11-05
     睡眠唤醒后六渠道同时 ENOTFOUND，面板全显示「上游超时」）。传输异常随后
     在 SOFT 之前兜住：`upstream_timeout` 而不是 `rate_limit`。
+
+    分类不出（`kind is None`）时落 `unclassified_error`，**不**复用
+    `upstream_protocol`：后者是「上游响应不符合协议」的明确归因，混用会把
+    本机侧意外（磁盘满 / 句柄耗尽等 `OSError`）指向上游。
     """
     if _is_network_error(error):
         return "network_error"
@@ -3987,7 +4076,7 @@ def _failure_type(kind: ErrKind | None, error: Exception | None = None, *,
         return "upstream_timeout"
     if kind is ErrKind.DEAD:
         kind = _dead_as_credit(quota_exhausted=quota_exhausted)
-    return _error_type_for(kind) if kind else "upstream_protocol"
+    return _error_type_for(kind) if kind else "unclassified_error"
 
 
 def _is_network_error(error: Exception | None) -> bool:
@@ -4061,6 +4150,10 @@ def _error_type_for(kind: ErrKind) -> str:
         # 上下文超限（11115）：动作是「精简上下文 / 换长窗口模型」，
         # 与「请求写错了」分开，否则运维会去查参数写法。
         return "context_overflow"
+    if kind is ErrKind.IMAGE_FORMAT:
+        # 带图/带 tools 的请求形态被拒（11133）：动作是「换图片格式（png/jpeg/
+        # webp）或修工具 schema」，不是「参数写错了」也不是渠道故障。
+        return "image_format"
     if kind is ErrKind.CAPABILITY:
         # 模型能力不匹配（001001020 not multimodal）：动作是「换支持该形态的
         # 模型 / 渠道」，同样不能混进「请求无效」。

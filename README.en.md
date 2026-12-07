@@ -5,14 +5,14 @@
 [![License: MIT](https://img.shields.io/github/license/RobbsLuo/Coding2API)](LICENSE)
 [![Image](https://img.shields.io/badge/image-ghcr.io%2Frobbsluo%2Fcoding2api-blue)](https://github.com/RobbsLuo/Coding2API/pkgs/container/coding2api)
 
-Twelve built-in channels — **CodeBuddy** (China + international, two separate channels), **TRAE SOLO**, **OpenCode Zen**, **Kilo**, **Qoder**, **CodeArts**, **OfficeAce**, **Raccoon**, **Lingxi**, **GitHub Copilot**, **Qwen Code** — plus an optional **generic OpenAI-compatible upstream**, exposed as an OpenAI-compatible API: shared credential pool, unified model names, automatic scheduling, per-user usage accounting.
+Thirteen built-in channels — **CodeBuddy** (China + international, two separate channels), **TRAE SOLO**, **OpenCode Zen**, **OpenCode Go**, **Kilo**, **Qoder**, **CodeArts**, **OfficeAce**, **Raccoon**, **Lingxi**, **GitHub Copilot**, **Qwen Code** — plus an optional **generic OpenAI-compatible upstream**, exposed as an OpenAI-compatible API: shared credential pool, unified model names, automatic scheduling, per-user usage accounting.
 
 > [!WARNING]
 > Reverse-engineered endpoints, for study and research only, no security audit. Public deployment needs a reverse proxy + auth + IP allowlist.
 
 ## Features
 
-- **Multi-protocol outbound**: `/v1/chat/completions` (stream / non-stream), `/v1/completions`, `/v1/responses` (Codex CLI), `/v1/messages` (Claude Code), `/v1beta/models/{m}:{generateContent,streamGenerateContent}` (Gemini SDK), `/v1/embeddings`, `/v1/models`, `/v1/user/balance`, built-in retrieval `/v1/tools/search` + `/v1/fetch`.
+- **Multi-protocol outbound**: `/v1/chat/completions` (stream / non-stream), `/v1/completions`, `/v1/responses` (Codex CLI), `/v1/messages` (Claude Code), `/v1beta/models/{m}:{generateContent,streamGenerateContent}` (Gemini SDK), `/v1beta/openai/models` (model listing when the Gemini SDK is pointed at the OpenAI-compatible base URL), `/v1/embeddings`, `/v1/models`, `/v1/user/balance`, built-in retrieval `/v1/tools/search` + `/v1/fetch` (plus `/v1/alpha/search` in the Codex CLI Alpha Search shape).
 - **Unified scheduling**: flat names pick a credential by health, `model@channel` forces one. Order: free channels → fewest in-flight → expiring quota (36h primary window, ties broken by 7 days) → health / tiered cooldown → stable by id. Credential **weight** (`-1000..1000`) only reorders within the same health tier; catalog `x0` entries are calibrated by real charges from the last 24h. Model-level rate limits avoid only that model; multi-turn conversations stick to one credential.
 - **Pool and roles**: admin-maintained, shared by all users, encrypted with `APP_SECRET`; device-code / OAuth login, multi-account switching, quota probing, check-in, token pre-refresh. Three roles `admin` / `operator` / `viewer`, one-time activation, forced first-login password change, role change / disable revokes sessions immediately, logins and writes audited.
 - **Model list loaded from credentials**: only channels with a usable credential appear, no ghost models; the catalog is snapshotted to disk and ready on restart.
@@ -165,7 +165,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 
 - **Usage tail frame**: after the finish chunk and before `data: [DONE]`, one `choices: []` frame carries usage; omitted if upstream reported none, unreported fields are `null`.
 - **Reasoning tokens**: the client must send `reasoning_effort`; CodeBuddy defaults to `medium` (otherwise thinking lands in the body), explicit values pass through.
-- **Deferred headers**: the stream does not send 200 immediately but waits for the first upstream frame (5s grace, `api/streaming.STREAM_START_GRACE_SECONDS`). A **request-level error** first frame (11128 content guard, 11115 context overflow, 11135 bad image, 11129 tool schema, 4001 model not on that upstream) returns a real **400 JSON** (`invalid_request`); no frame within the grace window → 200 as before (the pending read is not cancelled); errors after the first frame keep `200 + error frame`.
+- **Deferred headers**: the stream does not send 200 immediately but waits for the first upstream frame (5s grace, `api/streaming.STREAM_START_GRACE_SECONDS`). A **request-level error** first frame (11128 content guard, 11115 context overflow, 11133 image/tools shape rejected, 11135 bad image, 11129 tool schema, 4001 model not on that upstream) returns a real **400 JSON** (`invalid_request`); no frame within the grace window → 200 as before (the pending read is not cancelled); errors after the first frame keep `200 + error frame`.
 - **Stream timeouts (off by default)**: `STREAM_FIRST_EVENT_TIMEOUT_SECONDS` (before any frame, retry another credential, recorded as `upstream_first_event_timeout`, heartbeats do not reset the timer) and `STREAM_IDLE_TIMEOUT_SECONDS` (after frames, disconnect without switching). Off by default on purpose: slow-context first tokens measured at 40–71s; enable per deployment (60 / 300 recommended).
 
 ### Playground
@@ -197,6 +197,15 @@ curl http://127.0.0.1:8000/v1/embeddings \
 - **Paid tier (Console credits + API key)**: store `{"api_key": "oc_sk_…"}` (the "Zen API Key" field, or the same key in a batch import) to switch to the paid tier — chat goes to `/inference/openai/v1` with `Bearer <key>`, no gate tools / `<env>` injection; the model list comes from `/inference/v1` with `-free` and zero-priced models stripped (both still return 429 with a key, and that 429 is account-scoped, so it would cool down the paid credential too), no per-model probing. `401` splits by body: anonymous `Missing API key` → `INVALID` (only this model needs a paid key), paid `Invalid credential` → `DEAD`. `usage.cost` is mapped into `credit`, and `opencode.estimated` sets the `≈` marker. zen is a **single-slot** channel: importing a key updates the existing virtual row and clears stale cooldowns, never adding a second row that out-competes the anonymous one; leaving the key empty keeps the anonymous free tier.
 
 > Measured 2026-12-01: `/zen/v1/*` and `/inference/*` are the **same gateway** (identical model ids, identical 401 for a bogus key, identical 429 for free models), `/zen/v1` is only an alias root; while the anonymous quota is exhausted, `429 FreeUsageLimitError` is returned before identity checks, so gate spoofing is not the current bottleneck. See `docs/zen-console-scan-2026-12-01.md`.
+
+### OpenCode Go (`opencode_go`)
+
+The $10 Go subscription of [opencode.ai](https://opencode.ai) — the same vendor as `zen` but a **different plan**: base `/inference/go`, auth `Bearer <Go key>` plus `x-opencode-session`, and its own model directory (35 entries on 2026-12-01, each with a `go` field). Hence a separate channel with its own credential pool, stats key and client — `zen`'s client is not reused. Store `{"api_key": "sk-…"}`.
+
+- **Three protocols, one chosen for egress** (`OPENCODE_GO_PROTOCOL`, default `openai`): `/openai/v1/chat/completions`, `/anthropic/v1/messages`, `/google/v1beta/models/<m>:streamGenerateContent`. One Go key works for all three; the service translates the internal chat payload into that family (Anthropic gets a top-level `system`, Gemini gets `contents` + `generationConfig`) and folds the response back into neutral events, so **the four outbound endpoints are unchanged**.
+- **`x-opencode-session` is a hard gate**: omitting it returns `400 MissingSessionID` (measured without a key too — the check runs before auth). Every request carries it; a conversation derives a stable value from session hints so upstream prompt caching can hit.
+- **Classification follows a real key**: `401` → `DEAD` (revoked key / expired plan), `403` → `RESTRICTED`, `400/404/422` → `INVALID` (model not in the Go directory), `402` → `CREDIT`, `429` → `SOFT` (with `Retry-After` honoured). Deliberately the opposite of zen's free-tier `401 → INVALID`.
+- **The model directory is the Go endpoint only** (`/inference/go/v1/models`); no static Go-vs-metered diff is kept, and non-chat entries are skipped. No quota API → `probe_quota` always reports unknown.
 
 ### Kilo (`kilo`)
 
@@ -298,8 +307,8 @@ Connects to a **standard OpenAI-compatible endpoint** (Command Code, Kimi Code, 
 GENERIC_API_ENDPOINT=https://api.example.com/v1
 GENERIC_MODELS=gpt-6.2,kimi-k3.1-pro     # optional: static list when upstream has no /models
 GENERIC_CHAT_MIN_INTERVAL=0
-# Extra instances (multi-channel) - each is its own provider id
-GENERIC_CHANNELS=groq=https://api.groq.com/openai/v1;nvidia=https://integrate.api.nvidia.com/v1
+# Extra instances (multi-channel) - each is its own provider id, optional `#protocol` suffix
+GENERIC_CHANNELS=groq=https://api.groq.com/openai/v1;minimax=https://api.minimax.io/anthropic#anthropic
 ```
 
 - **Empty = disabled**: without `GENERIC_API_ENDPOINT` the channel does not exist in that deployment (absent from `/v1/models`, credentials page and ToS notices).
@@ -307,7 +316,8 @@ GENERIC_CHANNELS=groq=https://api.groq.com/openai/v1;nvidia=https://integrate.ap
 - **Endpoint validation**: with `GENERIC_ALLOWED_ENDPOINTS` set only listed hosts pass; when empty any **https** endpoint is allowed, and `http://` is only permitted for loopback (`localhost` / `127.0.0.1` / `::1`) — the credential is a real API key, so plain http to an internal host hands the key to anyone on that segment. Non-HTTP schemes such as `file://` are always rejected.
 - **Error mapping is the opposite of Zen / Kilo**: those have no credentials, so 401 just means "this model needs a paid key" → skip the channel; here **401/403 = dead key → hard disable**; 402 → out of balance, 429 → rate limited, 5xx → other.
 - **Capabilities**: chat and model listing. No check-in / growth / activity / refresh / quota queries; the corresponding tasks are skipped.
-- **Multiple channels** (`GENERIC_CHANNELS`): `name=endpoint` pairs separated by `;`. Each instance is a **separate provider** — its own stats key, throttle bucket, `@name` suffix, credential pool and `PROVIDER_PROXIES` entry. The name is the provider id: it must match `[a-z][a-z0-9_-]*`, be unique, and not be `generic` (use `GENERIC_API_ENDPOINT` for that one). Endpoints go through the **same** allowlist check as the built-in one (`GENERIC_ALLOWED_ENDPOINTS` applies to all instances) and share `GENERIC_MODELS`. ToS rating inherits the built-in `generic`'s green. The admin import dropdown lists these names — the backend ships them via `generic_providers` in `GET /api/credentials` rather than hard-coding them in the UI.
+- **Multiple channels** (`GENERIC_CHANNELS`): `name=endpoint[#protocol]` pairs separated by `;`. Each instance is a **separate provider** — its own stats key, throttle bucket, `@name` suffix, credential pool and `PROVIDER_PROXIES` entry. The name is the provider id: it must match `[a-z][a-z0-9_-]*`, be unique, and not be `generic` (use `GENERIC_API_ENDPOINT` for that one). Endpoints go through the **same** allowlist check as the built-in one (`GENERIC_ALLOWED_ENDPOINTS` applies to all instances, against the endpoint with the suffix stripped) and share `GENERIC_MODELS`. ToS rating inherits the built-in `generic`'s green. The admin import dropdown lists these names — the backend ships them via `generic_providers` in `GET /api/credentials` rather than hard-coding them in the UI.
+- **Optional protocol suffix**: default `#openai` (existing configs unchanged). With `#anthropic` the request goes to `{endpoint}/v1/messages` with `x-api-key` + `anthropic-version: 2023-06-01` and a Messages-shaped body (`system` / `max_tokens` at the top level); responses are folded back into neutral events, so the wire format for clients stays OpenAI. Use it for official plans that only expose an Anthropic-native endpoint (MiniMax M Plan's `https://api.minimax.io/anthropic`, Command Code, …). Such instances have no embeddings endpoint. Suffixes other than `openai` / `anthropic` fail config parsing at startup with a readable message.
 
 ### Per-channel outbound proxy (optional)
 
@@ -347,12 +357,12 @@ claude
 
 - **Endpoints**: the `/anthropic` prefix mirrors the Anthropic chain (`/v1/models`, `/v1/messages`, `/v1/messages/count_tokens` — same handlers), so point the base at `.../anthropic` and every `{base}/v1/*` Claude Code builds resolves; the root `/v1/*` paths are unchanged.
 - **Auth**: both `x-api-key` and `Authorization: Bearer` are accepted (`/v1/models` too).
-- **Model names**: `GET /anthropic/v1/models` returns `anthropic/<channel>/<model>` synthetic ids in Anthropic shape (`limit` defaults to the full list) — with the base at `.../anthropic`, Claude Code discovers the synthetic ids, no hand-written `ANTHROPIC_MODEL` needed; set `ANTHROPIC_MODEL=anthropic/<channel>/<model>` only to pin a channel (the root-path `/v1/models` still serves flat names, with no synthetic ids); `<channel>` is the channel key from `model@channel` (`codebuddy` / `trae` / `kilo` / `generic`, or an instance name from `GENERIC_CHANNELS`), and submitting the id unchanged to `/v1/messages` pins that channel.
+- **Model names**: `GET /anthropic/v1/models` returns `anthropic/<channel>/<model>` synthetic ids in Anthropic shape (`limit` defaults to the full list, and `has_more` flips to `true` when `limit` truncates the page, meaning another page exists; `after_id` / `before_id` are still ignored — no cursor pagination) — with the base at `.../anthropic`, Claude Code discovers the synthetic ids, no hand-written `ANTHROPIC_MODEL` needed; set `ANTHROPIC_MODEL=anthropic/<channel>/<model>` only to pin a channel (the root-path `/v1/models` still serves flat names, with no synthetic ids); `<channel>` is the channel key from `model@channel` (`codebuddy` / `trae` / `kilo` / `generic`, or an instance name from `GENERIC_CHANNELS`), and submitting the id unchanged to `/v1/messages` pins that channel.
 - **Streaming**: `message_start` → `content_block_*` → `message_delta` → `message_stop`, no `[DONE]`; thinking blocks get a `signature_delta` before `content_block_stop`.
 - **Cache hits**: usage splits into `input_tokens` (misses only) and `cache_read_input_tokens`.
 - **`count_tokens`**: estimated locally, not forwarded. **Images**: `image` blocks map to chat `image_url`.
 - **Unsupported → 400**: `document` blocks, `source.type=file`, Anthropic server-side tools.
-- **`cache_control` passthrough** (on by default): same placements as Anthropic (`system`, content blocks, `tool_result` / `tool_calls` top level, `tools` top level), structure validated only. Verified against codebuddy / codebuddy_intl / trae / qoder / codearts / kilo; zen, Raccoon and Lingxi unverified. Script: `scripts/probe_cache_control.py`.
+- **`cache_control` passthrough** (on by default): same placements as Anthropic (`system`, content blocks, `tool_result` / `tool_calls` top level, `tools` top level), structure validated only. Verified against codebuddy / codebuddy_intl / trae / qoder / codearts / kilo; zen (`403 FreeTierError` upstream) and officeace / Raccoon / Lingxi (no credential in the probe environment) are recorded as **not verifiable** — per-channel evidence and the three-state wording live in `PROPOSAL.md` §7.1. Script: `scripts/probe_cache_control.py` (dry-run by default, real egress needs `--real-upstream`).
 
 ### Gemini (google-genai / REST)
 
@@ -361,7 +371,7 @@ export GEMINI_API_KEY=sk-your-key
 export GOOGLE_GENAI_BASE_URL=http://127.0.0.1:8000   # the SDK appends /v1beta
 ```
 
-- **Endpoints**: `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent` (`?alt=sse`), `:countTokens`; `GET /v1beta/models`. Auth via `x-goog-api-key` → `?key=` → `Authorization: Bearer`.
+- **Endpoints**: `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent` (`?alt=sse`), `:countTokens`; `GET /v1beta/models`. Auth via `x-goog-api-key` → `?key=` → `Authorization: Bearer`. Also an OpenAI-compatible alias `GET /v1beta/openai/models` (what the SDK calls when `base_url` is `.../v1beta/openai`): same body as `/v1/models`, and it also accepts `x-api-key`.
 - **Inbound mapping**: `contents[].parts` (`text` / `inlineData` / `functionCall` / `functionResponse`), `systemInstruction`, `generationConfig`, `tools[].functionDeclarations`, `toolConfig.functionCallingConfig`.
 - **Outbound**: `candidates[].content.parts` (text / thought / functionCall) + `finishReason` + `usageMetadata`; each stream frame is a complete response, the final frame carries `finishReason` (no `[DONE]`).
 - **Unsupported → 400**: server-side tools (`googleSearch` / `codeExecution` / `retrieval`), `candidateCount != 1`, `responseMimeType` other than `text/plain` / `application/json`. `thinkingConfig` / `topK` are dropped.
@@ -381,6 +391,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 ```
 
 - **Search input**: `query` (required, ≤1000 chars), `max_results` (default 5, clamped 1–20), `allowed_domains`, `blocked_domains` (combined into `-site:`), `freshness`; output `{provider, results:[{title,url,snippet,site?,favicon?}], total_results, response_time_ms}`.
+- **Alpha endpoint** (`/v1/alpha/search`): accepts the real Codex CLI body `{"commands":{"search_query":[{"q":"…"}]}}` as well as the `{query}` shape above (outer fields such as `max_results` still apply); the response adds `results[].text` (backfilled from `snippet`) and `output` — a **string**, one block per result with title / URL / text, empty string when there are no results.
 - **Fetch input**: `url` (http/https only), `prompt`, `max_length` (default 200k chars); output `{url, content, content_type}`; **text pages only**.
 - **Scheduling and failures**: same credential pool, 403 rotates; business-code rejection → 400 / 429 / 403, no usable credential → 503 + `Retry-After`, upstream 5xx → 502.
 - **No usage detail rows** (they consume no tokens and would pollute stats); implemented for CodeBuddy (China / international) only.
@@ -469,7 +480,7 @@ No `credential_id` / `api_key_id` / `username` (high cardinality). `requests_tot
 - **Snapshot and startup**: besides the single service-layer in-process TTL cache (TTL = `MODEL_LIST_TTL_SECONDS`), every successful fetch writes `DATA_DIR/model_catalog.json`, read synchronously at startup; a corrupt snapshot or one older than 7 days just drops the cache. The `MODEL_CATALOG_MINUTES` task keeps it fresh.
 - **Stale-while-revalidate**: cached lists return immediately, refresh happens in the background at TTL; failures back off as 2^(n-1)×TTL (capped at 2 hours) with WARNING only on the first failure.
 - **Admin *Model list* page** (`GET /api/model-catalog`): read-only view of the public OpenRouter catalog (list prices, context / output limits, modalities, capabilities, knowledge cutoff, three AA indices — not measured here), with `available` and an off-by-default "current channels only" toggle. Floating aliases take the score of the newest snapshot in the same family (by `canonical_slug` date).
-- **Suspected-retirement view** (`GET /api/models/availability`, operator): aggregates `upstream_blocked` / `model_not_found` / `invalid_request` over the last N days (default 7) by `(channel, model)`; *Add to blocklist* appends to `model_blocklist` with an audit entry.
+- **Suspected-retirement view** (`GET /api/models/availability`, operator): aggregates over the last N days (default 7) by `(channel, model)`. The failure taxonomy has a single source of truth (`stats.query.FAILURE_ERROR_TYPES`; the SQL builds its `IN (?,…)` from it and the response's `error_types` is derived from the same constant, so they cannot diverge) and is split into two columns: **upstream does not know the model** (`upstream_blocked` / `model_not_found` / `model_capability`, counted as suspected down) and **request rejected** (`invalid_request` — both client-side parameter mistakes and upstream 400 rejections land here; alone it only fills this column so a healthy model is not flagged, and it folds into the first column only when an upstream-model type appears in the same group). Each row carries `class` / `upstream_failures` / `rejected_failures` / `type_failures`, and `error_groups` gives both columns' taxonomy and counts. *Add to blocklist* appends to `model_blocklist` with an audit entry.
 - **Active probing** (`GET /api/models/probes`, operator): probes entries still locked by a `blocked` negative cache and entries already judged dead (`state='failed'`). **Success** → clear the negative cache and relist (the only recovery path); **`failed`** → keep the cache and increment; **`inconclusive`** (quota, rate limit, network, timeout, empty stream) → never disable, reset the counter. Probes call `provider.stream_chat` directly without writing `usage_events` or touching cooldowns. A dead model is hidden for that (channel, model) only, and **the hiding never expires** — recovery requires a successful re-probe (`MODEL_PROBE_MINUTES` defaults to 0 = off). **Manual takeover** (`POST /api/models/probes/manual`) makes automatic probing skip the row without changing the negative cache.
 - **Token expiry display**: the *token remaining* column turns red below `TOKEN_EXPIRY_WARNING_SECONDS` (default 1 hour). Prefers `expires_at`, falls back to the JWT `exp`, otherwise `—`.
 
@@ -502,7 +513,7 @@ One aggregate endpoint `GET /api/nav-badges`, polled every 60s:
 
 Default is the **last 24 hours** (also 7 / 30 days, all time, custom). Custom uses two `datetime-local` inputs, either may be empty; start not earlier than end invalidates the window. Every endpoint accepts `until` (epoch seconds, half-open `[since, until)`).
 
-- **Failure types** (`CONTROLLED_ERROR_TYPES`): the closing row carries the **real attribution of the last error** — `model_unavailable` / `rate_limit` / `upstream_timeout` / `network_error` (local DNS / connect failure, no cooldown) / `context_overflow` (11115) / `model_capability` (CodeArts 001001020) / `model_not_found` (retired model, distinct from "bad request") / `truncated_stream` (stream closed cleanly before any terminal event) / `empty_output` (upstream reached terminal state with no content / reasoning / tool calls / usage — recorded as a failure only after one same-credential retry, zero cooldown). Only when **no credential was ever selected** does it fall back to `no_healthy_credential`. External codes are identical; only stats semantics differ.
+- **Failure types** (`CONTROLLED_ERROR_TYPES`): the closing row carries the **real attribution of the last error** — `model_unavailable` / `rate_limit` / `upstream_timeout` / `network_error` (local DNS / connect failure, no cooldown) / `context_overflow` (11115) / `model_capability` (CodeArts 001001020) / `model_not_found` (retired model, distinct from "bad request") / `truncated_stream` (stream closed cleanly before any terminal event) / `empty_output` (upstream reached terminal state with no content / reasoning / tool calls / usage — recorded as a failure only after one same-credential retry, zero cooldown) / `unclassified_error` (escaped exceptions `_classify` returns None for, including local `OSError`s such as disk full or fd exhaustion — recorded with zero cooldown, attributed separately from `upstream_protocol` so operators do not always chase the upstream). Only when **no credential was ever selected** does it fall back to `no_healthy_credential`. External codes are identical; only stats semantics differ.
 - **Request ID**: responses carry `X-Request-ID`; a valid inbound value is reused, otherwise generated (`[A-Za-z0-9._:-]`, 1–128 chars); stored in `usage_events.request_id` and **never forwarded upstream**.
 - **Attempt-chain headers** (only with `EXPOSE_UPSTREAM_HEADERS=true`, off by default): `X-Upstream-Attempts` = credentials actually tried, `X-Upstream-Degraded` = whether `MODEL_FALLBACK_GROUPS` fallback was used. When off, the middleware strips same-named headers (including forged values from upstreams or middleboxes). Off by default because these headers hand out pool size, cost and routing fingerprints. For streams they only reflect attempts **before** the response head is sent; later rotations cannot rewrite an already-sent head.
 - **Content-refusal freeze**: upstream content-safety refusals (currently only CodeBuddy `11128`) do not rotate or cool a credential; a hit is attributed to the requester (username first, API Key id otherwise). Once `ACCESS_FREEZE_THRESHOLD=N` (default `0` = record only) is reached, requests from that requester × provider get `403 provider_access_frozen` before reaching upstream; `GET /api/access-freezes` shows hits/frozen state and `POST /api/access-freezes/unfreeze` clears it (operator+, audited). Hit rows share the detail retention (`RETENTION_DAYS`, 45 days); the list filters and pages in SQL.
@@ -695,7 +706,7 @@ The authoritative list is `src/config.py`; every item is passed through `docker-
 | `OFFICEACE_ALLOWED_ENDPOINTS` | `https://agentarts.cn-southwest-2.myhuaweicloud.com` | Control plane only (model gateway is issued upstream) |
 | `OFFICEACE_CHAT_MIN_INTERVAL` | `0` | OfficeAce chat min interval; hot-reloadable |
 | `GENERIC_API_ENDPOINT` | `""` | Generic OpenAI-compatible upstream; empty = channel disabled |
-| `GENERIC_CHANNELS` | `""` | Extra generic upstream instances: `name=endpoint;name2=endpoint2`. Each is its own provider id (separate stats / throttle bucket / `@name` suffix / credential pool); endpoints use the same `GENERIC_ALLOWED_ENDPOINTS` check. Names must match `[a-z][a-z0-9_-]*`, be unique, and not be `generic` |
+| `GENERIC_CHANNELS` | `""` | Extra generic upstream instances: `name=endpoint[#protocol];name2=endpoint2`. Each is its own provider id (separate stats / throttle bucket / `@name` suffix / credential pool); endpoints use the same `GENERIC_ALLOWED_ENDPOINTS` check. `#protocol` is `openai` (default) or `anthropic` (native `/v1/messages` with `x-api-key` + `anthropic-version`). Names must match `[a-z][a-z0-9_-]*`, be unique, and not be `generic` |
 | `GENERIC_ALLOWED_ENDPOINTS` | `""` | Generic allowlist; empty = any **https** (`http://` only for loopback) |
 | `GENERIC_MODELS` | `""` | Static model list when upstream has no `/models` (comma-separated) |
 | `GENERIC_USER_AGENT` | `""` | Override outbound UA; empty = no custom UA |
@@ -837,10 +848,12 @@ client ──443/TLS──> Caddy (TLS termination) ──compose network──>
 Requires Docker Compose ≥ 2.24 (the override uses `!override`), A / AAAA records for the site address pointing here, and ports 80 and 443 (tcp + udp) free (80 is needed for ACME HTTP-01).
 
 ```bash
-PUBLIC_DOMAIN=ai-api.example.com     # required: certificate name
+PUBLIC_DOMAIN=ai-api.example.com     # required: certificate name and allowed host
+# PUBLIC_BASE_URL=https://tunnel.example.com  # optional: overrides the outward base only
+#                                     # does not replace PUBLIC_DOMAIN (Caddy site uses that)
 ACME_EMAIL=ops@example.com           # required for domain mode: Let's Encrypt expiry notices
 # TLS_MODE=                          # empty = automatic certificates; set internal for a public IP
-# ALLOWED_HOSTS may stay empty: empty = loopback + the PUBLIC_BASE_URL hostname
+# ALLOWED_HOSTS may stay empty: the public override appends PUBLIC_DOMAIN to it
 ```
 
 ```bash
@@ -853,10 +866,10 @@ What the override (`docker-compose.public.yml`) changes:
 
 | Change | Why |
 |---|---|
-| App port bound to `127.0.0.1:${PORT}` | No plaintext-http bypass; the only entry is Caddy |
+| App port bound to `${APP_BIND_ADDR:-127.0.0.1}:${PORT}` (**host side**) | The exposure surface comes from this mapping alone: loopback by default, so Caddy is the only entry and no plaintext-http bypass exists. Set `APP_BIND_ADDR` to the host NIC IP (e.g. `192.168.31.20`) only when something must reach it over the LAN; binding a host LAN IP inside the Docker Desktop / colima VM often fails with `cannot assign requested address` — then leave it empty, **never `0.0.0.0`** |
 | `TRUST_PROXY=true` | Exactly one proxy (Caddy) in front, so key `allowed_ips` sees the real source IP |
 | `ALLOWED_HOSTS` adds the domain + `127.0.0.1` | Non-empty means full replacement: values in `.env` would drop the domain (site-wide 400); omitting loopback makes the container healthcheck 400 forever |
-| `HOST=0.0.0.0` | `.env.example`'s `HOST=127.0.0.1` would bind loopback only and Caddy could not connect |
+| `HOST=0.0.0.0` (**inside the container**) | The container must bind `0.0.0.0` for Caddy on the same compose network to reach it; `.env.example`'s `HOST=127.0.0.1` only applies when running outside Docker and is overridden here. Do not confuse “in-container listen address” with the host-side mapping above |
 | New Caddy service (`deploy/caddy/`) | Automatic HTTPS + HTTP→HTTPS 308; `flush_interval -1` keeps streaming per-frame; `X-Forwarded-For` overwritten (client spoofing ineffective); no proxy timeout (the app's `STREAM_*` / `UPSTREAM_COMPLETE_TIMEOUT_SECONDS` own that) |
 | `TLS_MODE` | `acme` (default, domains) issues via Let's Encrypt; `internal` (public IP) self-signs with Caddy's CA |
 | `/metrics` returns 404 | The endpoint is unauthenticated by default, so it is removed at the public entry; use `curl 127.0.0.1:${PORT}/metrics` on the host when needed |

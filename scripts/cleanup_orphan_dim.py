@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""清理 `usage_hourly_dim` 里的孤儿失败分组（一次性，幂等）。
+
+背景：删明细（`purge_failure_stats.py` / 旧版 `cleanup_invalid_stats.py`）只
+重算小时汇总，**不删**「汇总记了失败、明细里已无 ok=0 行」的分组。这些分组
+落在明细保留期内的小时里，而 `StatsCollector.rollup_hourly` 只 upsert 有明细
+对应的行，永远覆盖不到 → 「失败趋势」（读 `usage_hourly_dim`）长期显示不存在
+的失败，与「失败归因」（读明细）对不上。
+
+判定（保守）：分组 `(hour_utc, username, provider, model, error_type)` 同时满足
+  - `hour_utc >= 明细最老小时`（`usage_events` 的 `MIN(ts)` 向下取整到整点）。
+    明细按**整小时**裁剪（`purge_expired`），故这些小时的明细是完整的；更早的
+    小时明细已过期 = 永久历史，无法判定，一行不动；
+  - `SUM(requests - ok_count) > 0`（汇总记过失败）；
+  - 同小时同维度明细里没有 `ok = 0` 且 `COALESCE(error_type, '')` 相同的行；
+时判为孤儿失败分组。`error_type = ''` 的桶一并检查：那是「失败但未上报类型」
+（与「失败趋势」把 `''`/NULL 显示成失败同口径），否则差值归不了零。
+
+修正：受影响 `(hour_utc, username, provider, model)` 的汇总行**整体删掉**，
+再由明细全量重算（`scripts._common.sync_hourly` → `rollup_hourly` 幂等整行
+覆盖）。汇总的正确性只能来自明细：孤儿的 `requests` / `ok_count` 同样是删明细
+前的旧值，留着只会继续虚高；小时汇总比明细多出来的量只能靠明细重算消掉。
+
+用法：
+    python3 scripts/cleanup_orphan_dim.py                 # 预览，不写库
+    python3 scripts/cleanup_orphan_dim.py --apply         # 备份后清理
+    python3 scripts/cleanup_orphan_dim.py --db PATH ...
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from scripts._common import backup, sync_hourly  # noqa: E402
+from src.db.conn import Database  # noqa: E402
+
+#: 孤儿分组：`(hour_utc, username, provider, model, error_type, 失败数)`。
+Group = tuple[int, str, str, str, str, int]
+
+
+def oldest_detail_hour(conn) -> int | None:
+    """明细最老小时（向下取整到整点）；没有明细返回 None。
+
+    这是清理区间的下界：更早的小时明细已被保留期裁剪，汇总与明细的差额无法
+    判定是「孤儿」还是「正常的永久历史」，一律不动。
+    """
+    row = conn.execute("SELECT MIN(ts) FROM usage_events").fetchone()
+    if row[0] is None:
+        return None
+    return (int(row[0]) // 3600) * 3600
+
+
+def orphan_groups(conn, *, oldest: int | None = None) -> list[Group]:
+    """孤儿失败分组（按小时、维度排序）；`oldest` 缺省取明细最老小时。
+
+    没有明细（`oldest` 为 None）时返回空：无从判定，全部保留。
+    """
+    if oldest is None:
+        oldest = oldest_detail_hour(conn)
+    if oldest is None:
+        return []
+    rows = conn.execute(
+        """
+        SELECT d.hour_utc, d.username, d.provider, d.model, d.error_type,
+               SUM(d.requests - d.ok_count) AS failures
+        FROM usage_hourly_dim d
+        WHERE d.hour_utc >= ?
+          AND d.requests > d.ok_count
+          AND NOT EXISTS (
+              SELECT 1 FROM usage_events e
+              WHERE e.ok = 0
+                AND (e.ts / 3600) * 3600 = d.hour_utc
+                AND e.username = d.username
+                AND e.provider = d.provider
+                AND e.model = d.model
+                AND COALESCE(e.error_type, '') = d.error_type)
+        GROUP BY d.hour_utc, d.username, d.provider, d.model, d.error_type
+        HAVING SUM(d.requests - d.ok_count) > 0
+        ORDER BY d.hour_utc, d.username, d.provider, d.model, d.error_type
+        """, (oldest,)).fetchall()
+    return [(int(row[0]), row[1], row[2], row[3], row[4], int(row[5]))
+            for row in rows]
+
+
+def affected_keys(groups: list[Group]) -> list[tuple[int, str, str, str]]:
+    """受影响的 `(hour_utc, username, provider, model)`，去重排序。"""
+    return sorted({group[:4] for group in groups})
+
+
+def delete_dim_groups(conn, groups: list[Group]) -> int:
+    """删掉受影响 `(hour, 人, 渠道, 模型)` 的全部汇总行，返回删除行数。
+
+    按整组删而不是逐条删孤儿行：这两张汇总表的整行值只有从明细重算才可信，
+    调用方随后必须 `sync_hourly`（明细覆盖到的小时会立刻重建）。
+    """
+    total = 0
+    for hour, username, provider, model in affected_keys(groups):
+        total += conn.execute(
+            "DELETE FROM usage_hourly_dim WHERE hour_utc = ? AND username = ?"
+            " AND provider = ? AND model = ?",
+            (hour, username, provider, model)).rowcount
+    return total
+
+
+def failure_totals(conn, *, oldest: int | None) -> tuple[int, int]:
+    """`(汇总失败合计, 明细失败合计)`，都限定在 `oldest` 之后；用来核对差值。"""
+    if oldest is None:
+        return 0, 0
+    dim = conn.execute(
+        "SELECT COALESCE(SUM(requests - ok_count), 0) FROM usage_hourly_dim"
+        " WHERE hour_utc >= ?", (oldest,)).fetchone()[0]
+    events = conn.execute(
+        "SELECT COUNT(*) FROM usage_events WHERE ok = 0 AND ts >= ?",
+        (oldest,)).fetchone()[0]
+    return int(dim), int(events)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="清理 usage_hourly_dim 里的孤儿失败分组（汇总有失败、明细已无 ok=0 行）")
+    parser.add_argument("--db", help="SQLite 路径（默认 DATA_DIR/coding2api.sqlite3）")
+    parser.add_argument("--apply", action="store_true",
+                        help="实际清理（默认只预览，先备份再删）")
+    args = parser.parse_args(argv)
+
+    from src.config import load_settings
+
+    db_path = Path(args.db) if args.db else Path(load_settings().db_path)
+    if not db_path.is_file():
+        parser.error(f"数据库不存在: {db_path}")
+
+    database = Database(db_path)
+    conn = database.connect()
+    oldest = oldest_detail_hour(conn)
+    groups = orphan_groups(conn, oldest=oldest)
+    dim_total, event_total = failure_totals(conn, oldest=oldest)
+    if oldest is None:
+        print("明细为空（可能已全部过期），无法判定孤儿，未做任何处理")
+        return 0
+    since = time.strftime("%Y-%m-%d %H:%M", time.localtime(oldest))
+    print(f"清理区间：{since} 起（明细最老小时）至当前")
+    for hour, username, provider, model, error_type, failures in groups:
+        stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(hour))
+        print(f"  {stamp} {username:<12} {provider:<14} {model:<24} "
+              f"{error_type or '(未上报)':<22} x{failures}")
+    total = sum(group[5] for group in groups)
+    print(f"共 {total} 条孤儿失败数（{len(groups)} 组，"
+          f"{len(affected_keys(groups))} 个 (小时,人,渠道,模型) 行）")
+    print(f"清理前：汇总失败合计 {dim_total}，明细 ok=0 合计 {event_total}，"
+          f"差 {dim_total - event_total}")
+    if not groups:
+        print("没有需要清理的孤儿失败分组")
+        return 0
+
+    if not args.apply:
+        print("预览模式，未修改数据库；确认无误后加 --apply 执行")
+        return 0
+
+    target = backup(db_path)
+    hours = (groups[0][0], groups[-1][0])
+    deleted = delete_dim_groups(conn, groups)
+    sync_hourly(conn, hours)
+    conn.commit()
+    dim_total, event_total = failure_totals(conn, oldest=oldest)
+    print(f"已删除 {deleted} 条汇总行并按明细重算（备份: {target}）")
+    print(f"清理后：汇总失败合计 {dim_total}，明细 ok=0 合计 {event_total}，"
+          f"差 {dim_total - event_total}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

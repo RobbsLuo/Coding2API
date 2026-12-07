@@ -19,6 +19,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from .auth.access import _parse_networks, split_entries
 from .netaddr import is_loopback_host
 from .observability.otlp import endpoint_problem as otlp_endpoint_problem
+from .provider.generic.protocol import split_protocol
 
 _CODEBUDDY_CN = "https://copilot.tencent.com"
 _CODEBUDDY_INTL = "https://www.codebuddy.ai"
@@ -178,6 +179,16 @@ class Settings(BaseSettings):
     # Node(undici) 恒 `429 FreeUsageLimitError`。故免费档必须转发给本地 Bun
     # 侧车（`bridge/zen/bridge.ts`），由它出站；空 = 直连上游（仅付费档可用）。
     zen_bridge_url: str = ""
+    # OpenCode Go（$10 订阅档）：与 zen 同厂**不同套餐**，基址是
+    # `/inference/go`（三族各自一个根），认证是 Bearer Go key +
+    # `x-opencode-session` 硬门禁，模型目录是 Go 自己的一份。端点与 zen 各自
+    # 独立配置：两档可同时持有凭证，切档不改另一档。
+    opencode_go_api_endpoint: str = "https://opencode.ai"
+    opencode_go_allowed_endpoints: str = "https://opencode.ai"
+    # 三族根（`openai` / `anthropic` / `gemini`）：Go 同一套 key 三协议都能走，
+    # 这里选**出站**用哪族。默认 OpenAI（形状最简单、chat 载荷可直接发）。
+    opencode_go_protocol: str = "openai"
+    opencode_go_user_agent: str = "opencode/latest/cli"
     # Kilo Gateway 免费层：标准 OpenAI 协议、无门禁、无凭证，端点白名单同样
     # 只为防误配。免费模型由上游 `isFree` 标记识别（见 provider/kilo/client.py）。
     kilo_api_endpoint: str = "https://api.kilo.ai/api/gateway"
@@ -445,6 +456,9 @@ class Settings(BaseSettings):
     # Kilo 聊天最小间隔：同为匿名免费层（网关级 200 req/h/IP），默认 0。
     # 与 zen 各自独立：两条免费渠道互不排队。
     kilo_chat_min_interval: float = 0
+    # OpenCode Go 聊天最小间隔：真实订阅渠道（有账号级风控），默认 0 不节流。
+    # 与 zen 各自独立：两条同厂渠道互不排队。
+    opencode_go_chat_min_interval: float = 0
     # 小浣熊聊天最小间隔：真实账号渠道，上游按**请求频率**限流（实测 6 并发
     # 即 429 `user_model_rate_limited`），并发上限由 pacer 的 max_concurrency
     # 兜住（默认 2），不需要额外的最小间隔。
@@ -586,6 +600,15 @@ class Settings(BaseSettings):
     # 链路上没有短空闲超时，实测 30 天 >60s 的成功请求 1741 个全部成功。
     # 只有在 CDN 后面（Cloudflare 100s 等）才需要打开，推荐 15。可热更。
     nonstream_keepalive_seconds: float = 0
+    # Responses 多轮会话拼接（`previous_response_id`）：开启后服务端按
+    # 「响应 id + api key + 模型」把上一轮的最小前缀拼回 input，客户端每轮
+    # 只发增量（Codex/ChatGPT 系客户端默认做法）。关闭 = 恢复旧行为：一律
+    # 400 要求全量重发（排查上游差异时用）。
+    responses_session_cache: bool = True
+    # 缓存条目存活时间（秒）：过期即未命中 → 400 要求全量重发。
+    responses_session_ttl_seconds: int = 86400
+    # 单 Key 保留的会话条数上限：超出按最旧淘汰（0 = 不保留，等同关闭）。
+    responses_session_max_per_key: int = 200
     # 单账号在途请求上限（全局，跨渠道）：同一凭证并发达到该值后不再参与选号，
     # 避免把单账号打进上游限流/封号；0 = 不限。租约在请求结束后释放，另有
     # 600s TTL 兜底（见 src/engine/inflight.py）。
@@ -760,6 +783,12 @@ class Settings(BaseSettings):
                      if e.strip())
 
     @cached_property
+    def opencode_go_allowed(self) -> tuple[str, ...]:
+        return tuple(e.strip().rstrip("/")
+                     for e in self.opencode_go_allowed_endpoints.split(",")
+                     if e.strip())
+
+    @cached_property
     def generic_enabled(self) -> bool:
         """是否启用通用上游渠道（端点为空的部署不注册这条渠道）。"""
         return bool(self.generic_api_endpoint.strip())
@@ -776,29 +805,36 @@ class Settings(BaseSettings):
                      for e in self.generic_allowed_endpoints.split(",") if e.strip())
 
     @cached_property
-    def generic_channel_endpoints(self) -> tuple[tuple[str, str], ...]:
-        """额外通用上游实例 → `((名字, 端点), …)`；留空 = 只有内置 `generic`。
+    def generic_channel_endpoints(self) -> tuple[tuple[str, str, str], ...]:
+        """额外通用上游实例 → `((名字, 端点, 协议), …)`；留空 = 只有内置 `generic`。
 
         **严格解析**（启动期配置，与 `PROVIDER_PROXIES` 同方针）：名字非法、
         端点缺失、重名一律 `ValueError`——静默丢掉一条实例会让该渠道的凭证
         全部落到「未知渠道」，管理台里只是显示成原始 id，排查成本远高于启动
         失败。名字须匹配 `[a-z][a-z0-9_-]*`：它会进 `@名字` 后缀与统计键，
         带空格或大写会让 `resolve()` 与报表口径对不上。
+
+        条目可带可选协议后缀 `名字=端点#anthropic`（缺省 `openai`）：只给
+        Anthropic 原生 `/v1/messages` 的官方套餐（MiniMax M Plan 等）靠它接进来。
+        后缀非法直接 `ValueError`——静默当 OpenAI 发过去只会每次 404。
         """
         raw = self.generic_channels.strip()
         if not raw:
             return ()
-        seen: dict[str, str] = {}
+        seen: dict[str, tuple[str, str]] = {}
         for segment in raw.split(";"):
             segment = segment.strip()
             if not segment:
                 continue
-            name, sep, endpoint = segment.partition("=")
+            name, sep, target = segment.partition("=")
             name = name.strip().lower()
-            endpoint = endpoint.strip()
-            if not sep or not name or not endpoint:
+            if not sep or not name or not target.strip():
                 raise ValueError(
-                    f"GENERIC_CHANNELS 段格式非法（应为 名字=端点）: {segment!r}")
+                    f"GENERIC_CHANNELS 段格式非法（应为 名字=端点[#协议]）: {segment!r}")
+            endpoint, protocol = split_protocol(target.strip())
+            if not endpoint:
+                raise ValueError(
+                    f"GENERIC_CHANNELS 段格式非法（应为 名字=端点[#协议]）: {segment!r}")
             if not _GENERIC_CHANNEL_NAME.match(name):
                 raise ValueError(
                     f"GENERIC_CHANNELS 渠道名 {name!r} 非法：须匹配 [a-z][a-z0-9_-]*"
@@ -809,8 +845,9 @@ class Settings(BaseSettings):
                     "内置那条请用 GENERIC_API_ENDPOINT")
             if name in seen:
                 raise ValueError(f"GENERIC_CHANNELS 渠道名重复: {name!r}")
-            seen[name] = endpoint
-        return tuple(seen.items())
+            seen[name] = (endpoint, protocol)
+        return tuple((name, endpoint, protocol)
+                     for name, (endpoint, protocol) in seen.items())
 
     @cached_property
     def raccoon_allowed(self) -> tuple[str, ...]:
@@ -926,6 +963,11 @@ def validate_zen_endpoint_allowed(endpoint: str, settings: Settings) -> bool:
 def validate_kilo_endpoint_allowed(endpoint: str, settings: Settings) -> bool:
     """Kilo 端点白名单校验（防误配；Kilo 不携带真实 Token，风险面小于 CB）。"""
     return endpoint.strip().rstrip("/") in settings.kilo_allowed
+
+
+def validate_opencode_go_endpoint_allowed(endpoint: str, settings: Settings) -> bool:
+    """OpenCode Go 端点白名单校验（Go key 是真实订阅凭证，发错主机即泄露）。"""
+    return endpoint.strip().rstrip("/") in settings.opencode_go_allowed
 
 
 def validate_generic_endpoint_allowed(endpoint: str, settings: Settings) -> bool:

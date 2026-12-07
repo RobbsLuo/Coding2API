@@ -161,6 +161,23 @@ jobs:
             echo "::error::缺 PUBLIC_DOMAIN 时 compose 本应报错，却通过了"
             exit 1
           fi
+          # 显式给 PUBLIC_BASE_URL 不解除 PUBLIC_DOMAIN 必填：必须非零退出且报错点名它
+          if PUBLIC_BASE_URL=https://tunnel.example.com \
+            docker compose -f docker-compose.yml -f docker-compose.public.yml config --quiet \
+            2>/tmp/base-only.err; then
+            echo "::error::只设 PUBLIC_BASE_URL 时 compose 本应因缺 PUBLIC_DOMAIN 报错，却通过了"
+            exit 1
+          fi
+          grep -q 'PUBLIC_DOMAIN is missing a value' /tmp/base-only.err || {
+            echo "::error::报错未指向 PUBLIC_DOMAIN："; cat /tmp/base-only.err; exit 1;
+          }
+          # 两者齐备：渲染成功，且显式 PUBLIC_BASE_URL 生效（不被 PUBLIC_DOMAIN 覆盖）
+          rendered=$(PUBLIC_DOMAIN=ai-api.example.com PUBLIC_BASE_URL=https://tunnel.example.com \
+            docker compose -f docker-compose.yml -f docker-compose.public.yml config)
+          echo "$rendered" | grep -q 'PUBLIC_BASE_URL: https://tunnel.example.com' \
+            || { echo "::error::显式 PUBLIC_BASE_URL 未生效"; exit 1; }
+          echo "$rendered" | grep -q "ALLOWED_HOSTS:.*ai-api.example.com" \
+            || { echo "::error::ALLOWED_HOSTS 未包含 PUBLIC_DOMAIN"; exit 1; }
       - name: 校验 Caddyfile 语法（域名 / 自签两种模式）
         run: |
           # 只 validate、不起服务：占位域名不申请证书（validate 不联网签发）
