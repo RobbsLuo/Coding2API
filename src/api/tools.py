@@ -152,6 +152,53 @@ async def search_web(services: Services, query: str, *, max_results: int = 5,
         freshness=freshness))
 
 
+def _parsed_search(body: dict[str, Any]) -> dict[str, Any]:
+    """校验搜索请求体 → `search_web` 的关键字参数（两个出口共用）。"""
+    query = _require_str(body, "query", maximum=1000)
+    max_results = body.get("max_results", 5)
+    if isinstance(max_results, bool) or not isinstance(max_results, int):
+        raise InvalidRequest("max_results must be an integer")
+    freshness = body.get("freshness")
+    if freshness is not None and not isinstance(freshness, str):
+        raise InvalidRequest("freshness must be a string")
+    return {
+        "query": query,
+        "max_results": max(1, min(max_results, 20)),
+        "allowed_domains": _optional_domains(body, "allowed_domains"),
+        "blocked_domains": _optional_domains(body, "blocked_domains"),
+        "freshness": freshness,
+    }
+
+
+async def _search_once(services: Services, principal: ApiKeyPrincipal,
+                       body: Any) -> dict[str, Any]:
+    """配额准入 + 选号检索：`/v1/tools/search` 与 `/v1/alpha/search` 同一条路径。"""
+    if not isinstance(body, dict):
+        raise InvalidRequest("request body must be a JSON object")
+    args = _parsed_search(body)
+    lease = _admit_quota(services, principal)
+    try:
+        return await search_web(services, **args)
+    finally:
+        lease.release()
+
+
+def _alpha_search_result(result: dict[str, Any]) -> dict[str, Any]:
+    """上游结果 → OpenAI Alpha Search 形状（`results[].text` 为条目正文）。
+
+    new-api 的 `RelayFormatOpenAIAlphaSearch` 不再区分 `snippet`：条目正文统一
+    落在 `text`；这里把 `snippet` 补成 `text`，其余字段原样保留。
+    """
+    items = []
+    for item in result.get("results") or []:
+        if not isinstance(item, dict):
+            continue
+        normalized = dict(item)
+        normalized.setdefault("text", item.get("snippet", ""))
+        items.append(normalized)
+    return {**result, "results": items, "output": items}
+
+
 def create_router(services: Services) -> APIRouter:
     router = APIRouter()
 
@@ -160,30 +207,28 @@ def create_router(services: Services) -> APIRouter:
                            principal: ApiKeyPrincipal = Depends(api_key_user)):
         """网页搜索：`{query, max_results?, allowed_domains?, blocked_domains?, freshness?}`。"""
         body = await read_json_body(request)
-        if not isinstance(body, dict):
-            raise InvalidRequest("request body must be a JSON object")
-        query = _require_str(body, "query", maximum=1000)
-        max_results = body.get("max_results", 5)
-        if isinstance(max_results, bool) or not isinstance(max_results, int):
-            raise InvalidRequest("max_results must be an integer")
-        max_results = max(1, min(max_results, 20))
-        freshness = body.get("freshness")
-        if freshness is not None and not isinstance(freshness, str):
-            raise InvalidRequest("freshness must be a string")
         try:
-            lease = _admit_quota(services, principal)
+            return await _search_once(services, principal, body)
         except QuotaExceeded as error:
             return quota_exceeded_response(error)
-        try:
-            return await search_web(
-                services, query, max_results=max_results,
-                allowed_domains=_optional_domains(body, "allowed_domains"),
-                blocked_domains=_optional_domains(body, "blocked_domains"),
-                freshness=freshness)
         except ToolRejected as error:
             return _rejection(error)
-        finally:
-            lease.release()
+
+    @router.post("/v1/alpha/search")
+    async def search_alpha(request: Request,
+                           principal: ApiKeyPrincipal = Depends(api_key_user)):
+        """Codex CLI 的独立检索端点（OpenAI Alpha Search 形状）。
+
+        与 `/v1/tools/search` 同一实现、同一配额口径，只在响应外层补 Alpha 字段
+        别名（`text` / `output`），一次性 JSON、不流式。
+        """
+        body = await read_json_body(request)
+        try:
+            return _alpha_search_result(await _search_once(services, principal, body))
+        except QuotaExceeded as error:
+            return quota_exceeded_response(error)
+        except ToolRejected as error:
+            return _rejection(error)
 
     @router.post("/v1/fetch")
     async def fetch_url(request: Request,

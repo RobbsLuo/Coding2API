@@ -248,6 +248,97 @@ def test_endpoint_search_and_fetch(tmp_path):
     assert fetched.json()["content"] == "sum|100"
 
 
+def test_alpha_search_matches_tools_search_and_exposes_alpha_fields(tmp_path):
+    """Alpha 出口复用同一实现：同查询结果一致，条目正文另给 `text` / `output`。"""
+    provider = _ToolProvider()
+    app = _app(tmp_path, provider)
+    with TestClient(app) as client:
+        headers = _auth(app)
+        tools_response = client.post("/v1/tools/search", headers=headers,
+                                     json={"query": "hello", "max_results": 3})
+        alpha_response = client.post("/v1/alpha/search", headers=headers,
+                                     json={"query": "hello", "max_results": 3})
+    assert alpha_response.status_code == 200
+    base = tools_response.json()["results"]
+    body = alpha_response.json()
+    assert [item["title"] for item in body["results"]] == [i["title"] for i in base]
+    assert body["results"][0]["text"] == ""
+    assert body["output"] == body["results"]
+    # 同一检索实现被两条路径各调一次
+    assert provider.calls == ["t1", "t1"]
+
+
+def test_alpha_search_keeps_upstream_text_and_skips_non_objects(tmp_path):
+    """上游已给 `text` 时不覆盖；非对象条目跳过（防御上游脏数据）。"""
+
+    class TextProvider(_ToolProvider):
+        async def search_web(self, credential_data, **kwargs):
+            return {"provider": "p", "total_results": 2,
+                    "results": [{"title": "a", "snippet": "s", "text": "t"},
+                                "garbage"]}
+
+    app = _app(tmp_path, TextProvider())
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", headers=_auth(app),
+                               json={"query": "q"})
+    assert response.status_code == 200
+    assert response.json()["results"] == [{"title": "a", "snippet": "s", "text": "t"}]
+
+
+def test_alpha_search_without_results_array(tmp_path):
+    """上游没给 `results` → 归一成空数组，不 500。"""
+
+    class EmptyProvider(_ToolProvider):
+        async def search_web(self, credential_data, **kwargs):
+            return {"provider": "p"}
+
+    app = _app(tmp_path, EmptyProvider())
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", headers=_auth(app),
+                               json={"query": "q"})
+    assert response.status_code == 200
+    assert response.json()["results"] == []
+    assert response.json()["output"] == []
+
+
+def test_alpha_search_requires_api_key(tmp_path):
+    """与其它 /v1/* 一致：没 Key 是 401，不是 404。"""
+    app = _app(tmp_path, _ToolProvider())
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", json={"query": "q"})
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize(("body", "match"), [
+    ([1], "JSON object"),
+    ({}, "query must be a non-empty string"),
+    ({"query": "q", "max_results": True}, "max_results must be an integer"),
+    ({"query": "q", "blocked_domains": [1]}, "must be an array of strings"),
+])
+def test_alpha_search_rejects_bad_input(tmp_path, body, match):
+    app = _app(tmp_path, _ToolProvider())
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", headers=_auth(app), json=body)
+    assert response.status_code == 400
+    assert match in response.text
+
+
+@pytest.mark.parametrize(("status", "code"), [
+    (403, "credential_rejected"), (429, "rate_limit_exceeded"),
+])
+def test_alpha_search_maps_tool_rejection(tmp_path, status, code):
+    class Rejecting(_ToolProvider):
+        async def search_web(self, credential_data, **kwargs):
+            raise ToolRejected(status, "nope")
+
+    app = _app(tmp_path, Rejecting())
+    with TestClient(app) as client:
+        response = client.post("/v1/alpha/search", headers=_auth(app),
+                               json={"query": "q"})
+    assert response.status_code == status
+    assert response.json()["error"]["code"] == code
+
+
 @pytest.mark.parametrize(("path", "body", "match"), [
     ("/v1/tools/search", {}, "query must be a non-empty string"),
     ("/v1/tools/search", {"query": "   "}, "query must be a non-empty string"),
@@ -503,6 +594,20 @@ def test_tools_search_applies_key_rpm_quota(tmp_path):
     assert blocked.json()["error"]["type"] == "quota_exceeded"
     assert "requests per minute" in blocked.json()["error"]["message"]
     assert int(blocked.headers["Retry-After"]) >= 1
+    assert len(provider.calls) == 1
+
+
+def test_alpha_search_applies_key_rpm_quota(tmp_path):
+    """Alpha 出口沿用同一套配额准入：超 RPM 429，且不再打到上游。"""
+    provider = _ToolProvider()
+    app = _quota_app(tmp_path, provider)
+    with TestClient(app) as client:
+        headers = _key_headers(app, quota=json.dumps({"rpm": 1}))
+        first = client.post("/v1/alpha/search", headers=headers, json={"query": "q"})
+        blocked = client.post("/v1/alpha/search", headers=headers, json={"query": "q"})
+    assert first.status_code == 200
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["type"] == "quota_exceeded"
     assert len(provider.calls) == 1
 
 
