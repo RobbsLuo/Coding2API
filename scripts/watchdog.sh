@@ -22,15 +22,19 @@ LOG_FILE="logs/watchdog.log"
 
 #: 日志自截断：本文件在 .gitignore 内，宿主上不一定有 logrotate 管它，
 #: 反复 up -d 时日志会无限增长，所以脚本每次写日志前自己兜底截断。
-#: 阈值 5 MiB / 保留末 2000 行，与 deploy/logrotate/coding2api 的 `size 5M` 同口径。
+#: 硬阈值 5 MiB（字节封顶，与 deploy/logrotate/coding2api 的 `size 5M` 同口径）；
+#: 另保留末 KEEP_LOG_LINES 行做上下文——两者取更严的那个结果：先按行取尾部，
+#: 仍超字节阈值就再按字节截尾并对齐到整行，保证截断后体积一定 <= 阈值。
 MAX_LOG_BYTES="${WATCHDOG_MAX_LOG_BYTES:-5242880}"
 KEEP_LOG_LINES="${WATCHDOG_KEEP_LOG_LINES:-2000}"
 
 mkdir -p data logs
 umask 077
 
-# 超过阈值就保留末尾 KEEP_LOG_LINES 行再原子替换（写临时文件 + mv），
-# 避免边写边截断丢行或留下半行。截断失败不阻断主流程：宁可日志继续涨，
+# 超过阈值就截断再原子替换（写临时文件 + mv），避免边写边截断丢行或留下半行。
+# 分两步：先 `tail -n` 保留末 KEEP_LOG_LINES 行拿上下文；结果仍超 MAX_LOG_BYTES
+# （少量超长行时 2000 行也可能远超阈值）就 `tail -c` 到阈值，再去掉被切开的首行
+# 残片，最终体积严格 <= MAX_LOG_BYTES。截断失败不阻断主流程：宁可日志继续涨，
 # 也不能因为日志问题让看门狗不工作。
 trim_log() {
     [[ -f "$LOG_FILE" ]] || return 0
@@ -40,11 +44,21 @@ trim_log() {
     (( bytes > MAX_LOG_BYTES )) || return 0
 
     tmp="$LOG_FILE.tmp.$$"
-    if tail -n "$KEEP_LOG_LINES" "$LOG_FILE" >"$tmp" 2>/dev/null; then
-        mv -f "$tmp" "$LOG_FILE" 2>/dev/null || rm -f "$tmp"
-    else
+    if ! tail -n "$KEEP_LOG_LINES" "$LOG_FILE" >"$tmp" 2>/dev/null; then
         rm -f "$tmp"
+        return 0
     fi
+    bytes=$(wc -c <"$tmp" | tr -d ' ')
+    if [[ "$bytes" =~ ^[0-9]+$ ]] && (( bytes > MAX_LOG_BYTES )); then
+        # `tail -c` 保留末尾 MAX_LOG_BYTES 字节；首行可能是被切开的半行，丢弃。
+        if tail -c "$MAX_LOG_BYTES" "$tmp" | sed '1d' >"$tmp.2" 2>/dev/null; then
+            mv -f "$tmp.2" "$tmp"
+        else
+            rm -f "$tmp.2" "$tmp"
+            return 0
+        fi
+    fi
+    mv -f "$tmp" "$LOG_FILE" 2>/dev/null || rm -f "$tmp"
 }
 
 log() {
