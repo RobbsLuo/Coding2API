@@ -12,7 +12,7 @@
 
 ## 特性
 
-- **多协议出口**：`/v1/chat/completions`（流式 / 非流式）、`/v1/completions`、`/v1/responses`（Codex CLI）、`/v1/messages`（Claude Code）、`/v1beta/models/{m}:{generateContent,streamGenerateContent}`（Gemini SDK）、`/v1/embeddings`、`/v1/models`、`/v1/user/balance`、内置检索 `/v1/tools/search` + `/v1/fetch`。
+- **多协议出口**：`/v1/chat/completions`（流式 / 非流式）、`/v1/completions`、`/v1/responses`（Codex CLI）、`/v1/messages`（Claude Code）、`/v1beta/models/{m}:{generateContent,streamGenerateContent}`（Gemini SDK）、`/v1beta/openai/models`（Gemini SDK 走 OpenAI 兼容 base_url 时列模型）、`/v1/embeddings`、`/v1/models`、`/v1/user/balance`、内置检索 `/v1/tools/search` + `/v1/fetch`。
 - **统一调度**：扁平名按健康度选号，`模型@渠道` 强制。顺序：免费渠道 → 在途最少 → 到期额度（36h 主窗口，打平比 7 天）→ 健康度 / 分级冷却 → 同分按 id。凭证**权重**（`-1000..1000`）只在同一健康档内重排；目录里的 x0 按最近 24h 实测扣费校准。模型级限流只避让该模型；多轮对话粘同一凭证。
 - **凭证池与角色**：admin 维护、全员共享、`APP_SECRET` 加密入库；设备码 / OAuth 登录、多账号切换、额度探测、签到、token 预刷新。三角色 `admin` / `operator` / `viewer`，一次性激活、首登改密、改角色 / 停用即时吊销会话，登录与写操作留审计。
 - **模型列表按凭证加载**：只列有可用凭证的渠道，无幽灵模型；目录落盘，重启即用。
@@ -370,7 +370,7 @@ codex -c "model_providers.coding2api={ name='coding2api', base_url='http://127.0
       -c model_provider=coding2api -c model='glm-5.2' '你的任务'
 ```
 
-支持文本、流式正文、思考摘要、函数工具、`finish_reason=length` → `response.incomplete`；`text.format` → chat `response_format`；part `input_text` / `text` / `output_text` → text，`input_image` → `image_url`。**不支持** `store=true` / `previous_response_id` / `input_file` → 400；`include=["reasoning.encrypted_content"]` 收但忽略。工具表：`function` 直译；`namespace` 只展开默认 `functions` 组（其余丢弃——客户端按 `(namespace, name)` 查表，展平名会被当成不存在的工具）；`web_search` / `web_search_preview` 由**网关自己执行**（同一套 `/v1/tools/search` 能力：模型白名单与配额准入之后、调上游之前用最后一条 user 文本检索，命中插到首条 `system` 消息供引用，并在 `output[0]` 回填一条带 `action.query` + `results` 的 `web_search_call`；检索失败 → 可读 400，不静默丢弃）；`tool_search` / `image_generation` / `file_search` / `custom`（freeform `apply_patch`）等其余托管工具仍**跳过不报错**。
+支持文本、流式正文、思考摘要、函数工具、`finish_reason=length` → `response.incomplete`；`text.format` → chat `response_format`；part `input_text` / `text` / `output_text` → text，`input_image` → `image_url`。**不支持** `store=true` / `input_file` → 400；`previous_response_id` **支持**（服务端拼回历史）：按「响应 id + api key + 模型」把上一轮的最小前缀（chat messages + 正文，落 SQLite `response_sessions`）拼回 `input`，客户端每轮只发增量；未命中（不属于本 Key / 本模型、超过 `RESPONSES_SESSION_TTL_SECONDS`（默认 86400）或被 `RESPONSES_SESSION_MAX_PER_KEY`（默认 200，按最旧淘汰）挤掉、或上一轮含工具调用）→ 400 并提示全量重发。`RESPONSES_SESSION_CACHE=false` 关闭该特性（恢复一律 400、要求全量重发）；`include=["reasoning.encrypted_content"]` 收但忽略。工具表：`function` 直译；`namespace` 只展开默认 `functions` 组（其余丢弃——客户端按 `(namespace, name)` 查表，展平名会被当成不存在的工具）；`web_search` / `web_search_preview` 由**网关自己执行**（同一套 `/v1/tools/search` 能力：模型白名单与配额准入之后、调上游之前用最后一条 user 文本检索，命中插到首条 `system` 消息供引用，并在 `output[0]` 回填一条带 `action.query` + `results` 的 `web_search_call`；检索失败 → 可读 400，不静默丢弃）；`tool_search` / `image_generation` / `file_search` / `custom`（freeform `apply_patch`）等其余托管工具仍**跳过不报错**。
 
 ### chat 入站校验
 
@@ -401,7 +401,7 @@ export GEMINI_API_KEY=sk-你的key
 export GOOGLE_GENAI_BASE_URL=http://127.0.0.1:8000   # SDK 自拼 /v1beta
 ```
 
-- **入口**：`POST /v1beta/models/{model}:generateContent`、`:streamGenerateContent`（`?alt=sse`）、`:countTokens`；`GET /v1beta/models`。鉴权 `x-goog-api-key` → `?key=` → `Authorization: Bearer`。
+- **入口**：`POST /v1beta/models/{model}:generateContent`、`:streamGenerateContent`（`?alt=sse`）、`:countTokens`；`GET /v1beta/models`。鉴权 `x-goog-api-key` → `?key=` → `Authorization: Bearer`。另有 OpenAI 兼容别名 `GET /v1beta/openai/models`（`base_url` 填 `.../v1beta/openai` 时 SDK 调它，返回体与 `/v1/models` 一致，额外收 `x-api-key`）。
 - **入站映射**：`contents[].parts`（`text` / `inlineData` / `functionCall` / `functionResponse`）、`systemInstruction`、`generationConfig`、`tools[].functionDeclarations`、`toolConfig.functionCallingConfig`。
 - **出站**：`candidates[].content.parts`（text / thought / functionCall）+ `finishReason` + `usageMetadata`；流式每帧一个完整响应，终止帧带 `finishReason`（无 `[DONE]`）。
 - **不支持 → 400**：服务端工具（`googleSearch` / `codeExecution` / `retrieval`）、`candidateCount != 1`、非 `text/plain` / `application/json` 的 `responseMimeType`。`thinkingConfig` / `topK` 丢弃。
@@ -898,10 +898,12 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/api/users   # 期
 前提：Docker Compose ≥ 2.24（覆盖文件用了 `!override`）、域名 A / AAAA 已指向本机、80 与 443（tcp + udp）空闲（80 留给 ACME HTTP-01）。
 
 ```bash
-PUBLIC_DOMAIN=ai-api.example.com     # 必填：证书按它签发
+PUBLIC_DOMAIN=ai-api.example.com     # 必填：证书与该域名的 Host 白名单都按它
+# PUBLIC_BASE_URL=https://tunnel.example.com  # 可选：只覆盖对外基址（回调 / HSTS）
+#                                     # 它不能替代 PUBLIC_DOMAIN——Caddy 站点名仍取后者
 ACME_EMAIL=ops@example.com           # 域名模式必填：Let's Encrypt 到期通知
 # TLS_MODE=                          # 留空 = 自动申请证书；公网 IP 自签填 internal
-# ALLOWED_HOSTS 留空即可：空 = 放行本地回环 + PUBLIC_BASE_URL 的主机名
+# ALLOWED_HOSTS 留空也可以：public 覆盖文件会把 PUBLIC_DOMAIN 拼进白名单
 ```
 
 ```bash

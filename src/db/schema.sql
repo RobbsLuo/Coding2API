@@ -551,3 +551,25 @@ CREATE TABLE IF NOT EXISTS access_freezes (
 -- 判定是否冻结按 (subject, provider) 计数；列出/解冻也按这两个键过滤。
 CREATE INDEX IF NOT EXISTS idx_access_freezes_subject_provider
     ON access_freezes(subject, provider, frozen_at);
+
+-- Responses 多轮会话前缀缓存（`previous_response_id` 命中拼接，COD-125）。
+--
+-- 一行 = 一次**成功且无工具调用**的 Responses 响应的「下一轮最小前缀」：
+-- 本轮 chat messages（不含每轮重发的 `instructions` system 消息）+ 本轮
+-- assistant 正文。不存事件流、不存工具调用中间态、不存推理内容——工具调用
+-- 轮次无法只用正文无损还原，直接不落缓存（下一轮按未命中处理）。
+-- 读取要求 response_id + api_key_id + model 三者一致：跨 Key / 跨模型一律
+-- 未命中，绝不复用别人的上下文。写入时就地淘汰：先按 TTL 删过期行，再按
+-- created_at 从旧到新删到「每 Key 条数上限」。
+CREATE TABLE IF NOT EXISTS response_sessions (
+    response_id TEXT PRIMARY KEY,   -- Responses 的 `resp_xxx`（客户端回传）
+    api_key_id  TEXT NOT NULL,      -- 隔离键一：api_keys.id
+    model       TEXT NOT NULL,      -- 隔离键二：本轮请求里的模型名（含 @渠道）
+    prefix      TEXT NOT NULL,      -- JSON：chat messages（不含开头 system）
+    output      TEXT NOT NULL,      -- 本轮 assistant 正文（拼进下一轮前缀）
+    created_at  INTEGER NOT NULL    -- 写入时刻（epoch 秒，TTL 与淘汰排序用）
+);
+
+-- 淘汰按 (Key, 写入时刻) 从旧到新删：没有它会每次写入全表扫。
+CREATE INDEX IF NOT EXISTS idx_response_sessions_key
+    ON response_sessions(api_key_id, created_at);
