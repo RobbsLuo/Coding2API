@@ -25,6 +25,7 @@
 
 - Copilot 额度缺失改判「未知」，不再用 completions 兜底估算。
 - `cache_control` 透传覆盖口径修正：`PROPOSAL.md` §7.1 改成「渠道 / 样本模型 / 结论 / 依据命令 / 日期」四列一表，三态（已验 / 无法验证 / 不验）措辞统一；zen 的 `403 FreeTierError` 与 officeace / raccoon / lingxi 的「探针环境无凭证」都写明为**无法验证**而非未验证。探针 `scripts/probe_cache_control.py` 补 officeace / raccoon / lingxi 三条路径（与 `main.py` 同源走子模块导入）、输出结构化结论字段（`channel` / `model` / `passthrough` / `failure` / `exit_code`），`false` 仅在 `--plain` 对照成功时成立（plain 也失败归 `unknown`，不把上游门禁记成透传失败）；改为默认干跑（真实出站需显式 `--real-upstream`，干跑不读配置也不看凭证），缺凭证 / 缺 `APP_SECRET` / 库未建表都只打一行可读原因不打堆栈，退出码与三态同构（0 / 1 / 2）。「多 IP 同 Key」告警因不采集客户端 IP 写入非目标。
+- 运维：新增 `scripts/watchdog.sh` 可用性看门狗（容器缺失超 90s 自动 `up -d`），日志写 `<repo>/logs/watchdog.log`；脚本每次写日志前超过 5 MiB 就原子自截断（保留末 2000 行做上下文，仍超阈值则按字节封顶到 5 MiB 并对齐整行），`deploy/logrotate/coding2api` 同时新增 `logs/watchdog.log` 的 `copytruncate` 段（`size 5M`、`rotate 3`），宿主没装 logrotate 时也不会有无限增长的日志。
 
 ### Fixed
 
