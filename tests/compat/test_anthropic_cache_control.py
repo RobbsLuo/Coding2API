@@ -1,7 +1,8 @@
 """Anthropic 出口：`cache_control` 原样透传（默认开启，无开关）。
 
-实测七渠道中 6 个接受（codebuddy / codebuddy_intl / trae / qoder / codearts /
-kilo；zen 因上游 FreeTierError 403 未验证），见 `scripts/probe_cache_control.py`。
+实测口径见 `PROPOSAL.md` §7.1：6 家已验（codebuddy / codebuddy_intl / trae /
+qoder / codearts / kilo）；zen 因上游免费层 `FreeTierError` 403、officeace /
+raccoon / lingxi 因探针环境无凭证，均判「无法验证」（不是透传失败）。
 本文件固定每个落点的形状：**没有标记的请求必须逐字节不变**（会话粘性指纹与
 上游前缀缓存都依赖这个形状），有标记时标记跟着块走、不丢不改。
 """

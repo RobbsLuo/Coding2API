@@ -361,7 +361,7 @@ claude
 - **Cache hits**: usage splits into `input_tokens` (misses only) and `cache_read_input_tokens`.
 - **`count_tokens`**: estimated locally, not forwarded. **Images**: `image` blocks map to chat `image_url`.
 - **Unsupported → 400**: `document` blocks, `source.type=file`, Anthropic server-side tools.
-- **`cache_control` passthrough** (on by default): same placements as Anthropic (`system`, content blocks, `tool_result` / `tool_calls` top level, `tools` top level), structure validated only. Verified against codebuddy / codebuddy_intl / trae / qoder / codearts / kilo; zen, Raccoon and Lingxi unverified. Script: `scripts/probe_cache_control.py`.
+- **`cache_control` passthrough** (on by default): same placements as Anthropic (`system`, content blocks, `tool_result` / `tool_calls` top level, `tools` top level), structure validated only. Verified against codebuddy / codebuddy_intl / trae / qoder / codearts / kilo; zen (`403 FreeTierError` upstream) and officeace / Raccoon / Lingxi (no credential in the probe environment) are recorded as **not verifiable** — per-channel evidence and the three-state wording live in `PROPOSAL.md` §7.1. Script: `scripts/probe_cache_control.py` (dry-run by default, real egress needs `--real-upstream`).
 
 ### Gemini (google-genai / REST)
 
