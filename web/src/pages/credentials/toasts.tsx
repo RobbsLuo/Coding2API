@@ -25,6 +25,9 @@ export function BatchToastContent({
 }) {
   const { t } = useI18n();
   const failures = result.results.filter((row) => !row.ok);
+  // growth 的 skipped 行不是失败（ok=true），但必须显式报出来：用户要知
+  // 「这轮只跑了可逆动作」，否则会以为盲盒/兑换也领了。
+  const skipped = result.results.filter((row) => row.skipped).length;
   return (
     <div className="space-y-1">
       <div className="font-medium">
@@ -33,6 +36,11 @@ export function BatchToastContent({
         {result.succeeded} / {result.total}
         {result.failed > 0 && `${t("toast.batchFailed")}${result.failed}`}
       </div>
+      {skipped > 0 && (
+        <div className="text-xs text-muted-foreground" data-testid="batch-skipped">
+          {t("toast.batchGrowthSkippedCount").replace("{n}", String(skipped))}
+        </div>
+      )}
       {failures.length > 0 && (
         <ul className="space-y-0.5 text-xs text-muted-foreground">
           {failures.slice(0, 5).map((row) => (

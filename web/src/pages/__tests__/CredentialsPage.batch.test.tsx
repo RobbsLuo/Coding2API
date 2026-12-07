@@ -304,3 +304,56 @@ describe("CredentialsPage 批量运维", () => {
     expect(batchCall(spy).ids).toEqual(["cb1"]);
   });
 });
+
+describe("CredentialsPage 批量成长中心", () => {
+  const growthBody = {
+    action: "growth", total: 2, succeeded: 2, failed: 0,
+    results: [
+      { id: "cb1", ok: true, skipped: false, detail: { ok: true, report: "领旅行礼物：+42 积分", credit: 42, energy: 7, streak_days: 3, session_dead: false, steps: [] } },
+      { id: "cb2", ok: true, skipped: true, detail: { ok: true, report: "只剩不可逆动作", credit: null, energy: null, streak_days: null, session_dead: false, steps: [] } },
+    ],
+  };
+
+  it("CodeBuddy 选中项可批量跑成长中心并汇报汇总", async () => {
+    const spy = mockFetch({
+      "/api/credentials/batch": growthBody,
+      "/api/credentials": listBody([
+        makeCredential({ id: "cb1", provider: "codebuddy", nickname: "主号" }),
+        makeCredential({ id: "cb2", provider: "codebuddy", nickname: "备用号" }),
+      ]),
+    });
+    renderPage(<CredentialsPage />, ADMIN);
+    await settle();
+    await expandCredentialGroups();
+    await userEvent.click(screen.getByTestId("select-cb1"));
+    await userEvent.click(screen.getByTestId("select-cb2"));
+
+    expect(screen.getByTestId("batch-growth")).toBeEnabled();
+    await userEvent.click(screen.getByTestId("batch-growth"));
+    await waitFor(() => expect(screen.getByTestId("credentials-batch-result")).toBeInTheDocument());
+    expect(batchCall(spy)).toEqual({ action: "growth", ids: ["cb1", "cb2"] });
+    expect(screen.getByTestId("credentials-batch-result")).toHaveTextContent("成长中心完成");
+    // 不可逆默认跳过要在汇总里说清，否则用户以为盲盒/兑换也领了
+    expect(screen.getByTestId("batch-skipped")).toHaveTextContent("其中 1 条");
+  });
+
+  it("混选非 CodeBuddy 时按钮禁用并给出 tooltip", async () => {
+    mockFetch({
+      "/api/credentials": listBody([
+        makeCredential({ id: "cb1", provider: "codebuddy", nickname: "主号" }),
+        makeCredential({ id: "tr1", provider: "trae", nickname: "TRAE" }),
+      ]),
+    });
+    renderPage(<CredentialsPage />, ADMIN);
+    await settle();
+    await expandCredentialGroups();
+    await userEvent.click(screen.getByTestId("select-cb1"));
+    await userEvent.click(screen.getByTestId("select-tr1"));
+
+    const growth = screen.getByTestId("batch-growth");
+    expect(growth).toBeDisabled();
+    expect(growth).toHaveAttribute("title", expect.stringContaining("成长中心仅 CodeBuddy"));
+    // 其它动作不受影响
+    expect(screen.getByTestId("batch-probe")).toBeEnabled();
+  });
+});

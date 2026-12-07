@@ -70,11 +70,21 @@ export type BatchButton = {
   /** 文案 key，不是字面文案：按钮与结果句都要过 `t()`。 */
   verb: MessageKey;
   done: MessageKey;
+  /**
+   * 渠道能力门槛：给出后按钮只在选中项**全部**支持时可用。
+   * 批量端点本身会逐条跳过不支持的渠道，但让按钮直接禁用 + tooltip 更清楚，
+   * 避免操作员以为「成长中心」是全局能力。
+   */
+  requires?: (provider: string) => boolean;
 };
 
 export const BATCH_BUTTONS: readonly BatchButton[] = [
   { key: "probe", action: "probe", verb: "batch.probe", done: "batch.probeDone" },
   { key: "checkin", action: "checkin", verb: "batch.checkin", done: "batch.checkinDone" },
+  // 成长中心：会出网，受后端 BATCH_CONCURRENCY 约束；不可逆子动作（盲盒/兑换/
+  // 补登）在批量里默认跳过，只有显式传 allow_irreversible 才执行。
+  { key: "growth", action: "growth", verb: "batch.growth", done: "batch.growthDone",
+    requires: supportsGrowth },
   { key: "pause", action: "toggle", enabled: false, verb: "batch.pause", done: "batch.pauseDone" },
   { key: "resume", action: "toggle", enabled: true, verb: "batch.resume", done: "batch.resumeDone" },
   // 「恢复」= revive（解除 session 死亡硬禁用），与「取消暂停」是两件事；
@@ -106,6 +116,12 @@ export function batchRowReason(
   }
   if (action === "checkin" && row.detail && "message" in row.detail && row.detail.message) {
     return row.detail.message;
+  }
+  if (action === "growth" && row.detail && "report" in row.detail) {
+    // 批量默认关掉不可逆动作：整轮只剩 skipped 时要说清是闸门挡的，
+    // 否则用户会以为成长中心坏了。
+    if (row.skipped) return t("toast.batchGrowthSkipped");
+    if (row.detail.report) return row.detail.report;
   }
   return t("toast.batchFailedGeneric");
 }
