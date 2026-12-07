@@ -1628,6 +1628,10 @@ def test_public_compose_binds_app_port_to_loopback_only():
     assert bindings, "覆盖文件里应有应用端口映射"
     assert not [b for b in bindings if b.startswith("0.0.0.0:")], \
         f"应用端口不得绑 0.0.0.0（明文旁路）: {bindings}"
+    # 注释必须把「容器内监听」与「宿主侧暴露」拆成两层写，否则又会出现
+    # 「填 LAN IP / 不许 0.0.0.0」与「容器内必须 0.0.0.0」两套互斥口径。
+    assert "容器内" in text and "宿主" in text, "注释要点明容器内 / 宿主侧两层"
+    assert "cannot assign requested address" in text, "保留 VM 里绑宿主 LAN IP 的实测提醒"
 
 
 def test_public_compose_trusts_proxy_and_pins_allowed_hosts():
@@ -1769,6 +1773,10 @@ def test_env_example_documents_public_deploy_knobs():
     text = (ROOT / ".env.example").read_text(encoding="utf-8")
     for name in ("PUBLIC_DOMAIN=", "ACME_EMAIL=", "TLS_MODE="):
         assert name in text, f".env.example 缺少 {name}"
+    # APP_BIND_ADDR 是宿主侧发布地址，示例得能直接抄，且与 README / compose 同口径
+    assert "APP_BIND_ADDR=192.168.31.20" in text, ".env.example 应给出宿主网卡 IP 示例"
+    assert "APP_BIND_ADDR=0.0.0.0" not in text, "别把宿主侧映射教成 0.0.0.0（明文旁路）"
+    assert "容器内" in text, ".env.example 要点明容器内 HOST 由覆盖文件钉成 0.0.0.0"
 
 
 def test_ci_validates_public_deploy_in_both_tls_modes():
