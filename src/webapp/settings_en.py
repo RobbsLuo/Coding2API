@@ -50,6 +50,7 @@ EN_LABELS: dict[str, str] = {
     "codebuddy_intl_chat_min_interval": "CodeBuddy international chat minimum interval (s)",
     "zen_chat_min_interval": "Zen chat minimum interval (s)",
     "kilo_chat_min_interval": "Kilo chat minimum interval (s)",
+    "opencode_go_chat_min_interval": "OpenCode Go chat minimum interval (s)",
     "raccoon_chat_min_interval": "Raccoon chat minimum interval (s)",
     "lingxi_chat_min_interval": "Lingxi chat minimum interval (s)",
     "copilot_chat_min_interval": "Copilot chat minimum interval (s)",
@@ -271,6 +272,9 @@ EN_DESCRIPTIONS: dict[str, str] = {
                              "behind zen.",
     "kilo_chat_min_interval": "Throttle for the anonymous Kilo free tier (0 = off, the "
                               "default). Independent from zen, CodeBuddy and TRAE.",
+    "opencode_go_chat_min_interval": "Throttle for the OpenCode Go subscription (0 = off, "
+                                     "the default). Independent from zen: the two tiers "
+                                     "use different endpoints and credentials.",
     "raccoon_chat_min_interval": "Throttle for the real-account Raccoon provider (0 = off, the "
                                  "default). Independent from the other providers.",
     "lingxi_chat_min_interval": "Throttle for the real-account Lingxi provider (0 = off, the "

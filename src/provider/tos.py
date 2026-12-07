@@ -46,6 +46,13 @@ CHANNEL_TOS: dict[str, TosRisk] = {
         "官方公开 AI 网关（/zen/v1 是 /inference 的别名根），免费层免鉴权，"
         "另有官方 Console 按量/订阅档位可走 API Key",
         basis="docs/zen-console-scan-2026-12-01.md"),
+    "opencode_go": TosRisk(
+        "green",
+        "官方 Go 订阅档（/inference/go），文档明列“designed for OpenCode and "
+        "other coding agents”并列出 Claude Code / Codex 等已验证客户端：第三方 "
+        "agent 明确允许；共享范围按个人订阅自用",
+        basis="docs/oss-feature-migration-scan-2026-11-30.md / "
+              "docs/zen-console-scan-2026-12-01.md"),
     "kilo": TosRisk(
         "green",
         "标准 OpenAI 兼容网关，官方 /models 带 isFree 标记",

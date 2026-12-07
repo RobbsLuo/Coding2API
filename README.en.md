@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/github/license/RobbsLuo/Coding2API)](LICENSE)
 [![Image](https://img.shields.io/badge/image-ghcr.io%2Frobbsluo%2Fcoding2api-blue)](https://github.com/RobbsLuo/Coding2API/pkgs/container/coding2api)
 
-Twelve built-in channels — **CodeBuddy** (China + international, two separate channels), **TRAE SOLO**, **OpenCode Zen**, **Kilo**, **Qoder**, **CodeArts**, **OfficeAce**, **Raccoon**, **Lingxi**, **GitHub Copilot**, **Qwen Code** — plus an optional **generic OpenAI-compatible upstream**, exposed as an OpenAI-compatible API: shared credential pool, unified model names, automatic scheduling, per-user usage accounting.
+Thirteen built-in channels — **CodeBuddy** (China + international, two separate channels), **TRAE SOLO**, **OpenCode Zen**, **OpenCode Go**, **Kilo**, **Qoder**, **CodeArts**, **OfficeAce**, **Raccoon**, **Lingxi**, **GitHub Copilot**, **Qwen Code** — plus an optional **generic OpenAI-compatible upstream**, exposed as an OpenAI-compatible API: shared credential pool, unified model names, automatic scheduling, per-user usage accounting.
 
 > [!WARNING]
 > Reverse-engineered endpoints, for study and research only, no security audit. Public deployment needs a reverse proxy + auth + IP allowlist.
@@ -197,6 +197,15 @@ curl http://127.0.0.1:8000/v1/embeddings \
 - **Paid tier (Console credits + API key)**: store `{"api_key": "oc_sk_…"}` (the "Zen API Key" field, or the same key in a batch import) to switch to the paid tier — chat goes to `/inference/openai/v1` with `Bearer <key>`, no gate tools / `<env>` injection; the model list comes from `/inference/v1` with `-free` and zero-priced models stripped (both still return 429 with a key, and that 429 is account-scoped, so it would cool down the paid credential too), no per-model probing. `401` splits by body: anonymous `Missing API key` → `INVALID` (only this model needs a paid key), paid `Invalid credential` → `DEAD`. `usage.cost` is mapped into `credit`, and `opencode.estimated` sets the `≈` marker. zen is a **single-slot** channel: importing a key updates the existing virtual row and clears stale cooldowns, never adding a second row that out-competes the anonymous one; leaving the key empty keeps the anonymous free tier.
 
 > Measured 2026-12-01: `/zen/v1/*` and `/inference/*` are the **same gateway** (identical model ids, identical 401 for a bogus key, identical 429 for free models), `/zen/v1` is only an alias root; while the anonymous quota is exhausted, `429 FreeUsageLimitError` is returned before identity checks, so gate spoofing is not the current bottleneck. See `docs/zen-console-scan-2026-12-01.md`.
+
+### OpenCode Go (`opencode_go`)
+
+The $10 Go subscription of [opencode.ai](https://opencode.ai) — the same vendor as `zen` but a **different plan**: base `/inference/go`, auth `Bearer <Go key>` plus `x-opencode-session`, and its own model directory (35 entries on 2026-12-01, each with a `go` field). Hence a separate channel with its own credential pool, stats key and client — `zen`'s client is not reused. Store `{"api_key": "sk-…"}`.
+
+- **Three protocols, one chosen for egress** (`OPENCODE_GO_PROTOCOL`, default `openai`): `/openai/v1/chat/completions`, `/anthropic/v1/messages`, `/google/v1beta/models/<m>:streamGenerateContent`. One Go key works for all three; the service translates the internal chat payload into that family (Anthropic gets a top-level `system`, Gemini gets `contents` + `generationConfig`) and folds the response back into neutral events, so **the four outbound endpoints are unchanged**.
+- **`x-opencode-session` is a hard gate**: omitting it returns `400 MissingSessionID` (measured without a key too — the check runs before auth). Every request carries it; a conversation derives a stable value from session hints so upstream prompt caching can hit.
+- **Classification follows a real key**: `401` → `DEAD` (revoked key / expired plan), `403` → `RESTRICTED`, `400/404/422` → `INVALID` (model not in the Go directory), `402` → `CREDIT`, `429` → `SOFT` (with `Retry-After` honoured). Deliberately the opposite of zen's free-tier `401 → INVALID`.
+- **The model directory is the Go endpoint only** (`/inference/go/v1/models`); no static Go-vs-metered diff is kept, and non-chat entries are skipped. No quota API → `probe_quota` always reports unknown.
 
 ### Kilo (`kilo`)
 

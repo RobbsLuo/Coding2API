@@ -38,6 +38,7 @@ export const IMPORT_PROVIDERS: BuiltinProvider[] = [
   "lingxi",
   "copilot",
   "qwen_code",
+  "opencode_go",
 ];
 
 /** 通用上游的凭证形状与内置渠道不同（只有 Bearer key），模板固定一份。 */

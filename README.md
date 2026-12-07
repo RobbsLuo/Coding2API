@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/github/license/RobbsLuo/Coding2API)](LICENSE)
 [![Image](https://img.shields.io/badge/image-ghcr.io%2Frobbsluo%2Fcoding2api-blue)](https://github.com/RobbsLuo/Coding2API/pkgs/container/coding2api)
 
-把 12 个内置渠道（CodeBuddy 国内 / 国际、TRAE SOLO、OpenCode Zen、Kilo、Qoder、CodeArts、OfficeAce、小浣熊、灵犀、GitHub Copilot、Qwen Code）与可选的通用 OpenAI 兼容上游，统一封装成 OpenAI 兼容 API：公共凭证池、统一模型名、自动调度、按人用量统计。
+把 13 个内置渠道（CodeBuddy 国内 / 国际、TRAE SOLO、OpenCode Zen、OpenCode Go、Kilo、Qoder、CodeArts、OfficeAce、小浣熊、灵犀、GitHub Copilot、Qwen Code）与可选的通用 OpenAI 兼容上游，统一封装成 OpenAI 兼容 API：公共凭证池、统一模型名、自动调度、按人用量统计。
 
 > [!WARNING]
 > 逆向接口，仅供学习研究，未做安全审计；公网部署需反向代理 + 鉴权 + IP 白名单。
@@ -198,6 +198,15 @@ curl http://127.0.0.1:8000/v1/embeddings \
 - **付费档（Console 充值 + API Key）**：凭证写 `{"api_key": "oc_sk_…"}`（面板「Zen API Key」输入框或批量导入同名字段）即切付费档——对话走 `/inference/openai/v1`、`Bearer <key>`、不注入门禁工具 / `<env>`；模型清单走 `/inference/v1`，**摘掉 `-free` 与零价模型**（带 Key 仍回 429，且按账号记会把付费凭证一起冷却），不逐个探活。`401` 按正文分流：匿名档 `Missing API key` → `INVALID`（该模型要付费 key），付费档 `Invalid credential` → `DEAD`。`usage.cost` 映射成 `credit`，`opencode.estimated` 为真时标 `≈`。zen 是**单槽**渠道：带 Key 导入更新既有虚拟凭证并清旧冷却，不留匿名行抢选号；Key 留空 = 保持匿名免费层。
 
 > 2026-12-01 实测：`/zen/v1/*` 与 `/inference/*` 是**同一个网关**（清单同 id、假 key 同 401、免费模型同 429），`/zen/v1` 只是别名根；匿名额度耗尽时 `429 FreeUsageLimitError` 在身份校验之前返回，故门禁伪装暂不是瓶颈。详见 `docs/zen-console-scan-2026-12-01.md`。
+
+### OpenCode Go（`opencode_go`）
+
+[opencode.ai](https://opencode.ai) 的 $10 Go 订阅档，与 `zen` **同厂不同套餐**：基址 `/inference/go`、认证是 `Bearer <Go key>` + `x-opencode-session`、模型目录是 Go 自己的一份（2026-12-01 实测 35 条，带 `go` 字段），故是独立渠道、独立凭证池、独立统计键，**不复用 zen 客户端**。凭证写 `{"api_key": "sk-…"}`。
+
+- **三协议，出站选一族**（`OPENCODE_GO_PROTOCOL`，默认 `openai`）：`/openai/v1/chat/completions`、`/anthropic/v1/messages`、`/google/v1beta/models/<m>:streamGenerateContent`。同一把 Go key 三族都通，本服务按配置把内部 chat 载荷翻译成该族请求体（Anthropic 拆顶层 `system`、Gemini 转 `contents` + `generationConfig`），响应再统一翻回中立事件，**四个对外出口不变**。
+- **`x-opencode-session` 是硬门禁**：缺失即 `400 MissingSessionID`（实测无 key 也先撞它，校验在鉴权之前）。每次请求必带；同一对话按会话线索派生稳定值（同 zen 口径），让上游 prompt cache 能命中。
+- **分类按真实 key 口径**：`401` → `DEAD`（key 失效 / 订阅过期）、`403` → `RESTRICTED`、`400/404/422` → `INVALID`（模型不在 Go 目录）、`402` → `CREDIT`、`429` → `SOFT`（`Retry-After` 抬到上游点名时刻）。与 zen 免费层的 `401 → INVALID` 刻意相反。
+- **模型目录只认 Go 端点**（`/inference/go/v1/models`），不做 Go 与按量档的静态差集；非 chat 类型条目跳过。无额度接口 → `probe_quota` 恒「未知」。
 
 ### Kilo（`kilo`）
 
