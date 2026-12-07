@@ -1622,6 +1622,11 @@ def test_public_compose_binds_app_port_to_loopback_only():
     """
     text = PUBLIC_COMPOSE.read_text(encoding="utf-8")
     # 默认值必须是回环；APP_BIND_ADDR 只给「回源进程不在本机」的场景开口子。
+    # 取 `:-` 后的字面量做等值断言：只查子串拦不住「回退值被改成 0.0.0.0」。
+    fallbacks = re.findall(r"APP_BIND_ADDR:-([^}\"]+)", text)
+    assert fallbacks, "端口映射必须用 ${APP_BIND_ADDR:-<默认地址>} 注入绑定地址"
+    assert set(fallbacks) == {"127.0.0.1"}, \
+        f"APP_BIND_ADDR 默认回退值必须仍是回环（否则明文 http 旁路回归）: {fallbacks}"
     assert '"${APP_BIND_ADDR:-127.0.0.1}:${PORT:-8000}:${PORT:-8000}"' in text
     assert "${APP_BIND_ADDR:-0.0.0.0}" not in text, "APP_BIND_ADDR 默认值不得是 0.0.0.0"
     bindings = re.findall(r'^\s+-\s+"?([^"\n]*\$\{PORT[^"\n]*)"?$', text, re.MULTILINE)
@@ -1767,8 +1772,21 @@ def test_caddy_tls_snippets_cover_both_modes():
 
 def test_env_example_documents_public_deploy_knobs():
     text = (ROOT / ".env.example").read_text(encoding="utf-8")
-    for name in ("PUBLIC_DOMAIN=", "ACME_EMAIL=", "TLS_MODE="):
+    for name in ("PUBLIC_DOMAIN=", "ACME_EMAIL=", "TLS_MODE=", "APP_BIND_ADDR=",
+                 "PUBLIC_BASE_URL="):
         assert name in text, f".env.example 缺少 {name}"
+
+
+def test_env_example_app_bind_addr_defaults_to_loopback():
+    """`.env.example` 的 APP_BIND_ADDR 示例值必须与部署产物回退值同口径。
+
+    照抄成 0.0.0.0 的话，照着示例填的人就直接开了明文 http 旁路。
+    """
+    text = (ROOT / ".env.example").read_text(encoding="utf-8")
+    found = re.findall(r"^APP_BIND_ADDR=(.*)$", text, re.MULTILINE)
+    assert found, ".env.example 缺少 APP_BIND_ADDR= 示例"
+    assert set(found) == {"127.0.0.1"}, \
+        f"APP_BIND_ADDR 示例值必须仍是回环（与 compose 默认值同口径）: {found}"
 
 
 def test_ci_validates_public_deploy_in_both_tls_modes():
