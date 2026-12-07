@@ -324,9 +324,13 @@ def test_search_sink_prelude_is_idempotent_and_delegates():
     from src.api.responses import _SearchSink
     from src.compat.responses.response import ResponsesStreamTranslator
 
+    class _Turn:
+        def record_stream(self, _translator):
+            return None
+
     delegate = ResponsesStreamTranslator("m")
     sink = _SearchSink(delegate, ("q", [{"title": "Doc", "url": "https://d",
-                                         "snippet": ""}]))
+                                         "snippet": ""}]), _Turn())
     frames = b"".join(sink.finish())
     assert frames.count(b"web_search_call") >= 2      # added + done
     # 第二次不再重复注入（`_prelude` 只发一次）

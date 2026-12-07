@@ -90,6 +90,9 @@ class Services:
     # CredentialRepository 的状态迁移函数内（同事务），本仓储只读 + 裁剪。
     credential_events: CredentialEventRepository
     api_keys: ApiKeyRepository
+    # Responses 多轮会话前缀缓存（`previous_response_id` 命中拼接）：按
+    # 「响应 id + Key + 模型」存上一轮最小前缀，未命中仍按 400 报错。
+    response_sessions: Any
     executor: Executor
     registry: dict[str, Any]
     users: Any                                  # DbUserStore

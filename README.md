@@ -370,7 +370,7 @@ codex -c "model_providers.coding2api={ name='coding2api', base_url='http://127.0
       -c model_provider=coding2api -c model='glm-5.2' '你的任务'
 ```
 
-支持文本、流式正文、思考摘要、函数工具、`finish_reason=length` → `response.incomplete`；`text.format` → chat `response_format`；part `input_text` / `text` / `output_text` → text，`input_image` → `image_url`。**不支持** `store=true` / `previous_response_id` / `input_file` → 400；`include=["reasoning.encrypted_content"]` 收但忽略。工具表：`function` 直译；`namespace` 只展开默认 `functions` 组（其余丢弃——客户端按 `(namespace, name)` 查表，展平名会被当成不存在的工具）；`web_search` / `web_search_preview` 由**网关自己执行**（同一套 `/v1/tools/search` 能力：模型白名单与配额准入之后、调上游之前用最后一条 user 文本检索，命中插到首条 `system` 消息供引用，并在 `output[0]` 回填一条带 `action.query` + `results` 的 `web_search_call`；检索失败 → 可读 400，不静默丢弃）；`tool_search` / `image_generation` / `file_search` / `custom`（freeform `apply_patch`）等其余托管工具仍**跳过不报错**。
+支持文本、流式正文、思考摘要、函数工具、`finish_reason=length` → `response.incomplete`；`text.format` → chat `response_format`；part `input_text` / `text` / `output_text` → text，`input_image` → `image_url`。**不支持** `store=true` / `input_file` → 400；`previous_response_id` **支持**（服务端拼回历史）：按「响应 id + api key + 模型」把上一轮的最小前缀（chat messages + 正文，落 SQLite `response_sessions`）拼回 `input`，客户端每轮只发增量；未命中（不属于本 Key / 本模型、超过 `RESPONSES_SESSION_TTL_SECONDS`（默认 86400）或被 `RESPONSES_SESSION_MAX_PER_KEY`（默认 200，按最旧淘汰）挤掉、或上一轮含工具调用）→ 400 并提示全量重发。`RESPONSES_SESSION_CACHE=false` 关闭该特性（恢复一律 400、要求全量重发）；`include=["reasoning.encrypted_content"]` 收但忽略。工具表：`function` 直译；`namespace` 只展开默认 `functions` 组（其余丢弃——客户端按 `(namespace, name)` 查表，展平名会被当成不存在的工具）；`web_search` / `web_search_preview` 由**网关自己执行**（同一套 `/v1/tools/search` 能力：模型白名单与配额准入之后、调上游之前用最后一条 user 文本检索，命中插到首条 `system` 消息供引用，并在 `output[0]` 回填一条带 `action.query` + `results` 的 `web_search_call`；检索失败 → 可读 400，不静默丢弃）；`tool_search` / `image_generation` / `file_search` / `custom`（freeform `apply_patch`）等其余托管工具仍**跳过不报错**。
 
 ### chat 入站校验
 
@@ -899,10 +899,12 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/api/users   # 期
 前提：Docker Compose ≥ 2.24（覆盖文件用了 `!override`）、域名 A / AAAA 已指向本机、80 与 443（tcp + udp）空闲（80 留给 ACME HTTP-01）。
 
 ```bash
-PUBLIC_DOMAIN=ai-api.example.com     # 必填：证书按它签发
+PUBLIC_DOMAIN=ai-api.example.com     # 必填：证书与该域名的 Host 白名单都按它
+# PUBLIC_BASE_URL=https://tunnel.example.com  # 可选：只覆盖对外基址（回调 / HSTS）
+#                                     # 它不能替代 PUBLIC_DOMAIN——Caddy 站点名仍取后者
 ACME_EMAIL=ops@example.com           # 域名模式必填：Let's Encrypt 到期通知
 # TLS_MODE=                          # 留空 = 自动申请证书；公网 IP 自签填 internal
-# ALLOWED_HOSTS 留空即可：空 = 放行本地回环 + PUBLIC_BASE_URL 的主机名
+# ALLOWED_HOSTS 留空也可以：public 覆盖文件会把 PUBLIC_DOMAIN 拼进白名单
 ```
 
 ```bash

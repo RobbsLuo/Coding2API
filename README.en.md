@@ -847,10 +847,12 @@ client ──443/TLS──> Caddy (TLS termination) ──compose network──>
 Requires Docker Compose ≥ 2.24 (the override uses `!override`), A / AAAA records for the site address pointing here, and ports 80 and 443 (tcp + udp) free (80 is needed for ACME HTTP-01).
 
 ```bash
-PUBLIC_DOMAIN=ai-api.example.com     # required: certificate name
+PUBLIC_DOMAIN=ai-api.example.com     # required: certificate name and allowed host
+# PUBLIC_BASE_URL=https://tunnel.example.com  # optional: overrides the outward base only
+#                                     # does not replace PUBLIC_DOMAIN (Caddy site uses that)
 ACME_EMAIL=ops@example.com           # required for domain mode: Let's Encrypt expiry notices
 # TLS_MODE=                          # empty = automatic certificates; set internal for a public IP
-# ALLOWED_HOSTS may stay empty: empty = loopback + the PUBLIC_BASE_URL hostname
+# ALLOWED_HOSTS may stay empty: the public override appends PUBLIC_DOMAIN to it
 ```
 
 ```bash
