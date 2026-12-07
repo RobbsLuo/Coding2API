@@ -3,8 +3,8 @@
 > 本轮不新增发现，只做**回核**：把 [`oss-feature-migration-scan-2026-11-30.md`](oss-feature-migration-scan-2026-11-30.md) §2 的 P1 六项 + P2 八项逐条对代码，避免下一轮把已落地项重复评估。
 > 基线：`21e21ad` / schema 46 / `KNOWN_PROVIDERS` 13 项。回核方式：每行代码锚点均按当日 HEAD 实际 `grep` 确认，行号即当前行号。
 > 口径提醒：11-30 文档里的「位置」列是**当日的缺口位置**，不是今日实现位置；本表「落地位置」列才是可抽查的锚点。
-> **二次复核（COD-113，HEAD `24bae6e`）**：逐行 `sed -n "<行>p"` 抽查下表锚点，已修正两处漂移——P1-4 的 `limits.py` 行号、P2-7 的 IP 黑名单调用点（实现是 `access.py:103` `ip_blocked`，调用在 `webapp/security.py:163`）。抽查命令：
-> `grep -n "_record_empty_output" src/engine/executor.py`、`grep -n "blocked_models" src/db/schema.sql src/db/repo.py`、`grep -n "sanitize_header_value" src/provider/credential_fields.py`、`grep -n "_content_encoding\|decompressobj" src/webapp/limits.py`、`grep -n "class ModelRateLimiter" src/engine/model_rate.py`、`grep -n "credentials/export" src/api/admin_credentials.py`、`grep -n "ip_blocked" src/auth/access.py src/webapp/security.py`。
+> **二次复核（COD-113，HEAD `45067c7`）**：逐行 `sed -n "<行>p"` 抽查下表锚点，已修正四处漂移——P1-4 的 `limits.py` 行号、P2-7 的 IP 黑名单调用点（实现是 `access.py:103` `ip_blocked`，调用在 `webapp/security.py:163`）、P2-9 的 `refreshable` 列与 `_refreshable_flag` 行号、P2-10 的日志截断调用点（实际走 `truncate_line`）。抽查命令：
+> `grep -n "_record_empty_output" src/engine/executor.py`、`grep -n "blocked_models" src/db/schema.sql src/db/repo.py`、`grep -n "sanitize_header_value" src/provider/credential_fields.py`、`grep -n "_content_encoding\|decompressobj" src/webapp/limits.py`、`grep -n "class ModelRateLimiter" src/engine/model_rate.py`、`grep -n "credentials/export" src/api/admin_credentials.py`、`grep -n "ip_blocked" src/auth/access.py src/webapp/security.py`、`grep -n "refreshable" src/db/schema.sql src/db/repo.py`、`grep -n "truncate_line" src/webapp/log_buffer.py`。
 
 ---
 
@@ -23,7 +23,7 @@
 
 > P1-5 订正：11-30 文档把它记成「只有渠道级 `*_chat_min_interval`」，实际同一批 P1 落地（`41a97ab`，2026-11-30）就把桶键扩到了 `(渠道, 模型)`。`per_model_tokens`（`src/engine/limits.py:48`）是**另一层**——日额度熔断，不是节流桶；两者并存，不互相替代。故本轮**无未落地 P1**。
 >
-> **COD-113 复核**：工单描述称「P1-5 仍只有 `per_model_tokens` 日额度，没有事前节流桶」——按 HEAD `24bae6e` 复查**不成立**：`src/engine/model_rate.py:98` `ModelRateLimiter` 存在，配置项 `src/runtime_settings.py:152` `model_chat_min_intervals`，装配 `src/main.py:937`，调用在 `src/engine/executor.py:1460` / `:2389`（`_wait_model_rate`，在 `_lease` 之前）。**事前节流桶已落地**，故不把它写成未落地项；未落地只余 P2-8 / P2-12 / P2-13（见 §2）。
+> **COD-113 复核**：工单描述称「P1-5 仍只有 `per_model_tokens` 日额度，没有事前节流桶」——按 HEAD `45067c7` 复查**不成立**：`src/engine/model_rate.py:98` `ModelRateLimiter` 存在，配置项 `src/runtime_settings.py:152` `model_chat_min_intervals`，装配 `src/main.py:937`，调用在 `src/engine/executor.py:1460` / `:2389`（`_wait_model_rate`，在 `_lease` 之前）。**事前节流桶已落地**，故不把它写成未落地项；未落地只余 P2-8 / P2-12 / P2-13（见 §2）。
 
 ### P2
 
@@ -31,8 +31,8 @@
 |---|---|---|---|
 | P2-7 全局 IP 黑名单 | ✅ 已落地 | `src/runtime_settings.py:92` `blocked_ips`；判定 `src/auth/access.py:103` `ip_blocked`；拦在鉴权前 `src/webapp/security.py:163`（命中 403 `ip_blocked`）；`src/config.py:125`；域名解析结果也过一遍（`src/runtime_settings.py:690` `getaddrinfo`） | 逗号分隔 IP/CIDR，命中即 403，拦在鉴权之前，读路径 fail open |
 | P2-8 真实协议样本 8 家 | 🟡 部分（5/13） | `src/provider/fixtures/`（codearts / codebuddy / qoder / raccoon / trae）；回放测试 `tests/provider/test_protocol_samples.py:103` 覆盖率断言 + `:119` 回放 | 11-30 时 2 家，现已 5 家；**未到 8 家**，仍需真号抓包 |
-| P2-9 不可续期标注 | ✅ 已落地 | `src/db/schema.sql:73-78` `refreshable`（第 42 版补列）；派生 `src/db/repo.py:136` `_refreshable_flag` | NULL=未知/可续期，1=结构性不可续期；只由写入口派生，读路径不猜 |
-| P2-10 日志截断按 rune | ⚪ 无需修 | `src/webapp/log_buffer.py:271` `message[:MAX_LINE_CHARS]` | Python `str` 按码位切片，汉字不会被劈开；仅 ZWJ/组合字符簇可被切，与 11-30 的「劈开汉字」判断不符，不再排期 |
+| P2-9 不可续期标注 | ✅ 已落地 | `src/db/schema.sql:78` `refreshable`（第 42 版补列）；派生 `src/db/repo.py:135` `_refreshable_flag` | NULL=未知/可续期，1=结构性不可续期；只由写入口派生，读路径不猜 |
+| P2-10 日志截断按 rune | ⚪ 无需修 | `src/webapp/log_buffer.py:285` `truncate_line(message)`（定义 `:49`，阈值 `:46` `MAX_LINE_CHARS = 4000`） | Python `str` 按码位切片，汉字不会被劈开；仅 ZWJ/组合字符簇可被切，与 11-30 的「劈开汉字」判断不符，不再排期 |
 | P2-11 `generic` 多渠道 | ✅ 已落地 | `GENERIC_CHANNELS` + `src/engine/model_resolver.py`、`src/main.py::_generic_channel_endpoints` | 11-30 已标，沿用 |
 | P2-12 图像生成出口 | ❌ 未落地 | `grep -rn "images/generations" src/` 零命中 | 未做，仍需真号确认免费号放行 + `data[]` 形状 |
 | P2-13 视频生成（异步任务） | ❌ 未落地 | `grep -rn "videos/generations" src/` 零命中 | 未做，本仓只有同步请求模型 |
