@@ -898,10 +898,12 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/api/users   # 期
 前提：Docker Compose ≥ 2.24（覆盖文件用了 `!override`）、域名 A / AAAA 已指向本机、80 与 443（tcp + udp）空闲（80 留给 ACME HTTP-01）。
 
 ```bash
-PUBLIC_DOMAIN=ai-api.example.com     # 必填：证书按它签发
+PUBLIC_DOMAIN=ai-api.example.com     # 必填：证书与该域名的 Host 白名单都按它
+# PUBLIC_BASE_URL=https://tunnel.example.com  # 可选：只覆盖对外基址（回调 / HSTS）
+#                                     # 它不能替代 PUBLIC_DOMAIN——Caddy 站点名仍取后者
 ACME_EMAIL=ops@example.com           # 域名模式必填：Let's Encrypt 到期通知
 # TLS_MODE=                          # 留空 = 自动申请证书；公网 IP 自签填 internal
-# ALLOWED_HOSTS 留空即可：空 = 放行本地回环 + PUBLIC_BASE_URL 的主机名
+# ALLOWED_HOSTS 留空也可以：public 覆盖文件会把 PUBLIC_DOMAIN 拼进白名单
 ```
 
 ```bash

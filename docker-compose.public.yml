@@ -23,7 +23,9 @@ services:
     environment:
       # PUBLIC_BASE_URL 决定 TRAE 登录回调基址与 HSTS 下发；https 才发 HSTS。
       # 它的主机名也自动进入 Host 白名单（ALLOWED_HOSTS 留空时的口径）。
-      PUBLIC_BASE_URL: https://${PUBLIC_DOMAIN:?set PUBLIC_DOMAIN in .env (domain, or public IP with TLS_MODE=internal)}
+      # PUBLIC_DOMAIN 始终必填（Caddy 站点名 + 下方 ALLOWED_HOSTS 都要它）；
+      # PUBLIC_BASE_URL 只是对外基址的额外覆盖，**不解除** PUBLIC_DOMAIN 必填。
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://${PUBLIC_DOMAIN:?set PUBLIC_DOMAIN in .env (domain, or public IP with TLS_MODE=internal)}}
       # 前恰好一层 Caddy 且应用端口只在回环 → 采信 XFF 是安全的。
       # TRUSTED_PROXIES 必须**精确到本 compose 的后端子网**，不能写 RFC1918
       # 全域（172.16/12、10/8、192.168/16）：那等于「任何同网段容器」都被采信，
