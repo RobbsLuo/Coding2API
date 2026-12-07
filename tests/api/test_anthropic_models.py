@@ -166,7 +166,11 @@ def test_limit_not_truncating_keeps_has_more_false(tmp_path):
         body = client.get(f"/anthropic/v1/models?limit={len(full['data'])}",
                           headers=_key(app)).json()
     assert len(body["data"]) == len(full["data"]) and body["has_more"] is False
-    assert body["data"] == full["data"]
+    # `created_at` 是请求时刻的 epoch 秒（从未拉过列表的渠道取当前时间），两次
+    # 请求可能跨秒，故只比对稳定字段。
+    def _stable(items):
+        return [{k: v for k, v in item.items() if k != "created_at"} for item in items]
+    assert _stable(body["data"]) == _stable(full["data"])
 
 
 def test_no_limit_returns_all_with_has_more_false(tmp_path):

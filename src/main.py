@@ -79,6 +79,7 @@ from .config import (
     validate_kilo_endpoint_allowed,
     validate_lingxi_endpoint_allowed,
     validate_officeace_endpoint_allowed,
+    validate_opencode_go_endpoint_allowed,
     validate_qoder_endpoint_allowed,
     validate_qwen_code_endpoint_allowed,
     validate_raccoon_endpoint_allowed,
@@ -144,6 +145,7 @@ from .provider.lingxi.client import LingxiClient
 from .provider.officeace import OfficeAceProvider
 from .provider.officeace.client import OfficeAceClient
 from .provider.officeace.oauth import OfficeAceOAuth
+from .provider.opencode_go import OpenCodeGoClient, OpenCodeGoProvider
 from .provider.probe_failure import relogin_reason
 from .provider.proxy import (
     CredentialProxyPool,
@@ -166,6 +168,7 @@ from .stats.collector import StatsCollector
 from .stats.live import LiveEventHub
 from .stats.query import StatsQuery
 from .stats.rollup import HourlyDimBackfill
+from .tasks.account_probe import AccountModelProbe
 from .tasks.backup import BackupTask
 from .tasks.cache_ratio import CacheRatioTask
 from .tasks.model_probe import ModelProbeTask
@@ -271,6 +274,14 @@ def _zen_endpoint(config: Settings) -> str:
                              validator=validate_zen_endpoint_allowed,
                              env_name="ZEN_API_ENDPOINT",
                              allowed_name="ZEN_ALLOWED_ENDPOINTS")
+
+
+def _opencode_go_endpoint(config: Settings) -> str:
+    """解析 OpenCode Go 端点并强制白名单校验（Go key 是真实订阅凭证）。"""
+    return _resolve_endpoint(config, attr="opencode_go_api_endpoint",
+                             validator=validate_opencode_go_endpoint_allowed,
+                             env_name="OPENCODE_GO_API_ENDPOINT",
+                             allowed_name="OPENCODE_GO_ALLOWED_ENDPOINTS")
 
 
 def _kilo_endpoint(config: Settings) -> str:
@@ -616,6 +627,11 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     kilo_pacer = Pacer(lambda: runtime.kilo_chat_min_interval,
                        lambda: runtime.kilo_chat_min_interval,
                        allow_concurrent=True)
+    # OpenCode Go 独立 pacer：真实订阅渠道，与 zen 同厂但不同账号体系，
+    # 共桶会让 Go 请求排在免费层后面空等。
+    opencode_go_pacer = Pacer(lambda: runtime.opencode_go_chat_min_interval,
+                              lambda: runtime.opencode_go_chat_min_interval,
+                              allow_concurrent=True)
     # 小浣熊独立 pacer：真实账号渠道，上游并发上限约 5（实测第 6 个 429），
     # 用 max_concurrency 兜住；与其余渠道互不排队。
     raccoon_pacer = Pacer(lambda: runtime.raccoon_chat_min_interval,
@@ -724,6 +740,12 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
             client=KiloClient(host=_kilo_endpoint(config),
                               proxy=proxies.get("kilo")),
             pacer=kilo_pacer),
+        "opencode_go": OpenCodeGoProvider(
+            client=OpenCodeGoClient(host=_opencode_go_endpoint(config),
+                                    protocol=config.opencode_go_protocol,
+                                    user_agent=config.opencode_go_user_agent,
+                                    proxy=proxies.get("opencode_go")),
+            pacer=opencode_go_pacer),
         "copilot": CopilotProvider(
             client=CopilotClient(host=_copilot_endpoints(config)[0],
                                  github_host=_copilot_endpoints(config)[1],
@@ -1046,6 +1068,12 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
             upstream_model=lambda provider_id, name: (
                 model_aliases.get(provider_id, {}).get(name.lower(), name)))
         app_.state.model_probe_task = model_probe_task
+        # 按账号单测一个模型（`POST /api/models/availability/probe`）：只读模型列表
+        # 缓存做「不在目录」判定，写一行 `username='system'` 的 usage_events。
+        app_.state.account_model_probe = AccountModelProbe(
+            credentials, registry, stats_collector,
+            catalog=lambda provider_id: (app_.state.services.model_list_cache
+                                         .get(provider_id) or {}))
         # OTLP/HTTP JSON 指标出口（默认关）：端点为空时导出器 `enabled=False`，
         # 循环每轮 no-op、一个连接都不建。数据源与 `/metrics` 完全同源。
         services_ = app_.state.services

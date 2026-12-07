@@ -499,6 +499,8 @@ def test_error_type_mapping_covers_all_kinds():
     # 上下文超限 / 模型能力不匹配（2026-11-03 从 invalid_request 里独立出来）
     assert _error_type_for(ErrKind.CONTEXT) == "context_overflow"
     assert _error_type_for(ErrKind.CAPABILITY) == "model_capability"
+    # 带图/带 tools 的请求形态被拒（11133）：处置同请求级，统计独立成类
+    assert _error_type_for(ErrKind.IMAGE_FORMAT) == "image_format"
     # 本机 DNS/连接失败独立成类；否则归因面板会把它读成「上游超时」。
     assert _error_type_for(ErrKind.NETWORK) == "network_error"
 
@@ -511,6 +513,7 @@ def test_blocked_error_type_is_controlled():
     assert "account_restricted" in CONTROLLED_ERROR_TYPES
     assert "truncated_stream" in CONTROLLED_ERROR_TYPES
     assert "network_error" in CONTROLLED_ERROR_TYPES
+    assert "image_format" in CONTROLLED_ERROR_TYPES
 
 
 def test_network_connect_error_is_classified_and_not_penalized():

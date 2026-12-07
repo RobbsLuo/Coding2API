@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/github/license/RobbsLuo/Coding2API)](LICENSE)
 [![Image](https://img.shields.io/badge/image-ghcr.io%2Frobbsluo%2Fcoding2api-blue)](https://github.com/RobbsLuo/Coding2API/pkgs/container/coding2api)
 
-把 12 个内置渠道（CodeBuddy 国内 / 国际、TRAE SOLO、OpenCode Zen、Kilo、Qoder、CodeArts、OfficeAce、小浣熊、灵犀、GitHub Copilot、Qwen Code）与可选的通用 OpenAI 兼容上游，统一封装成 OpenAI 兼容 API：公共凭证池、统一模型名、自动调度、按人用量统计。
+把 13 个内置渠道（CodeBuddy 国内 / 国际、TRAE SOLO、OpenCode Zen、OpenCode Go、Kilo、Qoder、CodeArts、OfficeAce、小浣熊、灵犀、GitHub Copilot、Qwen Code）与可选的通用 OpenAI 兼容上游，统一封装成 OpenAI 兼容 API：公共凭证池、统一模型名、自动调度、按人用量统计。
 
 > [!WARNING]
 > 逆向接口，仅供学习研究，未做安全审计；公网部署需反向代理 + 鉴权 + IP 白名单。
@@ -166,7 +166,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 
 - **usage 收尾帧**：finish chunk 后、`data: [DONE]` 前补一帧 `choices: []` 的 usage；上游没上报就不补，未上报字段一律 `null`。
 - **思考 token**：需客户端带 `reasoning_effort`；CodeBuddy 未给补 `medium`（否则思考进正文），显式值原样透传。
-- **首帧延迟发头**：流式不立刻发 200，先等上游第一帧（宽限 5s，`api/streaming.STREAM_START_GRACE_SECONDS`）。首帧是**请求级错误**（11128 风控、11115 上下文超限、11135 坏图、11129 工具 schema、4001 模型不属于该上游）→ 回 **400 JSON**（`invalid_request`）；宽限内无帧 → 照旧发 200（不取消在途取帧）；已出帧后的错误维持 `200 + 错误帧`。
+- **首帧延迟发头**：流式不立刻发 200，先等上游第一帧（宽限 5s，`api/streaming.STREAM_START_GRACE_SECONDS`）。首帧是**请求级错误**（11128 风控、11115 上下文超限、11133 带图形态被拒、11135 坏图、11129 工具 schema、4001 模型不属于该上游）→ 回 **400 JSON**（`invalid_request`）；宽限内无帧 → 照旧发 200（不取消在途取帧）；已出帧后的错误维持 `200 + 错误帧`。
 - **流式超时（默认关）**：`STREAM_FIRST_EVENT_TIMEOUT_SECONDS`（首事件超时，出帧前可换号，记 `upstream_first_event_timeout`，心跳不重置计时）、`STREAM_IDLE_TIMEOUT_SECONDS`（已出帧只断流不换号）。默认关是刻意的：实测慢上下文首字 40–71s；要用按部署开（推荐 60 / 300）。
 
 ### Playground
@@ -198,6 +198,15 @@ curl http://127.0.0.1:8000/v1/embeddings \
 - **付费档（Console 充值 + API Key）**：凭证写 `{"api_key": "oc_sk_…"}`（面板「Zen API Key」输入框或批量导入同名字段）即切付费档——对话走 `/inference/openai/v1`、`Bearer <key>`、不注入门禁工具 / `<env>`；模型清单走 `/inference/v1`，**摘掉 `-free` 与零价模型**（带 Key 仍回 429，且按账号记会把付费凭证一起冷却），不逐个探活。`401` 按正文分流：匿名档 `Missing API key` → `INVALID`（该模型要付费 key），付费档 `Invalid credential` → `DEAD`。`usage.cost` 映射成 `credit`，`opencode.estimated` 为真时标 `≈`。zen 是**单槽**渠道：带 Key 导入更新既有虚拟凭证并清旧冷却，不留匿名行抢选号；Key 留空 = 保持匿名免费层。
 
 > 2026-12-01 实测：`/zen/v1/*` 与 `/inference/*` 是**同一个网关**（清单同 id、假 key 同 401、免费模型同 429），`/zen/v1` 只是别名根；匿名额度耗尽时 `429 FreeUsageLimitError` 在身份校验之前返回，故门禁伪装暂不是瓶颈。详见 `docs/zen-console-scan-2026-12-01.md`。
+
+### OpenCode Go（`opencode_go`）
+
+[opencode.ai](https://opencode.ai) 的 $10 Go 订阅档，与 `zen` **同厂不同套餐**：基址 `/inference/go`、认证是 `Bearer <Go key>` + `x-opencode-session`、模型目录是 Go 自己的一份（2026-12-01 实测 35 条，带 `go` 字段），故是独立渠道、独立凭证池、独立统计键，**不复用 zen 客户端**。凭证写 `{"api_key": "sk-…"}`。
+
+- **三协议，出站选一族**（`OPENCODE_GO_PROTOCOL`，默认 `openai`）：`/openai/v1/chat/completions`、`/anthropic/v1/messages`、`/google/v1beta/models/<m>:streamGenerateContent`。同一把 Go key 三族都通，本服务按配置把内部 chat 载荷翻译成该族请求体（Anthropic 拆顶层 `system`、Gemini 转 `contents` + `generationConfig`），响应再统一翻回中立事件，**四个对外出口不变**。
+- **`x-opencode-session` 是硬门禁**：缺失即 `400 MissingSessionID`（实测无 key 也先撞它，校验在鉴权之前）。每次请求必带；同一对话按会话线索派生稳定值（同 zen 口径），让上游 prompt cache 能命中。
+- **分类按真实 key 口径**：`401` → `DEAD`（key 失效 / 订阅过期）、`403` → `RESTRICTED`、`400/404/422` → `INVALID`（模型不在 Go 目录）、`402` → `CREDIT`、`429` → `SOFT`（`Retry-After` 抬到上游点名时刻）。与 zen 免费层的 `401 → INVALID` 刻意相反。
+- **模型目录只认 Go 端点**（`/inference/go/v1/models`），不做 Go 与按量档的静态差集；非 chat 类型条目跳过。无额度接口 → `probe_quota` 恒「未知」。
 
 ### Kilo（`kilo`）
 
@@ -506,6 +515,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 - **静态表兜底是可见的降级**：TRAE / CodeBuddy 在动态拉取失败时会回退内置静态表并照常返回。该渠道会被记为失败（带原因），`/metrics` 出 `coding2api_model_list_degraded{provider}`，`GET /api/models/probes` 的 `degraded` 字段列出渠道与原因——否则「这个渠道一直没拿到上游真值」只能靠翻日志发现。
 - **管理台「模型列表」页**（`GET /api/model-catalog`）：只读展示 OpenRouter 公开目录（刊例价、上下文 / 输出上限、模态、能力、知识截止、AA 三项指数，非本服务实测），带 `available` 与「只看当前渠道」开关。浮动别名取同族最新快照的分（按 `canonical_slug` 日期）。
 - **疑似下线视图**（`GET /api/models/availability`，operator）：最近 N 天（默认 7）按 `(渠道, 模型)` 聚合。失败口径只有一处真源（`stats.query.FAILURE_ERROR_TYPES`，SQL 按它拼 `IN (?,…)`，响应 `error_types` 同源下发，不会分叉），并分列两组：**上游不认模型**（`upstream_blocked` / `model_not_found` / `model_capability`，计入疑似下线）与**请求被拒**（`invalid_request`：客户端参数写错与上游 400 拒绝都落这里，单独出现只进这一列，不把健康模型标成疑似下线；与上游不认模型的类型同时出现才并入）。响应每行带 `class` / `upstream_failures` / `rejected_failures` / `type_failures`，`error_groups` 给两组的口径与计数；行内可「加入黑名单」→ `model_blocklist` + 审计。
+- **按账号单测一个模型**（`POST /api/models/availability/probe`，operator + CSRF + 审计 `model.probe_account`）：入参 `credential_id` + `model`，用该凭证发一次**单轮非流式**最简请求（`max_tokens=16`、超时固定 20s、不重试），回 `{ok, error_type, latency_ms, upstream_status, message}`。`error_type` 与生产失败同口径（复用 `_error_type_for` / `_failure_type`），结果写一行 `usage_events`——`username` 固定 `system` 作来源标记，**统计与月度账单按它排除**（`stats.query._probe_excluded`），失败聚合照常可见。同一 (凭证, 模型) 30s 内重复请求回 429；未知凭证 / 解密失败 400、模型不在该渠道目录 404；不改健康度、冷却、权重与负缓存。前端落在模型列表页每行「单测」按钮，请求中禁用、返回后就地显示 `error_type` 与延迟。
 - **主动探活**（`GET /api/models/probes`，operator）：探「仍被 `blocked` 负缓存锁住」与「已判死（`state='failed'`）」两类。**成功** → 清负缓存、回列表（唯一恢复入口）；**`failed`** → 留负缓存 + 累加；**`inconclusive`**（额度 / 限流 / 网络 / 超时 / 空流）→ 绝不禁用，连续失败归零。探活直连 `provider.stream_chat`，不写 `usage_events`、不动冷却表。判死模型只从该 (渠道, 模型) 摘掉，**隐藏没有到期时间**——恢复只靠复探成功（周期 `MODEL_PROBE_MINUTES` 默认 0 = 关）。**人工接管**（`POST /api/models/probes/manual`）让自动探活跳过该行但不改负缓存。
 - **token 到期展示**：凭证列表「token 剩余」列，低于 `TOKEN_EXPIRY_WARNING_SECONDS`（默认 1 小时）标红。优先 `expires_at`，缺失回落 JWT `exp`，都取不到 → `—`。
 

@@ -898,6 +898,11 @@ class CodeBuddyProvider:
 
     id: str = "codebuddy"
 
+    # 上游接受的图片 mime（出站前拦截，见 `events.IMAGE_MIME_WHITELIST`）。
+    # 声明为渠道能力而不是写死在 executor：国际站与本渠道共用同一份上游协议，
+    # 别的渠道（接受 gif 等）不声明就等于不拦。
+    image_mime_whitelist = cb_events.IMAGE_MIME_WHITELIST
+
     # 上次动态拉取失败的原因（一行文本）；成功即清空。供 `model_list_source`
     # 把「本次回的是静态表」申报给服务层（与 TRAE 同口径）。
     _last_dynamic_error: str = field(default="", init=False)

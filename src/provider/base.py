@@ -80,6 +80,11 @@ class ErrKind(StrEnum):
     # 写错了，实际动作是「精简上下文或换长窗口模型」（实测 2026-11-02 23:32
     # `1056943 tokens > 1048576 maximum`）。
     CONTEXT = "context"
+    # 带图/带 tools 的请求形态被上游拒收（CodeBuddy 11133）：与 REQUEST 同一
+    # 处置（不冷却、不累计、仍换号），但统计要单独成类——归 `invalid_request`
+    # 读起来像客户端参数写错了，实际动作是「换图片格式（png/jpeg/webp）或修
+    # 工具 schema」（上游实测与图片格式强相关，见 events._IMAGE_FORMAT_CODE）。
+    IMAGE_FORMAT = "image_format"
     # 模型能力不匹配（CodeArts `InferHub.001001020.406 The request model is not
     # multimodal`）：与 INVALID 同一处置（跳过整个上游、全部拒绝才 400），
     # 但统计单独成类——「请求无效」会让运维去查参数，实际是「这个模型不支持
@@ -121,7 +126,8 @@ MODEL_SCOPED_KINDS = frozenset({ErrKind.MODEL, ErrKind.BLOCKED, ErrKind.CONCURRE
 # 会话票据失效）——同样不罚号，但调用点仍要落一行 `usage_events` 留痕。
 # 与 INVALID 的区别：INVALID 跳过**整个上游**（换号也回同一条），这些只换号。
 NO_PENALTY_KINDS = frozenset({
-    ErrKind.REQUEST, ErrKind.CONTEXT, ErrKind.NETWORK, ErrKind.UPSTREAM_PROTOCOL,
+    ErrKind.REQUEST, ErrKind.CONTEXT, ErrKind.IMAGE_FORMAT,
+    ErrKind.NETWORK, ErrKind.UPSTREAM_PROTOCOL,
 })
 
 # 「这次请求形态上游不接受」→ 换号无用，跳过整个上游。EXECUTOR 对这两类都

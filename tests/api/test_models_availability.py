@@ -16,12 +16,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 from fastapi.testclient import TestClient
 
 from src.auth.session import create_session_token
 from src.main import build_app
+from src.provider.base import ErrKind, Event, EventKind
 from src.stats import query as stats_query
 from tests.helpers.constants import SECRET
 
@@ -587,3 +589,329 @@ def test_probes_degraded_is_empty_without_static_fallback(admin_client):
     response = client.get("/api/models/probes")
     assert response.status_code == 200, response.text
     assert response.json()["degraded"] == []
+
+
+# ---------------------------------------------- 按账号单测一个模型（COD-112）
+
+ACCOUNT_PROBE = "/api/models/availability/probe"
+
+
+class _ProbeProvider:
+    """`stream_chat` 替身：按脚本回事件 / 抛异常，并记录调用。"""
+
+    id = "trae"
+
+    def __init__(self, script=None, error=None):
+        self.script = script
+        self.error = error
+        self.calls: list[tuple[str, dict]] = []
+
+    async def stream_chat(self, data, payload, model):
+        self.calls.append((model, payload))
+        if self.error is not None:
+            raise self.error
+        for event in (self.script or []):
+            yield event
+
+
+def _account_app(tmp_path, *, provider=None, catalog=None):
+    """带一条凭证的 app + operator client（探活执行器替换成脚本替身）。"""
+    from src.config import Settings
+    from src.tasks.account_probe import AccountModelProbe
+
+    app = build_app(Settings(_env_file=None, APP_SECRET=SECRET,
+                             DATA_DIR=str(tmp_path), ADMIN_USERNAMES="root"))
+    app.state.user_repo.create("ops", "hash", role="operator")
+    credential_id = app.state.services.credentials.add(
+        provider="trae", credential_data={"bearer_token": "t"})
+    fake = provider or _ProbeProvider(script=[Event(EventKind.CONTENT, content="pong")])
+    app.state.services.registry["trae"] = fake
+    app.state.account_model_probe = AccountModelProbe(
+        app.state.services.credentials, app.state.services.registry,
+        app.state.stats_collector,
+        catalog=(lambda pid: catalog) if catalog is not None else None,
+        min_interval=0.0 if provider is not None else 30.0)
+    client = TestClient(app)
+    client.cookies.set("coding2api_session", create_session_token("ops", SECRET))
+    return app, client, credential_id, fake
+
+
+def _events(app, model: str) -> list:
+    return app.state.stats_collector._db.connect().execute(
+        "SELECT username, ok, error_type, credential_id, latency_ms FROM usage_events "
+        "WHERE model = ?", (model,)).fetchall()
+
+
+def test_account_probe_requires_session_and_role(tmp_path):
+    app = build_app(_settings(tmp_path))
+    with TestClient(app) as client:
+        assert client.post(ACCOUNT_PROBE, json={"credential_id": "c",
+                                                "model": "m"}).status_code == 401
+    app.state.user_repo.create("watcher", "hash", role="viewer")
+    with TestClient(app) as client:
+        client.cookies.set("coding2api_session",
+                           create_session_token("watcher", SECRET))
+        response = client.post(ACCOUNT_PROBE,
+                               json={"credential_id": "c", "model": "m"})
+        assert response.status_code == 403
+
+
+def test_account_probe_ok_writes_probe_event(tmp_path):
+    """成功：回 200 + 五字段，落一行探测标记用户名的明细（error_type 空）。"""
+    from src.stats.query import PROBE_USERNAME
+
+    app, client, credential_id, fake = _account_app(tmp_path)
+    response = client.post(ACCOUNT_PROBE,
+                           json={"credential_id": credential_id, "model": "glm-5.3"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is True
+    assert body["error_type"] == ""
+    assert body["upstream_status"] is None
+    assert body["latency_ms"] >= 0
+    assert set(body) == {"ok", "error_type", "latency_ms", "upstream_status", "message"}
+    # 单轮、非流式、小 max_tokens
+    model, payload = fake.calls[0]
+    assert model == "glm-5.3"
+    assert payload["stream"] is False
+    assert payload["max_tokens"] == 16
+    assert len(payload["messages"]) == 1
+    rows = _events(app, "glm-5.3")
+    assert len(rows) == 1
+    assert rows[0]["username"] == PROBE_USERNAME
+    assert rows[0]["ok"] == 1
+    assert rows[0]["error_type"] is None
+    assert rows[0]["credential_id"] == credential_id
+
+
+def test_account_probe_blocked_upstream_maps_error_type(tmp_path):
+    """上游明确「无此模型」（11102）→ ok=false + `model_not_found`，聚合同口径。"""
+    from src.provider.base import UpstreamHTTPError
+
+    class Blocked(UpstreamHTTPError):
+        classify_status = staticmethod(lambda status, body: ErrKind.BLOCKED)
+
+    app, client, credential_id, _ = _account_app(
+        tmp_path, provider=_ProbeProvider(error=Blocked(403, b"11102 no such model")))
+    response = client.post(ACCOUNT_PROBE,
+                           json={"credential_id": credential_id, "model": "glm-5.3"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is False
+    assert body["error_type"] == "model_not_found"
+    assert body["message"]
+    rows = _events(app, "glm-5.3")
+    assert rows[0]["error_type"] == "model_not_found"
+    # 与失败聚合同口径：探测行出现在可用性视图里（system 行不参与按人统计）
+    listed = _rows(client)["rows"]
+    assert any(row["model"] == "glm-5.3" for row in listed)
+
+
+def test_account_probe_resolves_catalog_alias(tmp_path):
+    """按目录 id（`z-ai/glm-5.3`）传模型 → 解析成上游 id（`glm-5.3`）再出网。
+
+    前端传的是目录 id，直接拿它当上游模型名会 404——这是本端点的主路径。
+    """
+    app, client, credential_id, fake = _account_app(
+        tmp_path, catalog={"glm-5.3": {"id": "glm-5.3"}})
+    response = client.post(ACCOUNT_PROBE,
+                           json={"credential_id": credential_id,
+                                 "model": "z-ai/glm-5.3"})
+    assert response.status_code == 200, response.text
+    assert fake.calls[0][0] == "glm-5.3"
+    # 落库用解析后的上游 id（与生产失败聚合同口径）
+    assert _events(app, "glm-5.3")[0]["ok"] == 1
+
+
+def test_account_probe_ambiguous_alias_is_404(tmp_path):
+    """同一候选键在目录里指向两个不同 id → 404，不猜、不出网。"""
+    class Two:
+        def __init__(self, model_id):
+            self.id = model_id
+
+    app, client, credential_id, fake = _account_app(
+        tmp_path, catalog={"glm-5.3": Two("glm-5.3"),
+                           "glm-5-3": Two("glm-5-3-pro")})
+    response = client.post(ACCOUNT_PROBE,
+                           json={"credential_id": credential_id, "model": "glm-5.3"})
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "model_not_found"
+    assert fake.calls == []
+
+
+def test_account_probe_timeout_is_not_500(tmp_path):
+    """上游无响应 → 20s 内（这里把超时调小）回 ok=false + `upstream_timeout`。"""
+    from src.tasks.account_probe import AccountModelProbe
+
+    async def slow(data, payload, model):
+        await asyncio.sleep(5)
+        yield Event(EventKind.CONTENT, content="late")
+
+    app, client, credential_id, _ = _account_app(tmp_path)
+    app.state.account_model_probe = AccountModelProbe(
+        app.state.services.credentials, app.state.services.registry,
+        app.state.stats_collector, timeout=0.01, min_interval=0.0)
+    app.state.services.registry["trae"] = type(
+        "Slow", (), {"id": "trae", "stream_chat": staticmethod(slow)})()
+    response = client.post(ACCOUNT_PROBE,
+                           json={"credential_id": credential_id, "model": "glm-5.3"})
+    assert response.status_code == 200, response.text
+    assert response.json()["ok"] is False
+    assert response.json()["error_type"] == "upstream_timeout"
+    assert _events(app, "glm-5.3")[0]["error_type"] == "upstream_timeout"
+
+
+def test_account_probe_unknown_credential_and_model(tmp_path):
+    """未知凭证 → 400；模型不在目录 → 404（结构化错误码，不是 500）。"""
+    app, client, credential_id, fake = _account_app(tmp_path, catalog={"other": 1})
+    response = client.post(ACCOUNT_PROBE,
+                           json={"credential_id": "cred-missing", "model": "glm-5.3"})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_request"
+    response = client.post(ACCOUNT_PROBE,
+                           json={"credential_id": credential_id, "model": "nope"})
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "model_not_found"
+    assert fake.calls == []  # 不在目录时不出网
+    # 缺字段 → 400
+    assert client.post(ACCOUNT_PROBE, json={"model": "m"}).status_code == 400
+
+
+def test_account_probe_decrypt_failure_is_400(tmp_path):
+    """密文解不开（APP_SECRET 换过）→ 400 而不是 500。"""
+    from src.db.crypto import CredentialDecryptError
+
+    app, client, credential_id, _ = _account_app(tmp_path)
+
+    def boom(_credential_id):
+        raise CredentialDecryptError("bad")
+
+    app.state.services.credentials.credential_data = boom
+    response = client.post(ACCOUNT_PROBE,
+                           json={"credential_id": credential_id, "model": "glm-5.3"})
+    assert response.status_code == 400
+    assert "APP_SECRET" in response.json()["error"]["message"]
+
+
+def test_account_probe_throttled_within_30s(tmp_path):
+    """同一 (凭证, 模型) 30s 内第二次请求回 429 且不再出网。"""
+    app, client, credential_id, fake = _account_app(tmp_path)
+    payload = {"credential_id": credential_id, "model": "glm-5.3"}
+    assert client.post(ACCOUNT_PROBE, json=payload).status_code == 200
+    second = client.post(ACCOUNT_PROBE, json=payload)
+    assert second.status_code == 429
+    assert second.json()["error"]["code"] == "rate_limited"
+    # 节流文案说明是「刚测过」，不复用登录限流的爆破文案
+    message = second.json()["error"]["message"]
+    assert "30" in message
+    assert "login" not in message
+    assert len(fake.calls) == 1
+
+
+def test_account_probe_stream_error_event_and_silent_stream(tmp_path):
+    """流内 error 事件 → 受控标识；静默空流 → `upstream_protocol`（不算成功）。"""
+    app, client, credential_id, _ = _account_app(
+        tmp_path, provider=_ProbeProvider(script=[
+            Event(EventKind.ERROR, error_code="11158", error_message="secret detail")]))
+    body = client.post(ACCOUNT_PROBE,
+                       json={"credential_id": credential_id, "model": "m1"}).json()
+    assert body["ok"] is False
+    assert body["message"] == "upstream code 11158"
+    assert "secret detail" not in body["message"]
+    app, client, credential_id, _ = _account_app(
+        tmp_path / "silent", provider=_ProbeProvider(script=[]))
+    body = client.post(ACCOUNT_PROBE,
+                       json={"credential_id": credential_id, "model": "m2"}).json()
+    assert body["ok"] is False
+    assert body["error_type"] == "upstream_protocol"
+
+
+def test_account_probe_generic_exception_and_unknown_provider(tmp_path):
+    """未归类异常 → 结果行而非 500；渠道未注册 → 400。"""
+    app, client, credential_id, _ = _account_app(
+        tmp_path, provider=_ProbeProvider(error=RuntimeError("boom")))
+    body = client.post(ACCOUNT_PROBE,
+                       json={"credential_id": credential_id, "model": "m"}).json()
+    assert body["ok"] is False
+    assert body["error_type"] == "unclassified_error"
+    app.state.services.registry.clear()
+    response = client.post(ACCOUNT_PROBE,
+                           json={"credential_id": credential_id, "model": "m"})
+    assert response.status_code == 400
+
+
+def test_account_probe_audit_and_stats_exclusion(tmp_path):
+    """每次探测写一条审计；探测行不进按人统计与月度账单。"""
+    app, client, credential_id, _ = _account_app(tmp_path)
+    client.post(ACCOUNT_PROBE,
+                json={"credential_id": credential_id, "model": "glm-5.3"})
+    rows = app.state.services.audit.query(limit=10)
+    assert any(row["action"] == "model.probe_account"
+               and row["target"] == f"{credential_id}/glm-5.3" for row in rows)
+    app.state.stats_collector.rollup_hourly()
+    assert app.state.services.stats_query.overview()["requests"] == 0
+    assert app.state.services.stats_query.billing(
+        start=0, end=int(time.time()) + 60)["totals"]["requests"] == 0
+    # 明细里仍然有这一行（失败聚合直接读 usage_events，排障对象就是它）
+    assert len(_events(app, "glm-5.3")) == 1
+    assert not any(row["model"] == "glm-5.3"
+                   for row in app.state.services.stats_query.by_model())
+
+
+def test_probe_marker_cannot_be_a_real_account(tmp_path):
+    """真实账号名叫 `system` 也照常计入统计与账单（标记不会被撞用）。"""
+    app, client, credential_id, _ = _account_app(tmp_path)
+    app.state.user_repo.create("system", "hash", role="viewer")
+    app.state.stats_collector.record(
+        username="system", provider="trae", model="glm-5.3", ok=True,
+        input_tokens=3, output_tokens=3)
+    app.state.stats_collector.rollup_hourly()
+    assert app.state.services.stats_query.overview()["requests"] == 1
+
+
+def test_account_probe_only_usage_events_fall_through(tmp_path):
+    """只有 USAGE 事件、没有 CONTENT/FINISH → 不算成功（协议异常）。"""
+    app, client, credential_id, _ = _account_app(
+        tmp_path, provider=_ProbeProvider(script=[Event(EventKind.USAGE, usage=None)]))
+    body = client.post(ACCOUNT_PROBE,
+                       json={"credential_id": credential_id, "model": "m"}).json()
+    assert body["ok"] is False
+    assert body["error_type"] == "upstream_protocol"
+
+
+def test_account_probe_missing_row_and_write_failure(tmp_path):
+    """凭证行已被删（解密返回 None）→ 400；统计写失败只告警，不影响结论。"""
+    from src.tasks.account_probe import AccountModelProbe
+
+    app, client, credential_id, _ = _account_app(tmp_path)
+    app.state.services.credentials.credential_data = lambda _cid: None
+    response = client.post(ACCOUNT_PROBE,
+                           json={"credential_id": credential_id, "model": "m"})
+    assert response.status_code == 400
+    assert "已删除" in response.json()["error"]["message"]
+
+    def boom(**_kwargs):
+        raise RuntimeError("disk full")
+
+    app, client, credential_id, _ = _account_app(tmp_path / "write")
+    app.state.account_model_probe = AccountModelProbe(
+        app.state.services.credentials, app.state.services.registry,
+        type("Stats", (), {"record": staticmethod(boom)})(), min_interval=0.0)
+    response = client.post(ACCOUNT_PROBE,
+                           json={"credential_id": credential_id, "model": "m"})
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+
+
+def test_account_probe_without_stats_writer(tmp_path):
+    """未装配统计采集器（`stats=None`）时探测照常返回，不抛。"""
+    from src.tasks.account_probe import AccountModelProbe
+
+    app, client, credential_id, _ = _account_app(tmp_path)
+    app.state.account_model_probe = AccountModelProbe(
+        app.state.services.credentials, app.state.services.registry, None,
+        min_interval=0.0)
+    assert client.post(ACCOUNT_PROBE,
+                       json={"credential_id": credential_id,
+                             "model": "m"}).status_code == 200
+    assert _events(app, "m") == []

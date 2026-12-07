@@ -36,7 +36,7 @@ def test_resolve_flat_auto_and_forced():
     assert resolve("glm-5.2", "d").providers == (
         "codebuddy", "codebuddy_intl", "trae", "zen", "kilo", "qoder",
         "codearts", "officeace", "raccoon", "lingxi", "copilot", "qwen_code",
-        "generic")
+        "opencode_go", "generic")
     assert resolve("", "glm-5.2").model == "glm-5.2"
     assert resolve("auto", "glm-5.2").model == "glm-5.2"
     assert resolve(None, "glm-5.2").model == "glm-5.2"

@@ -80,8 +80,16 @@ export interface ModelAvailabilityResponse {
 /** 目录页每行附带的「疑似下线」信息（与 `ModelAvailabilityRow` 同形，去掉内部匹配键）。 */
 export type ModelSuspected = ModelAvailabilityRow;
 
-/** 目录行：OpenRouter 条目 + 疑似下线标记。 */
-export type ModelCatalogRow = ModelCatalogEntry & { suspected?: ModelSuspected };
+/** 目录行：OpenRouter 条目 + 疑似下线标记 + 当前提供它的渠道。 */
+export type ModelCatalogRow = ModelCatalogEntry & {
+  suspected?: ModelSuspected;
+  /**
+   * 当前有可用凭证、且模型目录里提供这个模型的渠道（后端 `providers`）。
+   * 「按账号单测」据此只列这些渠道的凭证；空数组 = 没渠道能提供，无号可测。
+   * 老后端不带该字段（`undefined`）时前端退回全量账号。
+   */
+  providers?: string[];
+};
 
 export interface ModelCatalogPageResponse
   extends Omit<ModelCatalogResponse, "models"> {
@@ -281,6 +289,39 @@ export function setModelProbeManual(
   return request("/api/models/probes/manual", {
     method: "POST",
     body: JSON.stringify({ provider, model, manual: on ? "on" : "off" }),
+  });
+}
+
+// ------------------------------------------- 按账号单测一个模型（COD-112）
+
+/**
+ * `POST /api/models/availability/probe` 的结果：只有这五个字段。
+ *
+ * `error_type` 与生产失败同口径（`model_not_found` / `rate_limit` / `upstream_timeout`…），
+ * 成功为空串；`upstream_status` 只在拿到上游 HTTP 状态时有值。探测结果**不影响**
+ * 调度（不改健康度 / 冷却 / 权重），只落一行 `usage_events` 供聚合展示。
+ */
+export interface AccountProbeResult {
+  ok: boolean;
+  error_type: string;
+  latency_ms: number;
+  upstream_status: number | null;
+  message: string;
+}
+
+/**
+ * 用指定凭证单测一个模型（operator + CSRF）。
+ *
+ * 后端固定单轮非流式、超时 20s、不重试；同一 (凭证, 模型) 30s 内重复请求回 429
+ * （前端据此提示「刚测过，请稍候」而不是报错）。
+ */
+export function probeAccountModel(
+  credentialId: string,
+  model: string,
+): Promise<AccountProbeResult> {
+  return request<AccountProbeResult>("/api/models/availability/probe", {
+    method: "POST",
+    body: JSON.stringify({ credential_id: credentialId, model }),
   });
 }
 
