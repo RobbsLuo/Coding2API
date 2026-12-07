@@ -228,6 +228,6 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 | 渠道 / 档位 | 理由 |
 |---|---|
 | Cursor、Windsurf | 私有 protobuf + 版本相关请求签名，只有浏览器会话 cookie；接入等于长期跟版本逆向，且条款明文禁止第三方客户端 |
-| Kiro、Gemini CLI 免费 OAuth | 协议本身可做（设备码 / callback），但风控按账号 + IP，共享池等于批量封号；先等 P0 两条跑稳再评估 |
+| Kiro、Gemini CLI 免费 OAuth | 协议本身可做（设备码 / callback），但风控按账号 + IP，共享池等于批量封号；先等 P0 两条跑稳再评估。cloudcode-pa 的报文形状与错误分类已先钉成 fixture 契约（`src/provider/fixtures/gemini_cli/` + `src/provider/gemini_cli/events.py`，只有解析层、无 client / 登录轨），接渠道时只补 OAuth + project 发现 |
 | Copilot 企业版 / 微软 365 Copilot / 各 IDE 插件档 | 无个人 OAuth，需租户管理员同意 |
 | Gemini / 通义 / Kimi 等 **API-key** 档 | 不属于缺口：`generic`（含 `GENERIC_CHANNELS` 多实例）已覆盖 |

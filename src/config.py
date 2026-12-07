@@ -600,6 +600,15 @@ class Settings(BaseSettings):
     # 链路上没有短空闲超时，实测 30 天 >60s 的成功请求 1741 个全部成功。
     # 只有在 CDN 后面（Cloudflare 100s 等）才需要打开，推荐 15。可热更。
     nonstream_keepalive_seconds: float = 0
+    # Responses 多轮会话拼接（`previous_response_id`）：开启后服务端按
+    # 「响应 id + api key + 模型」把上一轮的最小前缀拼回 input，客户端每轮
+    # 只发增量（Codex/ChatGPT 系客户端默认做法）。关闭 = 恢复旧行为：一律
+    # 400 要求全量重发（排查上游差异时用）。
+    responses_session_cache: bool = True
+    # 缓存条目存活时间（秒）：过期即未命中 → 400 要求全量重发。
+    responses_session_ttl_seconds: int = 86400
+    # 单 Key 保留的会话条数上限：超出按最旧淘汰（0 = 不保留，等同关闭）。
+    responses_session_max_per_key: int = 200
     # 单账号在途请求上限（全局，跨渠道）：同一凭证并发达到该值后不再参与选号，
     # 避免把单账号打进上游限流/封号；0 = 不限。租约在请求结束后释放，另有
     # 600s TTL 兜底（见 src/engine/inflight.py）。

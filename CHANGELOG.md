@@ -10,6 +10,7 @@
 
 ### Added
 
+- 新增 `GET /v1beta/openai/models`（Gemini 的 OpenAI 兼容别名，与 new-api 同款）：`base_url` 指向 `/v1beta/openai` 时 SDK 列模型不再 404，返回体与 `/v1/models` 一字不差（复用 `serve_models`），鉴权额外收 `x-api-key`。
 - 新增第 13 个内置渠道 `opencode_go`（OpenCode Go 订阅档）：与 `zen` 同厂不同套餐，自带客户端与模型目录（`/inference/go`），三协议（OpenAI / Anthropic / Gemini）可选出站，必带 `x-opencode-session`，`401` 按真实 key 口径判 `DEAD`。
 - 日志页支持按渠道 / 账号筛选，排障不再只能全表 grep。
 - Anthropic 出口提供 `anthropic/<channel>/<model>` 合成模型列表，客户端可直接点名渠道模型。
@@ -24,9 +25,11 @@
 
 - Copilot 额度缺失改判「未知」，不再用 completions 兜底估算。
 - `cache_control` 透传覆盖口径修正：`PROPOSAL.md` §7.1 改成「渠道 / 样本模型 / 结论 / 依据命令 / 日期」四列一表，三态（已验 / 无法验证 / 不验）措辞统一；zen 的 `403 FreeTierError` 与 officeace / raccoon / lingxi 的「探针环境无凭证」都写明为**无法验证**而非未验证。探针 `scripts/probe_cache_control.py` 补 officeace / raccoon / lingxi 三条路径、输出结构化结论字段，并改为默认干跑（真实出站需显式 `--real-upstream`）。「多 IP 同 Key」告警因不采集客户端 IP 写入非目标。
+- 运维：新增 `scripts/watchdog.sh` 可用性看门狗（容器缺失超 90s 自动 `up -d`），日志写 `<repo>/logs/watchdog.log`；脚本每次写日志前超过 5 MiB 就原子自截断（保留末 2000 行做上下文，仍超阈值则按字节封顶到 5 MiB 并对齐整行），`deploy/logrotate/coding2api` 同时新增 `logs/watchdog.log` 的 `copytruncate` 段（`size 5M`、`rotate 3`），宿主没装 logrotate 时也不会有无限增长的日志。
 
 ### Fixed
 
+- 出站前清洗 tools 里含 NUL 码位或编不过的 `pattern`：只丢该字段（工具保留），不再让整个 tools 数组被上游 11133/11129 否掉（COD-110）。
 - Qoder 业务端点按凭证区域（realm）选 openapi 主机，国际版每日 100 Credits 签到与国内走同一套流程。
 - 懒加载 chunk 失效后自动整页刷新一次（同会话限流），发版后不再白屏。
 - 删除 GitHub 图标失效的尺寸属性，图标恢复正常渲染。

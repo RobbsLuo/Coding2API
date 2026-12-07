@@ -12,7 +12,7 @@ Thirteen built-in channels — **CodeBuddy** (China + international, two separat
 
 ## Features
 
-- **Multi-protocol outbound**: `/v1/chat/completions` (stream / non-stream), `/v1/completions`, `/v1/responses` (Codex CLI), `/v1/messages` (Claude Code), `/v1beta/models/{m}:{generateContent,streamGenerateContent}` (Gemini SDK), `/v1/embeddings`, `/v1/models`, `/v1/user/balance`, built-in retrieval `/v1/tools/search` + `/v1/fetch`.
+- **Multi-protocol outbound**: `/v1/chat/completions` (stream / non-stream), `/v1/completions`, `/v1/responses` (Codex CLI), `/v1/messages` (Claude Code), `/v1beta/models/{m}:{generateContent,streamGenerateContent}` (Gemini SDK), `/v1beta/openai/models` (model listing when the Gemini SDK is pointed at the OpenAI-compatible base URL), `/v1/embeddings`, `/v1/models`, `/v1/user/balance`, built-in retrieval `/v1/tools/search` + `/v1/fetch`.
 - **Unified scheduling**: flat names pick a credential by health, `model@channel` forces one. Order: free channels → fewest in-flight → expiring quota (36h primary window, ties broken by 7 days) → health / tiered cooldown → stable by id. Credential **weight** (`-1000..1000`) only reorders within the same health tier; catalog `x0` entries are calibrated by real charges from the last 24h. Model-level rate limits avoid only that model; multi-turn conversations stick to one credential.
 - **Pool and roles**: admin-maintained, shared by all users, encrypted with `APP_SECRET`; device-code / OAuth login, multi-account switching, quota probing, check-in, token pre-refresh. Three roles `admin` / `operator` / `viewer`, one-time activation, forced first-login password change, role change / disable revokes sessions immediately, logins and writes audited.
 - **Model list loaded from credentials**: only channels with a usable credential appear, no ghost models; the catalog is snapshotted to disk and ready on restart.
@@ -370,7 +370,7 @@ export GEMINI_API_KEY=sk-your-key
 export GOOGLE_GENAI_BASE_URL=http://127.0.0.1:8000   # the SDK appends /v1beta
 ```
 
-- **Endpoints**: `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent` (`?alt=sse`), `:countTokens`; `GET /v1beta/models`. Auth via `x-goog-api-key` → `?key=` → `Authorization: Bearer`.
+- **Endpoints**: `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent` (`?alt=sse`), `:countTokens`; `GET /v1beta/models`. Auth via `x-goog-api-key` → `?key=` → `Authorization: Bearer`. Also an OpenAI-compatible alias `GET /v1beta/openai/models` (what the SDK calls when `base_url` is `.../v1beta/openai`): same body as `/v1/models`, and it also accepts `x-api-key`.
 - **Inbound mapping**: `contents[].parts` (`text` / `inlineData` / `functionCall` / `functionResponse`), `systemInstruction`, `generationConfig`, `tools[].functionDeclarations`, `toolConfig.functionCallingConfig`.
 - **Outbound**: `candidates[].content.parts` (text / thought / functionCall) + `finishReason` + `usageMetadata`; each stream frame is a complete response, the final frame carries `finishReason` (no `[DONE]`).
 - **Unsupported → 400**: server-side tools (`googleSearch` / `codeExecution` / `retrieval`), `candidateCount != 1`, `responseMimeType` other than `text/plain` / `application/json`. `thinkingConfig` / `topK` are dropped.
@@ -846,10 +846,12 @@ client ──443/TLS──> Caddy (TLS termination) ──compose network──>
 Requires Docker Compose ≥ 2.24 (the override uses `!override`), A / AAAA records for the site address pointing here, and ports 80 and 443 (tcp + udp) free (80 is needed for ACME HTTP-01).
 
 ```bash
-PUBLIC_DOMAIN=ai-api.example.com     # required: certificate name
+PUBLIC_DOMAIN=ai-api.example.com     # required: certificate name and allowed host
+# PUBLIC_BASE_URL=https://tunnel.example.com  # optional: overrides the outward base only
+#                                     # does not replace PUBLIC_DOMAIN (Caddy site uses that)
 ACME_EMAIL=ops@example.com           # required for domain mode: Let's Encrypt expiry notices
 # TLS_MODE=                          # empty = automatic certificates; set internal for a public IP
-# ALLOWED_HOSTS may stay empty: empty = loopback + the PUBLIC_BASE_URL hostname
+# ALLOWED_HOSTS may stay empty: the public override appends PUBLIC_DOMAIN to it
 ```
 
 ```bash
@@ -862,7 +864,7 @@ What the override (`docker-compose.public.yml`) changes:
 
 | Change | Why |
 |---|---|
-| App port bound to `127.0.0.1:${PORT}` | No plaintext-http bypass; the only entry is Caddy |
+| App port bound to `${APP_BIND_ADDR:-127.0.0.1}:${PORT}` | No plaintext-http bypass; the only entry is Caddy. It binds loopback by default (that is the behaviour when `APP_BIND_ADDR` is unset); set it only when the reverse proxy/tunnel does not run on this host and has to reach a LAN address — never `0.0.0.0` |
 | `TRUST_PROXY=true` | Exactly one proxy (Caddy) in front, so key `allowed_ips` sees the real source IP |
 | `ALLOWED_HOSTS` adds the domain + `127.0.0.1` | Non-empty means full replacement: values in `.env` would drop the domain (site-wide 400); omitting loopback makes the container healthcheck 400 forever |
 | `HOST=0.0.0.0` | `.env.example`'s `HOST=127.0.0.1` would bind loopback only and Caddy could not connect |

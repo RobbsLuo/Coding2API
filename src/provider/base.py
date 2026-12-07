@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import logging
 import math
 import re
 import time
@@ -660,6 +661,140 @@ def business_codes(text: str) -> frozenset[int]:
     多一次冷却。故数字前后的引号视为可选，连字符按分组符还原。
     """
     return frozenset(_code_value(match) for match in _BUSINESS_CODE_RE.findall(text))
+
+
+# 这些容器下的键是**用户数据**（属性名/定义名），不是 schema 关键字：
+# `properties: {"pattern": {...}}` 是名为 pattern 的属性，grep 类工具的
+# `properties.pattern` 就是它。往数据里递归会把用户的属性整个洗掉。
+_PATTERN_DATA_KEYS = frozenset({"properties", "$defs", "definitions",
+                                "dependentSchemas", "patternProperties"})
+
+# 这些键下是**字面数据值**（不是子 schema）：`enum`/`const`/`default`/`examples`
+# 的内容是用户给的常量，里面的 `pattern` 键是数据而非 schema 关键字。往值里
+# 递归会把用户默认值/枚举项洗掉，违反「其余字段不变」，故整块原样保留。
+_PATTERN_VALUE_KEYS = frozenset({"enum", "const", "default",
+                                 "examples", "example"})
+
+
+_PATTERN_DROP_NUL = "nul"
+_PATTERN_DROP_COMPILE = "compile_error"
+_PATTERN_DROP_TYPE = "type"
+
+
+def _bad_pattern_reason(value: Any) -> str | None:
+    """非法 `pattern` 的原因枚举；合法返回 None。
+
+    NUL 码位先判：`re.compile("\x00")` 在 CPython 里能编过，但上游按 C 字符串
+    解析，含 NUL 的 pattern 编译失败会把**整个 tools 数组**判成 11133，
+    表现为该请求全渠道失败（`misakano7545/workbuddy2api-panel` 12-05）。
+    """
+    if not isinstance(value, str):
+        return _PATTERN_DROP_TYPE
+    if "\u0000" in value:
+        return _PATTERN_DROP_NUL
+    try:
+        re.compile(value)
+    # `re.compile` 除 `re.error` 外还会抛 `OverflowError`（`a{99999999999999999999}`
+    # 这类超大重复次数）与 `RecursionError`（超深嵌套分组）。它们若逃出，出站
+    # 构造处无 try 兜底会变成 500；这里一并按「编译失败」丢弃该字段即可。
+    except (re.error, OverflowError, RecursionError):
+        return _PATTERN_DROP_COMPILE
+    return None
+
+
+def _clean_schema_patterns(node: Any, *, tool: str, channel: str) -> Any:
+    """递归清洗 JSON Schema 里的 `pattern`；无改动时原样返回入参（零拷贝）。"""
+    if isinstance(node, list):
+        cleaned = [_clean_schema_patterns(item, tool=tool, channel=channel)
+                   for item in node]
+        if all(new is old for new, old in zip(cleaned, node, strict=True)):
+            return node
+        return cleaned
+    if not isinstance(node, dict):
+        return node
+    changed = False
+    out = dict(node)
+    if "pattern" in out:
+        reason = _bad_pattern_reason(out["pattern"])
+        if reason is not None:
+            del out["pattern"]
+            changed = True
+            # 只记枚举与工具名：正则原文可能带用户数据，绝不写进日志
+            logging.getLogger(__name__).debug(
+                "出站 tools 丢弃非法 pattern：渠道=%s 工具=%s 原因=%s",
+                channel, tool, reason)
+    for key, value in node.items():
+        if key == "pattern":
+            continue
+        # enum/const/default 等键下是字面数据值，不递归、原样保留
+        if key in _PATTERN_VALUE_KEYS:
+            continue
+        # properties/$defs 里的**键**是属性名/定义名，不能当关键字看；值仍是 schema
+        clean_child = (_clean_data_map if key in _PATTERN_DATA_KEYS
+                       else _clean_schema_patterns)
+        cleaned = clean_child(value, tool=tool, channel=channel)
+        if cleaned is not value:
+            out[key] = cleaned
+            changed = True
+    return out if changed else node
+
+
+def _clean_data_map(node: Any, *, tool: str, channel: str) -> Any:
+    """数据容器的值表（属性名 → schema）：键当数据、值继续当 schema 洗。"""
+    if isinstance(node, list):
+        cleaned = [_clean_data_map(item, tool=tool, channel=channel)
+                   for item in node]
+        if all(new is old for new, old in zip(cleaned, node, strict=True)):
+            return node
+        return cleaned
+    if not isinstance(node, dict):
+        return node
+    changed = False
+    out = dict(node)
+    for key, value in node.items():
+        cleaned = _clean_schema_patterns(value, tool=tool, channel=channel)
+        if cleaned is not value:
+            out[key] = cleaned
+            changed = True
+    return out if changed else node
+
+
+def _clean_tool_patterns(tool: Any, *, channel: str) -> Any:
+    """单个工具：只洗 `function.parameters`，其余字段原样保留。"""
+    if not isinstance(tool, dict):
+        return tool
+    function = tool.get("function")
+    if not isinstance(function, dict):
+        return tool
+    parameters = function.get("parameters")
+    if not isinstance(parameters, (dict, list)):
+        return tool
+    cleaned = _clean_schema_patterns(
+        parameters, tool=str(function.get("name") or "-"), channel=channel)
+    if cleaned is parameters:
+        return tool
+    return {**tool, "function": {**function, "parameters": cleaned}}
+
+
+def sanitize_tool_patterns(payload: dict[str, Any], *,
+                           channel: str = "-") -> dict[str, Any]:
+    """出站前丢弃 tools 里编不过的 `pattern`。
+
+    一个坏 pattern 会让上游把**整个 tools 数组**否掉（11133/11129 同族），
+    表现为该请求全渠道失败；只删 `pattern` 字段，工具与其余 schema 原样
+    保留，也不罚号（请求级问题，见 `_TOOL_SCHEMA_CODES`）。
+
+    未命中时返回**原对象**（出站体与改动前逐字段一致，零拷贝）；命中时逐层
+    结构共享地返回副本——`payload` 可能正是 `request.raw`，会话粘性指纹读它，
+    改写不能穿透回去。
+    """
+    tools = payload.get("tools")
+    if not isinstance(tools, list):
+        return payload
+    cleaned_tools = [_clean_tool_patterns(tool, channel=channel) for tool in tools]
+    if all(new is old for new, old in zip(cleaned_tools, tools, strict=True)):
+        return payload
+    return {**payload, "tools": cleaned_tools}
 
 
 async def aclose_stream(stream: Any) -> None:

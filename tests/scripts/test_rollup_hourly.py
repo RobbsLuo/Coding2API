@@ -63,9 +63,63 @@ def test_pending_hourly_empty_db_spans_none(db):
     report = pending_hourly(db.connect())
     assert report == {
         "missing": 0, "mismatched": 0, "dim_gaps": 0, "samples": [],
+        "dim_orphans": 0, "hourly_orphans": 0,
         "events": 0, "hourly": 0, "hourly_dim": 0,
         "events_span": None, "hourly_span": None,
     }
+
+
+def test_pending_hourly_counts_reverse_orphans(db):
+    """反向比对：汇总有、明细已无的孤儿要能数出来，且不污染 missing/mismatched。"""
+    collector = StatsCollector(db)
+    _insert(db, id="a")
+    collector.rollup_hourly()
+    with db.transaction() as conn:      # 明细被删（保留期外整小时清理 / 人工排除）
+        conn.execute("DELETE FROM usage_events")
+
+    report = pending_hourly(db.connect(), now=1_700_000_000)
+    assert report["hourly_orphans"] == 1
+    assert report["dim_orphans"] == 1
+    # 孤儿不参与正向缺口计数（否则重算提示会被永远点亮）
+    assert report["missing"] == 0 and report["mismatched"] == 0
+    assert report["dim_gaps"] == 0
+
+
+def test_pending_hourly_orphans_skip_expired_hours(db):
+    """明细已超出保留期的小时视为已永久化的历史，不计入孤儿。"""
+    _insert(db, id="a")
+    StatsCollector(db).rollup_hourly()
+    with db.transaction() as conn:
+        conn.execute("DELETE FROM usage_events")
+
+    report = pending_hourly(db.connect(), now=1_700_000_000 + 46 * 86400)
+    assert report["hourly_orphans"] == 0 and report["dim_orphans"] == 0
+    # 换成保留期内的 now，同一份数据就是孤儿了（证明差异只来自时间窗口）
+    assert pending_hourly(
+        db.connect(), now=1_700_000_000)["hourly_orphans"] == 1
+
+
+def test_main_preview_reports_orphans(db, capsys):
+    """预览输出里有孤儿计数行，且提示 --apply 不会清理它们。"""
+    _insert(db, id="a")
+    StatsCollector(db).rollup_hourly()
+    with db.transaction() as conn:
+        conn.execute("DELETE FROM usage_events")
+    assert ROLLUP.main(["--db", db.path, "--retention-days", "100000"]) == 0
+    out = capsys.readouterr().out
+    assert "孤儿行" in out
+    assert "小时汇总 1 行" in out and "全维度汇总 1 行" in out
+    assert "不会被 --apply 清理" in out
+
+
+def test_main_preview_shows_zero_orphans(db, capsys):
+    """无孤儿时显示 0，而不是缺行。"""
+    _insert(db, id="a")
+    StatsCollector(db).rollup_hourly()
+    assert ROLLUP.main(["--db", db.path]) == 0
+    out = capsys.readouterr().out
+    assert "小时汇总 0 行，全维度汇总 0 行" in out
+    assert "不会被 --apply 清理" not in out
 
 
 def test_main_preview_does_not_write(db, capsys):
@@ -111,6 +165,28 @@ def test_main_apply_rolls_up_and_backs_up(db, capsys):
     # 幂等：重跑无缺口可补
     assert ROLLUP.main(["--db", db.path, "--apply"]) == 0
     assert "小时汇总与明细一致，无需重算" in capsys.readouterr().out
+
+
+def test_main_falls_back_to_default_retention_without_env(db, capsys, monkeypatch):
+    """没有 env（load_settings 炸）时退回默认保留期，不让脚本整体失败。"""
+
+    def boom(*_a, **_kw):
+        raise RuntimeError("no env")
+
+    monkeypatch.setattr(ROLLUP, "load_settings", boom)
+    _insert(db, id="a")
+    StatsCollector(db).rollup_hourly()
+    assert ROLLUP.main(["--db", db.path]) == 0
+    assert "45 天保留期内" in capsys.readouterr().out
+
+
+def test_effective_retention_days_reads_runtime_override(db):
+    """运行时热更值优先于 env 默认（与清理任务同口径）。"""
+    from src.db.repo import RuntimeSettingsRepository
+
+    RuntimeSettingsRepository(db).set("retention_days", "7")
+    assert ROLLUP.effective_retention_days(db) == 7
+    assert ROLLUP.effective_retention_days(db, 30) == 30
 
 
 def test_main_rejects_missing_db(tmp_path):

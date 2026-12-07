@@ -35,3 +35,20 @@
     create 0600 coding2api coding2api
     su coding2api coding2api
 }
+
+# 仓库内日志（scripts/watchdog.sh 自己往 <repo>/logs/watchdog.log 追加）。
+# 该路径不在 /var/log/coding2api 下，上面那段覆盖不到；无人轮转时会一直涨，
+# 因此单列一段。**装到 /etc/logrotate.d/ 前把下面的路径换成实际仓库根**
+# （默认按 /srv/coding2api 部署写，按机器实际位置替换即可）。
+# 阈值与脚本内自截断同为 5 MiB（WATCHDOG_MAX_LOG_BYTES），宿主没装 logrotate
+# 时靠脚本兜底，装了就是常态轮转；脚本每次都是重新 >> 打开，copytruncate 够用。
+# 文件可能尚未创建（脚本还没写过日志），所以 missingok。
+# 目录不存在时 logrotate 只跳过不报错，但把路径改成真实存在的位置才能生效。
+/srv/coding2api/logs/watchdog.log {
+    size 5M
+    rotate 3
+    missingok
+    notifempty
+    compress
+    copytruncate
+}
