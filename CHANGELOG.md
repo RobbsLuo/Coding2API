@@ -23,6 +23,7 @@
 ### Changed
 
 - Copilot 额度缺失改判「未知」，不再用 completions 兜底估算。
+- `cache_control` 透传覆盖口径修正：`PROPOSAL.md` §7.1 改成「渠道 / 样本模型 / 结论 / 依据命令 / 日期」四列一表，三态（已验 / 无法验证 / 不验）措辞统一；zen 的 `403 FreeTierError` 与 officeace / raccoon / lingxi 的「探针环境无凭证」都写明为**无法验证**而非未验证。探针 `scripts/probe_cache_control.py` 补 officeace / raccoon / lingxi 三条路径、输出结构化结论字段，并改为默认干跑（真实出站需显式 `--real-upstream`）。「多 IP 同 Key」告警因不采集客户端 IP 写入非目标。
 
 ### Fixed
 

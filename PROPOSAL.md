@@ -14,6 +14,7 @@
 - 不做通用 provider 网关——硬编码内置渠道 + 一个可选的通用标准端点渠道 `generic`（部署者填 base_url）；窄的海外 / IDE 系渠道按 §8 的优先级**逐条显式接入**，不做「任意 provider」抽象，也不引入 gRPC / protobuf / 客户端侧车。
 - 不做**上游积分 → 货币**换算——各渠道积分互不通用，分开记流水；成本只按刊例价估算，USD 落库并按可配汇率另记 CNY 展示值。
 - 不做数据迁移、自更新、mTLS；不做管理台与端口的 IP 限制（交给反向代理）；不做全量请求审计。
+- 不做**「多 IP 同 Key」告警**——本仓请求面不落库客户端 IP（隐私取向，越权定位与跨会话关联都从「不采集」处断掉），因此该告警规则缺少数据源，不补采集、不实现。将来若要做，须另开 issue 单独立项评估 IP 采集的合规成本。
 - 不做 **images / audio / rerank / video / realtime** 出口——本轮只补 `/v1/embeddings`（RAG / 知识库客户端的第一个必需端点），其余模态的模型即使在上游清单里也不注册、不展示，留给后续 issue。
 
 ## 2. 上游事实与协议要点
@@ -148,11 +149,28 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 - **`generic` 多渠道** ✅：`GENERIC_CHANNELS=名字=端点;…` 每个实例一条独立渠道（独立统计/节流/`@名字`/凭证池），渠道目录由 `engine/model_resolver.ProviderCatalog` 在 `build_app` 装配期构造一次（不可变值，注入各消费点）。
 - **Zen 客户端档位**：`ZEN_CLIENT_PROFILE=v2`（复刻官方 2.x 指纹）已实现但默认不切——2026-11-19 上游免费额度耗尽，两档均无法端到端复验，待额度恢复后 A/B。
 - **Responses / Anthropic 出口验证**：仅按官方 SDK 做契约验证，**未经真实 Codex CLI 端到端**。
-- **`cache_control` 透传实测覆盖**：6 家已验证；zen 因 `FreeTierError` 不能验证、OfficeAce 未跑探针，小浣熊与灵犀未验证。
-- **内置检索工具**：国际站是否同样挂载 `/agenttool/*`、搜索 / 抓取是否消耗积分，均未核实；Responses 的 `web_search` 已接到本仓内置检索（网关代执行，结果以 `web_search_call` 回填），但**未经真实 Codex CLI 端到端**。
-- **告警「多 IP 同 Key」**：不存 IP，故该规则未实现。
+- **内置检索工具**：CodeBuddy 的 `/agenttool/*` 只在国内站确证挂载（`src/provider/codebuddy/tools.py`，解包官方 CLI 2.185.0 得到）；**是否消耗积分：无法核实**——该端点响应不带 `code`/`usage` 字段、账号积分余额只有每日快照粒度，缺少「单次调用 → 余额变化」的可见性，无法把差额归因到检索。国际站是否同样挂载 `/agenttool/*` 同样无法核实（无国际站可用凭证做 200/404 判别）。Responses 的 `web_search` 已接到本仓内置检索（网关代执行，结果以 `web_search_call` 回填），但**未经真实 Codex CLI 端到端**。
 - **CodeArts 签到之外的活动操作**：未接入。
 - **上游状态聚合**：只做解释不做决策，不进选号 / 熔断（不是缺陷，是边界）。
+
+### 7.1 `cache_control` 透传实测覆盖（2026-12-07 口径）
+
+出口映射默认原样透传 `cache_control`（见 §3.4 / TECHNICAL.md §3.8）。上游对未知字段要么忽略、要么严格校验后 4xx，因此按渠道逐条实测，结果只有三态：**已验**（标记被接受）/ **无法验证**（受自身或上游条件限制，不是透传能力问题）/ **不验**（本仓不投）。
+
+| 渠道 | 样本模型 | 结论 | 依据命令 | 日期（UTC） |
+|---|---|---|---|---|
+| `codebuddy` | `deepseek-v4.1-flash` | 已验：200 有正文，标记被接受 | `uv run python scripts/probe_cache_control.py --provider codebuddy --real-upstream` | 2026-10-17 |
+| `codebuddy_intl` | `deepseek-v4.1-flash` | 已验 | 同上，`--provider codebuddy_intl` | 2026-10-17 |
+| `trae` | `glm-5.2` | 已验 | 同上，`--provider trae` | 2026-10-17 |
+| `qoder` | `qmodel` | 已验 | 同上，`--provider qoder` | 2026-10-17 |
+| `codearts` | `Qwen3-VL-235B` | 已验 | 同上，`--provider codearts` | 2026-10-17 |
+| `kilo` | `dots-studio/dots-3-note-preview:free` | 已验 | 同上，`--provider kilo` | 2026-10-17 |
+| `officeace` | `glm-5` | 无法验证：本机凭证池无 officeace 凭证，探针返回 `no_credential`（非 4xx，不判透传失败） | `uv run python scripts/probe_cache_control.py --provider officeace --real-upstream` | 2026-12-07 |
+| `raccoon` | `sn-glm-5-3` | 无法验证：同上，`no_credential` | 同上，`--provider raccoon` | 2026-12-07 |
+| `lingxi` | `kimi-k3` | 无法验证：同上，`no_credential` | 同上，`--provider lingxi` | 2026-12-07 |
+| `zen` | `space-bunny-free` | 无法验证：上游免费层出站指纹限制回 `403 FreeTierError`（**非透传能力问题**），不再重跑 | 同上，`--provider zen` | 2026-10-17 |
+
+补验方式（有凭证时）：在部署环境跑上表「依据命令」，把每行 `passthrough` / `failure` 字段回填本表即可，无需改代码。探针默认**干跑不发请求**，真实出站必须显式 `--real-upstream`；不进 CI（真实出站，手动触发）。
 
 ## 8. 渠道面对比与候选接入（COD-31）
 
