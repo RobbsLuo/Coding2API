@@ -404,6 +404,7 @@ export function StatsPage() {
         isOperator={session.is_operator}
         isError={errors.isError}
         errorRows={errorRows}
+        clientDisconnect={errors.data?.client_disconnect ?? 0}
         onDrill={applyDrill}
       />
 

@@ -318,7 +318,8 @@ def test_model_catalog_marks_suspected_from_recent_failures(tmp_path, monkeypatc
     db = app.state.stats_collector._db  # noqa: SLF001 - 直接造明细（见下）
     now = int(time.time())
     with db.transaction() as conn:
-        # `upstream_blocked` 不在受控集合里，必须直接写库（走 record 会被置 None）
+        # 直接写库：本用例只验目录视图的 SQL 口径（upstream_blocked 已进白名单，
+        # 走 record 同样落库，见 tests/stats/test_collector.py）
         conn.execute(
             "INSERT INTO usage_events (id, ts, username, provider, model, ok, error_type)"
             " VALUES (?,?,?,?,?,?,?)",
