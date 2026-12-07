@@ -16,8 +16,11 @@ from fastapi.testclient import TestClient
 from src.compat.gemini.request import gemini_to_chat_body, parse_gemini_request
 from src.compat.gemini.response import GeminiStreamTranslator, completion_to_gemini
 from src.compat.openai.request import InvalidRequest
+from src.config import Settings
+from src.main import build_app
 from src.provider.base import Event, EventKind, Usage
 from tests.compat._support import build_compat_app
+from tests.helpers.constants import SECRET
 
 # ------------------------------------------------------------------ 入站映射
 
@@ -324,6 +327,48 @@ def test_endpoint_count_tokens_and_bad_method(tmp_path):
     assert ok.json()["totalTokens"] > 0
     assert bad.status_code == 400
     assert "unsupported method" in bad.text
+
+
+def test_openai_alias_lists_models_identical_to_v1_models(tmp_path):
+    """`GET /v1beta/openai/models`：与 `/v1/models` 同源同形（new-api 同款别名）。"""
+    app = _app(tmp_path)
+    key = app.state.api_keys.create("root")["api_key"]
+    with TestClient(app) as client:
+        alias = client.get("/v1beta/openai/models",
+                           headers={"x-api-key": key})
+        bearer = client.get("/v1beta/openai/models",
+                            headers={"Authorization": f"Bearer {key}"})
+        canonical = client.get("/v1/models",
+                               headers={"Authorization": f"Bearer {key}"})
+    assert alias.status_code == bearer.status_code == 200
+    body = alias.json()
+    assert body["object"] == "list"
+    assert body["data"][0]["id"] == "glm-5.3"
+    assert body["data"][0]["object"] == "model"
+    assert "owned_by" in body["data"][0]
+    # 同一时刻两个端点输出一致（不另造 Gemini 原生 models 数组）
+    assert body == bearer.json() == canonical.json()
+
+
+def test_openai_alias_requires_key(tmp_path):
+    """无 Key / 错 Key 与 `/v1/models` 同状态码。"""
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        assert client.get("/v1beta/openai/models").status_code == 401
+        bad = client.get("/v1beta/openai/models", headers={"x-api-key": "nope"})
+    assert bad.status_code == 401
+
+
+def test_openai_alias_empty_pool_returns_empty_list(tmp_path):
+    """无可用凭证 → 空列表（与 `/v1/models` 同口径，不是 404）。"""
+    app = build_app(Settings(_env_file=None, APP_SECRET=SECRET,
+                             DATA_DIR=str(tmp_path), ADMIN_USERNAMES="root"),
+                    providers={})
+    key = app.state.api_keys.create("root")["api_key"]
+    with TestClient(app) as client:
+        body = client.get("/v1beta/openai/models",
+                          headers={"x-api-key": key}).json()
+    assert body == {"object": "list", "data": []}
 
 
 def test_endpoint_requires_key(tmp_path):

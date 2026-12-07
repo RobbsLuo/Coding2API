@@ -1871,6 +1871,35 @@ def test_logrotate_rule_sets_owner_and_mode():
     assert "copytruncate" in text
 
 
+WATCHDOG = ROOT / "scripts" / "watchdog.sh"
+
+
+def test_watchdog_self_truncates_its_log():
+    """logs/ 在 .gitignore 内、不进 /var/log 轮转：脚本必须自己兜底截断。"""
+    text = WATCHDOG.read_text(encoding="utf-8")
+    assert "WATCHDOG_MAX_LOG_BYTES" in text, "阈值必须可由环境变量覆盖"
+    assert "WATCHDOG_KEEP_LOG_LINES" in text, "保留行数必须可由环境变量覆盖"
+    assert "5242880" in text, "默认阈值 5 MiB，与 logrotate 的 size 5M 同口径"
+    assert "trim_log" in text, "写日志前必须先 trim_log"
+    assert "tail -n" in text, "截断只保留末尾若干行"
+    assert re.search(r"\bmv -f\b", text), "写临时文件再 mv：原子替换，不丢行不留半行"
+
+
+def test_logrotate_covers_repo_watchdog_log():
+    """logs/watchdog.log 不在 /var/log/coding2api 下，必须单列一段才有人轮转。"""
+    text = LOGROTATE.read_text(encoding="utf-8")
+    stanza = re.search(
+        r"^/\S*/logs/watchdog\.log \{(.*?)^\}", text, re.M | re.S
+    )
+    assert stanza, "缺少 logs/watchdog.log 的轮转段"
+    body = stanza.group(1)
+    for keyword in ("copytruncate", "size 5M", "rotate 3", "missingok", "notifempty"):
+        assert keyword in body, f"watchdog 段缺 {keyword}"
+    # /var/log/coding2api 现有段不受影响
+    assert "/var/log/coding2api/*.log {" in text
+    assert "daily" in text and "maxsize 10M" in text
+
+
 def test_nginx_hardening_directives():
     """版本号不泄露、票据关闭、显式现代套件、登录限流。"""
     text = NGINX_CONF.read_text(encoding="utf-8")

@@ -10,6 +10,10 @@
 顺带提供 Gemini SDK 会调的两个元端点：`GET /v1beta/models`（列出本服务可用
 模型）与 `POST /v1beta/models/{model}:countTokens`（本地估算，不转发上游）。
 
+`GET /v1beta/openai/models` 是同一列表的 OpenAI 兼容别名（new-api 同款）：
+SDK 把 base_url 指向 `/v1beta/openai` 时按 OpenAI 形状列模型，返回体与
+`/v1/models` 完全一致（直接复用 `serve_models`）。
+
 鉴权接受 `x-goog-api-key`、`?key=`、`Authorization: Bearer` 三种（前两种是
 Gemini SDK / REST 的官方形态）。
 """
@@ -28,6 +32,7 @@ from .deps import (
     ApiKeyPrincipal,
     Services,
     api_key_user_gemini,
+    api_key_user_gemini_openai,
     read_json_body,
 )
 from .endpoints import dispatch_compat, ensure_model_allowed
@@ -85,6 +90,22 @@ def create_router(services: Services) -> APIRouter:
                 for item in payload.get("data", [])
             ]
         }
+
+    @router.get("/v1beta/openai/models")
+    async def list_models_openai(
+            request: Request,
+            principal: ApiKeyPrincipal = Depends(api_key_user_gemini_openai)):
+        """OpenAI 兼容别名的模型列表（`base_url=.../v1beta/openai` 时 SDK 调它）。
+
+        形状与内容都跟 `/v1/models` 一字不差（同一个 `serve_models`，含 SWR
+        刷新 / 白名单 / 无幽灵模型），不另造 Gemini 原生 `models` 数组。
+        鉴权在 Gemini 那套之上再收 `x-api-key`（OpenAI SDK 的默认形态）。
+        """
+        from .models import serve_models
+
+        return await serve_models(
+            services, principal.allowed_models, request,
+            user_allowed_models=principal.user_allowed_models)
 
     @router.post("/v1beta/models/{raw_path:path}")
     async def generate(raw_path: str, request: Request,

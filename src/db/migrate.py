@@ -144,7 +144,10 @@ SCHEMA_NAME = "schema.sql"
 # 是哪个渠道 / 哪个凭证」是最高频的排障问题）。两列由日志写入封装处从请求上下文
 # 自动带出，老库补列后历史行为 NULL ＝「未标注」，NULL 不匹配任何筛选条件；
 # 索引在补列之后建（见 `_MIGRATION_INDEXES`）。
-SCHEMA_VERSION = 46
+# 47：新增 response_sessions 表（Responses `previous_response_id` 会话前缀
+# 缓存）。新增表只需进 schema.sql（CREATE TABLE IF NOT EXISTS 对老库同样
+# 生效），无需迁移动作；老库升级后该特性从空缓存开始，未命中仍是 400。
+SCHEMA_VERSION = 47
 
 # (表, 列定义)：历史库升级时逐条补列
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
