@@ -63,3 +63,7 @@ web/*.tsbuildinfo
 # 本地代码索引 / 助手缓存（codegraph、serena，体积大且与机器相关）
 .codegraph/
 .serena/
+
+# watchdog 单实例锁（运行时创建，见 scripts/watchdog.sh）
+scripts/.watchdog.lock
+scripts/.watchdog.lock.d/
