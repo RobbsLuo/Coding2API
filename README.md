@@ -12,7 +12,7 @@
 
 ## 特性
 
-- **多协议出口**：`/v1/chat/completions`（流式 / 非流式）、`/v1/completions`、`/v1/responses`（Codex CLI）、`/v1/messages`（Claude Code）、`/v1beta/models/{m}:{generateContent,streamGenerateContent}`（Gemini SDK）、`/v1beta/openai/models`（Gemini SDK 走 OpenAI 兼容 base_url 时列模型）、`/v1/embeddings`、`/v1/models`、`/v1/user/balance`、内置检索 `/v1/tools/search` + `/v1/fetch`。
+- **多协议出口**：`/v1/chat/completions`（流式 / 非流式）、`/v1/completions`、`/v1/responses`（Codex CLI）、`/v1/messages`（Claude Code）、`/v1beta/models/{m}:{generateContent,streamGenerateContent}`（Gemini SDK）、`/v1beta/openai/models`（Gemini SDK 走 OpenAI 兼容 base_url 时列模型）、`/v1/embeddings`、`/v1/models`、`/v1/user/balance`、内置检索 `/v1/tools/search` + `/v1/fetch`（另有 Codex CLI 形状的 `/v1/alpha/search`）。
 - **统一调度**：扁平名按健康度选号，`模型@渠道` 强制。顺序：免费渠道 → 在途最少 → 到期额度（36h 主窗口，打平比 7 天）→ 健康度 / 分级冷却 → 同分按 id。凭证**权重**（`-1000..1000`）只在同一健康档内重排；目录里的 x0 按最近 24h 实测扣费校准。模型级限流只避让该模型；多轮对话粘同一凭证。
 - **凭证池与角色**：admin 维护、全员共享、`APP_SECRET` 加密入库；设备码 / OAuth 登录、多账号切换、额度探测、签到、token 预刷新。三角色 `admin` / `operator` / `viewer`，一次性激活、首登改密、改角色 / 停用即时吊销会话，登录与写操作留审计。
 - **模型列表按凭证加载**：只列有可用凭证的渠道，无幽灵模型；目录落盘，重启即用。
@@ -406,7 +406,7 @@ export GOOGLE_GENAI_BASE_URL=http://127.0.0.1:8000   # SDK 自拼 /v1beta
 - **出站**：`candidates[].content.parts`（text / thought / functionCall）+ `finishReason` + `usageMetadata`；流式每帧一个完整响应，终止帧带 `finishReason`（无 `[DONE]`）。
 - **不支持 → 400**：服务端工具（`googleSearch` / `codeExecution` / `retrieval`）、`candidateCount != 1`、非 `text/plain` / `application/json` 的 `responseMimeType`。`thinkingConfig` / `topK` 丢弃。
 
-### 内置检索（`/v1/tools/search`、`/v1/fetch`）
+### 内置检索（`/v1/tools/search`、`/v1/alpha/search`、`/v1/fetch`）
 
 上游 CodeBuddy 官方 CLI 自带 web search 与抓取，本服务开成独立出口——**不接第三方搜索 API**，零外部依赖。
 
@@ -421,6 +421,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 ```
 
 - **搜索入参**：`query`（必填，≤1000 字）、`max_results`（默认 5，夹到 1–20）、`allowed_domains`、`blocked_domains`（拼成 `-site:`）、`freshness`；出参 `{provider, results:[{title,url,snippet,site?,favicon?}], total_results, response_time_ms}`。
+- **Alpha 出口**（`/v1/alpha/search`）：入参同时接受 Codex CLI 的真实形状 `{"commands":{"search_query":[{"q":"…"}]}}` 与上面的 `{query}`（外层 `max_results` 等字段照旧生效）；出参在原生字段外补 `results[].text`（缺 `snippet` 时回填）与 `output`——**字符串**，每条按「标题 / URL / 正文」拼成一段，空结果为空串。
 - **抓取入参**：`url`（仅 http/https）、`prompt`、`max_length`（默认 20 万字符）；出参 `{url, content, content_type}`，上游**只接受文本页**。
 - **调度与失败**：走同一凭证池，403 自动换号；上游业务码拒绝 → 400 / 429 / 403，无可用凭证 → 503 + `Retry-After`，上游 5xx → 502。
 - **不落用量明细**（不消耗 token，落库会污染口径）；仅 CodeBuddy（国内 / 国际）实现。

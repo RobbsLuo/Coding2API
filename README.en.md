@@ -12,7 +12,7 @@ Thirteen built-in channels — **CodeBuddy** (China + international, two separat
 
 ## Features
 
-- **Multi-protocol outbound**: `/v1/chat/completions` (stream / non-stream), `/v1/completions`, `/v1/responses` (Codex CLI), `/v1/messages` (Claude Code), `/v1beta/models/{m}:{generateContent,streamGenerateContent}` (Gemini SDK), `/v1beta/openai/models` (model listing when the Gemini SDK is pointed at the OpenAI-compatible base URL), `/v1/embeddings`, `/v1/models`, `/v1/user/balance`, built-in retrieval `/v1/tools/search` + `/v1/fetch`.
+- **Multi-protocol outbound**: `/v1/chat/completions` (stream / non-stream), `/v1/completions`, `/v1/responses` (Codex CLI), `/v1/messages` (Claude Code), `/v1beta/models/{m}:{generateContent,streamGenerateContent}` (Gemini SDK), `/v1beta/openai/models` (model listing when the Gemini SDK is pointed at the OpenAI-compatible base URL), `/v1/embeddings`, `/v1/models`, `/v1/user/balance`, built-in retrieval `/v1/tools/search` + `/v1/fetch` (plus `/v1/alpha/search` in the Codex CLI Alpha Search shape).
 - **Unified scheduling**: flat names pick a credential by health, `model@channel` forces one. Order: free channels → fewest in-flight → expiring quota (36h primary window, ties broken by 7 days) → health / tiered cooldown → stable by id. Credential **weight** (`-1000..1000`) only reorders within the same health tier; catalog `x0` entries are calibrated by real charges from the last 24h. Model-level rate limits avoid only that model; multi-turn conversations stick to one credential.
 - **Pool and roles**: admin-maintained, shared by all users, encrypted with `APP_SECRET`; device-code / OAuth login, multi-account switching, quota probing, check-in, token pre-refresh. Three roles `admin` / `operator` / `viewer`, one-time activation, forced first-login password change, role change / disable revokes sessions immediately, logins and writes audited.
 - **Model list loaded from credentials**: only channels with a usable credential appear, no ghost models; the catalog is snapshotted to disk and ready on restart.
@@ -390,6 +390,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 ```
 
 - **Search input**: `query` (required, ≤1000 chars), `max_results` (default 5, clamped 1–20), `allowed_domains`, `blocked_domains` (combined into `-site:`), `freshness`; output `{provider, results:[{title,url,snippet,site?,favicon?}], total_results, response_time_ms}`.
+- **Alpha endpoint** (`/v1/alpha/search`): accepts the real Codex CLI body `{"commands":{"search_query":[{"q":"…"}]}}` as well as the `{query}` shape above (outer fields such as `max_results` still apply); the response adds `results[].text` (backfilled from `snippet`) and `output` — a **string**, one block per result with title / URL / text, empty string when there are no results.
 - **Fetch input**: `url` (http/https only), `prompt`, `max_length` (default 200k chars); output `{url, content, content_type}`; **text pages only**.
 - **Scheduling and failures**: same credential pool, 403 rotates; business-code rejection → 400 / 429 / 403, no usable credential → 503 + `Retry-After`, upstream 5xx → 502.
 - **No usage detail rows** (they consume no tokens and would pollute stats); implemented for CodeBuddy (China / international) only.
