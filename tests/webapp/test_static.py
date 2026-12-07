@@ -162,6 +162,19 @@ def test_spa_v1beta_prefix_returns_json_404(tmp_path, monkeypatch):
             assert response.json()["error"]["code"] == "invalid_request"
 
 
+def test_spa_anthropic_prefix_returns_json_404(tmp_path, monkeypatch):
+    """`/anthropic`（Anthropic base 前缀）必须归 API，不能落到 SPA。
+
+    `ANTHROPIC_BASE_URL` 指向 `.../anthropic` 后，Claude Code 拼出的
+    `{base}/v1/*` 拼错时拿到 200 + HTML 会被当成成功响应，掩盖错误。
+    """
+    with _spa_client(tmp_path, monkeypatch=monkeypatch) as client:
+        for path in ("/anthropic/v1/bogus", "/anthropic", "/anthropic/"):
+            response = client.get(path)
+            assert response.status_code == 404, path
+            assert response.json()["error"]["code"] == "invalid_request"
+
+
 def test_spa_rejects_nul_byte_path(tmp_path, monkeypatch):
     """含 NUL 的路径回 JSON 404，而不是 lstat 抛 ValueError 变 500。
 
