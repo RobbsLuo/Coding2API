@@ -44,6 +44,7 @@ from ..provider.base import (
     aclose_stream,
     business_codes,
     event_error_kind,
+    sanitize_tool_patterns,
     supports_embeddings,
 )
 from ..provider.naming import normalize_model_key
@@ -1466,6 +1467,9 @@ class Executor:
             payload = self._map_effort(provider_id, payload)
             payload = self._clamp_effort(payload, effort_cap)
             payload = self._redact_payload(payload, provider_id)
+            # 坏 pattern 会让上游把整个 tools 数组否掉（全渠道失败）：最后一刻
+            # 丢掉该字段，放在诊断之前才反映上游真正看到的体
+            payload = sanitize_tool_patterns(payload, channel=provider_id or "-")
             # 前缀诊断报告压缩后的载荷（见 _debug_prefix）：压缩每轮裁一条
             # 就会让上游只能命中 system 段，这里记录的就是上游实际看到的前缀
             self._debug_prefix(credential_id, provider_id, target.model, payload)
@@ -2393,6 +2397,7 @@ class Executor:
             payload = self._map_effort(provider_id, payload)
             payload = self._clamp_effort(payload, effort_cap)
             payload = self._redact_payload(payload, provider_id)
+            payload = sanitize_tool_patterns(payload, channel=provider_id or "-")
             self._debug_prefix(credential_id, provider_id, target.model, payload)
             events: list[Event] = []
             # 上游自报模型名（首个带 model 的事件）：只用于静默替换观测
