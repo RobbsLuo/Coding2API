@@ -36,8 +36,12 @@ web/build/
 logs/
 nohup.out
 
-# 本地文档目录（不入库）
-docs/
+# 本地文档目录（不入库）；例外：扫描回核链（11-30 清单 → 12-06 回核）需入库，
+# 否则下一轮扫描拿不到上一轮的落地结论，会把已落地项重复评估。
+docs/*
+!docs/README.md
+!docs/oss-feature-migration-scan-2026-11-30.md
+!docs/oss-feature-migration-scan-2026-12-06.md
 
 # archify 生成的校验证据（本地复现即可，不入库；
 # delivery 除 .delivery.json 外还有 -pending/-lock 及目录锁）
