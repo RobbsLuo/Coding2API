@@ -1,5 +1,5 @@
 import { screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LogsPage, attributionOptionsFrom, filterLines, formatLogTime } from "../LogsPage";
 import { MockEventSource, mockFetch, jsonResponse, renderPage, settle, userEvent } from "@/test-utils";
 import type { LogLine } from "@/api/logs";
@@ -405,5 +405,92 @@ describe("LogsPage 渠道 / 凭证筛选（v46）", () => {
     await userEvent.selectOptions(screen.getByTestId("logs-provider"), "");
     await settle();
     expect(screen.getAllByTestId("log-row").length).toBeGreaterThan(1);
+  });
+
+  it("导出 CSV：带上渠道筛选、落盘文件名来自响应头并提示行数", async () => {
+    const fetchSpy = mockFetch({
+      "/api/logs/export": () => new Response("\ufeff时间,级别\n", {
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="logs-20260101-120000.csv"',
+          "X-Export-Row-Count": "2",
+          "X-Export-Truncated": "0",
+        },
+      }),
+      "/api/logs": SNAPSHOT,
+    });
+    const downloads: { href: string; name: string }[] = [];
+    vi.stubGlobal("URL", {
+      ...URL,
+      createObjectURL: () => "blob:x",
+      revokeObjectURL: () => undefined,
+    });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push({ href: this.href, name: this.download });
+      });
+    renderPage(<LogsPage />, { username: "root", is_admin: true });
+    await settle();
+
+    await userEvent.selectOptions(screen.getByTestId("logs-provider"), "trae");
+    await waitFor(() => {
+      expect(fetchSpy.mock.calls.some(([url]) => String(url).includes("provider=trae"))).toBe(true);
+    });
+    await userEvent.click(screen.getByTestId("logs-export-csv"));
+
+    await waitFor(() => {
+      expect(downloads).toHaveLength(1);
+    });
+    expect(downloads[0].name).toBe("logs-20260101-120000.csv");
+    const exportCall = fetchSpy.mock.calls
+      .map(([url]) => String(url))
+      .find((url) => url.includes("/api/logs/export"));
+    expect(exportCall).toContain("format=csv");
+    expect(exportCall).toContain("provider=trae");
+    expect(await screen.findByTestId("logs-export-notice")).toHaveTextContent("已导出 2 行日志");
+    clickSpy.mockRestore();
+  });
+
+  it("导出 JSONL 被截断时提示收窄筛选", async () => {
+    mockFetch({
+      "/api/logs/export": () => new Response("{}\n", {
+        status: 200,
+        headers: {
+          "Content-Type": "application/x-ndjson; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="logs-20260101-120000.jsonl"',
+          "X-Export-Row-Count": "5000",
+          "X-Export-Truncated": "1",
+        },
+      }),
+      "/api/logs": SNAPSHOT,
+    });
+    vi.stubGlobal("URL", {
+      ...URL,
+      createObjectURL: () => "blob:x",
+      revokeObjectURL: () => undefined,
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    renderPage(<LogsPage />, { username: "root", is_admin: true });
+    await settle();
+    await userEvent.click(screen.getByTestId("logs-export-jsonl"));
+    expect(await screen.findByTestId("logs-export-notice"))
+      .toHaveTextContent("已导出 5000 行，达到上限被截断");
+  });
+
+  it("导出失败（如 viewer 403）时显示后端文案，不落盘", async () => {
+    mockFetch({
+      "/api/logs/export": () => jsonResponse(
+        { error: { code: "forbidden", message: "operator only" } }, 403),
+      "/api/logs": SNAPSHOT,
+    });
+    const create = vi.fn(() => "blob:x");
+    vi.stubGlobal("URL", { ...URL, createObjectURL: create, revokeObjectURL: () => undefined });
+    renderPage(<LogsPage />, { username: "root", is_admin: true });
+    await settle();
+    await userEvent.click(screen.getByTestId("logs-export-csv"));
+    expect(await screen.findByTestId("logs-export-notice"))
+      .toHaveTextContent("导出失败：operator only");
+    expect(create).not.toHaveBeenCalled();
   });
 });

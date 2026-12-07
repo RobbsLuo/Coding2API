@@ -9,12 +9,22 @@ SSE 生成器的逐帧行为在这里用替身 `Request` 直接驱动（与 `tes
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import json
 
 import pytest
 from fastapi.testclient import TestClient
 
-from src.api.logs import DEFAULT_LOG_LIMIT, _sse_frame, _stream_logs
+from src.api.logs import (
+    DEFAULT_LOG_LIMIT,
+    EXPORT_HEADERS,
+    EXPORT_MAX_ROWS,
+    _export_filename,
+    _sse_frame,
+    _stream_logs,
+)
+from src.audit.actions import ACTION_LABELS, ACTION_LOGS_EXPORT, ACTIONS
 from src.auth.session import create_session_token
 from src.config import Settings
 from src.main import build_app
@@ -402,3 +412,225 @@ def test_logs_memory_and_persisted_paths_return_same_set(tmp_path):
     assert [line["message"] for line in memory["lines"]] == ["第1行", "第3行"]
     assert [line["message"] for line in persisted["lines"]] \
         == [line["message"] for line in memory["lines"]]
+
+
+# ------------------------------------------------------------------ 导出
+#
+# `GET /api/logs/export`：与列表同一份查询与筛选语义，不分页、上限 5000 行，
+# 逐行过 `redact_or_drop`，成功后写 `logs.export` 审计。
+
+
+def _operator_client(tmp_path, role: str = "operator", *,
+                     buffer_lines: int | None = None):
+    """operator（或指定角色）会话的 app + client；日志页走内存环。"""
+    app = _app(tmp_path, buffer_lines=buffer_lines)
+    app.state.user_repo.create("ops", "hash", role=role)
+    client = TestClient(app)
+    client.cookies.set("coding2api_session", create_session_token("ops", SECRET))
+    return app, client
+
+
+def _seed(buffer, count: int, *, start: int = 0, **extra) -> None:
+    for index in range(count):
+        buffer.append(level="INFO", logger_name="src.x",
+                      message=f"导出第{index}行", ts=_TS.BASE + start + index,
+                      **extra)
+
+
+def test_logs_export_csv_headers_and_disposition(tmp_path):
+    """CSV：BOM + 固定表头 + attachment 且文件名带时间戳。"""
+    app = _app(tmp_path)
+    _seed(app.state.log_buffer, 2)
+    with TestClient(app) as client:
+        _admin(client)
+        response = client.get("/api/logs/export", params={"format": "csv",
+                                                          "since": _TS.BASE})
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/csv")
+    disposition = response.headers["content-disposition"]
+    assert disposition.startswith("attachment;")
+    assert disposition.endswith('.csv"')
+    # 文件名 `logs-YYYYmmdd-HHMMSS.csv`：时间戳段必须是 8+1+6 位数字
+    stamp = disposition.split("logs-")[1].split(".")[0]
+    assert len(stamp) == 15 and stamp[8] == "-"
+    assert response.text.startswith("\ufeff")
+    rows = list(csv.reader(io.StringIO(response.text.lstrip("\ufeff"))))
+    assert tuple(rows[0]) == EXPORT_HEADERS
+    assert [row[3] for row in rows[1:]] == ["导出第0行", "导出第1行"]
+    assert response.headers["x-export-row-count"] == "2"
+    assert response.headers["x-export-truncated"] == "0"
+
+
+def test_logs_export_jsonl_lines_parse(tmp_path):
+    """JSONL：一行一个对象，逐行 `json.loads` 可解析，行数等于命中行数。"""
+    app = _app(tmp_path)
+    _seed(app.state.log_buffer, 3)
+    with TestClient(app) as client:
+        _admin(client)
+        response = client.get("/api/logs/export", params={"format": "jsonl",
+                                                          "since": _TS.BASE})
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/x-ndjson")
+    assert response.headers["content-disposition"].endswith('.jsonl"')
+    parsed = [json.loads(line) for line in response.text.splitlines()]
+    assert [item["message"] for item in parsed] == ["导出第0行", "导出第1行", "导出第2行"]
+    assert response.headers["x-export-row-count"] == "3"
+
+
+def test_logs_export_format_defaults_to_csv_and_rejects_unknown(tmp_path):
+    """缺省按 csv；非法 format 返回 422（不自动猜测）。"""
+    app = _app(tmp_path)
+    _seed(app.state.log_buffer, 1)
+    with TestClient(app) as client:
+        _admin(client)
+        default = client.get("/api/logs/export", params={"since": _TS.BASE})
+        bad = client.get("/api/logs/export", params={"format": "xlsx"})
+    assert default.status_code == 200
+    assert default.headers["content-type"].startswith("text/csv")
+    assert bad.status_code == 422
+    assert "format" in bad.json()["error"]["message"]
+
+
+def test_logs_export_matches_list_filters(tmp_path):
+    """同参数下导出行集合与 `GET /api/logs` 一致（筛选语义只有一份）。"""
+    app = _app(tmp_path)
+    buffer = app.state.log_buffer
+    common = {"logger_name": "src.x", "provider": "trae", "credential_id": "cred_a"}
+    buffer.append(level="ERROR", message="命中", ts=_TS.BASE + 50,
+                  request_id="req-1", **common)
+    buffer.append(level="INFO", message="级别不符", ts=_TS.BASE + 60,
+                  request_id="req-1", **common)
+    buffer.append(level="ERROR", message="太早", ts=_TS.BASE - 50,
+                  request_id="req-1", **common)
+    buffer.append(level="ERROR", message="别的号", ts=_TS.BASE + 70,
+                  request_id="req-1",
+                  **{**common, "credential_id": "cred_b"})
+    params = {"format": "jsonl", "since": _TS.BASE, "level": "ERROR",
+              "request_id": "req-1", "provider": "trae", "credential_id": "cred_a"}
+    with TestClient(app) as client:
+        _admin(client)
+        exported = [json.loads(line) for line in
+                    client.get("/api/logs/export", params=params).text.splitlines()]
+        listed = client.get("/api/logs",
+                            params={k: v for k, v in params.items()
+                                    if k != "format"}).json()["lines"]
+    assert [line["message"] for line in exported] == ["命中"]
+    assert [line["seq"] for line in exported] == [line["seq"] for line in listed]
+
+
+def test_logs_export_truncates_at_limit(tmp_path):
+    """命中超过上限：恰好返回 EXPORT_MAX_ROWS 行，响应头标注截断。"""
+    # 容量留足余量；行在启动之后写（启动期自己也会写几行，混进来会让
+    # 「命中 5000+1 行」这个前提不成立）。
+    app = _app(tmp_path, buffer_lines=EXPORT_MAX_ROWS * 2)
+    with TestClient(app) as client:
+        _admin(client)
+        _seed(app.state.log_buffer, EXPORT_MAX_ROWS + 20)
+        response = client.get("/api/logs/export",
+                              params={"format": "jsonl", "since": _TS.BASE})
+    assert response.headers["x-export-truncated"] == "1"
+    assert response.headers["x-export-row-count"] == str(EXPORT_MAX_ROWS)
+    lines = response.text.splitlines()
+    assert len(lines) == EXPORT_MAX_ROWS
+    # 截断保留**最近的** N 行（旧→新）：最末行是最后写入的那条，最早的行被丢掉
+    assert json.loads(lines[-1])["message"] == f"导出第{EXPORT_MAX_ROWS + 19}行"
+    assert json.loads(lines[0])["message"] != "导出第0行"
+
+
+def test_logs_export_redacts_sensitive_rows(tmp_path):
+    """落库表里的敏感行（老版本/手工导入）导出时整行丢弃，原文不进响应体。"""
+    app = _app(tmp_path, persist_lines=50)
+    repo = app.state.services.log_repo
+    repo.append(ts=_TS.BASE, level="INFO", logger_name="src.x", message="正常行")
+    repo.append(ts=_TS.BASE + 1, level="INFO", logger_name="src.x",
+                message="authorization: Bearer sk-live-abcdef123456")
+    assert repo.flush(10)
+    with TestClient(app) as client:
+        _admin(client)
+        body = client.get("/api/logs/export",
+                          params={"format": "jsonl", "since": _TS.BASE}).text
+    assert "sk-live-abcdef123456" not in body
+    assert "Bearer" not in body
+    assert [json.loads(line)["message"] for line in body.splitlines()] == ["正常行"]
+
+
+def test_logs_export_forbidden_for_viewer_without_audit(tmp_path):
+    """viewer 一律 403，且不产生审计记录。"""
+    app, client = _operator_client(tmp_path, role="viewer")
+    with client:
+        response = client.get("/api/logs/export", params={"format": "csv"})
+        events = app.state.audit.query(action=ACTION_LOGS_EXPORT)
+    assert response.status_code == 403
+    assert events == []
+
+
+def test_logs_export_writes_audit(tmp_path):
+    """operator 成功后写一条 `logs.export`：操作者 / format / 筛选 / 行数。"""
+    app, client = _operator_client(tmp_path)
+    with client:
+        app.state.log_buffer.append(level="ERROR", logger_name="src.x",
+                                    message="审计行", ts=_TS.BASE,
+                                    request_id="req-9", provider="trae",
+                                    credential_id="cred_a")
+        response = client.get("/api/logs/export",
+                              params={"format": "csv", "since": _TS.BASE,
+                                      "level": "ERROR", "provider": "trae",
+                                      "credential_id": "cred_a",
+                                      "request_id": "req-9"})
+        events = app.state.audit.query(action=ACTION_LOGS_EXPORT)
+        # `/api/audit` 是 admin-only：换成 root 会话再查，验证审计页确实看得到
+        _admin(client)
+        admin_audit = client.get("/api/audit",
+                                 params={"action": ACTION_LOGS_EXPORT})
+    assert response.status_code == 200
+    assert len(events) == 1
+    detail = events[0]["detail"]
+    assert events[0]["actor"] == "ops"
+    assert "CSV 日志 1 行" in detail
+    assert '"level": "ERROR"' in detail
+    assert '"provider": "trae"' in detail
+    assert '"credential_id": "cred_a"' in detail
+    assert '"request_id": "req-9"' in detail
+    assert admin_audit.status_code == 200
+    assert admin_audit.json()["events"][0]["action"] == ACTION_LOGS_EXPORT
+
+
+def test_logs_export_audit_marks_truncated(tmp_path):
+    """截断时审计里记实际返回行数与截断标记。"""
+    app, client = _operator_client(tmp_path, buffer_lines=EXPORT_MAX_ROWS * 2)
+    with client:
+        _seed(app.state.log_buffer, EXPORT_MAX_ROWS + 1)  # 启动日志已先入环
+        client.get("/api/logs/export", params={"format": "jsonl", "since": _TS.BASE})
+        events = app.state.audit.query(action=ACTION_LOGS_EXPORT)
+    assert f"JSONL 日志 {EXPORT_MAX_ROWS} 行（已截断）" in events[0]["detail"]
+
+
+def test_logs_export_404_when_disabled(tmp_path):
+    """日志页关闭（log_buffer_lines=0 且未落库）→ 404，与列表同口径。"""
+    app = _app(tmp_path, buffer_lines=0)
+    with TestClient(app) as client:
+        _admin(client)
+        assert client.get("/api/logs/export").status_code == 404
+
+
+def test_logs_export_requires_session(tmp_path):
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        assert client.get("/api/logs/export").status_code == 401
+
+
+def test_logs_export_rejects_bad_since(tmp_path):
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        _admin(client)
+        response = client.get("/api/logs/export", params={"since": "昨天"})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_request"
+
+
+def test_export_filename_and_action_registration():
+    """文件名形状 + 新动作必须进 ACTIONS 与标签表（审计页下拉才查得到）。"""
+    assert _export_filename("csv", 1_700_000_000).startswith("logs-")
+    assert _export_filename("jsonl", 1_700_000_000).endswith(".jsonl")
+    assert ACTION_LOGS_EXPORT in ACTIONS
+    assert ACTION_LABELS[ACTION_LOGS_EXPORT] == "导出日志"
