@@ -298,8 +298,8 @@ Connects to a **standard OpenAI-compatible endpoint** (Command Code, Kimi Code, 
 GENERIC_API_ENDPOINT=https://api.example.com/v1
 GENERIC_MODELS=gpt-6.2,kimi-k3.1-pro     # optional: static list when upstream has no /models
 GENERIC_CHAT_MIN_INTERVAL=0
-# Extra instances (multi-channel) - each is its own provider id
-GENERIC_CHANNELS=groq=https://api.groq.com/openai/v1;nvidia=https://integrate.api.nvidia.com/v1
+# Extra instances (multi-channel) - each is its own provider id, optional `#protocol` suffix
+GENERIC_CHANNELS=groq=https://api.groq.com/openai/v1;minimax=https://api.minimax.io/anthropic#anthropic
 ```
 
 - **Empty = disabled**: without `GENERIC_API_ENDPOINT` the channel does not exist in that deployment (absent from `/v1/models`, credentials page and ToS notices).
@@ -307,7 +307,8 @@ GENERIC_CHANNELS=groq=https://api.groq.com/openai/v1;nvidia=https://integrate.ap
 - **Endpoint validation**: with `GENERIC_ALLOWED_ENDPOINTS` set only listed hosts pass; when empty any **https** endpoint is allowed, and `http://` is only permitted for loopback (`localhost` / `127.0.0.1` / `::1`) — the credential is a real API key, so plain http to an internal host hands the key to anyone on that segment. Non-HTTP schemes such as `file://` are always rejected.
 - **Error mapping is the opposite of Zen / Kilo**: those have no credentials, so 401 just means "this model needs a paid key" → skip the channel; here **401/403 = dead key → hard disable**; 402 → out of balance, 429 → rate limited, 5xx → other.
 - **Capabilities**: chat and model listing. No check-in / growth / activity / refresh / quota queries; the corresponding tasks are skipped.
-- **Multiple channels** (`GENERIC_CHANNELS`): `name=endpoint` pairs separated by `;`. Each instance is a **separate provider** — its own stats key, throttle bucket, `@name` suffix, credential pool and `PROVIDER_PROXIES` entry. The name is the provider id: it must match `[a-z][a-z0-9_-]*`, be unique, and not be `generic` (use `GENERIC_API_ENDPOINT` for that one). Endpoints go through the **same** allowlist check as the built-in one (`GENERIC_ALLOWED_ENDPOINTS` applies to all instances) and share `GENERIC_MODELS`. ToS rating inherits the built-in `generic`'s green. The admin import dropdown lists these names — the backend ships them via `generic_providers` in `GET /api/credentials` rather than hard-coding them in the UI.
+- **Multiple channels** (`GENERIC_CHANNELS`): `name=endpoint[#protocol]` pairs separated by `;`. Each instance is a **separate provider** — its own stats key, throttle bucket, `@name` suffix, credential pool and `PROVIDER_PROXIES` entry. The name is the provider id: it must match `[a-z][a-z0-9_-]*`, be unique, and not be `generic` (use `GENERIC_API_ENDPOINT` for that one). Endpoints go through the **same** allowlist check as the built-in one (`GENERIC_ALLOWED_ENDPOINTS` applies to all instances, against the endpoint with the suffix stripped) and share `GENERIC_MODELS`. ToS rating inherits the built-in `generic`'s green. The admin import dropdown lists these names — the backend ships them via `generic_providers` in `GET /api/credentials` rather than hard-coding them in the UI.
+- **Optional protocol suffix**: default `#openai` (existing configs unchanged). With `#anthropic` the request goes to `{endpoint}/v1/messages` with `x-api-key` + `anthropic-version: 2023-06-01` and a Messages-shaped body (`system` / `max_tokens` at the top level); responses are folded back into neutral events, so the wire format for clients stays OpenAI. Use it for official plans that only expose an Anthropic-native endpoint (MiniMax M Plan's `https://api.minimax.io/anthropic`, Command Code, …). Such instances have no embeddings endpoint. Suffixes other than `openai` / `anthropic` fail config parsing at startup with a readable message.
 
 ### Per-channel outbound proxy (optional)
 
@@ -694,7 +695,7 @@ The authoritative list is `src/config.py`; every item is passed through `docker-
 | `OFFICEACE_ALLOWED_ENDPOINTS` | `https://agentarts.cn-southwest-2.myhuaweicloud.com` | Control plane only (model gateway is issued upstream) |
 | `OFFICEACE_CHAT_MIN_INTERVAL` | `0` | OfficeAce chat min interval; hot-reloadable |
 | `GENERIC_API_ENDPOINT` | `""` | Generic OpenAI-compatible upstream; empty = channel disabled |
-| `GENERIC_CHANNELS` | `""` | Extra generic upstream instances: `name=endpoint;name2=endpoint2`. Each is its own provider id (separate stats / throttle bucket / `@name` suffix / credential pool); endpoints use the same `GENERIC_ALLOWED_ENDPOINTS` check. Names must match `[a-z][a-z0-9_-]*`, be unique, and not be `generic` |
+| `GENERIC_CHANNELS` | `""` | Extra generic upstream instances: `name=endpoint[#protocol];name2=endpoint2`. Each is its own provider id (separate stats / throttle bucket / `@name` suffix / credential pool); endpoints use the same `GENERIC_ALLOWED_ENDPOINTS` check. `#protocol` is `openai` (default) or `anthropic` (native `/v1/messages` with `x-api-key` + `anthropic-version`). Names must match `[a-z][a-z0-9_-]*`, be unique, and not be `generic` |
 | `GENERIC_ALLOWED_ENDPOINTS` | `""` | Generic allowlist; empty = any **https** (`http://` only for loopback) |
 | `GENERIC_MODELS` | `""` | Static model list when upstream has no `/models` (comma-separated) |
 | `GENERIC_USER_AGENT` | `""` | Override outbound UA; empty = no custom UA |

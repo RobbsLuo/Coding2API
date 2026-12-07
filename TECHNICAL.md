@@ -209,7 +209,9 @@ UNKNOWN = None; EXHAUSTED = -1   # 0-100 已知；None 未知；-1 已耗尽
 - `GENERIC_ALLOWED_ENDPOINTS` 非空只放行名单；留空放行任意 https（`http://` 仅回环），拒绝非 HTTP scheme。请求体深拷 + 强制 `stream=true`；流式复用 `openai_chunk`；`/models` 失败回落 `GENERIC_MODELS`。无签到 / 成长 / 活跃 / 刷新 / 额度探测。
 - 向量：`POST {base}/embeddings` 透传（非流式，`input` 已归一成字符串数组），非 2xx 走 `classify_status` + `Retry-After`，2xx 缺 `data` 数组判协议违规；`/models` 条目按上游 `type == "embedding"` 或 id 含 `embed` / `bge` / `m3e` 推断 `model_type=embedding`（标准 OpenAI `/models` 没有能力字段，不推断则 RAG 客户端在 `/v1/models` 里看不到向量模型）。
 
-**多渠道（`GENERIC_CHANNELS`）**：`main.py::_generic_channel_endpoints` 解析 `名字=端点` 并用**同一套**端点校验，装配成多条 `GenericProvider`（各带 `id=名字` 与独立 pacer）。渠道 id 不是写到代码里的常量，而是配置值，所以消费点必须拿**本次装配**的 `ProviderCatalog`，漏一处就是「功能有但用不了」：
+**多渠道（`GENERIC_CHANNELS`）**：`main.py::_generic_channel_endpoints` 解析 `名字=端点[#协议]`（后缀缺省 `openai`，可写 `anthropic`）并用**同一套**端点校验（看到的是剥掉后缀的纯端点），装配成多条 `GenericProvider`（各带 `id=名字`、独立 pacer 与出站协议）。渠道 id 不是写到代码里的常量，而是配置值，所以消费点必须拿**本次装配**的 `ProviderCatalog`，漏一处就是「功能有但用不了」：
+
+**Anthropic 原生出站（`#anthropic`）**：`provider/generic/protocol.py` 做请求/响应双向转换，`GenericClient` 只多一个端点 + 鉴权头分支。请求打 `{端点}/v1/messages`，头用 `x-api-key` + `anthropic-version: 2023-06-01`（**不**带 `Authorization: Bearer`），体把 chat 的 `system` 消息折成顶层 `system`、`max_tokens` 提到顶层（缺省 8192）、`tools.parameters` 翻成 `input_schema`、连续 `tool` 消息合并成一条 user 的多个 `tool_result`、data URL 图片拆成 `base64` 块。响应侧 `AnthropicStreamParser` 按事件累积（正文逐片发，工具参数攒到 `content_block_stop` 才整块发，因为 `partial_json` 不保证可解析），`message_stop` 补 usage + finish，出口仍是 OpenAI `chat.completion(.chunk)`。错误分类复用 `classify_status`，没有新增异常路径；这类实例没有 `/embeddings`，调用显式报协议违规。
 
 1. `engine/model_resolver.py::ProviderCatalog`——内置渠道静态元组 + 本 app 的 `dynamic` 名字，**不可变值**，`build_app` 构造一次后注入 executor / 路由 / 别名解析；构造即校验动态名与内置重名（直接抛，不留半污染状态）。`@渠道` 与别名解析一律用它，直接读 `KNOWN_PROVIDERS` 会把动态渠道判成未知（同进程第二个 app 也不会串味）。
 2. `provider/tos.py::tos_for(provider_id, catalog)`——未登记名字回落 `_UNKNOWN`（gray）。动态渠道按 `catalog.dynamic` 判定并沿用 `generic` 的 green：同一类凭证（部署者自己的 Bearer key），不因名字不同降级。导入期 `_MISSING` 只校验**内置**渠道。

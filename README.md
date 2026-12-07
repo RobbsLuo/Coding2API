@@ -329,8 +329,8 @@ Qwen Code 的 Qwen Subscription 档（PROPOSAL §8.3 首批）。聊天走 OpenA
 GENERIC_API_ENDPOINT=https://api.example.com/v1
 GENERIC_MODELS=gpt-6.2,kimi-k3.1-pro     # 可选：上游没有 /models 时的静态表
 GENERIC_CHAT_MIN_INTERVAL=0               # 可选：压低 RPM
-# 可选：额外实例（多渠道）——每条一个独立渠道 id
-GENERIC_CHANNELS=groq=https://api.groq.com/openai/v1;nvidia=https://integrate.api.nvidia.com/v1
+# 可选：额外实例（多渠道）——每条一个独立渠道 id，可选 `#协议` 后缀
+GENERIC_CHANNELS=groq=https://api.groq.com/openai/v1;minimax=https://api.minimax.io/anthropic#anthropic
 ```
 
 - **留空 = 不启用**：`GENERIC_API_ENDPOINT` 为空的部署里没有这条渠道（`/v1/models`、凭证页、ToS 提示都不出现）。
@@ -338,7 +338,8 @@ GENERIC_CHANNELS=groq=https://api.groq.com/openai/v1;nvidia=https://integrate.ap
 - **端点校验**：`GENERIC_ALLOWED_ENDPOINTS` 非空只放行名单内；留空放行任意 **https** 端点。`http://` 仅允许回环（`localhost` / `127.0.0.1` / `::1`）——凭证是真实 API key，明文 http 打内网等于把 key 交给同网段任何人。内网自建请配 https（自签可走反代）或只监听回环 + 隧道。任何情况下都拒 `file://` 等非 HTTP scheme。
 - **错误分类与 Zen / Kilo 相反**：那两家无凭证，401 只是「要付费 key」→ 跳过渠道；这里 **401/403 = key 废了 → 硬禁用**；402 → 余额不足，429 → 限流，5xx → 其它。
 - **能力**：聊天、模型列表。无签到 / 成长 / 活跃上报 / 刷新 / 额度查询，对应任务自动跳过。
-- **多渠道**（`GENERIC_CHANNELS`）：`名字=端点` 用 `;` 分隔，每个实例是一条**独立渠道**——独立统计键、独立节流桶、独立 `@名字` 后缀、独立凭证池、独立 `PROVIDER_PROXIES` 条目。名字即渠道 id，须匹配 `[a-z][a-z0-9_-]*`、不得与内置渠道重名、不得叫 `generic`（内置那条请用 `GENERIC_API_ENDPOINT`）。端点走与内置那条**同一份**白名单校验（`GENERIC_ALLOWED_ENDPOINTS` 对全部实例生效），`GENERIC_MODELS` 静态表也共用。ToS 评级沿用 `generic` 的 green。管理台的导入下拉会列出这些名字（后端 `GET /api/credentials` 的 `generic_providers` 下发，前端不穷举）。
+- **多渠道**（`GENERIC_CHANNELS`）：`名字=端点[#协议]` 用 `;` 分隔，每个实例是一条**独立渠道**——独立统计键、独立节流桶、独立 `@名字` 后缀、独立凭证池、独立 `PROVIDER_PROXIES` 条目。名字即渠道 id，须匹配 `[a-z][a-z0-9_-]*`、不得与内置渠道重名、不得叫 `generic`（内置那条请用 `GENERIC_API_ENDPOINT`）。端点走与内置那条**同一份**白名单校验（`GENERIC_ALLOWED_ENDPOINTS` 对全部实例生效，看到的是剥掉后缀的纯端点），`GENERIC_MODELS` 静态表也共用。ToS 评级沿用 `generic` 的 green。管理台的导入下拉会列出这些名字（后端 `GET /api/credentials` 的 `generic_providers` 下发，前端不穷举）。
+- **可选协议后缀**：缺省 `#openai`（存量配置行为不变）。写 `#anthropic` 时出站改打 `{端点}/v1/messages`，鉴权换 `x-api-key` + `anthropic-version: 2023-06-01` 头、体按 Messages 形状（`system` / `max_tokens` 顶层字段），响应折回中立事件后照旧对外发 OpenAI 形状——用于只给 Anthropic 原生出口的官方套餐（MiniMax M Plan 的 `https://api.minimax.io/anthropic`、Command Code 等）。这类实例没有向量端点。非 `openai` / `anthropic` 的后缀在配置解析期就报中文错误、服务不启动。
 
 ### 按渠道出站代理（可选）
 
@@ -734,7 +735,7 @@ uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqli
 | `OFFICEACE_ALLOWED_ENDPOINTS` | `https://agentarts.cn-southwest-2.myhuaweicloud.com` | 只需控制面（模型网关由上游下发） |
 | `OFFICEACE_CHAT_MIN_INTERVAL` | `0` | OfficeAce 聊天最小间隔；可热更 |
 | `GENERIC_API_ENDPOINT` | `""` | 通用 OpenAI 兼容上游；留空 = 不启用该渠道 |
-| `GENERIC_CHANNELS` | `""` | 额外通用上游实例：`名字=端点;名字2=端点2`。每个实例独立渠道 id（独立统计/节流/`@名字`/凭证池），端点沿用 `GENERIC_ALLOWED_ENDPOINTS` 校验；名字须匹配 `[a-z][a-z0-9_-]*` 且不得重名/叫 `generic` |
+| `GENERIC_CHANNELS` | `""` | 额外通用上游实例：`名字=端点[#协议];名字2=端点2`。每个实例独立渠道 id（独立统计/节流/`@名字`/凭证池），端点沿用 `GENERIC_ALLOWED_ENDPOINTS` 校验；`#协议` 可选 `openai`（缺省）/ `anthropic`（出站改打 `/v1/messages`，`x-api-key` + `anthropic-version`）；名字须匹配 `[a-z][a-z0-9_-]*` 且不得重名/叫 `generic` |
 | `GENERIC_ALLOWED_ENDPOINTS` | `""` | 通用上游白名单；留空 = 放行任意 **https**（`http://` 仅回环） |
 | `GENERIC_MODELS` | `""` | 上游无 `/models` 时的静态模型表（逗号分隔） |
 | `GENERIC_USER_AGENT` | `""` | 覆盖出站 UA；空 = 不发自定义 UA |

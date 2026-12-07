@@ -12,6 +12,7 @@
 
 - 日志页支持按渠道 / 账号筛选，排障不再只能全表 grep。
 - Anthropic 出口提供 `anthropic/<channel>/<model>` 合成模型列表，客户端可直接点名渠道模型。
+- `generic` 渠道的 `GENERIC_CHANNELS` 条目支持可选协议后缀 `名字=端点#anthropic`：出站改打 Anthropic 原生 `/v1/messages`（`x-api-key` + `anthropic-version`），接 MiniMax M Plan、Command Code 这类只给 Anthropic 出口的官方套餐；无后缀行为不变，未知后缀启动即报错。
 - 登录限流新增跨 IP 的用户名维度窗口，换 IP 撞库同样受控。
 - 发布镜像改为 `amd64` + `arm64` 多架构构建。
 - 新增本变更日志与 Release 正文生成，发布时附带可读的变更摘要。

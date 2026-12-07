@@ -47,8 +47,8 @@ def test_channels_parsed_in_order():
         GENERIC_CHANNELS="groq=https://api.groq.com/openai/v1;"
                          "nvidia=https://integrate.api.nvidia.com/v1")
     assert settings.generic_channel_endpoints == (
-        ("groq", "https://api.groq.com/openai/v1"),
-        ("nvidia", "https://integrate.api.nvidia.com/v1"),
+        ("groq", "https://api.groq.com/openai/v1", "openai"),
+        ("nvidia", "https://integrate.api.nvidia.com/v1", "openai"),
     )
 
 
@@ -56,14 +56,14 @@ def test_channels_tolerate_trailing_semicolon():
     """结尾 `;` 留空段静默跳过（与 PROVIDER_PROXIES 同方针）。"""
     settings = _settings(GENERIC_CHANNELS="groq=https://api.groq.com/v1;;")
     assert settings.generic_channel_endpoints == (
-        ("groq", "https://api.groq.com/v1"),)
+        ("groq", "https://api.groq.com/v1", "openai"),)
 
 
 def test_channels_name_lowercased():
     """名字统一小写：配置里写 `Groq` 与 `@groq` 必须能对上。"""
     settings = _settings(GENERIC_CHANNELS="Groq=https://api.groq.com/v1")
     assert settings.generic_channel_endpoints == (
-        ("groq", "https://api.groq.com/v1"),)
+        ("groq", "https://api.groq.com/v1", "openai"),)
 
 
 @pytest.mark.parametrize("raw, match", [
