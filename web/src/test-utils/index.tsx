@@ -91,7 +91,7 @@ const DEFAULT_ROUTES: Record<string, unknown> = {
   // 未回填提示不出现。需要提示态的用例覆盖同名路由即可。
   "/api/stats/hourly-backfill": {
     pending: false, running: false, last_result: "idle", dismissed: false,
-    retention_days: 45,
+    retention_days: 45, dim_orphans: 0, hourly_orphans: 0,
   },
 };
 

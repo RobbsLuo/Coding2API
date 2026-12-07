@@ -23,8 +23,10 @@
   展开成 chat 的嵌套结构；无法表达的形状显式 400）
 - `max_output_tokens` → `max_tokens`（CB 上游只认后者，见 TECHNICAL §3.4）
 - `prompt_cache_key` → 透传，供会话粘性（§3.5）与上游使用
-- `store=true` / `previous_response_id` / `background=true` / 未知 `include`
-  → 400（本服务无状态，不假装支持）
+- `store=true` / `background=true` / 未知 `include` → 400（本服务无状态，
+  不假装支持）
+- `previous_response_id` 只校验类型并原样留在 `raw`：历史前缀由
+  `api/responses.py` 的会话缓存拼回（命中则不必重发全文；未命中那里报 400）
 - `include=["reasoning.encrypted_content"]` → **接受并忽略**：Codex CLI 每轮
   必带该值，400 会直接打死主客户端（见 TECHNICAL §3.7 实测表）
 """
@@ -438,9 +440,12 @@ def parse_responses_request(body: Any) -> ChatRequest:
         raise InvalidRequest("store must be a boolean")
     if store is True:
         raise InvalidRequest("store=true is not supported: this gateway is stateless")
-    if "previous_response_id" in body and body["previous_response_id"] is not None:
-        raise InvalidRequest(
-            "previous_response_id is not supported: send the full input each turn")
+    # `previous_response_id` 由出口层（`api/responses.py`）查会话缓存并拼回
+    # 历史前缀；这里只保证类型，别把非字符串当 id 传下去（查不到会静默 400，
+    # 类型错就该在解析期报清楚）。
+    previous = body.get("previous_response_id")
+    if previous is not None and not isinstance(previous, str):
+        raise InvalidRequest("previous_response_id must be a string")
     if body.get("background") is True:
         raise InvalidRequest("background=true is not supported by this gateway")
     include = body.get("include")

@@ -272,6 +272,14 @@ def test_include_only_encrypted_reasoning_allowed():
         {"input": "hi", "include": ["reasoning.encrypted_content"]})
     assert "include" not in request.raw
 
+def test_previous_response_id_is_accepted_for_session_stitching():
+    """带历史 id 不再 400：拼接由出口层的会话缓存做（不回传上游）。"""
+    request = parse_responses_request(
+        {"input": "hi", "previous_response_id": "resp_1"})
+    assert request.messages == [{"role": "user", "content": "hi"}]
+    assert "previous_response_id" not in request.raw
+
+
 def test_stream_flag_flows_through():
     assert parse_responses_request({"input": "hi", "stream": True}).stream is True
 
@@ -283,7 +291,7 @@ def test_stream_flag_flows_through():
     ({"input": [{"type": "reasoning"}]}, "at least one message"),
     ({"input": "hi", "store": True}, "store=true"),
     ({"input": "hi", "store": "true"}, "store must be a boolean"),
-    ({"input": "hi", "previous_response_id": "resp_1"}, "previous_response_id"),
+    ({"input": "hi", "previous_response_id": 5}, "must be a string"),
     ({"input": "hi", "background": True}, "background=true"),
     ({"input": "hi", "include": "x"}, "include must be an array"),
     ({"input": "hi", "include": ["other"]}, "include ['other']"),

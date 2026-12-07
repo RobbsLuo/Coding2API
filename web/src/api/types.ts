@@ -1153,4 +1153,11 @@ export interface StatsHourlyBackfillStatus {
   dismissed: boolean;
   /** 明细保留期（天）：更早的历史不可恢复，文案要如实说明 */
   retention_days: number;
+  /**
+   * 孤儿行：汇总里有、明细已无的全维度汇总行数。只统计明细仍在保留期内的小时。
+   * 重算（整行 REPLACE、不删行）消不掉它们，故与 `pending` 判定无关，只供诊断。
+   */
+  dim_orphans: number;
+  /** 孤儿行：小时汇总侧同上口径的行数。 */
+  hourly_orphans: number;
 }

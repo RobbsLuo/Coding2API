@@ -12,7 +12,7 @@
 
 ## 特性
 
-- **多协议出口**：`/v1/chat/completions`（流式 / 非流式）、`/v1/completions`、`/v1/responses`（Codex CLI）、`/v1/messages`（Claude Code）、`/v1beta/models/{m}:{generateContent,streamGenerateContent}`（Gemini SDK）、`/v1/embeddings`、`/v1/models`、`/v1/user/balance`、内置检索 `/v1/tools/search` + `/v1/fetch`。
+- **多协议出口**：`/v1/chat/completions`（流式 / 非流式）、`/v1/completions`、`/v1/responses`（Codex CLI）、`/v1/messages`（Claude Code）、`/v1beta/models/{m}:{generateContent,streamGenerateContent}`（Gemini SDK）、`/v1beta/openai/models`（Gemini SDK 走 OpenAI 兼容 base_url 时列模型）、`/v1/embeddings`、`/v1/models`、`/v1/user/balance`、内置检索 `/v1/tools/search` + `/v1/fetch`（另有 Codex CLI 形状的 `/v1/alpha/search`）。
 - **统一调度**：扁平名按健康度选号，`模型@渠道` 强制。顺序：免费渠道 → 在途最少 → 到期额度（36h 主窗口，打平比 7 天）→ 健康度 / 分级冷却 → 同分按 id。凭证**权重**（`-1000..1000`）只在同一健康档内重排；目录里的 x0 按最近 24h 实测扣费校准。模型级限流只避让该模型；多轮对话粘同一凭证。
 - **凭证池与角色**：admin 维护、全员共享、`APP_SECRET` 加密入库；设备码 / OAuth 登录、多账号切换、额度探测、签到、token 预刷新。三角色 `admin` / `operator` / `viewer`，一次性激活、首登改密、改角色 / 停用即时吊销会话，登录与写操作留审计。
 - **模型列表按凭证加载**：只列有可用凭证的渠道，无幽灵模型；目录落盘，重启即用。
@@ -370,7 +370,7 @@ codex -c "model_providers.coding2api={ name='coding2api', base_url='http://127.0
       -c model_provider=coding2api -c model='glm-5.2' '你的任务'
 ```
 
-支持文本、流式正文、思考摘要、函数工具、`finish_reason=length` → `response.incomplete`；`text.format` → chat `response_format`；part `input_text` / `text` / `output_text` → text，`input_image` → `image_url`。**不支持** `store=true` / `previous_response_id` / `input_file` → 400；`include=["reasoning.encrypted_content"]` 收但忽略。工具表：`function` 直译；`namespace` 只展开默认 `functions` 组（其余丢弃——客户端按 `(namespace, name)` 查表，展平名会被当成不存在的工具）；`web_search` / `web_search_preview` 由**网关自己执行**（同一套 `/v1/tools/search` 能力：模型白名单与配额准入之后、调上游之前用最后一条 user 文本检索，命中插到首条 `system` 消息供引用，并在 `output[0]` 回填一条带 `action.query` + `results` 的 `web_search_call`；检索失败 → 可读 400，不静默丢弃）；`tool_search` / `image_generation` / `file_search` / `custom`（freeform `apply_patch`）等其余托管工具仍**跳过不报错**。
+支持文本、流式正文、思考摘要、函数工具、`finish_reason=length` → `response.incomplete`；`text.format` → chat `response_format`；part `input_text` / `text` / `output_text` → text，`input_image` → `image_url`。**不支持** `store=true` / `input_file` → 400；`previous_response_id` **支持**（服务端拼回历史）：按「响应 id + api key + 模型」把上一轮的最小前缀（chat messages + 正文，落 SQLite `response_sessions`）拼回 `input`，客户端每轮只发增量；未命中（不属于本 Key / 本模型、超过 `RESPONSES_SESSION_TTL_SECONDS`（默认 86400）或被 `RESPONSES_SESSION_MAX_PER_KEY`（默认 200，按最旧淘汰）挤掉、或上一轮含工具调用）→ 400 并提示全量重发。`RESPONSES_SESSION_CACHE=false` 关闭该特性（恢复一律 400、要求全量重发）；`include=["reasoning.encrypted_content"]` 收但忽略。工具表：`function` 直译；`namespace` 只展开默认 `functions` 组（其余丢弃——客户端按 `(namespace, name)` 查表，展平名会被当成不存在的工具）；`web_search` / `web_search_preview` 由**网关自己执行**（同一套 `/v1/tools/search` 能力：模型白名单与配额准入之后、调上游之前用最后一条 user 文本检索，命中插到首条 `system` 消息供引用，并在 `output[0]` 回填一条带 `action.query` + `results` 的 `web_search_call`；检索失败 → 可读 400，不静默丢弃）；`tool_search` / `image_generation` / `file_search` / `custom`（freeform `apply_patch`）等其余托管工具仍**跳过不报错**。
 
 `POST /v1/responses/compact`（Codex 长会话的服务端压缩）**不提供服务端压缩** → 鉴权与 `/v1/responses` 同一依赖（无 Key 401），命中后返回 400 `invalid_request` 可读错误（提示客户端侧压缩或改用 `/v1/responses`），而不是裸 404 让客户端弹无关兜底文案；该路径早退，不选号、不占凭证、不写 usage / 成本统计、不参与冷却。真做服务端摘要另评估。
 
@@ -394,7 +394,7 @@ claude
 - **缓存命中**：usage 拆两笔——`input_tokens` 只计未命中，命中另记 `cache_read_input_tokens`。
 - **`count_tokens`**：本地估算，不转发。**图片**：`image` 块归一为 chat `image_url`。
 - **不支持 → 400**：`document` 块、`source.type=file`、Anthropic 服务端工具。
-- **`cache_control` 透传**（默认开）：落点同 Anthropic（`system`、内容块、`tool_result` / `tool_calls` 顶层、`tools` 顶层），只校验结构。实测 codebuddy / codebuddy_intl / trae / qoder / codearts / kilo 接受；zen、小浣熊、灵犀未验证。脚本 `scripts/probe_cache_control.py`。
+- **`cache_control` 透传**（默认开）：落点同 Anthropic（`system`、内容块、`tool_result` / `tool_calls` 顶层、`tools` 顶层），只校验结构。实测 codebuddy / codebuddy_intl / trae / qoder / codearts / kilo 接受；zen 因上游 `403 FreeTierError`、officeace / 小浣熊 / 灵犀因探针环境无凭证，均记为**无法验证**（三态口径与逐家依据见 `PROPOSAL.md` §7.1）。脚本 `scripts/probe_cache_control.py`（默认干跑，真实出站需 `--real-upstream`）。
 
 ### Gemini（google-genai / REST）
 
@@ -403,12 +403,12 @@ export GEMINI_API_KEY=sk-你的key
 export GOOGLE_GENAI_BASE_URL=http://127.0.0.1:8000   # SDK 自拼 /v1beta
 ```
 
-- **入口**：`POST /v1beta/models/{model}:generateContent`、`:streamGenerateContent`（`?alt=sse`）、`:countTokens`；`GET /v1beta/models`。鉴权 `x-goog-api-key` → `?key=` → `Authorization: Bearer`。
+- **入口**：`POST /v1beta/models/{model}:generateContent`、`:streamGenerateContent`（`?alt=sse`）、`:countTokens`；`GET /v1beta/models`。鉴权 `x-goog-api-key` → `?key=` → `Authorization: Bearer`。另有 OpenAI 兼容别名 `GET /v1beta/openai/models`（`base_url` 填 `.../v1beta/openai` 时 SDK 调它，返回体与 `/v1/models` 一致，额外收 `x-api-key`）。
 - **入站映射**：`contents[].parts`（`text` / `inlineData` / `functionCall` / `functionResponse`）、`systemInstruction`、`generationConfig`、`tools[].functionDeclarations`、`toolConfig.functionCallingConfig`。
 - **出站**：`candidates[].content.parts`（text / thought / functionCall）+ `finishReason` + `usageMetadata`；流式每帧一个完整响应，终止帧带 `finishReason`（无 `[DONE]`）。
 - **不支持 → 400**：服务端工具（`googleSearch` / `codeExecution` / `retrieval`）、`candidateCount != 1`、非 `text/plain` / `application/json` 的 `responseMimeType`。`thinkingConfig` / `topK` 丢弃。
 
-### 内置检索（`/v1/tools/search`、`/v1/fetch`）
+### 内置检索（`/v1/tools/search`、`/v1/alpha/search`、`/v1/fetch`）
 
 上游 CodeBuddy 官方 CLI 自带 web search 与抓取，本服务开成独立出口——**不接第三方搜索 API**，零外部依赖。
 
@@ -423,6 +423,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 ```
 
 - **搜索入参**：`query`（必填，≤1000 字）、`max_results`（默认 5，夹到 1–20）、`allowed_domains`、`blocked_domains`（拼成 `-site:`）、`freshness`；出参 `{provider, results:[{title,url,snippet,site?,favicon?}], total_results, response_time_ms}`。
+- **Alpha 出口**（`/v1/alpha/search`）：入参同时接受 Codex CLI 的真实形状 `{"commands":{"search_query":[{"q":"…"}]}}` 与上面的 `{query}`（外层 `max_results` 等字段照旧生效）；出参在原生字段外补 `results[].text`（缺 `snippet` 时回填）与 `output`——**字符串**，每条按「标题 / URL / 正文」拼成一段，空结果为空串。
 - **抓取入参**：`url`（仅 http/https）、`prompt`、`max_length`（默认 20 万字符）；出参 `{url, content, content_type}`，上游**只接受文本页**。
 - **调度与失败**：走同一凭证池，403 自动换号；上游业务码拒绝 → 400 / 429 / 403，无可用凭证 → 503 + `Retry-After`，上游 5xx → 502。
 - **不落用量明细**（不消耗 token，落库会污染口径）；仅 CodeBuddy（国内 / 国际）实现。
@@ -900,10 +901,12 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/api/users   # 期
 前提：Docker Compose ≥ 2.24（覆盖文件用了 `!override`）、域名 A / AAAA 已指向本机、80 与 443（tcp + udp）空闲（80 留给 ACME HTTP-01）。
 
 ```bash
-PUBLIC_DOMAIN=ai-api.example.com     # 必填：证书按它签发
+PUBLIC_DOMAIN=ai-api.example.com     # 必填：证书与该域名的 Host 白名单都按它
+# PUBLIC_BASE_URL=https://tunnel.example.com  # 可选：只覆盖对外基址（回调 / HSTS）
+#                                     # 它不能替代 PUBLIC_DOMAIN——Caddy 站点名仍取后者
 ACME_EMAIL=ops@example.com           # 域名模式必填：Let's Encrypt 到期通知
 # TLS_MODE=                          # 留空 = 自动申请证书；公网 IP 自签填 internal
-# ALLOWED_HOSTS 留空即可：空 = 放行本地回环 + PUBLIC_BASE_URL 的主机名
+# ALLOWED_HOSTS 留空也可以：public 覆盖文件会把 PUBLIC_DOMAIN 拼进白名单
 ```
 
 ```bash
@@ -916,10 +919,10 @@ curl -fsS https://ai-api.example.com/health
 
 | 改动 | 为什么 |
 |---|---|
-| 应用端口改绑 `127.0.0.1:${PORT}` | 不给明文 http 留旁路，入口只能走 Caddy |
+| 应用端口改绑 `${APP_BIND_ADDR:-127.0.0.1}:${PORT}`（**宿主侧**） | 暴露面只由这条映射决定：默认绑回环 → 入口只能走 Caddy，不留明文 http 旁路。需要局域网直连（如回源进程跑在另一台）时才把 `APP_BIND_ADDR` 写成宿主那张网卡的 IP（如 `192.168.31.20`）；Docker Desktop / colima 的 VM 里绑宿主 LAN IP 常报 `cannot assign requested address`，那就退回留空，**别改成 `0.0.0.0`** |
 | `TRUST_PROXY=true` | 前面恰好一层 Caddy，Key 的 `allowed_ips` 才看得到真实来源 IP |
 | `ALLOWED_HOSTS` 补域名 + `127.0.0.1` | 非空即完全替换语义：`.env` 已有值会顶掉域名（全站 400）；漏回环会让容器 healthcheck 判 400 |
-| `HOST=0.0.0.0` | `.env.example` 的 `HOST=127.0.0.1` 会让容器只监听回环，Caddy 连不上 |
+| `HOST=0.0.0.0`（**容器内**） | 容器内只有绑 `0.0.0.0` 才能被同 compose 网络的 Caddy 连上；`.env.example` 的 `HOST=127.0.0.1` 只管非容器直跑，在容器里被覆盖。别把“容器内监听”和上面那条“宿主侧暴露”混为一谈 |
 | 新增 Caddy 服务（`deploy/caddy/`） | 自动 HTTPS + HTTP→HTTPS 308；`flush_interval -1` 保流式逐帧；覆盖式写 `X-Forwarded-For`；反代不设超时（交给应用的 `STREAM_*` / `UPSTREAM_COMPLETE_TIMEOUT_SECONDS`） |
 | `TLS_MODE` | `acme`（默认，域名）自动申请；`internal`（公网 IP）用 Caddy 自带 CA 自签 |
 | `/metrics` 返 404 | 该端点默认无鉴权，公网入口直接摘掉；需要时在宿主 `curl 127.0.0.1:${PORT}/metrics` |
@@ -1001,6 +1004,19 @@ launchctl print gui/$(id -u)/com.coding2api.frpc | grep -E 'state|pid'
 | 裸跑 | 终端 stderr | 无 | 自行重定向并轮转 |
 
 > **macOS 不要用 newsyslog**：它只做 rename 式轮转，launchd 给进程的 fd 仍指向旧 inode——轮转后继续写进已归档文件，新路径直到下次重启才出现（本机实测丢过 21.7h）。`rotate-logs.sh` 走「拷贝 → 压缩 → 截断」，与 Linux 侧 `copytruncate` 同语义。
+
+### 可用性看门狗（macOS，可选）
+
+`scripts/watchdog.sh` 每 30s 探一次 `coding2api` 容器，连续 90s 探不到运行中的实例才 `docker compose up -d`——`restart: unless-stopped` 救不了被 compose 删掉的容器（「容器已删、新容器未建」的中间态），只能靠外部拉起。正常部署的秒级 stop→create 窗口不会被打断。
+
+```bash
+./scripts/install-launchd.sh watchdog              # 装 com.coding2api.watchdog（渲染 plist + 加载）
+launchctl print gui/$(id -u)/com.coding2api.watchdog | grep -E 'state|last exit'
+launchctl bootout gui/$(id -u)/com.coding2api.watchdog   # 停用
+./scripts/install-launchd.sh watchdog --uninstall  # 停用并移除 plist
+```
+
+模板 `deploy/launchd/com.coding2api.watchdog.plist`：`StartInterval` 30s、`RunAtLoad=false`（不打扰主服务冷启动），日志 `logs/watchdog.log`（脚本自身超 5 MiB 原子自截断，`deploy/logrotate/coding2api` 也有对应段）。该任务**不写 `DATA_DIR`**，因此不受 `install-launchd.sh` 的双写防护约束——主服务在容器里跑时，看门狗恰恰是它的兜底。
 
 级别用 `LOG_LEVEL`（默认 `INFO`）；**审计日志 = INFO 级**，调到 `WARNING` 一并关掉。
 
