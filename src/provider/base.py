@@ -657,6 +657,13 @@ def business_codes(text: str) -> frozenset[int]:
     return frozenset(_code_value(match) for match in _BUSINESS_CODE_RE.findall(text))
 
 
+# 这些容器下的键是**用户数据**（属性名/定义名），不是 schema 关键字：
+# `properties: {"pattern": {...}}` 是名为 pattern 的属性，grep 类工具的
+# `properties.pattern` 就是它。往数据里递归会把用户的属性整个洗掉。
+_PATTERN_DATA_KEYS = frozenset({"properties", "$defs", "definitions",
+                                "dependentSchemas", "patternProperties"})
+
+
 _PATTERN_DROP_NUL = "nul"
 _PATTERN_DROP_COMPILE = "compile_error"
 _PATTERN_DROP_TYPE = "type"
@@ -704,6 +711,29 @@ def _clean_schema_patterns(node: Any, *, tool: str, channel: str) -> Any:
     for key, value in node.items():
         if key == "pattern":
             continue
+        # properties/$defs 里的**键**是属性名/定义名，不能当关键字看；值仍是 schema
+        clean_child = (_clean_data_map if key in _PATTERN_DATA_KEYS
+                       else _clean_schema_patterns)
+        cleaned = clean_child(value, tool=tool, channel=channel)
+        if cleaned is not value:
+            out[key] = cleaned
+            changed = True
+    return out if changed else node
+
+
+def _clean_data_map(node: Any, *, tool: str, channel: str) -> Any:
+    """数据容器的值表（属性名 → schema）：键当数据、值继续当 schema 洗。"""
+    if isinstance(node, list):
+        cleaned = [_clean_data_map(item, tool=tool, channel=channel)
+                   for item in node]
+        if all(new is old for new, old in zip(cleaned, node, strict=True)):
+            return node
+        return cleaned
+    if not isinstance(node, dict):
+        return node
+    changed = False
+    out = dict(node)
+    for key, value in node.items():
         cleaned = _clean_schema_patterns(value, tool=tool, channel=channel)
         if cleaned is not value:
             out[key] = cleaned

@@ -177,3 +177,68 @@ def test_multiple_tools_cleaned_independently():
     assert out["tools"][0] is good
     assert out["tools"][1] is not bad
     assert out["tools"][1]["function"]["parameters"] == {"properties": {"p": {}}}
+
+
+def test_property_named_pattern_is_data_not_keyword(caplog):
+    """名为 `pattern` 的属性是数据键：grep 类工具的 properties.pattern 不能被洗掉。"""
+    caplog.set_level(logging.DEBUG, logger="src.provider.base")
+    # grep 工具：用户要搜的正则就是名为 pattern 的属性，属性名不是关键字
+    grep = {"type": "string", "description": "要搜索的正则"}
+    schema = {
+        "type": "object",
+        "properties": {
+            "pattern": grep,
+            "file": {"type": "string", "pattern": "^/tmp/"},
+        },
+        "required": ["pattern"],
+    }
+    payload = {"tools": [_tool("grep", schema)]}
+
+    out = sanitize_tool_patterns(payload, channel="zen")
+
+    params = out["tools"][0]["function"]["parameters"]
+    assert params["properties"]["pattern"] is grep
+    assert params["properties"]["file"] == {"type": "string", "pattern": "^/tmp/"}
+    assert params["required"] == ["pattern"]
+    # 一个字段都没动 → 原对象返回，日志里也不该有丢弃记录
+    assert out is payload
+    assert _dropped(caplog) == []
+
+
+def test_definition_named_pattern_kept():
+    """`$defs`/`definitions` 里的定义名同样是数据键，不能整个删掉。"""
+    schema = {"$defs": {"pattern": {"type": "string"}},
+              "definitions": {"pattern": {"type": "integer"}},
+              "type": "object"}
+    payload = {"tools": [_tool("d", schema)]}
+
+    assert sanitize_tool_patterns(payload, channel="x") is payload
+
+
+def test_pattern_keyword_inside_named_pattern_property_still_cleaned(caplog):
+    """属性名 pattern 里的嵌套 schema 关键字仍要洗：只放行外层数据键。"""
+    caplog.set_level(logging.DEBUG, logger="src.provider.base")
+    schema = {"properties": {"pattern": {"type": "object", "properties": {
+        "re": {"type": "string", "pattern": "\u0000"}}}}}
+    payload = {"tools": [_tool("grep", schema)]}
+
+    out = sanitize_tool_patterns(payload)
+
+    assert out["tools"][0]["function"]["parameters"] == {
+        "properties": {"pattern": {"type": "object", "properties": {"re": {"type": "string"}}}}}
+    assert len(_dropped(caplog)) == 1
+
+
+def test_list_shaped_data_map_cleaned_and_unchanged():
+    """properties 写成数组（非常规但可解析）时键仍当数据、值仍洗。"""
+    params = {"properties": [{"pattern": {"pattern": "("}},
+                             {"q": {"type": "string"}}]}
+    payload = {"tools": [_tool("t", params)]}
+
+    out = sanitize_tool_patterns(payload)
+
+    assert out["tools"][0]["function"]["parameters"] == {
+        "properties": [{"pattern": {}}, {"q": {"type": "string"}}]}
+    # 数组里的值全干净 → 原对象返回（零拷贝）
+    clean = {"tools": [_tool("t", {"properties": [{"q": {"type": "string"}}]})]}
+    assert sanitize_tool_patterns(clean) is clean
