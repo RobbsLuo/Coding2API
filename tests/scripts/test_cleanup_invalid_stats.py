@@ -65,6 +65,10 @@ def test_delete_and_sync_hourly_aligns_aggregate(db):
     rows = [tuple(r) for r in conn.execute(
         "SELECT provider, model, requests FROM usage_hourly ORDER BY provider")]
     assert rows == [("codebuddy", "solo", 1)]
+    # 全维度表同口径清孤儿：否则失败趋势（/api/stats/error-trend）还报白打的失败
+    dim = [tuple(r) for r in conn.execute(
+        "SELECT provider, model, requests FROM usage_hourly_dim ORDER BY provider")]
+    assert dim == [("codebuddy", "solo", 1)]
 
 
 def test_main_preview_and_apply(db, tmp_path, capsys):
