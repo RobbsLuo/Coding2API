@@ -383,13 +383,14 @@ codex -c "model_providers.coding2api={ name='coding2api', base_url='http://127.0
 ### Anthropic Messages API（Claude Code）
 
 ```bash
-export ANTHROPIC_BASE_URL=http://127.0.0.1:8000
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8000/anthropic
 export ANTHROPIC_AUTH_TOKEN=sk-你的key     # 或 ANTHROPIC_API_KEY（走 x-api-key）
 claude
 ```
 
+- **入口**：`/anthropic` 前缀是 Anthropic 兼容链路（`/v1/models`、`/v1/messages`、`/v1/messages/count_tokens` 各一条同 handler 别名），所以 base 直接指 `.../anthropic`，Claude Code 拼出的 `{base}/v1/*` 全部命中；根的 `/v1/*` 保持原样。
 - **鉴权**：`x-api-key` 与 `Authorization: Bearer` 都接受（`/v1/models` 同）。
-- **模型名**：`GET /anthropic/v1/models` 返回 `anthropic/<渠道>/<模型>` 合成 id 列表（Anthropic 形状，`limit` 默认全量；被 `limit` 截断时 `has_more` 转 `true` 表示还有下一页；`after_id` / `before_id` 仍忽略，不做游标分页）——Claude Code 能从 `ANTHROPIC_BASE_URL` 直接列出来，也可以手填 `ANTHROPIC_MODEL=anthropic/<渠道>/<模型>`；`<渠道>` 即 `模型@渠道` 里的渠道 key（`codebuddy` / `trae` / `kilo` / `generic`，或 `GENERIC_CHANNELS` 里配的实例名），id 原样提交给 `/v1/messages` 就会钉死该渠道。
+- **模型名**：`GET /anthropic/v1/models` 返回 `anthropic/<渠道>/<模型>` 合成 id 列表（Anthropic 形状，`limit` 默认全量；被 `limit` 截断时 `has_more` 转 `true` 表示还有下一页；`after_id` / `before_id` 仍忽略，不做游标分页）——base 指 `.../anthropic` 时 Claude Code 直接列出合成 id，无需手填 `ANTHROPIC_MODEL`；要强制指定渠道再手填 `ANTHROPIC_MODEL=anthropic/<渠道>/<模型>`（base 指根路径时 `/v1/models` 仍是扁平名，也没有合成 id）；`<渠道>` 即 `模型@渠道` 里的渠道 key（`codebuddy` / `trae` / `kilo` / `generic`，或 `GENERIC_CHANNELS` 里配的实例名），id 原样提交给 `/v1/messages` 就会钉死该渠道。
 - **流式**：`message_start` → `content_block_*` → `message_delta` → `message_stop`，无 `[DONE]`；thinking 块在 `content_block_stop` 前补 `signature_delta`。
 - **缓存命中**：usage 拆两笔——`input_tokens` 只计未命中，命中另记 `cache_read_input_tokens`。
 - **`count_tokens`**：本地估算，不转发。**图片**：`image` 块归一为 chat `image_url`。

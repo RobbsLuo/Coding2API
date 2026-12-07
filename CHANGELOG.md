@@ -10,6 +10,7 @@
 
 ### Added
 
+- Anthropic 兼容链路的 `/anthropic` 前缀别名：`/anthropic/v1/messages`、`/anthropic/v1/messages/count_tokens` 复用同一 handler，与既有 `/anthropic/v1/models` 同前缀；`ANTHROPIC_BASE_URL` 指 `.../anthropic` 时列模型、发消息、计 token 全通，根路径 `/v1/*` 行为不变。`/anthropic/*` 同时纳入 SPA 的 JSON 404 前缀与请求访问日志（拼错端点不再回 200 HTML）。
 - 新增 `POST /v1/responses/compact` 路由（鉴权同 `/v1/responses`）：本服务不做服务端压缩，命中后返回可读 400 `invalid_request`（提示客户端侧压缩或改用 `/v1/responses`），不再裸 404；该路径早退，不选号、不占凭证、不写统计、不参与冷却。
 - 新增 `GET /v1beta/openai/models`（Gemini 的 OpenAI 兼容别名，与 new-api 同款）：`base_url` 指向 `/v1beta/openai` 时 SDK 列模型不再 404，返回体与 `/v1/models` 一字不差（复用 `serve_models`），鉴权额外收 `x-api-key`。
 - 新增第 13 个内置渠道 `opencode_go`（OpenCode Go 订阅档）：与 `zen` 同厂不同套餐，自带客户端与模型目录（`/inference/go`），三协议（OpenAI / Anthropic / Gemini）可选出站，必带 `x-opencode-session`，`401` 按真实 key 口径判 `DEAD`。
