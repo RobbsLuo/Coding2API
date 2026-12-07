@@ -109,7 +109,11 @@ def hour_range(conn, where: str, params: list[object]) -> tuple[int, int] | None
 
 
 def sync_hourly(conn, hours: tuple[int, int] | None) -> None:
-    """全量重算小时汇总，并清掉 `hours` 区间内已无明细对应的孤儿行。
+    """全量重算两张小时汇总，并清掉 `hours` 区间内已无明细对应的孤儿行。
+
+    `usage_hourly` 与 `usage_hourly_dim` 由同一条明细重算，删明细后**两张表**
+    都必须清孤儿：只清窄表会留下「dim 表还有该分组失败行、明细已经没了」的
+    不一致（凭证/Key 维度统计与失败趋势都读 dim 表）。
 
     `hours` 必须是**本次删除覆盖**的小时区间（见 `hour_range`）；None = 没有
     待删行，只重算不清孤儿。
@@ -126,3 +130,15 @@ def sync_hourly(conn, hours: tuple[int, int] | None) -> None:
         "    AND e.username = usage_hourly.username"
         "    AND e.provider = usage_hourly.provider"
         "    AND e.model = usage_hourly.model)", hours)
+    # dim 表多 3 个维度列，明细里的 NULL 在汇总表是 '' 哨兵（schema 注释），
+    # 匹配时用 COALESCE 归一，否则 NULL 维度行的孤儿永远清不掉。
+    conn.execute(
+        "DELETE FROM usage_hourly_dim WHERE hour_utc BETWEEN ? AND ? AND NOT EXISTS ("
+        "  SELECT 1 FROM usage_events e"
+        "  WHERE (e.ts / 3600) * 3600 = usage_hourly_dim.hour_utc"
+        "    AND e.username = usage_hourly_dim.username"
+        "    AND e.provider = usage_hourly_dim.provider"
+        "    AND e.model = usage_hourly_dim.model"
+        "    AND COALESCE(e.credential_id, '') = usage_hourly_dim.credential_id"
+        "    AND COALESCE(e.api_key_id, '') = usage_hourly_dim.api_key_id"
+        "    AND COALESCE(e.error_type, '') = usage_hourly_dim.error_type)", hours)

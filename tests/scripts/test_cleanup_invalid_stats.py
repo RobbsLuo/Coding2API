@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -65,6 +66,78 @@ def test_delete_and_sync_hourly_aligns_aggregate(db):
     rows = [tuple(r) for r in conn.execute(
         "SELECT provider, model, requests FROM usage_hourly ORDER BY provider")]
     assert rows == [("codebuddy", "solo", 1)]
+    # dim 表同样要重算并清孤儿：删掉的 trae/invalid_request 分组不得残留在 dim 里。
+    dim = [tuple(r) for r in conn.execute(
+        "SELECT provider, model, error_type, requests FROM usage_hourly_dim "
+        "ORDER BY provider")]
+    assert dim == [("codebuddy", "solo", "", 1)]
+
+
+_DIM_KEY = ("hour_utc", "username", "provider", "model",
+            "credential_id", "api_key_id", "error_type")
+
+
+def _dim_keys(conn, provider: str, error_type: str) -> list[tuple]:
+    """回读该 (provider, error_type) 在 dim 表里的分组键，不硬编码猜字段。"""
+    return [tuple(r) for r in conn.execute(
+        "SELECT hour_utc, username, provider, model, credential_id, api_key_id, "
+        "error_type FROM usage_hourly_dim WHERE provider = ? AND error_type = ?",
+        (provider, error_type))]
+
+
+def _dim_row(conn, key: tuple) -> tuple | None:
+    where = " AND ".join(f"{column} = ?" for column in _DIM_KEY)
+    row = conn.execute(
+        f"SELECT requests, ok_count FROM usage_hourly_dim WHERE {where}", key).fetchone()
+    return tuple(row) if row is not None else None
+
+
+def test_sync_hourly_deletes_dim_row_when_failure_count_hits_zero(db):
+    """白打明细删完后其失败计数归 0，dim 行必须整行删除（不留 count=0 残行）。"""
+    database, collector = db
+    collector.record(username="u", provider="trae", model="solo", ok=False,
+                     error_type="invalid_request")
+    collector.record(username="u", provider="codebuddy", model="solo", ok=True)
+    conn = database.connect()
+    keys = _dim_keys(conn, "trae", "invalid_request")
+    assert len(keys) == 1, "fixture 的该分组应只有一行 dim 汇总"
+    assert _dim_row(conn, keys[0]) == (1, 0)
+
+    stale = CLEANUP.stale_groups(conn)
+    assert CLEANUP.delete_stale(conn, stale) == 1
+    conn.commit()
+    CLEANUP.sync_hourly(conn, CLEANUP._deleted_hours(stale))
+
+    assert _dim_row(conn, keys[0]) is None, "分组键已无明细 → dim 行必须整行删除"
+    assert _dim_keys(conn, "trae", "invalid_request") == []
+
+
+def test_sync_hourly_keeps_permanent_dim_hours_outside_deleted_range(db):
+    """dim 表的孤儿清理同样只能碰被删区间：区间外的永久汇总行与计数都不许变。"""
+    database, collector = db
+    old = int(time.time()) - 200 * 86400
+    collector.record(username="u", provider="trae", model="solo", ok=False,
+                     error_type="invalid_request", now=old)
+    collector.record(username="u", provider="trae", model="solo", ok=False,
+                     error_type="invalid_request")
+    collector.record(username="u", provider="codebuddy", model="solo", ok=True)
+    collector.rollup_hourly()
+    conn = database.connect()
+    collector.purge_expired(90)                     # 明细没了，dim 汇总还在
+    old_hour = (old // 3600) * 3600
+    snapshot = tuple(conn.execute(
+        "SELECT requests, ok_count FROM usage_hourly_dim WHERE hour_utc = ?",
+        (old_hour,)).fetchone())
+    assert snapshot == (1, 0)
+
+    stale = CLEANUP.stale_groups(conn)               # 只剩最近那组白打明细
+    assert [group[:2] for group in stale] == [("trae", "solo")]
+    assert CLEANUP.delete_stale(conn, stale) == 1
+    conn.commit()
+    CLEANUP.sync_hourly(conn, CLEANUP._deleted_hours(stale))
+    assert tuple(conn.execute(
+        "SELECT requests, ok_count FROM usage_hourly_dim WHERE hour_utc = ?",
+        (old_hour,)).fetchone()) == snapshot
 
 
 def test_main_preview_and_apply(db, tmp_path, capsys):
