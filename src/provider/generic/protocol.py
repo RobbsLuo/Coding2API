@@ -197,8 +197,10 @@ def _tools(raw: Any) -> list[dict[str, Any]]:
 
 def _tool_choice(raw: Any) -> dict[str, Any] | None:
     if isinstance(raw, str):
-        return {"auto": {"type": "auto"}, "required": {"type": "any"},
-                "none": {"type": "none"}}.get(raw)
+        # Anthropic 的 tool_choice 只认 auto/any/tool：`none`（chat 语义「本次
+        # 禁用工具」）没有对应值，发 `{"type": "none"}` 必被上游 400。禁用工具
+        # 只能靠不传 `tools`，见 `anthropic_body` 里的 `tools_disabled` 分支。
+        return {"auto": {"type": "auto"}, "required": {"type": "any"}}.get(raw)
     function = raw.get("function") if isinstance(raw, dict) else None
     name = function.get("name") if isinstance(function, dict) else None
     if isinstance(name, str) and name:
@@ -252,7 +254,10 @@ def anthropic_body(payload: dict[str, Any], model: str) -> dict[str, Any]:
         sequences = [item for item in stop if isinstance(item, str) and item]
         if sequences:
             body["stop_sequences"] = sequences
-    tools = _tools(payload.get("tools"))
+    # `tool_choice=none` = 本次请求禁用工具：Anthropic 无对应 tool_choice 取值，
+    # 唯一表达方式是不下发 `tools`（否则默认 auto，模型仍可调工具）。
+    tools_disabled = payload.get("tool_choice") == "none"
+    tools = [] if tools_disabled else _tools(payload.get("tools"))
     if tools:
         body["tools"] = tools
     choice = _tool_choice(payload.get("tool_choice"))

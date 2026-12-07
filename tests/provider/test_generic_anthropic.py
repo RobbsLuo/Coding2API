@@ -210,7 +210,8 @@ def test_body_maps_tools_and_tool_choice():
 @pytest.mark.parametrize(("raw", "expected"), [
     ("auto", {"type": "auto"}),
     ("required", {"type": "any"}),
-    ("none", {"type": "none"}),
+    # Anthropic 不认 {"type": "none"}（必 400），禁用工具只能不下发 tools
+    ("none", None),
     ("weird", None),
     ({"type": "function", "function": {"name": "f"}}, {"type": "tool", "name": "f"}),
     ({"type": "function", "function": {}}, None),
@@ -219,6 +220,17 @@ def test_body_maps_tools_and_tool_choice():
 def test_body_tool_choice(raw, expected):
     body = anthropic_body({"messages": [], "tool_choice": raw}, "m")
     assert body.get("tool_choice") == expected
+
+
+def test_body_tool_choice_none_drops_tools():
+    body = anthropic_body({
+        "messages": [],
+        "tools": [{"type": "function", "function": {
+            "name": "f", "parameters": {"type": "object", "properties": {}}}}],
+        "tool_choice": "none",
+    }, "m")
+    assert "tools" not in body
+    assert "tool_choice" not in body
 
 
 def test_body_merges_consecutive_tool_results():
