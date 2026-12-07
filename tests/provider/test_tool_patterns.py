@@ -242,3 +242,10 @@ def test_list_shaped_data_map_cleaned_and_unchanged():
     # 数组里的值全干净 → 原对象返回（零拷贝）
     clean = {"tools": [_tool("t", {"properties": [{"q": {"type": "string"}}]})]}
     assert sanitize_tool_patterns(clean) is clean
+
+
+def test_non_container_data_map_untouched():
+    """properties 写成标量（脏 schema）：原样返回，不报错也不改。"""
+    payload = {"tools": [_tool("t", {"properties": "bad", "type": "object"})]}
+
+    assert sanitize_tool_patterns(payload) is payload
