@@ -298,22 +298,23 @@ def _generic_endpoint(config: Settings) -> str:
                              strip_slash=True)
 
 
-def _generic_channel_endpoints(config: Settings) -> list[tuple[str, str]]:
-    """解析 `GENERIC_CHANNELS` 的额外通用上游实例 → `[(名字, 端点), …]`。
+def _generic_channel_endpoints(config: Settings) -> list[tuple[str, str, str]]:
+    """解析 `GENERIC_CHANNELS` 的额外通用上游实例 → `[(名字, 端点, 协议), …]`。
 
     与内置那条同一套端点校验（`validate_generic_endpoint_allowed`，白名单
     `GENERIC_ALLOWED_ENDPOINTS` 对全部实例生效）：凭证同样是真 key，发错主机
-    等于泄密，没有理由因为「名字不同」放宽。解析（形状/重名）在
-    `Settings.generic_channel_endpoints`，这里只做端点合法性校验。
+    等于泄密，没有理由因为「名字不同」放宽。解析（形状/重名/协议后缀）在
+    `Settings.generic_channel_endpoints`，这里只做端点合法性校验（协议后缀已
+    剥离，白名单看到的是纯端点）。
     """
-    resolved: list[tuple[str, str]] = []
-    for name, endpoint in config.generic_channel_endpoints:
+    resolved: list[tuple[str, str, str]] = []
+    for name, endpoint, protocol in config.generic_channel_endpoints:
         validated = endpoint.strip().rstrip("/")
         if not validate_generic_endpoint_allowed(validated, config):
             raise ValueError(
                 f"GENERIC_CHANNELS {name!r} 的端点 {validated!r} 不合法"
                 f"（需 http(s)，非回环强制 https，且须在 GENERIC_ALLOWED_ENDPOINTS 内）")
-        resolved.append((name, validated))
+        resolved.append((name, validated, protocol))
     return resolved
 
 
@@ -668,7 +669,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     # app 就会把后建 app 的渠道当成自家合法渠道（串味）。
     # 重名校验在构造里做（先校验后返回，不留下半污染状态）。
     provider_catalog = ProviderCatalog(
-        tuple(name for name, _ in extra_generics))
+        tuple(name for name, _, _ in extra_generics))
     # 按渠道出站代理：启动期解析一次，装配时注入到各 provider 的
     # httpx client；运行中改值需重启（连接池已建立，见 provider/proxy.py）。
     # 用本 app 的 catalog 而非内置常量：否则给 `GENERIC_CHANNELS` 里配的
@@ -764,12 +765,13 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                 pacer=generic_pacer)}
             if generic_endpoint else {}
         ),
-        # 额外通用实例：与内置那条同构，仅渠道 id / 端点 / 代理不同。
+        # 额外通用实例：与内置那条同构，仅渠道 id / 端点 / 代理 / 协议不同。
         # 节流器各建一个（同渠道同凭证共桶，跨渠道不排队）。
         **{
             name: GenericProvider(
                 client=GenericClient(
                     endpoint=endpoint,
+                    protocol=protocol,
                     user_agent=config.generic_user_agent,
                     proxy=proxies.get(name)),
                 static_models=split_models(config.generic_models),
@@ -778,7 +780,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                             allow_concurrent=True),
                 id=name,
             )
-            for name, endpoint in extra_generics
+            for name, endpoint, protocol in extra_generics
         },
     }
     # 默认装配路径（生产）才种子无凭证渠道的虚拟凭证：测试注入自定义 registry

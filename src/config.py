@@ -19,6 +19,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from .auth.access import _parse_networks, split_entries
 from .netaddr import is_loopback_host
 from .observability.otlp import endpoint_problem as otlp_endpoint_problem
+from .provider.generic.protocol import split_protocol
 
 _CODEBUDDY_CN = "https://copilot.tencent.com"
 _CODEBUDDY_INTL = "https://www.codebuddy.ai"
@@ -776,29 +777,36 @@ class Settings(BaseSettings):
                      for e in self.generic_allowed_endpoints.split(",") if e.strip())
 
     @cached_property
-    def generic_channel_endpoints(self) -> tuple[tuple[str, str], ...]:
-        """额外通用上游实例 → `((名字, 端点), …)`；留空 = 只有内置 `generic`。
+    def generic_channel_endpoints(self) -> tuple[tuple[str, str, str], ...]:
+        """额外通用上游实例 → `((名字, 端点, 协议), …)`；留空 = 只有内置 `generic`。
 
         **严格解析**（启动期配置，与 `PROVIDER_PROXIES` 同方针）：名字非法、
         端点缺失、重名一律 `ValueError`——静默丢掉一条实例会让该渠道的凭证
         全部落到「未知渠道」，管理台里只是显示成原始 id，排查成本远高于启动
         失败。名字须匹配 `[a-z][a-z0-9_-]*`：它会进 `@名字` 后缀与统计键，
         带空格或大写会让 `resolve()` 与报表口径对不上。
+
+        条目可带可选协议后缀 `名字=端点#anthropic`（缺省 `openai`）：只给
+        Anthropic 原生 `/v1/messages` 的官方套餐（MiniMax M Plan 等）靠它接进来。
+        后缀非法直接 `ValueError`——静默当 OpenAI 发过去只会每次 404。
         """
         raw = self.generic_channels.strip()
         if not raw:
             return ()
-        seen: dict[str, str] = {}
+        seen: dict[str, tuple[str, str]] = {}
         for segment in raw.split(";"):
             segment = segment.strip()
             if not segment:
                 continue
-            name, sep, endpoint = segment.partition("=")
+            name, sep, target = segment.partition("=")
             name = name.strip().lower()
-            endpoint = endpoint.strip()
-            if not sep or not name or not endpoint:
+            if not sep or not name or not target.strip():
                 raise ValueError(
-                    f"GENERIC_CHANNELS 段格式非法（应为 名字=端点）: {segment!r}")
+                    f"GENERIC_CHANNELS 段格式非法（应为 名字=端点[#协议]）: {segment!r}")
+            endpoint, protocol = split_protocol(target.strip())
+            if not endpoint:
+                raise ValueError(
+                    f"GENERIC_CHANNELS 段格式非法（应为 名字=端点[#协议]）: {segment!r}")
             if not _GENERIC_CHANNEL_NAME.match(name):
                 raise ValueError(
                     f"GENERIC_CHANNELS 渠道名 {name!r} 非法：须匹配 [a-z][a-z0-9_-]*"
@@ -809,8 +817,9 @@ class Settings(BaseSettings):
                     "内置那条请用 GENERIC_API_ENDPOINT")
             if name in seen:
                 raise ValueError(f"GENERIC_CHANNELS 渠道名重复: {name!r}")
-            seen[name] = endpoint
-        return tuple(seen.items())
+            seen[name] = (endpoint, protocol)
+        return tuple((name, endpoint, protocol)
+                     for name, (endpoint, protocol) in seen.items())
 
     @cached_property
     def raccoon_allowed(self) -> tuple[str, ...]:
