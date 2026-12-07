@@ -1878,17 +1878,19 @@ class Executor:
 
         白名单由渠道声明（`provider.image_mime_whitelist`，缺省不拦），避免
         executor 写死一份渠道私有协议细节。只认 `data:` URL 的 mime：裸链接的
-        格式本地不可知，交上游裁决。
+        格式本地不可知，交上游裁决。**遍历全部图片**：多图混合载荷（png 在前、
+        tiff 在后）只校验首张就会整体放行，等于没拦。
         """
         provider = self._deps.providers.get(provider_id) if provider_id else None
         allowed = getattr(provider, "image_mime_whitelist", None)
         if not allowed:
             return None
-        mime = _first_image_mime(payload)
-        if mime is None or mime in allowed:
+        mimes = _image_mimes(payload)
+        bad = next((m for m in mimes if m not in allowed), None)
+        if bad is None:
             return None
         return InvalidRequest(
-            f"unsupported image format {mime!r}: this upstream only accepts "
+            f"unsupported image format {bad!r}: this upstream only accepts "
             f"{', '.join(sorted(allowed))}")
 
     def _redact_payload(self, payload: dict[str, Any],
@@ -3622,16 +3624,21 @@ def _is_data_event(event: Event) -> bool:
 _DATA_URL_MIME = re.compile(r"^data:([^;,]+)", re.IGNORECASE)
 
 
-def _first_image_mime(payload: dict[str, Any]) -> str | None:
-    """载荷里第一个 `image_url` 的 data URL mime（小写）；没有图片返回 None。
+def _image_mimes(payload: dict[str, Any]) -> list[str]:
+    """载荷里所有 `image_url` 的 data URL mime（小写），按出现顺序。
 
     只看 `messages[].content[]` 的 `image_url` 块：那是三个入站协议（chat /
     anthropic / responses）归一后的唯一图片形态。`tools` 侧不看——11133 的
     tools 语义由上游 schema 裁决，本仓不复制一份校验。
+
+    必须遍历**全部**图片：多图混合载荷（如 png 在前、tiff 在后）若只校验第一
+    张就会整体放行，把上游不收的格式放出去。畸形块静默跳过（宽松透传，交
+    上游裁决）。
     """
     messages = payload.get("messages")
     if not isinstance(messages, list):
-        return None
+        return []
+    mimes: list[str] = []
     for message in messages:
         if not isinstance(message, dict):
             continue
@@ -3647,8 +3654,8 @@ def _first_image_mime(payload: dict[str, Any]) -> str | None:
                 continue
             match = _DATA_URL_MIME.match(url)
             if match is not None:
-                return match.group(1).strip().lower()
-    return None
+                mimes.append(match.group(1).strip().lower())
+    return mimes
 
 
 def _event_kind(event: Event) -> ErrKind:

@@ -90,7 +90,7 @@ class Usage:
 | 请求自身无效 | 400 | 400（含 4001） | 400/404/422 | INVALID |
 
 - 回退链未出帧就用尽 → `invalid_request` 改判 400 JSON，含 11128 / 11115 / 11133 / 11135 / 11129 / 4001 语义。
-- **图片 mime 白名单**：CodeBuddy 渠道声明 `image_mime_whitelist`（`image/png`、`image/jpeg`、`image/jpg`、`image/webp`）；出站前检查 `messages[].content[].image_url` 的 data URL mime，白名单外直接 400（`unsupported image format 'image/tiff': this upstream only accepts …`），不发上游、不冷却凭证、不换号。不做 tiff→png 转码（上游试过又 revert）。
+- **图片 mime 白名单**：CodeBuddy 渠道声明 `image_mime_whitelist`（`image/png`、`image/jpeg`、`image/jpg`、`image/webp`）；出站前遍历 `messages[].content[].image_url` **全部**图片的 data URL mime（多图混合载荷里任意一张违规即拦，不是只看第一张），白名单外直接 400（`unsupported image format 'image/tiff': this upstream only accepts …`），不发上游、不冷却凭证、不换号。不做 tiff→png 转码（上游试过又 revert）。
 - 业务码只从 `"code": N` 键值形态提取；`429+6004` 先于 429，`402/14018` 先于状态码兜底。`11158`（套餐不允许）与 `11102` 共用 `MODEL_BLOCKED_CODES`。
 - **RESTRICTED 拦在 `401/403 → DEAD` 之前**：否则写不可逆 `disabled=1`。`Retry-After` 夹在 `[now + 本次时长, now + 24h]`；窗口内**全部**凭证都命中受限 → 渠道级暂停（`cool_provider`，不写 disabled），时长按渠道分档：默认 24h，raccoon 1h（它的风控是账号级，实测第三个号照常 200）。
 - **QUEUE 不换号**：`pinned` 记住被点名凭证；`QUEUE_MAX_ROUNDS = 3`、单轮封顶 `QUEUE_MAX_WAIT_SECONDS = 60s`；`queueCount == 0` 不等，`null` 是未上报；已出帧不重开。

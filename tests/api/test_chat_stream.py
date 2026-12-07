@@ -633,31 +633,70 @@ async def test_unsupported_image_mime_is_rejected_before_upstream(dual_repo):
     assert calls["n"] == 0
 
 
-def test_first_image_mime_skips_malformed_payload_shapes():
-    """`_first_image_mime` 对畸形载荷一律返回 None（宽松透传，交上游裁决）。"""
-    from src.engine.executor import _first_image_mime
+def test_image_mimes_skips_malformed_payload_shapes():
+    """`_image_mimes` 对畸形载荷一律返回空列表（宽松透传，交上游裁决）。"""
+    from src.engine.executor import _image_mimes
 
-    assert _first_image_mime({}) is None                       # 无 messages
-    assert _first_image_mime({"messages": "x"}) is None        # messages 非数组
-    assert _first_image_mime({"messages": ["x"]}) is None      # 消息非对象
-    assert _first_image_mime(
-        {"messages": [{"content": "x"}]}) is None              # content 非数组
-    assert _first_image_mime(
-        {"messages": [{"content": ["x"]}]}) is None            # part 非对象
-    assert _first_image_mime(
-        {"messages": [{"content": [{"type": "text", "text": "hi"}]}]}) is None
-    assert _first_image_mime(
-        {"messages": [{"content": [{"type": "image_url", "image_url": "x"}]}]}) is None
-    assert _first_image_mime(
-        {"messages": [{"content": [{"type": "image_url", "image_url": {"url": 5}}]}]}) is None
-    # 裸链接没有可解析的 mime → 不拦
-    assert _first_image_mime(
+    assert _image_mimes({}) == []                       # 无 messages
+    assert _image_mimes({"messages": "x"}) == []        # messages 非数组
+    assert _image_mimes({"messages": ["x"]}) == []      # 消息非对象
+    assert _image_mimes(
+        {"messages": [{"content": "x"}]}) == []            # content 非数组
+    assert _image_mimes(
+        {"messages": [{"content": ["x"]}]}) == []          # part 非对象
+    assert _image_mimes(
+        {"messages": [{"content": [{"type": "text", "text": "hi"}]}]}) == []
+    assert _image_mimes(
+        {"messages": [{"content": [{"type": "image_url", "image_url": "x"}]}]}) == []
+    assert _image_mimes(
+        {"messages": [{"content": [{"type": "image_url", "image_url": {"url": 5}}]}]}) == []
+    # 裸链接没有可解析的 mime → 跳过
+    assert _image_mimes(
         {"messages": [{"content": [{"type": "image_url",
-                                    "image_url": {"url": "https://x/y.png"}}]}]}) is None
-    assert _first_image_mime(
-        {"messages": [{"content": [{"type": "image_url",
-                                    "image_url": {"url": "data:image/PNG;base64,QQ=="}}]}]}
-    ) == "image/png"
+                                    "image_url": {"url": "https://x/y.png"}}]}]}) == []
+    # 收齐全部图片（不是只看第一张），mime 小写
+    assert _image_mimes(
+        {"messages": [{"content": [
+            {"type": "image_url",
+             "image_url": {"url": "data:image/PNG;base64,QQ=="}},
+            {"type": "image_url",
+             "image_url": {"url": "data:image/tiff;base64,QQ=="}}]}]}
+    ) == ["image/png", "image/tiff"]
+
+
+async def test_unsupported_image_rejected_when_not_first_image(dual_repo):
+    """多图混合载荷：违规格式不在首位也要拦下（不能只看第一张）。"""
+    from src.provider.codebuddy.client import CodeBuddyProvider
+
+    repo, _db = dual_repo
+    repo.add(provider="codebuddy", credential_data={"bearer_token": "a"})
+
+    calls = {"n": 0}
+
+    class P:
+        id = "codebuddy"
+        image_mime_whitelist = CodeBuddyProvider.image_mime_whitelist
+
+        async def stream_chat(self, _cred, _payload, _model):
+            calls["n"] += 1
+            for event in GOOD:
+                yield event
+
+    executor = Executor(ExecutorDeps(
+        providers={"codebuddy": P()}, credentials=repo,
+        scheduler=Scheduler(), default_model="glm-5.2"))
+    # png 在前（白名单内），tiff 在后（应被拦）
+    request = parse_chat_request({"model": "glm-5.2", "messages": [
+        {"role": "user", "content": [
+            {"type": "image_url",
+             "image_url": {"url": "data:image/png;base64,QUJD"}},
+            {"type": "image_url",
+             "image_url": {"url": "data:image/tiff;base64,QUJD"}}]}]})
+
+    with pytest.raises(InvalidRequest) as failure:
+        await executor.complete(request, username="u")
+    assert "image/tiff" in str(failure.value)
+    assert calls["n"] == 0                    # 上游零请求
 
 
 async def test_whitelisted_image_mime_passes_through(dual_repo):
