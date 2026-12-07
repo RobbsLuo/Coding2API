@@ -46,7 +46,7 @@ from ..compat.responses.response import (
     completion_to_response,
 )
 from ..provider.codebuddy.tools import ToolRejected
-from .deps import ApiKeyPrincipal, Services, api_key_user
+from .deps import ApiKeyPrincipal, Services, api_key_user, read_json_body
 from .endpoints import dispatch_compat
 from .tools import search_web
 
@@ -57,6 +57,15 @@ _WEB_SEARCH_RESULTS = 5
 
 # 检索结果回填到 `web_search_call.results`：只留对客户端有用的三个字段
 _RESULT_FIELDS = ("title", "url", "snippet")
+
+# `POST /v1/responses/compact`：Codex CLI 长会话会请求服务端压缩。本服务不做
+# 服务端压缩（真做要评估摘要成本与语义，另开 issue），但也不能裸 404——那会让
+# 客户端弹无关兜底文案。这里注册路由只为给一条可读 400，指明替代路径。
+_COMPACT_UNSUPPORTED = (
+    "server-side response compaction is not supported: "
+    "/v1/responses/compact is unavailable on this gateway. "
+    "Compact the conversation on the client side, or keep sending the full "
+    "history to /v1/responses.")
 
 # 会话拼接未命中：明确写「为什么没了」与「怎么办」，不让客户端盲目重试
 _SESSION_MISS = ("previous_response_id is not usable for this request (expired, "
@@ -283,5 +292,19 @@ def create_router(services: Services) -> APIRouter:
             translator_for=translator_for,
             convert=convert,
             before_execute=before_execute)
+
+    @router.post("/v1/responses/compact")
+    async def responses_compact(
+            request: Request,
+            _principal: ApiKeyPrincipal = Depends(api_key_user)):
+        """服务端压缩不可用 → 可读 400（鉴权与 `/v1/responses` 同一依赖）。
+
+        **早退**：解析完请求体就抛 `InvalidRequest`，不进 `dispatch_compat`，
+        因此不选号、不占凭证、不写 usage / 成本、不碰冷却与在途计数。请求体
+        非法 JSON 与「不解析 compaction 负载」都归同一个 400 形状（`read_json_body`
+        + 全局 `InvalidRequest` 处理器），不是 500。
+        """
+        await read_json_body(request)
+        raise InvalidRequest(_COMPACT_UNSUPPORTED)
 
     return router

@@ -372,6 +372,8 @@ codex -c "model_providers.coding2api={ name='coding2api', base_url='http://127.0
 
 支持文本、流式正文、思考摘要、函数工具、`finish_reason=length` → `response.incomplete`；`text.format` → chat `response_format`；part `input_text` / `text` / `output_text` → text，`input_image` → `image_url`。**不支持** `store=true` / `input_file` → 400；`previous_response_id` **支持**（服务端拼回历史）：按「响应 id + api key + 模型」把上一轮的最小前缀（chat messages + 正文，落 SQLite `response_sessions`）拼回 `input`，客户端每轮只发增量；未命中（不属于本 Key / 本模型、超过 `RESPONSES_SESSION_TTL_SECONDS`（默认 86400）或被 `RESPONSES_SESSION_MAX_PER_KEY`（默认 200，按最旧淘汰）挤掉、或上一轮含工具调用）→ 400 并提示全量重发。`RESPONSES_SESSION_CACHE=false` 关闭该特性（恢复一律 400、要求全量重发）；`include=["reasoning.encrypted_content"]` 收但忽略。工具表：`function` 直译；`namespace` 只展开默认 `functions` 组（其余丢弃——客户端按 `(namespace, name)` 查表，展平名会被当成不存在的工具）；`web_search` / `web_search_preview` 由**网关自己执行**（同一套 `/v1/tools/search` 能力：模型白名单与配额准入之后、调上游之前用最后一条 user 文本检索，命中插到首条 `system` 消息供引用，并在 `output[0]` 回填一条带 `action.query` + `results` 的 `web_search_call`；检索失败 → 可读 400，不静默丢弃）；`tool_search` / `image_generation` / `file_search` / `custom`（freeform `apply_patch`）等其余托管工具仍**跳过不报错**。
 
+`POST /v1/responses/compact`（Codex 长会话的服务端压缩）**不提供服务端压缩** → 鉴权与 `/v1/responses` 同一依赖（无 Key 401），命中后返回 400 `invalid_request` 可读错误（提示客户端侧压缩或改用 `/v1/responses`），而不是裸 404 让客户端弹无关兜底文案；该路径早退，不选号、不占凭证、不写 usage / 成本统计、不参与冷却。真做服务端摘要另评估。
+
 ### chat 入站校验
 
 - **`response_format`**：只放行 `{"type":"text"}`、`{"type":"json_object"}`、`{"type":"json_schema","json_schema":{name, schema, description?, strict?}}`，畸形 / 未知 → 400。Responses `text.format` 共用这段。
