@@ -137,7 +137,7 @@ def test_classify_risk_control_phrase_fallback():
 
 
 def test_risk_control_retry_at_only_for_200108():
-    """`200108` 补 12h 恢复时刻（调度器下界只有 4h）；`200109` 留给调度器。"""
+    """`200108` 补 12h 恢复时刻（调度器下界只有 3h）；`200109` 留给调度器。"""
     body = b'{"error":{"code":200108,"message":"x"}}'
     assert raccoon_events.risk_control_retry_at(body, 1000) == \
         1000 + raccoon_events.RISK_CONTROL_RETRY_HINT_SECONDS
