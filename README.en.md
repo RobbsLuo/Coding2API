@@ -862,7 +862,7 @@ What the override (`docker-compose.public.yml`) changes:
 
 | Change | Why |
 |---|---|
-| App port bound to `127.0.0.1:${PORT}` | No plaintext-http bypass; the only entry is Caddy |
+| App port bound to `${APP_BIND_ADDR:-127.0.0.1}:${PORT}` | No plaintext-http bypass; the only entry is Caddy. It binds loopback by default (that is the behaviour when `APP_BIND_ADDR` is unset); set it only when the reverse proxy/tunnel does not run on this host and has to reach a LAN address — never `0.0.0.0` |
 | `TRUST_PROXY=true` | Exactly one proxy (Caddy) in front, so key `allowed_ips` sees the real source IP |
 | `ALLOWED_HOSTS` adds the domain + `127.0.0.1` | Non-empty means full replacement: values in `.env` would drop the domain (site-wide 400); omitting loopback makes the container healthcheck 400 forever |
 | `HOST=0.0.0.0` | `.env.example`'s `HOST=127.0.0.1` would bind loopback only and Caddy could not connect |
