@@ -36,8 +36,10 @@ RESTRICTED_COOLDOWN_MAX_SECONDS = 7 * 86400
 # 小浣熊的账号级风控（200108 / 200109）自成一档：它的封禁时长有实测分布，与
 # CodeBuddy 11140 的「定性封号」不是一回事，套用 2h/7d 两边都错。
 #
-# 200109「检测到异常调用或非官方客户端访问…限制将在几小时后自动解除」：只给
-# 「几小时」，没有实测分布，取 4h 作下界（本档的 base）。
+# 200109「检测到异常调用或非官方客户端访问…限制将在几小时后自动解除」：取下界
+# 3h（本档的 base）。2026-12-07 实测：055920 命中后 2h33m 仍回 200109
+# （23:57:25 再撞、冷却重计），6203 命中后 3h21m 已恢复（20:33:38 → 23:54:36）。
+# 4h 偏保守，2h33m 又不够，故取 3h；提前探测会重置冷却并再记一次「异常调用」。
 #
 # 200108「检测到当前账号存在异常调用」的封禁有实测标定（2026-11-30 用
 # 11-23~11-29 数据重算，n=36 次命中，量「命中到该账号下一次真正成功」的间隔）：
@@ -47,7 +49,7 @@ RESTRICTED_COOLDOWN_MAX_SECONDS = 7 * 86400
 # 写死：两个码共用 `ErrKind.RESTRICTED`，调度器分不出来。
 #
 # 天花板取 24h：200108 的实测上界就是 1440min，再长没有依据、只会白闲置。
-RACCOON_CLIENT_BLOCKED_COOLDOWN_SECONDS = 4 * 3600
+RACCOON_CLIENT_BLOCKED_COOLDOWN_SECONDS = 3 * 3600
 RACCOON_RESTRICTED_COOLDOWN_MAX_SECONDS = 24 * 3600
 # 灵犀的「对话通路权限被收回」（`PermissionDenied`）自成一档。
 #
@@ -209,7 +211,7 @@ def restricted_backoff(provider: str | None = None) -> tuple[int, int]:
     * 小浣熊（`raccoon`）：`200108` 的封禁全部落在 24h 内（n=36，中位 388min），
       故天花板取 24h——7 天会让一次误判把号闲置一周，而 2h 起步又会让大多数
       命中在「还封着」的时候就去探一次，那次探路本身就是新的「异常调用」。
-      下界按 `200109` 的「几小时」取 4h；`200108` 由 provider 附带的 12h
+      下界按 `200109` 的实测取 3h（2h33m 仍封、3h21m 已恢复）；`200108` 由 provider 附带的 12h
       `retry_at` 抬上去（见 `clamp_retry_at`），两者才能同一分类不同时长。
     * 灵犀（`lingxi`）：`PermissionDenied` 是**账号对话通路权限被收回**，
       cookie 与额度都还在（见 `LINGXI_PERMISSION_DENIED_COOLDOWN_SECONDS`）。

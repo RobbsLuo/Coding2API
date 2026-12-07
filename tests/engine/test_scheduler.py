@@ -309,7 +309,7 @@ def test_note_error_restricted_cools_without_disabling():
     assert long_hit.cooling_until == NOW + RESTRICTED_COOLDOWN_MAX_SECONDS
 
 def test_note_error_restricted_raccoon_uses_measured_backoff():
-    """小浣熊风控自成一档：4h 下界、24h 封顶，不套 2h/7d。
+    """小浣熊风控自成一档：3h 下界、24h 封顶，不套 2h/7d。
 
     它的封禁有实测分布（200108 n=36，中位 388min，最长 870min，**无一超过
     24h**）。2h 起步会让大多数命中在「还封着」的时候就去探一次，那次探路本身

@@ -60,10 +60,10 @@ _RISK_CONTROL_PHRASES = ("存在异常调用", "检测到异常调用", "非官�
 #: `200108` 的冷却下界（调用方用它填 `UpstreamHTTPError.retry_at`）。
 #:
 #: 两个风控码共用同一个 `ErrKind.RESTRICTED`，但封禁时长不是一回事：调度器给的
-#: raccoon 下界是 `200109` 的 4h，`200108` 实测中位 6.5h、24/36 落在 8h 内，
-#: 按 4h 去探等于在「还封着」的时候再撞一次，而那次探路本身就是新的「异常调用」。
+#: raccoon 下界是 `200109` 的 3h，`200108` 实测中位 6.5h、24/36 落在 8h 内，
+#: 按 3h 去探等于在「还封着」的时候再撞一次，而那次探路本身就是新的「异常调用」。
 #: 故 200108 在 raise 时把恢复时刻写明，由 `scheduler.clamp_retry_at` 采纳
-#: （12h > 4h 下界，且仍受 24h 上界约束）。
+#: （12h > 3h 下界，且仍受 24h 上界约束）。
 RISK_CONTROL_RETRY_HINT_SECONDS = 12 * 3600
 #: 429 的频率限流标记（实测 `{"error":{"code":"user_model_rate_limited"}}`）：
 #: 这是账号×模型的**分钟级窗口**，不是 CodeArts 那种「在途满了」，冷却封顶
@@ -134,7 +134,7 @@ def _is_risk_control(text: str, status: int | None = None) -> bool:
 
     `status` 给定时（HTTP 路径），文案兜底只认风控实际出现的状态码
     （`200` 流内信封 / `403` 风控拒绝 / `429` 限流位）。不设这道闸的话，
-    一个含「非官方客户端」字样的 5xx 错误页就会让好号冷却 4h 起。
+    一个含「非官方客户端」字样的 5xx 错误页就会让好号冷却 3h 起。
     流内信封走 `status=None`（必然来自 HTTP 200 的 SSE 帧），直接查文案。
     """
     if business_codes(text) & _RISK_CONTROL_CODES:
@@ -148,7 +148,7 @@ def risk_control_retry_at(body: bytes | str, now: int) -> int | None:
     """风控正文 → 该给调度器的恢复时刻；不是 `200108` 时返回 None。
 
     `200108` 与 `200109` 共用 `ErrKind.RESTRICTED`，但时长不同。上游都不给
-    `Retry-After`，`200109` 的「几小时后」太含糊（调度器按 4h 下界处理），
+    `Retry-After`，`200109` 的「几小时后」太含糊（调度器按 3h 下界处理），
     `200108` 有实测分布（中位 6.5h、24/36 落在 8h 内），故这里给它补一个
     12h 的恢复时刻；`200109` 不补，让调度器用它自己的下界。
     """

@@ -1445,7 +1445,7 @@ async def test_raccoon_200109_is_account_level_not_model_cooldown(repo):
 
     回归 2026-11-30 线上误判：报错体带 `"type":"rate_limit_error"`，旧的宽匹配
     `rate_limit` 把它判成 `CONCURRENCY` → 只锁那个模型 30min，冷却到期后同一
-    账号又被连撞两次。正确处置是：跳过整个渠道、账号级冷却 4h 起（200109 档），
+    账号又被连撞两次。正确处置是：跳过整个渠道、账号级冷却 3h 起（200109 档），
     且**不写 disabled**（上游会自行解除）。
     """
     from src.compat.openai.request import parse_chat_request

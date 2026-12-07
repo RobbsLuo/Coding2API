@@ -160,7 +160,7 @@ class UpstreamHTTPError(base.UpstreamHTTPError):
     """上游非 2xx；`kind()` 走本渠道的状态码规则。
 
     `retry_at` 在这里补齐一次：`200108` 的恢复时刻由正文业务码算出（见
-    `events.risk_control_retry_at`），否则调度器只能用它自己的 4h 下界。
+    `events.risk_control_retry_at`），否则调度器只能用它自己的 3h 下界。
     """
 
     classify_status = staticmethod(raccoon_events.classify_status)

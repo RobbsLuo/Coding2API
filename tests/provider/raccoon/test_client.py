@@ -90,7 +90,7 @@ def test_bind_device_body_matches_upstream_contract():
 
 
 def test_upstream_http_error_fills_200108_retry_hint():
-    """`200108` 自带 12h 恢复时刻；`200109` 留给调度器的 4h 下界。"""
+    """`200108` 自带 12h 恢复时刻；`200109` 留给调度器的 3h 下界。"""
     before = int(__import__("time").time())
     risk = UpstreamHTTPError(429, b'{"error":{"code":200108,"message":"x"}}')
     assert risk.retry_at is not None and risk.retry_at >= before + 12 * 3600 - 5
