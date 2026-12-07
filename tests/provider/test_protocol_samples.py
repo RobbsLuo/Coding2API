@@ -57,6 +57,9 @@ PENDING: dict[str, str] = {
     "lingxi": "P2-8 剩余渠道：待真号抓包",
     "copilot": "P2-8 剩余渠道：待真号抓包",
     "qwen_code": "P2-8 剩余渠道：待真号抓包",
+    # 三协议报文由 `test_opencode_go.py` 的 `httpx.MockTransport` 桩回放；
+    # 静态样本要真号抓 Go 端点，尚未入库。
+    "opencode_go": "P2-8 剩余渠道：三协议已由 MockTransport 覆盖，待真号补静态样本",
 }
 
 
