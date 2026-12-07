@@ -107,6 +107,7 @@ from .db.repo import (
     RuntimeSettingsRepository,
     UserRepository,
 )
+from .db.response_session_repo import ResponseSessionRepository
 from .engine.affinity import ConversationAffinity
 from .engine.executor import Executor, ExecutorDeps
 from .engine.half_open import HalfOpenGuard
@@ -1294,6 +1295,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
         access_freezes=access_freezes,
         alerts=alerts,
         limits=limits_repo,
+        response_sessions=ResponseSessionRepository(db),
         model_probes=model_probes,
         limit_guard=limit_guard,
         key_quota=key_quota,

@@ -189,6 +189,16 @@ class ResponsesStreamTranslator:
             return
         yield from self._close("stop")
 
+    @property
+    def output_text(self) -> str:
+        """已产出的正文（会话前缀落库用；与终止帧里的 `output_text` 同源）。"""
+        return "".join(self._text)
+
+    @property
+    def has_tool_calls(self) -> bool:
+        """本轮是否发过工具调用：这类轮次无法只用正文还原，不落会话前缀。"""
+        return bool(self._tool_slots)
+
     def keepalive(self) -> bytes:
         """SSE 注释帧心跳（与 chat 出口同一约定）。
 
