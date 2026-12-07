@@ -1645,12 +1645,21 @@ def test_public_compose_binds_app_port_to_loopback_only():
     """
     text = PUBLIC_COMPOSE.read_text(encoding="utf-8")
     # 默认值必须是回环；APP_BIND_ADDR 只给「回源进程不在本机」的场景开口子。
+    # 取 `:-` 后的字面量做等值断言：只查子串拦不住「回退值被改成 0.0.0.0」。
+    fallbacks = re.findall(r"APP_BIND_ADDR:-([^}\"]+)", text)
+    assert fallbacks, "端口映射必须用 ${APP_BIND_ADDR:-<默认地址>} 注入绑定地址"
+    assert set(fallbacks) == {"127.0.0.1"}, \
+        f"APP_BIND_ADDR 默认回退值必须仍是回环（否则明文 http 旁路回归）: {fallbacks}"
     assert '"${APP_BIND_ADDR:-127.0.0.1}:${PORT:-8000}:${PORT:-8000}"' in text
     assert "${APP_BIND_ADDR:-0.0.0.0}" not in text, "APP_BIND_ADDR 默认值不得是 0.0.0.0"
     bindings = re.findall(r'^\s+-\s+"?([^"\n]*\$\{PORT[^"\n]*)"?$', text, re.MULTILINE)
     assert bindings, "覆盖文件里应有应用端口映射"
     assert not [b for b in bindings if b.startswith("0.0.0.0:")], \
         f"应用端口不得绑 0.0.0.0（明文旁路）: {bindings}"
+    # 注释必须把「容器内监听」与「宿主侧暴露」拆成两层写，否则又会出现
+    # 「填 LAN IP / 不许 0.0.0.0」与「容器内必须 0.0.0.0」两套互斥口径。
+    assert "容器内" in text and "宿主" in text, "注释要点明容器内 / 宿主侧两层"
+    assert "cannot assign requested address" in text, "保留 VM 里绑宿主 LAN IP 的实测提醒"
 
 
 def test_public_compose_trusts_proxy_and_pins_allowed_hosts():
@@ -1790,8 +1799,25 @@ def test_caddy_tls_snippets_cover_both_modes():
 
 def test_env_example_documents_public_deploy_knobs():
     text = (ROOT / ".env.example").read_text(encoding="utf-8")
-    for name in ("PUBLIC_DOMAIN=", "ACME_EMAIL=", "TLS_MODE="):
+    for name in ("PUBLIC_DOMAIN=", "ACME_EMAIL=", "TLS_MODE=", "APP_BIND_ADDR=",
+                 "PUBLIC_BASE_URL="):
         assert name in text, f".env.example 缺少 {name}"
+    # APP_BIND_ADDR 是宿主侧发布地址，示例得能直接抄，且与 README / compose 同口径
+    assert "APP_BIND_ADDR=192.168.31.20" in text, ".env.example 应给出宿主网卡 IP 示例"
+    assert "APP_BIND_ADDR=0.0.0.0" not in text, "别把宿主侧映射教成 0.0.0.0（明文旁路）"
+    assert "容器内" in text, ".env.example 要点明容器内 HOST 由覆盖文件钉成 0.0.0.0"
+
+
+def test_env_example_app_bind_addr_defaults_to_loopback():
+    """`.env.example` 的 APP_BIND_ADDR 示例值必须与部署产物回退值同口径。
+
+    照抄成 0.0.0.0 的话，照着示例填的人就直接开了明文 http 旁路。
+    """
+    text = (ROOT / ".env.example").read_text(encoding="utf-8")
+    found = re.findall(r"^APP_BIND_ADDR=(.*)$", text, re.MULTILINE)
+    assert found, ".env.example 缺少 APP_BIND_ADDR= 示例"
+    assert set(found) == {"127.0.0.1"}, \
+        f"APP_BIND_ADDR 示例值必须仍是回环（与 compose 默认值同口径）: {found}"
 
 
 def test_ci_validates_public_deploy_in_both_tls_modes():
