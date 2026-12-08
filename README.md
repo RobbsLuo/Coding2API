@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/github/license/RobbsLuo/Coding2API)](LICENSE)
 [![Image](https://img.shields.io/badge/image-ghcr.io%2Frobbsluo%2Fcoding2api-blue)](https://github.com/RobbsLuo/Coding2API/pkgs/container/coding2api)
 
-把 13 个内置渠道（CodeBuddy 国内 / 国际、TRAE SOLO、OpenCode Zen、OpenCode Go、Kilo、Qoder、CodeArts、OfficeAce、小浣熊、灵犀、GitHub Copilot、Qwen Code）与可选的通用 OpenAI 兼容上游，统一封装成 OpenAI 兼容 API：公共凭证池、统一模型名、自动调度、按人用量统计。
+把 14 个内置渠道（CodeBuddy 国内 / 国际、TRAE SOLO、OpenCode Zen、OpenCode Go、Kilo、Qoder、CodeArts、OfficeAce、小浣熊、灵犀、GitHub Copilot、Qwen Code、MiniMax Code）与可选的通用 OpenAI 兼容上游，统一封装成 OpenAI 兼容 API：公共凭证池、统一模型名、自动调度、按人用量统计。
 
 > [!WARNING]
 > 逆向接口，仅供学习研究，未做安全审计；公网部署需反向代理 + 鉴权 + IP 白名单。
@@ -146,7 +146,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 - 透传 `encoding_format`（`float` | `base64`，base64 由网关侧编码：始终以 float 向上游请求，取回后按 little-endian float32 转 base64，不依赖上游支持）、`dimensions`、`user`；`stream=true` → 400 `invalid_request`，其它 `encoding_format` 值 → 400 且 error message 列出可用值。
 - 未知模型（写错的渠道 / 目录里没有它 / 上游明确说不认）→ 404 `model_not_found`，与 `GET /v1/models/{id}` 同口径；上游 429 / 5xx 与 chat 出口映射一致（429 限流、503 带 `Retry-After`），任何路径都不出现裸 500 栈。
 - 鉴权、Key / 用户双层配额、限流、凭证池与健康度调度、`模型@渠道` 强制与 Key 的渠道绑定完全复用 chat 出口；一次调用在按人 / 渠道 / 模型统计里各计 1 次请求并累加 token 与刊例价成本，**不落库输入文本与向量**，不参与对话粘性与响应缓存。
-- 只有**声明了向量能力**的渠道参与路由——能力是 `Provider` 上的显式标记 `supports_embeddings`（默认 `False`，当前仅 Zen 与 Generic 及其多实例置 `True`），**不是**「有没有 `create_embeddings` 方法」：给某个渠道补个桩不会静默变成可路由。未声明的渠道（TRAE / Kilo / CodeBuddy / CodeArts / Qoder / Lingxi / OfficeAce / Raccoon / Copilot / Qwen Code）即使模型挂在它上面也一律 404 `model_not_found`（`not available for embeddings`），不会被拿 chat 端点去打 embedding；这些渠道的 embedding 模型也不会被列出来，避免「列表里有、调用必 404」。Zen 的**匿名免费档**也不列 embedding（上游向量端点对匿名档回 401），需在凭证里填 `api_key` 走付费档。Generic 渠道的向量模型按上游 `type` 或 id（含 `embed` / `bge` / `m3e`）推断，在 `/v1/models` 里带 `type=embedding`。
+- 只有**声明了向量能力**的渠道参与路由——能力是 `Provider` 上的显式标记 `supports_embeddings`（默认 `False`，当前仅 Zen 与 Generic 及其多实例置 `True`），**不是**「有没有 `create_embeddings` 方法」：给某个渠道补个桩不会静默变成可路由。未声明的渠道（TRAE / Kilo / CodeBuddy / CodeArts / Qoder / Lingxi / OfficeAce / Raccoon / Copilot / Qwen Code / MiniMax Code）即使模型挂在它上面也一律 404 `model_not_found`（`not available for embeddings`），不会被拿 chat 端点去打 embedding；这些渠道的 embedding 模型也不会被列出来，避免「列表里有、调用必 404」。Zen 的**匿名免费档**也不列 embedding（上游向量端点对匿名档回 401），需在凭证里填 `api_key` 走付费档。Generic 渠道的向量模型按上游 `type` 或 id（含 `embed` / `bge` / `m3e`）推断，在 `/v1/models` 里带 `type=embedding`。
 - **本轮明确不做** images / audio / rerank / video / realtime（见 PROPOSAL 非目标）。
 
 ### 模型名三字段
@@ -178,7 +178,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 
 > 渠道面对比（one-api / new-api / LiteLLM / claude-code-router）、候选渠道优先级与「本轮不接」清单见 [PROPOSAL.md §8](PROPOSAL.md)。结论：缺口在海外 / IDE 系订阅，已接 `qwen_code`（Qwen Code 订阅 OAuth）与 `copilot`（GitHub Copilot），Cursor / Windsurf 不接。
 
-> CodeBuddy（含国际）/ TRAE / Qoder / CodeArts / OfficeAce / 小浣熊 / 灵犀 / Copilot / Qwen Code 需凭证；**Zen 与 Kilo 无凭证免费层**——池里一条虚拟占位行（调度 / 冷却 / 统计照常），额度列「免费层（无额度接口）」，健康度恒「无探测」。删虚拟行重启复活；永久停用 →「暂停」。
+> CodeBuddy（含国际）/ TRAE / Qoder / CodeArts / OfficeAce / 小浣熊 / 灵犀 / Copilot / Qwen Code / MiniMax Code 需凭证；**Zen 与 Kilo 无凭证免费层**——池里一条虚拟占位行（调度 / 冷却 / 统计照常），额度列「免费层（无额度接口）」，健康度恒「无探测」。删虚拟行重启复活；永久停用 →「暂停」。
 
 ### CodeBuddy 国内（`codebuddy`）
 
@@ -260,7 +260,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 - **按需登录（可选，默认关）**：凭证行「更多操作 → 账号密码」填手机号与密码（也可在导入 JSON 带 `phone`/`password` / `phone_number`），打开 `RACCOON_AUTO_LOGIN` 后，签到发现「今天没发」就调 `POST /api/web/auth/v1/login_with_password` 换新会话并重核。实测口径：`phone`/`password` 走 **AES-CFB（key `senseraccoon2023`、16 字节随机 IV 前置、Base64）**，密码 ≥8 位，**不需要验证码**。限制：每天每凭证最多一次；上游拒绝（`200004 phone_or_password_verify_error`）→ 标「需重新登录」并停手；`password_status=unset` 的账号填了也登不进。接口 `PUT /api/credentials/{id}/login-secret`（都留空 = 清除），密码加密落库、**不回显**、导出不含。登录成功后调 `devices_current_bind` 绑新会话（不绑则 `trusted=false`、心跳恒 400）；绑定失败不判登录失败。`derive_device_id` ≤64 字符（上游对超长回 `500 value too long for character varying(64)`）。
 - **活跃上报**：`POST /api/web/auth/v1/devices_current_heartbeat`，补 `x-client-*` 头族即 200、幂等。默认关，与 CodeBuddy 共用 `ACTIVITY_REPORT_ENABLED` / `ACTIVITY_REPORT_HOUR`。
 - **并发上限约 5**（第 6 个回 `429 user_model_rate_limited`）→ `RACCOON_MAX_CONCURRENCY` 默认 2，独立节流器。该 429 实为账号×模型频率窗口（恢复中位数 25min），冷却首枪 60s、同链翻倍、封顶 30min。
-- **账号级风控 `200108` / `200109`**（HTTP 429 + `"type":"rate_limit_error"`，但**不是**限流）→ `RESTRICTED`：整号长冷却、跳过整个渠道。`200108` 的封禁实测全在 24h 内（n=36，中位 388min），故 12h 起步、翻倍封顶 24h；`200109`（「非官方客户端」）取 3h 起步（实测 2h33m 仍封、3h21m 已恢复）。整渠道暂停只在 10 分钟内**全部**凭证都中招时触发，且 raccoon 只停 1h——它的风控是账号级（实测 3 个号中 2 个中招后第三个号照常 200），停 24h 只会把健康号一起闲置。**聊天必须带设备头**（`x-client-device-id` 等），否则上游会把「已绑定设备 + 陌生会话」判成异常调用 —— 这是这两码的主因，不是并发或频率。
+- **账号级风控 `200108` / `200109`**（HTTP 429 + `"type":"rate_limit_error"`，但**不是**限流）→ `RESTRICTED`：整号长冷却、跳过整个渠道。`200108` 的封禁实测全在 24h 内（n=36，中位 388min），故 12h 起步、翻倍封顶 24h；`200109`（「非官方客户端」）取 3h 起步（实测 2h33m 仍封、3h21m 已恢复）。整渠道暂停只在 10 分钟内**全部**凭证都中招时触发，且 raccoon 只停 1h——它的风控是账号级（实测 3 个号中 2 个中招后第三个号照常 200），停 24h 只会把健康号一起闲置。冷却期内的重复命中（在途请求的迟到响应 / 强制恢复后的重放）不升级、不重置，只保留原冷却。**聊天必须带设备头**（`x-client-device-id` 等），否则上游会把「已绑定设备 + 陌生会话」判成异常调用 —— 这是这两码的主因，不是并发或频率。
 
 ### 灵犀（`lingxi`）
 
@@ -328,6 +328,35 @@ Qwen Code 的 Qwen Subscription 档（PROPOSAL §8.3 首批）。聊天走 OpenA
 - **错误分类**：401/403 → `DEAD`；402 → `CREDIT`；400/404/422 → `INVALID`；
   429 → `SOFT`；5xx → `OTHER`。
 - **ToS 灰区**：条款禁止自动化与共享，风控按账号 + IP，见 `provider/tos.py`。
+
+### MiniMax Code（`minimax_code`）
+
+MiniMax Code 桌面端的 OAuth 档（PROPOSAL §8.4）。**与「M Plan 订阅 Key」是两条
+通道**，不要混：付费订阅 Key 走官方公开端点，配 `GENERIC_CHANNELS=名字=https://api.minimax.cn/anthropic#anthropic`
+即可（见下节），不需要本渠道；本渠道花的是**每日签到积分**（400/日，第 4/7 天 1000，
+周 4000，30 天有效），官方明写「仅限 MiniMax Code 使用」，只有这条路能用掉。
+
+- **登录**：设备码 + PKCE `poll` 轨（`app.state.upstream_auth["minimax_code"]`）。
+  与官方客户端同口径：`client_id=mcode-public`、`scope=agent.default`、
+  `audience=agent-backend`，主机 `account.minimax.cn`（国际站 `account.minimax.io`，
+  由 `MINIMAX_CODE_REGION` 决定）。两个上游怪癖已处理：无 `device_code` 时轮询参数
+  换 `user_code`；`interval` 是毫秒（自动折算成秒）。手工导入贴
+  `{"access_token": "…", "refresh_token": "…"}` 也可。
+- **聊天**：`{region host}/mavis/api/v1/llm/v1/messages`，标准 Anthropic Messages
+  （复用 `provider/generic/protocol.py` 的载荷翻译与 SSE 解析）。头族伪装官方桌面端
+  （`X-Mavis-*` / `MiniMaxAgent` UA）。
+- **模型**：上游无公开 `/models` → 内置静态表；`MINIMAX_CODE_MODELS` 可覆盖，
+  格式 `id:名称:上下文:输出`（名称与两个数字可省略）。
+- **额度**：`coding_plan/remains` 两跳（先 `get_user_extra_info` 取个人 workspace，
+  再 `get_membership_info` 取 `groupId`）。拿不到 `account_id` / `groupId` 时返回
+  **未知**（`probe_failed`），绝不返回「已耗尽」。
+- **签到**：`signin/status` / `signin/claim`（主机 `agent.minimaxi.com`）。响应缺
+  `data` 视为协议违规而非「已签到」——否则任务会按成功封账到当天，用户当天再也签不了。
+- **刷新**：refresh_token 一次性轮转 → 整份写回。
+- **错误分类**：401/403 → `DEAD`；402 → `CREDIT`；400/404/422 → `INVALID`；
+  429 → `SOFT`；5xx → `OTHER`；业务码 `1000048` → 需重新登录。
+- **ToS 灰区**：复用桌面端 OAuth 并伪装官方头族，官方 FAQ 只说「可多工具同时使用、
+  额度共享」，未明确允许第三方中转，见 `provider/tos.py`。
 
 ### 通用上游（`generic`，可选）
 
@@ -511,7 +540,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 
 ## 模型列表
 
-`GET /v1/models` 与 Playground 下拉只合并**当前有可用凭证**的渠道（冷却中仍算）。顺序：CodeBuddy（国内 → 国际）、TRAE、Qoder、CodeArts、OfficeAce、小浣熊、灵犀，Zen / Kilo / Copilot / Qwen Code / 通用上游垫底；组内按名字典序；多渠道模型归最高优先级渠道（`src/api/model_merge.py` 的 `_PROVIDER_RANK`）。
+`GET /v1/models` 与 Playground 下拉只合并**当前有可用凭证**的渠道（冷却中仍算）。顺序：CodeBuddy（国内 → 国际）、TRAE、Qoder、CodeArts、OfficeAce、小浣熊、灵犀，Zen / Kilo / Copilot / Qwen Code / MiniMax Code / 通用上游垫底；组内按名字典序；多渠道模型归最高优先级渠道（`src/api/model_merge.py` 的 `_PROVIDER_RANK`）。
 
 - **请求路由只认这份缓存**：目录能证明归属 → 候选只有那些渠道，全不可用 → 503；模型完全不在目录 → 仍按全部候选路由；直连指定与 Key 渠道绑定不受影响。
 - **落盘与启动即用**：进程内 TTL 缓存（只有服务层一层，TTL 见 `MODEL_LIST_TTL_SECONDS`）之外，每次拉取成功写 `DATA_DIR/model_catalog.json`，启动时同步读回；快照损坏或超 7 天只丢缓存。`MODEL_CATALOG_MINUTES` 任务兜底。
@@ -781,6 +810,12 @@ uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqli
 | `QWEN_CODE_API_ENDPOINT` | `https://api.qwen.ai/compatible-mode/v1` | Qwen Code 聊天上游地址 |
 | `QWEN_CODE_ALLOWED_ENDPOINTS` | `https://api.qwen.ai/compatible-mode/v1` | Qwen Code 白名单 |
 | `QWEN_CODE_CHAT_MIN_INTERVAL` | `0` | Qwen Code 聊天最小间隔；可热更 |
+| `MINIMAX_CODE_API_ENDPOINT` | `https://agent.minimax.cn` | MiniMax Code 聊天地址 |
+| `MINIMAX_CODE_OAUTH_ENDPOINT` | `https://account.minimax.cn` | MiniMax Code 登录地址 |
+| `MINIMAX_CODE_ALLOWED_ENDPOINTS` | `https://agent.minimax.cn,https://account.minimax.cn,https://agent.minimaxi.com,https://www.minimaxi.com` | MiniMax Code 白名单（OAuth token 不能发往未授权主机） |
+| `MINIMAX_CODE_REGION` | `cn` | `cn` / `en`；写错装配期报错（两套账号体系互不相通） |
+| `MINIMAX_CODE_MODELS` | 空 | 静态模型表覆盖，`id:名称:上下文:输出`，逗号分隔；空 = 内置表 |
+| `MINIMAX_CODE_CHAT_MIN_INTERVAL` | `0` | MiniMax Code 聊天最小间隔；可热更 |
 | `QODER_CHAT_MIN_INTERVAL` | `5` | Qoder 节流；可热更 |
 | `CODEARTS_CHAT_MIN_INTERVAL` | `5` | CodeArts 节流；可热更 |
 | `CODEARTS_MAX_CONCURRENCY` | `3` | CodeArts 每账号在途并发上限；`0` 关闭；可热更 |

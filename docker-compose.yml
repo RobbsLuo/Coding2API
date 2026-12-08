@@ -219,6 +219,13 @@ services:
       # 登录 / 刷新 / 账号信息在 auth.qwen.ai
       QWEN_CODE_API_ENDPOINT: ${QWEN_CODE_API_ENDPOINT:-https://api.qwen.ai/compatible-mode/v1}
       QWEN_CODE_ALLOWED_ENDPOINTS: ${QWEN_CODE_ALLOWED_ENDPOINTS:-https://api.qwen.ai/compatible-mode/v1}
+      # MiniMax Code（桌面端 OAuth 档）：聊天走 mavis 通路，登录/刷新走账号中心。
+      # 与 M Plan 订阅 Key（api.minimax.cn，走 GENERIC_CHANNELS）是两条通道。
+      MINIMAX_CODE_API_ENDPOINT: ${MINIMAX_CODE_API_ENDPOINT:-https://agent.minimax.cn}
+      MINIMAX_CODE_OAUTH_ENDPOINT: ${MINIMAX_CODE_OAUTH_ENDPOINT:-https://account.minimax.cn}
+      MINIMAX_CODE_ALLOWED_ENDPOINTS: ${MINIMAX_CODE_ALLOWED_ENDPOINTS:-https://agent.minimax.cn,https://account.minimax.cn,https://agent.minimaxi.com,https://www.minimaxi.com}
+      MINIMAX_CODE_REGION: ${MINIMAX_CODE_REGION:-cn}
+      MINIMAX_CODE_MODELS: ${MINIMAX_CODE_MODELS:-}
       # Qoder（阿里，COSY 私有协议）：真实账号渠道。默认国内 openapi 网关；
       # 国际版改 QODER_API_ENDPOINT=https://openapi.qoder.sh 并把国际版域名
       # 保留在白名单里。推理走 gateway.*，额度/登录走 openapi.*。白名单防把
@@ -250,6 +257,7 @@ services:
       # Copilot / Qwen Code 聊天最小间隔（秒）：真实订阅渠道，独立节流器
       COPILOT_CHAT_MIN_INTERVAL: ${COPILOT_CHAT_MIN_INTERVAL:-0}
       QWEN_CODE_CHAT_MIN_INTERVAL: ${QWEN_CODE_CHAT_MIN_INTERVAL:-0}
+      MINIMAX_CODE_CHAT_MIN_INTERVAL: ${MINIMAX_CODE_CHAT_MIN_INTERVAL:-0}
       # Qoder / CodeArts 聊天最小间隔（秒）：真实账号渠道，独立节流器
       QODER_CHAT_MIN_INTERVAL: ${QODER_CHAT_MIN_INTERVAL:-5}
       CODEARTS_CHAT_MIN_INTERVAL: ${CODEARTS_CHAT_MIN_INTERVAL:-5}

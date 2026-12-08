@@ -541,6 +541,21 @@ class Scheduler:
             level = max(candidate.err_count, 0)
             base, ceiling = restricted_backoff(candidate.provider)
             duration = min(base * (2 ** min(level, 8)), ceiling)
+            if (candidate.cooling_until is not None
+                    and candidate.cooling_until > now):
+                # 冷却期内的重复命中不是新一轮探测：最典型的是同一批**在途
+                # 请求的迟到响应**（实测 2026-12-08 21:08:52 首撞写入 3h，
+                # 一个 61s 后才回来的并发请求再记一次 200109，err_count 从 1
+                # 抬到 2 → 6h），或人工强制恢复后的重放。重复计数会把一次
+                # 命中链越拖越长，冷却反而比实测恢复时长更久；保持命中次数
+                # 与现有冷却不变，只有上游点名更晚的恢复时刻才延长它。
+                until = candidate.cooling_until
+                if retry_at is not None:
+                    until = max(until, min(retry_at, now + RETRY_AT_MAX_SECONDS))
+                return ErrorOutcome(
+                    cooling_until=until,
+                    cooling_kind=kind.value,
+                    err_count=candidate.err_count)
             return ErrorOutcome(
                 cooling_until=self._cooling_until(
                     candidate, kind, now, retry_at, duration, None),

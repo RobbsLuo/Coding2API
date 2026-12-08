@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/github/license/RobbsLuo/Coding2API)](LICENSE)
 [![Image](https://img.shields.io/badge/image-ghcr.io%2Frobbsluo%2Fcoding2api-blue)](https://github.com/RobbsLuo/Coding2API/pkgs/container/coding2api)
 
-Thirteen built-in channels — **CodeBuddy** (China + international, two separate channels), **TRAE SOLO**, **OpenCode Zen**, **OpenCode Go**, **Kilo**, **Qoder**, **CodeArts**, **OfficeAce**, **Raccoon**, **Lingxi**, **GitHub Copilot**, **Qwen Code** — plus an optional **generic OpenAI-compatible upstream**, exposed as an OpenAI-compatible API: shared credential pool, unified model names, automatic scheduling, per-user usage accounting.
+Fourteen built-in channels — **CodeBuddy** (China + international, two separate channels), **TRAE SOLO**, **OpenCode Zen**, **OpenCode Go**, **Kilo**, **Qoder**, **CodeArts**, **OfficeAce**, **Raccoon**, **Lingxi**, **GitHub Copilot**, **Qwen Code**, **MiniMax Code** — plus an optional **generic OpenAI-compatible upstream**, exposed as an OpenAI-compatible API: shared credential pool, unified model names, automatic scheduling, per-user usage accounting.
 
 > [!WARNING]
 > Reverse-engineered endpoints, for study and research only, no security audit. Public deployment needs a reverse proxy + auth + IP allowlist.
@@ -146,7 +146,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 - `encoding_format` (`float` | `base64` — base64 is encoded gateway-side: always fetched as float from upstream, then converted to little-endian float32 base64, so it does not depend on upstream support), `dimensions` and `user` are forwarded; `stream=true` → 400 `invalid_request`, and any other `encoding_format` value → 400 with the accepted values named in the error message.
 - An unknown model (bad channel suffix, absent from the catalog, or rejected by the upstream) → 404 `model_not_found`, same contract as `GET /v1/models/{id}`; upstream 429 / 5xx map exactly like the chat endpoints (429 rate limit, 503 with `Retry-After`), and no path ever leaks a bare 500 stack.
 - Auth, key / user quota layers, rate limiting, the credential pool and health scheduling, `model@channel` forcing and key→channel binding are all shared with the chat endpoints. One call counts as exactly one request per user / channel / model with tokens and list-price cost recorded; **inputs and vectors are never persisted**, and it takes no part in conversation affinity or response caching.
-- Only channels that **declare the vector capability** are candidates: it is the explicit `Provider.supports_embeddings` marker (default `False`; currently only Zen and Generic, including its extra instances, set it to `True`), **not** "does the channel happen to have a `create_embeddings` method" — adding a stub to a channel no longer silently makes it routable. An undeclared channel (TRAE / Kilo / CodeBuddy / CodeArts / Qoder / Lingxi / OfficeAce / Raccoon / Copilot / Qwen Code) always answers 404 `model_not_found` (`not available for embeddings`) even when the model lives on it, instead of firing the chat endpoint at an embedding model; their embedding models are not listed either, so there are no "listed but always 404" entries. Zen's **anonymous free tier** does not list embeddings either (the upstream vector endpoint answers 401 without a key) — put an `api_key` in the credential to use the paid tier. Generic infers vector models from the upstream `type` or an id containing `embed` / `bge` / `m3e`, and lists them with `type=embedding`.
+- Only channels that **declare the vector capability** are candidates: it is the explicit `Provider.supports_embeddings` marker (default `False`; currently only Zen and Generic, including its extra instances, set it to `True`), **not** "does the channel happen to have a `create_embeddings` method" — adding a stub to a channel no longer silently makes it routable. An undeclared channel (TRAE / Kilo / CodeBuddy / CodeArts / Qoder / Lingxi / OfficeAce / Raccoon / Copilot / Qwen Code / MiniMax Code) always answers 404 `model_not_found` (`not available for embeddings`) even when the model lives on it, instead of firing the chat endpoint at an embedding model; their embedding models are not listed either, so there are no "listed but always 404" entries. Zen's **anonymous free tier** does not list embeddings either (the upstream vector endpoint answers 401 without a key) — put an `api_key` in the credential to use the paid tier. Generic infers vector models from the upstream `type` or an id containing `embed` / `bge` / `m3e`, and lists them with `type=embedding`.
 - **Explicitly out of scope this round**: images / audio / rerank / video / realtime (see the PROPOSAL non-goals).
 
 ### Three model-name fields
@@ -177,7 +177,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 
 > Channel coverage versus one-api / new-api / LiteLLM / claude-code-router, candidate priorities and the "not this round" list live in [PROPOSAL.md §8](PROPOSAL.md) (Chinese). Verdict: the gap is overseas / IDE subscriptions — `qwen_code` (Qwen Code Subscription OAuth) and `copilot` (GitHub Copilot) are integrated; Cursor and Windsurf are not taken.
 
-> CodeBuddy (incl. international) / TRAE / Qoder / CodeArts / OfficeAce / Raccoon / Lingxi / Copilot / Qwen Code need credentials; **Zen and Kilo are credential-free free tiers** — a single virtual row in the pool (scheduling / cooldown / stats as usual), quota column "free tier (no quota API)", health always "no probe". Deleting the row resurrects it on restart; to disable permanently use *Pause*.
+> CodeBuddy (incl. international) / TRAE / Qoder / CodeArts / OfficeAce / Raccoon / Lingxi / Copilot / Qwen Code / MiniMax Code need credentials; **Zen and Kilo are credential-free free tiers** — a single virtual row in the pool (scheduling / cooldown / stats as usual), quota column "free tier (no quota API)", health always "no probe". Deleting the row resurrects it on restart; to disable permanently use *Pause*.
 
 ### CodeBuddy China (`codebuddy`)
 
@@ -297,6 +297,19 @@ Qwen Code's Qwen Subscription tier (PROPOSAL §8.3, integrated). Chat uses an Op
 - **Quota**: this tier has no quota endpoint → always "unknown" (chat still works), never "exhausted".
 - **Errors**: 401/403 → `DEAD`; 402 → `CREDIT`; 400/404/422 → `INVALID`; 429 → `SOFT`; 5xx → `OTHER`.
 - **ToS grey area**: terms forbid automation and sharing, throttled per account + IP, see `provider/tos.py`.
+
+### MiniMax Code (`minimax_code`)
+
+The MiniMax Code desktop OAuth tier (PROPOSAL §8.4). **Two distinct channels, do not confuse them**: a paid M Plan subscription key goes through the official public endpoint, configured as `GENERIC_CHANNELS=name=https://api.minimax.cn/anthropic#anthropic` (see the next section) — it does not need this channel. This channel spends **daily check-in credits** (400/day, 1000 on days 4 and 7, 4000/week, valid 30 days), which the vendor restricts to "MiniMax Code only", so this is the only path that can use them.
+
+- **Login**: device code + PKCE on the `poll` track (`app.state.upstream_auth["minimax_code"]`), same as the official client: `client_id=mcode-public`, `scope=agent.default`, `audience=agent-backend`, host `account.minimax.cn` (`account.minimax.io` on the international site, selected by `MINIMAX_CODE_REGION`). Two upstream quirks are handled: when there is no `device_code` the poll parameter switches to `user_code`; `interval` is in milliseconds (converted to seconds). Manual `{"access_token": "…", "refresh_token": "…"}` import also works.
+- **Chat**: `{region host}/mavis/api/v1/llm/v1/messages`, standard Anthropic Messages (reusing `provider/generic/protocol.py` for payload translation and SSE parsing). The header family impersonates the official desktop client (`X-Mavis-*` / `MiniMaxAgent` UA).
+- **Models**: no public `/models` upstream → built-in static table; override with `MINIMAX_CODE_MODELS` in `id:name:context:output` form (name and both numbers optional).
+- **Quota**: `coding_plan/remains`, two hops (first `get_user_extra_info` for the personal workspace, then `get_membership_info` for `groupId`). When `account_id` / `groupId` cannot be obtained it reports **unknown** (`probe_failed`), never "exhausted".
+- **Check-in**: `signin/status` / `signin/claim` (host `agent.minimaxi.com`). A response missing `data` is treated as a protocol violation rather than "already checked in" — otherwise the task would book the day as done and the user could not check in again that day.
+- **Refresh**: refresh_token rotates once → write the whole thing back.
+- **Errors**: 401/403 → `DEAD`; 402 → `CREDIT`; 400/404/422 → `INVALID`; 429 → `SOFT`; 5xx → `OTHER`; business code `1000048` → re-login required.
+- **ToS grey area**: reuses desktop OAuth and impersonates the official header family; the official FAQ only says "usable in several tools at once, credits shared" and does not explicitly allow third-party relay, see `provider/tos.py`.
 
 ### Generic upstream (`generic`, optional)
 
@@ -474,7 +487,7 @@ No `credential_id` / `api_key_id` / `username` (high cardinality). `requests_tot
 
 ## Model list
 
-`GET /v1/models` and the Playground dropdown merge only **channels with a usable credential** (cooling ones still count). Order: CodeBuddy (China → international), TRAE, Qoder, CodeArts, OfficeAce, Raccoon, Lingxi, with Zen / Kilo / Copilot / Qwen Code / generic last; alphabetical within a group; a model on multiple channels belongs to the highest-priority one (`_PROVIDER_RANK` in `src/api/model_merge.py`).
+`GET /v1/models` and the Playground dropdown merge only **channels with a usable credential** (cooling ones still count). Order: CodeBuddy (China → international), TRAE, Qoder, CodeArts, OfficeAce, Raccoon, Lingxi, with Zen / Kilo / Copilot / Qwen Code / MiniMax Code / generic last; alphabetical within a group; a model on multiple channels belongs to the highest-priority one (`_PROVIDER_RANK` in `src/api/model_merge.py`).
 
 - **Routing only trusts this cache**: if the catalog proves ownership, only those channels are candidates, and none usable → 503; a model absent from the catalog routes across all candidates; explicit `@channel` and key channel binding are unaffected.
 - **Snapshot and startup**: besides the single service-layer in-process TTL cache (TTL = `MODEL_LIST_TTL_SECONDS`), every successful fetch writes `DATA_DIR/model_catalog.json`, read synchronously at startup; a corrupt snapshot or one older than 7 days just drops the cache. The `MODEL_CATALOG_MINUTES` task keeps it fresh.
@@ -727,6 +740,12 @@ The authoritative list is `src/config.py`; every item is passed through `docker-
 | `LINGXI_API_ENDPOINT` | `https://lingxi.wps.cn` | Lingxi upstream |
 | `LINGXI_ALLOWED_ENDPOINTS` | `https://lingxi.wps.cn,https://lingxi.kdocs.cn` | Lingxi allowlist (chat falls back across both hosts) |
 | `LINGXI_CHAT_MIN_INTERVAL` | `0` | Lingxi chat min interval; hot-reloadable |
+| `MINIMAX_CODE_API_ENDPOINT` | `https://agent.minimax.cn` | MiniMax Code chat host |
+| `MINIMAX_CODE_OAUTH_ENDPOINT` | `https://account.minimax.cn` | MiniMax Code login host |
+| `MINIMAX_CODE_ALLOWED_ENDPOINTS` | `https://agent.minimax.cn,https://account.minimax.cn,https://agent.minimaxi.com,https://www.minimaxi.com` | MiniMax Code allowlist (OAuth tokens must not reach unauthorized hosts) |
+| `MINIMAX_CODE_REGION` | `cn` | `cn` / `en`; a wrong value fails at startup (two separate account systems) |
+| `MINIMAX_CODE_MODELS` | empty | Static model table override, `id:name:context:output`, comma separated; empty = built-in table |
+| `MINIMAX_CODE_CHAT_MIN_INTERVAL` | `0` | MiniMax Code chat min interval; hot-reloadable |
 | `QODER_CHAT_MIN_INTERVAL` | `5` | Qoder throttle; hot-reloadable |
 | `CODEARTS_CHAT_MIN_INTERVAL` | `5` | CodeArts throttle; hot-reloadable |
 | `CODEARTS_MAX_CONCURRENCY` | `3` | Per-account in-flight cap; `0` disables; hot-reloadable |

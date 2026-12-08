@@ -104,6 +104,13 @@ CHANNEL_TOS: dict[str, TosRisk] = {
         "Qwen Code 订阅档：设备码换 token 后直调 api.qwen.ai 兼容端点；"
         "条款禁止自动化与共享，风控按账号 + IP",
         basis="PROPOSAL §8.2 / 运营判断"),
+    "minimax_code": TosRisk(
+        "gray",
+        "复用 MiniMax Code 桌面端 OAuth（设备码 + PKCE）调 mavis 私有通路，"
+        "并伪装官方桌面端头族（`X-Mavis-*` / `MiniMaxAgent` UA）；官方 M Plan "
+        "FAQ 只说「可在多个工具中同时使用、额度共享」，未明确允许第三方中转或"
+        "多用户共享。每日签到积分官方限「仅限 MiniMax Code 使用」",
+        basis="platform.minimaxi.com/docs/m-plan/faq / 运营判断"),
     "lingxi": TosRisk(
         "gray",
         "复用 WPS 灵犀桌面/网页登录态（wps_sid Cookie）调 agent-runtime 私有"

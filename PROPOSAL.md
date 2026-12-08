@@ -1,6 +1,6 @@
 # Coding2API 设计文档
 
-> 结论：13 个内置渠道（CodeBuddy 国内 / 国际、TRAE SOLO、OpenCode Zen、OpenCode Go、Kilo、Qoder、CodeArts、OfficeAce、小浣熊、灵犀、GitHub Copilot、Qwen Code）与可选通用上游统一为一条 OpenAI 兼容出口，公共凭证池 + 统一模型名 + 自动调度 + 按人用量统计；实现见 [TECHNICAL.md](TECHNICAL.md)，使用与部署见 [README.md](README.md)。
+> 结论：14 个内置渠道（CodeBuddy 国内 / 国际、TRAE SOLO、OpenCode Zen、OpenCode Go、Kilo、Qoder、CodeArts、OfficeAce、小浣熊、灵犀、GitHub Copilot、Qwen Code、MiniMax Code）与可选通用上游统一为一条 OpenAI 兼容出口，公共凭证池 + 统一模型名 + 自动调度 + 按人用量统计；实现见 [TECHNICAL.md](TECHNICAL.md)，使用与部署见 [README.md](README.md)。
 
 本文只记仍成立的目标、上游事实、架构与约束。
 
@@ -64,7 +64,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 
 **冷却必须分两层**：`429 + 6004` 是「此模型在当前账号用超」，`400/404 + 11102` 是「当前账号没此模型」；一律记账号级 → 一次模型级限流踢掉整号。故账号级写 `cooling_until`（带来源 `cooling_kind`，`revive` 默认保留上游点名的限流 / 额度类），模型级另建 `credential_model_cooldowns`；账号级冷却出现时清该凭证模型级条目，防「切模型」绕过。
 
-时长：`PLAN` 12h、`SOFT` 60s、`OTHER` 连续 3 次→10m、`MODEL` 10m 起翻倍封顶 2h、`BLOCKED` 6h 起封顶 24h、`CONCURRENCY` 首枪 60s 且同一命中链才翻倍（封顶默认 5min / raccoon 30min）、`CREDIT` 到次日 04:00、`RESTRICTED` 2h 起按命中次数翻倍（封顶 7 天；同渠道窗口内第二个不同凭证再中招 → 该渠道整体 24h；raccoon 单独一档 3h 起、24h 封顶）。**上游点名的恢复时刻优先于常量**：`Retry-After` 或正文 `reset at … UTC+8` 解析后钳在 `[now + 常量, now + 24h]`；CB `429+6004` 头缺失时只能读正文。
+时长：`PLAN` 12h、`SOFT` 60s、`OTHER` 连续 3 次→10m、`MODEL` 10m 起翻倍封顶 2h、`BLOCKED` 6h 起封顶 24h、`CONCURRENCY` 首枪 60s 且同一命中链才翻倍（封顶默认 5min / raccoon 30min）、`CREDIT` 到次日 04:00、`RESTRICTED` 2h 起按命中次数翻倍（封顶 7 天；同渠道窗口内第二个不同凭证再中招 → 该渠道整体 24h；raccoon 单独一档 3h 起、24h 封顶；只有冷却到期后的再次命中才升级，冷却期内的重复命中不升级、不重置）。**上游点名的恢复时刻优先于常量**：`Retry-After` 或正文 `reset at … UTC+8` 解析后钳在 `[now + 常量, now + 24h]`；CB `429+6004` 头缺失时只能读正文。
 
 **传输层失败归 SOFT**：`httpx.TransportError`、`ssl.SSLError`、`UpstreamTransportError` 统一在 `executor._classify` 兜住；不泛化到 `OSError`，`ssl.SSLError` 必须单列（否则逃成 `internal_error`：不换号、不冷却、统计零痕迹）。
 
@@ -202,6 +202,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 | OfficeAce | ✅ | — | — | — | — | OpenAI 兼容 + 双签名 |
 | 小浣熊 | ✅ | — | — | — | — | OpenAI 兼容 + 网页 JWT |
 | 灵犀 | ✅ | — | — | — | — | wps_sid cookie |
+| MiniMax Code | ✅ | — | — | — | — | Anthropic Messages + 桌面端 OAuth |
 | `generic`（标准 OpenAI 端点） | ✅ | ✅ `Custom` | ✅ `Custom` | ✅ `openai` / `custom` | ✅ `openai` / `custom` | OpenAI 兼容 |
 | **GitHub Copilot** | ✅ | ❓ | — | ✅ `github_copilot` | ❓ | OpenAI 兼容 + 短期 Copilot token |
 | **Cursor** | — | ❓ | — | — | ❓ | 私有 Connect/gRPC + protobuf |
@@ -219,6 +220,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 |---|---|---|---|---|---|---|
 | GitHub Copilot | `api.githubcopilot.com` OpenAI 兼容（含 `/responses`），需 `Copilot-Integration-Id` + `Editor-Version` 伪装 | GitHub OAuth 设备码 → 短期 Copilot token（约 30min）需预刷新 | 均不需要 | 高：个人订阅不得转售 / 共享 | 已实现（README「GitHub Copilot」） | **已接** |
 | Qwen Code | `api.qwen.ai/compatible-mode/v1/chat/completions`（OpenAI 兼容），仅流式 | 设备码 → access / refresh token | 均不需要 | 中：条款禁止自动化 / 共享，但生态成熟 | 已实现（README「Qwen Code」） | **已接** |
+| MiniMax Code | `{region}/mavis/api/v1/llm/v1/messages`（标准 Anthropic Messages），非流式 / 流式均可 | 设备码 + PKCE → access / refresh token（一次性轮转） | 均不需要 | 中高：复用桌面端 OAuth 并伪装 `X-Mavis-*` 头族；官方 FAQ 只说「可多工具同时使用、额度共享」，未明确允许第三方中转 | 已实现（README「MiniMax Code」）；真实 token 出字与额度接口口径待真号复核 | **已接** |
 | Gemini CLI | 免费档走 `cloudcode-pa.googleapis.com/v1internal:streamGenerateContent` 私有信封、仅流式；API key 档走 `generativelanguage` OpenAI 兼容 | Google OAuth（回环 callback）/ API key | 免费档需浏览器授权（本仓已有 `callback` 轨） | 高：免费额度仅限个人 CLI，多账号同 IP 易风控 | 未实测 | **P1** |
 | Kiro | `runtime.*.kiro.dev/generateAssistantResponse`，私有 JSON 事件流（CodeWhisperer 血统） | AWS Builder ID / GitHub / Google OAuth 设备码 + PKCE | 均不需要 | 高：AWS 条款禁止共享 / 转售 | 未实测 | **P1** |
 | Cursor | `api2.cursor.sh` Connect/gRPC + protobuf，请求带 `x-cursor-checksum` 类签名（随客户端版本变） | 网页会话 cookie（WorkosCursorSessionToken） | 必须浏览器 + 建议侧车 | 极高：明确禁止第三方客户端 | 未实测 · 无稳定协议 | **P2（不接）** |
@@ -233,7 +235,24 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 - **凭证面**：仍是 `APP_SECRET` 加密池。**账号由部署者自带登录**（免费档或自有订阅），不采购、不代持、不转售席位；凭证页标 ToS 灰区，与 `lingxi` / `tos.py` 同一套提示。
 - **不改**：调度、冷却、计费、凭证池语义、模型目录口径（渠道 id 与 `@渠道` 后缀按 `naming.py` 规则登记）。
 
-### 8.4 本轮明确不接
+### 8.4 MiniMax Code（`minimax_code`，已实现）
+
+**与「M Plan 订阅 Key」是两条通道**，这点决定了为什么值得新开一个内置渠道而不是配 `GENERIC_CHANNELS`：
+
+| | 本渠道（`minimax_code`） | M Plan 订阅 Key |
+|---|---|---|
+| 凭证 | 桌面端 OAuth `access_token` + 一次性轮转的 `refresh_token` | 官方公开的 API Key |
+| 端点 | `{region}/mavis/api/v1/llm/v1/messages`（私有通路，Anthropic Messages） | `api.minimax.cn/v1` 或 `api.minimax.cn/anthropic` |
+| 额度 | **每日签到积分**（400/日，第 4/7 天 1000，周 4000，30 天有效），官方明写「仅限 MiniMax Code 使用」 | 付费订阅额度 |
+| 接法 | 内置渠道（本模块） | `GENERIC_CHANNELS=名字=https://api.minimax.cn/anthropic#anthropic`，零代码 |
+
+- **协议**：标准 Anthropic Messages，载荷翻译与 SSE 解析直接复用 `provider/generic/protocol.py`，不另写状态机；私有部分只有五族主机（聊天 / OAuth / matrix / open-platform / 签到）与 `X-Mavis-*` 头族。
+- **登录轨**：设备码 + PKCE 走现有 `poll` 轨；两个上游怪癖已处理——无 `device_code` 时轮询参数换 `user_code`、`interval` 是毫秒。
+- **额度**：`coding_plan/remains` 两跳（个人 workspace → `groupId`）；拿不到 `account_id` / `groupId` 返回**未知**而非「已耗尽」。
+- **签到**：`signin/status|claim`；响应缺 `data` 判协议违规而非「已签到」，避免任务按成功封账到当天。
+- **风险**：ToS 记 `gray`（`provider/tos.py`）。上游无公开 `/models`，模型表为静态内置 + `MINIMAX_CODE_MODELS` 覆盖。
+
+### 8.5 本轮明确不接
 
 | 渠道 / 档位 | 理由 |
 |---|---|

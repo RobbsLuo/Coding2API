@@ -60,6 +60,9 @@ PENDING: dict[str, str] = {
     # 三协议报文由 `test_opencode_go.py` 的 `httpx.MockTransport` 桩回放；
     # 静态样本要真号抓 Go 端点，尚未入库。
     "opencode_go": "P2-8 剩余渠道：三协议已由 MockTransport 覆盖，待真号补静态样本",
+    # Anthropic Messages 流已由 `minimax_code/test_client.py` 的 MockTransport 回放；
+    # 静态样本要真号抓 mavis 端点，尚未入库。
+    "minimax_code": "P2-8 剩余渠道：Anthropic 流已由 MockTransport 覆盖，待真号补样本",
 }
 
 
