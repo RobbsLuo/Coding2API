@@ -115,8 +115,8 @@ def register_spa_routes(app: FastAPI) -> None:
     @app.api_route("/{path:path}", methods=["POST", "PUT", "PATCH", "DELETE"],
                    include_in_schema=False)
     async def spa_write(path: str):
-        """写方法：/api、/v1 前缀回 JSON 404，其余按 SPA 处理。"""
-        if path.startswith(_API_PREFIXES) or path in ("api", "v1", "anthropic"):
+        """写方法：/api、/v1、/v1beta 前缀回 JSON 404，其余按 SPA 处理。"""
+        if path.startswith(_API_PREFIXES) or path in ("api", "v1", "v1beta", "anthropic"):
             return api_not_found(path)
         dist = frontend_dist()
         if dist is None:
