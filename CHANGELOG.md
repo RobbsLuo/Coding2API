@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Gemini 原生出口 `/v1beta/*` 与 `GET /v1beta/openai/models` 别名此前不产生请求访问日志行（前缀表漏了 `v1beta/`），现与 `/api`、`/v1`、`/anthropic` 一致记录（COD-140）。
+
 ## [0.16.0] - 2026-12-08
 
 ### Added

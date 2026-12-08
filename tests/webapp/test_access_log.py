@@ -45,10 +45,15 @@ def _parse(line: str) -> dict[str, str]:
 def test_should_log_only_business_paths():
     """只记业务请求：静态资源与探针交给 uvicorn 的 access log。"""
     for path in ("/api/credentials", "/v1/chat/completions", "/authorize",
-                 "/api", "/v1", "/anthropic/v1/messages", "/anthropic"):
+                 "/api", "/v1", "/anthropic/v1/messages", "/anthropic",
+                 # Gemini 原生出口与 OpenAI 兼容别名同属业务请求（COD-140）
+                 "/v1beta/models/gemini-2.5-pro:generateContent",
+                 "/v1beta/openai/models"):
         assert _should_log(path) is True
     for path in ("/", "/assets/index-abc.js", "/health", "/healthz",
-                 "/metrics", "/favicon.svg"):
+                 "/metrics", "/favicon.svg",
+                 # 无尾斜杠的 `/v1beta` 沿用 startswith 语义，与 `/v1` 不做特例
+                 "/v1beta"):
         assert _should_log(path) is False
 
 
