@@ -350,6 +350,62 @@ def test_note_error_restricted_raccoon_uses_measured_backoff():
         RESTRICTED_COOLDOWN_SECONDS, RESTRICTED_COOLDOWN_MAX_SECONDS)
 
 
+def test_note_error_restricted_in_cooldown_is_idempotent():
+    """冷却期内的重复命中不升级：在途迟到响应 / 重放不该把一次命中链翻倍。
+
+    实测 2026-12-08 21:08:52 055920 首撞 200109 写入 3h；一个 61s 后才回来的
+    并发请求再记一次同类错误，旧逻辑把 err_count 从 1 抬到 2 → 6h，界面上
+    表现为「还是 4 小时冷却」（6h 冷却已过 2h 的剩余）。只有冷却到期后的
+    再次命中才是真正的新一轮探测，才该按命中次数翻倍。
+    """
+    from src.engine.scheduler import (
+        RACCOON_CLIENT_BLOCKED_COOLDOWN_SECONDS,
+        RACCOON_RESTRICTED_COOLDOWN_MAX_SECONDS,
+    )
+
+    existing = NOW + RACCOON_CLIENT_BLOCKED_COOLDOWN_SECONDS
+    out = Scheduler().note_error(
+        cand(provider="raccoon", err_count=1, cooling_until=existing),
+        ErrKind.RESTRICTED, NOW)
+    assert out.cooling_until == existing       # 不重置、不延长
+    assert out.err_count == 1                  # 不升级
+    assert out.cooling_kind == "restricted"
+
+    # 冷却只剩 5min 时同样保持（迟到响应不该把短冷却重置回 3h）
+    short = Scheduler().note_error(
+        cand(provider="raccoon", err_count=1, cooling_until=NOW + 300),
+        ErrKind.RESTRICTED, NOW)
+    assert short.cooling_until == NOW + 300 and short.err_count == 1
+
+    # 上游点名更晚的恢复时刻（200108 的 12h）仍能延长，但仍不升级
+    hinted = Scheduler().note_error(
+        cand(provider="raccoon", err_count=1, cooling_until=existing),
+        ErrKind.RESTRICTED, NOW, retry_at=NOW + 12 * 3600)
+    assert hinted.cooling_until == NOW + 12 * 3600
+    assert hinted.err_count == 1
+
+    # 过去时刻 / 早于现有冷却的点名不缩短
+    stale = Scheduler().note_error(
+        cand(provider="raccoon", err_count=1, cooling_until=existing),
+        ErrKind.RESTRICTED, NOW, retry_at=NOW - 1)
+    assert stale.cooling_until == existing and stale.err_count == 1
+
+    # 冷却已到期（含恰好到点）：真正的新一轮探测，照常翻倍
+    expired = Scheduler().note_error(
+        cand(provider="raccoon", err_count=1, cooling_until=NOW),
+        ErrKind.RESTRICTED, NOW)
+    assert expired.err_count == 2
+    assert expired.cooling_until == \
+        NOW + 2 * RACCOON_CLIENT_BLOCKED_COOLDOWN_SECONDS
+
+    # 24h 上界仍夹住上游点名
+    capped = Scheduler().note_error(
+        cand(provider="raccoon", err_count=1, cooling_until=existing),
+        ErrKind.RESTRICTED, NOW, retry_at=NOW + 7 * 24 * 3600)
+    assert capped.cooling_until == NOW + RACCOON_RESTRICTED_COOLDOWN_MAX_SECONDS
+    assert capped.err_count == 1
+
+
 def test_restricted_backoff_lingxi_permission_denied_is_its_own_tier():
     """灵犀「对话通路权限被收回」自成一档：6h 起步、3 天封顶。
 

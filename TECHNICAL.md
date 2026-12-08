@@ -326,7 +326,7 @@ class Provider(Protocol):
 标准 OpenAI + 网页会话 JWT。凭据接受裸 JWT / `{"access_token":…}` / `{"token":…}` / `{"xhx_token":…}` / 整段 cookie；`uid`、`expires_at` 从 claims 解出，不验签；无登录轨道。
 
 - **未知模型防护**：发请求前按最近目录校验，流首帧再比对上游回显 `model`，不一致即失败（上游会静默回落默认模型并回 200）。额度 `available_points` 即积分，`Quota.total = remaining`；`billing_effective_multiplier` 当 `credit_rate`；按请求计费（`points=-1`）。
-- 分类：401 / `user identity could not be verified` → DEAD；账号级风控 `200108` / `200109` → RESTRICTED（整号冷却、跳过渠道；`200108` 12h 起、`200109` 3h 起，翻倍封顶 24h；同渠道 10min 内**全部**凭证都中招才整渠道暂停，raccoon 停 1h、其余 24h）；积分耗尽 → CREDIT；`429 user_model_rate_limited` → CONCURRENCY（首枪 60s、同链翻倍、封顶 30min）；其余 429 → SOFT；400/404/422 → INVALID。并发 `RACCOON_MAX_CONCURRENCY`（默认 2）+ 独立 pacer。聊天请求带 `x-client-device-id` / `x-client-platform` / `X-Raccoon-Language` / Origin / Referer 与 Cookie，与心跳、页面启动同一套值；绑定体 `client_device_id_source="web"`、`push_permission="denied"`（发错时绑定静默 400，会话永远停在未绑定态，正是风控主因）。
+- 分类：401 / `user identity could not be verified` → DEAD；账号级风控 `200108` / `200109` → RESTRICTED（整号冷却、跳过渠道；`200108` 12h 起、`200109` 3h 起，翻倍封顶 24h，冷却期内的重复命中不升级；同渠道 10min 内**全部**凭证都中招才整渠道暂停，raccoon 停 1h、其余 24h）；积分耗尽 → CREDIT；`429 user_model_rate_limited` → CONCURRENCY（首枪 60s、同链翻倍、封顶 30min）；其余 429 → SOFT；400/404/422 → INVALID。并发 `RACCOON_MAX_CONCURRENCY`（默认 2）+ 独立 pacer。聊天请求带 `x-client-device-id` / `x-client-platform` / `X-Raccoon-Language` / Origin / Referer 与 Cookie，与心跳、页面启动同一套值；绑定体 `client_device_id_source="web"`、`push_permission="denied"`（发错时绑定静默 400，会话永远停在未绑定态，正是风控主因）。
 - 签到＝`user_info` → `fetch_quota` → `fetch_bills` → `checkin_result()`；只认流水 `daily_grant`，今天没有 = 失败。`trusted_device` 三态分流：`suspicious`（不可自愈，只能重登）/ `unbound`（差一次 bind，绑完即 trusted）/ 缺字段（保守按 `trusted=false`）。设备 id 取 `bound_device_id(user_info)`，**仅 `session_needs_bind` 为真时 bind**（重复 bind 会判 `device_session_mismatch` 永久锁死），心跳沿用上游那台。按需登录（`raccoon_auto_login`，默认关）：密码经 `PUT /api/credentials/{id}/login-secret` 录入；登录成功后 `devices_current_bind` 绑设备；`derive_device_id` 必须 ≤ 64 字符。
 - 活跃上报：`GET /api/web/auth/v1/user_info` → `POST /api/web/auth/v1/devices_current_heartbeat`，头族 `x-client-device-id` 等；心跳不补积分。
 
@@ -373,6 +373,19 @@ Qwen Subscription 档，聊天走 OpenAI 兼容端点（`api.qwen.ai/compatible-
 - **错误分类**：401/403 → `DEAD`；402 → `CREDIT`；400/404/422 → `INVALID`；429 → `SOFT`；5xx → `OTHER`。
 - **ToS 灰区**：条款禁止自动化与共享，风控按账号 + IP，见 `provider/tos.py`。
 
+### 5.13 MiniMax Code（`minimax_code`）
+
+MiniMax Code 桌面端 OAuth 档。**与「M Plan 订阅 Key」是两条通道**：付费订阅 Key 走官方公开端点（`api.minimax.cn/v1` 或 `/anthropic`），配 `GENERIC_CHANNELS` 即可；本渠道花的是官方限「仅 MiniMax Code 使用」的每日签到积分（400/日，第 4/7 天 1000，周 4000，30 天有效）。
+
+- **主机分族**（`client.py`，region 决定）：聊天 `agent.minimax.cn`（`/mavis/api/v1/llm/v1/messages`，标准 Anthropic Messages）；OAuth `account.minimax.cn`；matrix `agent.minimax.cn`；open-platform `www.minimaxi.com`；签到 `agent.minimaxi.com`。`MINIMAX_CODE_REGION` 只接受 `cn` / `en`，写错在装配期（`_minimax_code_endpoints`）报错——两套账号体系互不相通，发错站会 401/404。
+- **协议**：载荷翻译与 SSE 解析复用 `provider/generic/protocol.py` 的 `anthropic_body` / `AnthropicStreamParser`，本模块只做认证头族（`Authorization` + `anthropic-version` + `X-Mavis-*` + `MiniMaxAgent` UA）与 `X-Mavis-Session-Id` 派生。
+- **登录轨**：设备码 + PKCE（`client_id=mcode-public`、`scope=agent.default`、`audience=agent-backend`），走现有 `poll` 轨。两个上游怪癖：无 `device_code` 时轮询参数换 `user_code`；`interval` 是毫秒（自动折算秒）。`refresh_token` 一次性轮转 → 整份写回。
+- **额度**：`coding_plan/remains` 两跳——`get_user_extra_info` 取个人 workspace → `get_membership_info` 取 `groupId`（`X-Group-Id`）。拿不到 `account_id` / `groupId` 返回 `probe_failed=True`（未知），**绝不返回 `total=None`**（会被判已耗尽）。
+- **签到**：`signin/status` / `signin/claim`。响应缺 `data` 视为协议违规（`UpstreamProtocolViolation`）而非「已签到」——否则任务按成功封账到当天，用户当天再也签不了。
+- **模型**：上游无公开 `/models` → 内置静态表；`MINIMAX_CODE_MODELS`（`id:名称:上下文:输出`，名称与数字可省略）覆盖。
+- **错误分类**：401/403 → `DEAD`；402 → `CREDIT`；400/404/422 → `INVALID`；429 → `SOFT`；5xx → `OTHER`；业务码 `1000048` → 需重新登录。
+- **ToS 灰区**：复用桌面端 OAuth 并伪装官方头族，官方 M Plan FAQ 只说「可多工具同时使用、额度共享」，未明确允许第三方中转，记 `gray`，见 `provider/tos.py`。
+
 ## 6. 调度器
 
 ### 6.1 选号规格
@@ -405,7 +418,7 @@ ERR_THRESHOLD = 3
 `credential_model_cooldowns(credential_id, model, cooling_until, hits, reason)` 按 **(凭证, 模型)** 建表；`model_probes` 只是观测，冷却表才是调度权威。
 
 - 登记名 = 该凭证所属上游的原始模型名（`_upstream_model`）。**冷却到期先半开**（`engine/half_open.py`）：只放行一个探测请求；成功记「已探通」120s 内直放；失败写新冷却并释放探测位；TTL 600s 兜 GC。
-- 退避：MODEL 10m→2h；BLOCKED 6h→24h；CONCURRENCY 首枪 60s，同链翻倍，封顶默认 5min / `CONCURRENCY_LONG_WINDOW_PROVIDERS`（raccoon）30min。同 (provider, model) 90s 内第二个不同凭证再命中 → 升渠道封顶档。
+- 退避：MODEL 10m→2h；BLOCKED 6h→24h；CONCURRENCY 首枪 60s，同链翻倍，封顶默认 5min / `CONCURRENCY_LONG_WINDOW_PROVIDERS`（raccoon）30min。同 (provider, model) 90s 内第二个不同凭证再命中 → 升渠道封顶档。RESTRICTED 只在**冷却到期后**的再次命中才翻倍升级；冷却期内的重复命中（在途迟到响应 / 强制恢复后的重放）保持原冷却与命中次数，只有上游点名更晚的恢复时刻能延长它。
 - 上游点名恢复时刻优先：`Retry-After` → `parse_retry_after`；头缺失时 CB 走 `parse_reset_at` 读正文；均钳 `[now + 常量, now + 24h]`。
 - 清除：`save_success(..., model=)` 只删 `reason='blocked'`；删除凭证 / 账号级冷却出现 / revive 都清模型条目；留存任务清理过期行。**503 带 `Retry-After`**：取所有候选里最早的自动恢复点；禁用 / 限额 / 在途不参与；无自愈候选不发。全部候选只因该模型被排除 → 503 `model 'x' temporarily unavailable on upstream`，统计 `error_type=model_unavailable`。
 
