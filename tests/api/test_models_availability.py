@@ -915,3 +915,40 @@ def test_account_probe_without_stats_writer(tmp_path):
                        json={"credential_id": credential_id,
                              "model": "m"}).status_code == 200
     assert _events(app, "m") == []
+
+
+def _clock_probe(monkeypatch, min_interval=30.0):
+    """可控时钟的探活执行器：只测 `try_acquire` 的内存窗口，不出网。"""
+    import types
+
+    from src.tasks import account_probe as module
+
+    probe = module.AccountModelProbe(None, None, min_interval=min_interval)
+    clock = [0.0]
+    monkeypatch.setattr(module, "time",
+                        types.SimpleNamespace(monotonic=lambda: clock[0]))
+    return probe, clock
+
+
+def test_try_acquire_prunes_expired_entries(monkeypatch):
+    """写入时淘汰过期项：历史 (凭证, 模型) 组合不随进程生命周期累积。"""
+    probe, clock = _clock_probe(monkeypatch)
+    for index in range(500):
+        assert probe.try_acquire(f"cred_{index}", "glm-5.3") is True
+    assert len(probe._last) == 500
+    clock[0] = 100.0  # 全部超过 30s 窗口
+    assert probe.try_acquire("cred_new", "glm-5.3") is True
+    assert set(probe._last) == {("cred_new", "glm-5.3")}
+
+
+def test_try_acquire_keeps_unexpired_entries_and_throttles(monkeypatch):
+    """未过期项保留；窗口内重入仍拒，窗口过后放行（节流语义不变）。"""
+    probe, clock = _clock_probe(monkeypatch)
+    assert probe.try_acquire("cred_a", "glm-5.3") is True
+    clock[0] = 10.0
+    assert probe.try_acquire("cred_b", "glm-5.3") is True
+    assert set(probe._last) == {("cred_a", "glm-5.3"), ("cred_b", "glm-5.3")}
+    assert probe.try_acquire("cred_a", "glm-5.3") is False
+    clock[0] = 30.0  # cred_a 过期、cred_b 仍在窗口内
+    assert probe.try_acquire("cred_a", "glm-5.3") is True
+    assert set(probe._last) == {("cred_a", "glm-5.3"), ("cred_b", "glm-5.3")}
