@@ -30,6 +30,7 @@ export const PROVIDER_LABEL: Record<BuiltinProvider, string> = {
   get lingxi() { return tr("灵犀"); },
   copilot: "GitHub Copilot",
   qwen_code: "Qwen Code",
+  minimax_code: "MiniMax Code",
 };
 
 /** 模型下拉里的渠道缩写（如 `CB x0.29`）。 */
@@ -47,6 +48,7 @@ export const PROVIDER_ABBR: Record<BuiltinProvider, string> = {
   lingxi: "LX",
   copilot: "GH",
   qwen_code: "QW",
+  minimax_code: "MM",
 };
 
 /**
@@ -69,6 +71,7 @@ export const PROVIDER_CHART_COLOR: Record<BuiltinProvider, string> = {
   lingxi: "var(--chart-10)",
   copilot: "var(--chart-11)",
   qwen_code: "var(--chart-12)",
+  minimax_code: "var(--chart-14)",
 };
 
 /** 未知渠道（老数据/未来渠道）的兜底色。 */
@@ -96,6 +99,7 @@ export const PROVIDER_ORDER: BuiltinProvider[] = [
   "lingxi",
   "copilot",
   "qwen_code",
+  "minimax_code",
 ];
 
 /**
@@ -115,6 +119,7 @@ export const CHECKIN_PROVIDERS: ReadonlySet<string> = new Set([
   "officeace",
   "raccoon",
   "lingxi",
+  "minimax_code",
 ]);
 
 /** 渠道排序权重；未知渠道（含动态通用实例）排在已知渠道之后。 */

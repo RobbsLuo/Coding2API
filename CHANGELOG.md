@@ -8,8 +8,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- 新增第 14 个内置渠道 `minimax_code`（MiniMax Code 桌面端 OAuth 档）：设备码 + PKCE 登录轨，聊天走 `{region}/mavis/api/v1/llm/v1/messages`（标准 Anthropic Messages，载荷翻译与 SSE 解析复用 `provider/generic/protocol.py`），额度走 `coding_plan/remains` 两跳（个人 workspace → `groupId`），另有每日签到（`signin/status|claim`）。**与「M Plan 订阅 Key」是两条通道**：付费订阅 Key 走官方公开端点，配 `GENERIC_CHANNELS=名字=https://api.minimax.cn/anthropic#anthropic` 即可；本渠道花的是官方限「仅 MiniMax Code 使用」的签到积分。拿不到 `account_id` / `groupId` 时额度判「未知」而非「耗尽」；签到响应缺 `data` 判协议违规而非「已签到」（否则任务按成功封账到当天）。新增 `MINIMAX_CODE_*` 六个配置项，`MINIMAX_CODE_REGION` 写错装配期即报错。ToS 记 `gray`。
+
 ### Fixed
 
+- 账号级风控（`restricted`）在**冷却期内**的重复命中不再升级退避：同一批在途请求的迟到响应（实测 2026-12-08 21:08:52 小浣熊 055920 首撞 200109 写入 3h，一个 61s 后才回来的并发请求把 `err_count` 从 1 抬到 2 → 6h）和人工强制恢复后的重放会把一次命中链越拖越长；现在只保留原冷却（上游点名更晚的恢复时刻仍可延长），冷却到期后的再次命中才按次数翻倍。
 - SPA 兜底路由的写方法前缀补齐 `v1beta`：`POST/PUT/PATCH/DELETE /v1beta`（无尾斜杠）不再落回 SPA 返回 200 + HTML，与 GET `/v1beta`、任意方法 `/v1beta/` 统一回 JSON 404。
 
 ## [0.16.0] - 2026-12-08

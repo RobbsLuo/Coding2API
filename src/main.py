@@ -78,6 +78,7 @@ from .config import (
     validate_generic_endpoint_allowed,
     validate_kilo_endpoint_allowed,
     validate_lingxi_endpoint_allowed,
+    validate_minimax_code_endpoint_allowed,
     validate_officeace_endpoint_allowed,
     validate_opencode_go_endpoint_allowed,
     validate_qoder_endpoint_allowed,
@@ -143,6 +144,9 @@ from .provider.generic.client import GenericClient, GenericProvider, split_model
 from .provider.kilo.client import KiloClient, KiloProvider
 from .provider.lingxi import LingxiProvider
 from .provider.lingxi.client import LingxiClient
+from .provider.minimax_code import MiniMaxCodeProvider
+from .provider.minimax_code.client import MiniMaxCodeClient
+from .provider.minimax_code.oauth import MiniMaxCodeOAuth
 from .provider.officeace import OfficeAceProvider
 from .provider.officeace.client import OfficeAceClient
 from .provider.officeace.oauth import OfficeAceOAuth
@@ -372,6 +376,29 @@ def _qwen_code_endpoint(config: Settings) -> str:
                              env_name="QWEN_CODE_API_ENDPOINT",
                              allowed_name="QWEN_CODE_ALLOWED_ENDPOINTS",
                              strip_slash=True)
+
+
+def _minimax_code_endpoints(config: Settings) -> tuple[str, str]:
+    """解析 MiniMax Code 的两条主机族（聊天 / OAuth）并各自白名单校验。
+
+    两族不同主机（`agent.minimax.cn` 对 `account.minimax.cn`），且 region 写错
+    会把 token 发往另一站；故分别校验而不是只看一个前缀。
+    """
+    region = config.minimax_code_region.strip().lower()
+    if region not in ("cn", "en"):
+        raise ValueError(
+            f"MINIMAX_CODE_REGION {config.minimax_code_region!r} 非法（可选：cn / en）")
+    mavis = _resolve_endpoint(config, attr="minimax_code_api_endpoint",
+                              validator=validate_minimax_code_endpoint_allowed,
+                              env_name="MINIMAX_CODE_API_ENDPOINT",
+                              allowed_name="MINIMAX_CODE_ALLOWED_ENDPOINTS",
+                              strip_slash=True)
+    oauth = _resolve_endpoint(config, attr="minimax_code_oauth_endpoint",
+                              validator=validate_minimax_code_endpoint_allowed,
+                              env_name="MINIMAX_CODE_OAUTH_ENDPOINT",
+                              allowed_name="MINIMAX_CODE_ALLOWED_ENDPOINTS",
+                              strip_slash=True)
+    return mavis, oauth
 
 
 def _qoder_host(config: Settings) -> str:
@@ -651,6 +678,10 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     qwen_code_pacer = Pacer(lambda: runtime.qwen_code_chat_min_interval,
                             lambda: runtime.qwen_code_chat_min_interval,
                             allow_concurrent=True)
+    # MiniMax Code 独立 pacer：真实订阅渠道（签到积分按日发），与其余渠道互不排队。
+    minimax_code_pacer = Pacer(lambda: runtime.minimax_code_chat_min_interval,
+                               lambda: runtime.minimax_code_chat_min_interval,
+                               allow_concurrent=True)
     # Qoder / CodeArts 是真实账号渠道，上游按账号频控；各自独立 pacer，
     # 与其余渠道互不排队（同渠道同凭证共桶、桶内允许并发）。
     qoder_pacer = Pacer(lambda: runtime.qoder_chat_min_interval,
@@ -756,6 +787,14 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
             client=QwenClient(host=_qwen_code_endpoint(config),
                               proxy=proxies.get("qwen_code")),
             pacer=qwen_code_pacer),
+        "minimax_code": MiniMaxCodeProvider(
+            client=MiniMaxCodeClient(
+                region=config.minimax_code_region.strip().lower(),
+                mavis=_minimax_code_endpoints(config)[0],
+                oauth=_minimax_code_endpoints(config)[1],
+                proxy=proxies.get("minimax_code")),
+            pacer=minimax_code_pacer,
+            models=(config.minimax_code_model_table or None)),
         "qoder": QoderProvider(
             client=QoderClient(host=_qoder_host(config),
                                gateway=_qoder_gateway(config),
@@ -1457,6 +1496,13 @@ def _upstream_auth(registry: dict, settings: Settings,
         # OpenAI 兼容端点；两者不是同一主机，故不能像其它渠道那样复用
         # `client.host`。
         flows["qwen_code"] = QwenCodeOAuth(proxy=proxies.get("qwen_code"))
+    if registry.get("minimax_code") is not None:
+        # MiniMax Code 的设备码 + PKCE 轨：主机来自配置（region 决定），
+        # 与聊天主机不同族，故同样显式传 host。
+        flows["minimax_code"] = MiniMaxCodeOAuth(
+            host=_minimax_code_endpoints(settings)[1],
+            region=settings.minimax_code_region.strip().lower(),
+            proxy=proxies.get("minimax_code"))
     qoder = registry.get("qoder")
     host = getattr(getattr(qoder, "client", None), "host", None)
     if host is not None:

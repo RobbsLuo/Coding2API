@@ -73,6 +73,7 @@
   --chart-11: oklch(0.58 0.16 120);
   --chart-12: oklch(0.62 0.14 340);
   --chart-13: oklch(0.60 0.16 170);
+  --chart-14: oklch(0.62 0.18 20);
   /* 模型线专用色（按模型趋势图）。与 --chart-N 的渠道色分开：那张图上
      渠道色代表渠道，模型图上代表模型，混用会让同一页两种图的颜色语义
      对不上（MASTER §2.4「chart-N 为渠道色」）。 */
@@ -123,6 +124,7 @@
   --chart-11: oklch(0.72 0.15 120);
   --chart-12: oklch(0.76 0.14 340);
   --chart-13: oklch(0.74 0.15 170);
+  --chart-14: oklch(0.76 0.17 20);
   --model-1: oklch(0.75 0.14 40);
   --model-2: oklch(0.70 0.13 285);
   --model-3: oklch(0.73 0.12 200);
@@ -185,6 +187,7 @@
   --color-chart-11: var(--chart-11);
   --color-chart-12: var(--chart-12);
   --color-chart-13: var(--chart-13);
+  --color-chart-14: var(--chart-14);
 
   /* 阴影 token（覆盖 Tailwind 默认 shadow-*） */
   --shadow-sm: var(--elevation-sm);

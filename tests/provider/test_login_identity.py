@@ -21,7 +21,7 @@ from src.provider.officeace import OfficeAceProvider
 
 def test_registry_declares_only_mergeable_channels():
     assert set(LOGIN_IDENTITIES) == {"codearts", "officeace", "lingxi", "raccoon",
-                                     "copilot", "qwen_code"}
+                                     "copilot", "qwen_code", "minimax_code"}
     # 首选身份与别名集合必须覆盖同一批渠道，否则「能合并」与「找得到」会错开
     assert set(LOGIN_IDENTITY_SETS) == set(LOGIN_IDENTITIES)
     # 手工导入即重登的渠道只能是「没有 OAuth 轨道」的两家：CodeArts /

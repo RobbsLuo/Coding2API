@@ -219,6 +219,24 @@ class Settings(BaseSettings):
     # 查询接口。白名单只为防误配（上游登录会下发 resource_url，默认同域）。
     qwen_code_api_endpoint: str = "https://api.qwen.ai/compatible-mode/v1"
     qwen_code_allowed_endpoints: str = "https://api.qwen.ai/compatible-mode/v1"
+    # MiniMax Code（桌面端 OAuth 档）：聊天走 mavis 私有通路
+    # （`{host}/mavis/api/v1/llm/v1/messages`，标准 Anthropic Messages），
+    # 登录 / 刷新走账号中心（`{oauth_host}/oauth2/*`，设备码 + PKCE）。
+    # **注意与 M Plan 订阅 Key 是两条通道**：付费订阅 Key 走官方公开端点
+    # （`api.minimax.cn/v1` 或 `/anthropic`），配 `GENERIC_CHANNELS` 即可，
+    # 不需要本渠道。白名单防误配：这里发的是 OAuth token，不是 API key。
+    minimax_code_api_endpoint: str = "https://agent.minimax.cn"
+    minimax_code_oauth_endpoint: str = "https://account.minimax.cn"
+    minimax_code_allowed_endpoints: str = (
+        "https://agent.minimax.cn,https://account.minimax.cn,"
+        "https://agent.minimaxi.com,https://www.minimaxi.com"
+    )
+    # 站点区域：`cn`（国内站）或 `en`（国际站）。两套账号体系互不相通，
+    # 写错会把 token 发往另一站（404/401），故取值在装配期校验。
+    minimax_code_region: str = "cn"
+    # 静态模型表覆盖（上游无公开 /models）：`id:名称:上下文:输出`，逗号分隔。
+    # 留空 = 用内置表（见 provider/minimax_code/client.py 的 STATIC_MODELS）。
+    minimax_code_models: str = ""
     # Qoder（阿里，COSY 私有协议）：真实账号渠道，端点白名单防止误把带 COSY
     # 签名的请求发往未授权主机。默认取国内版；国际版改这两个值并把国际版域名
     # 一并加入白名单。推理走 gateway.*，额度/登录走 openapi.*。
@@ -473,6 +491,8 @@ class Settings(BaseSettings):
     # 前者按订阅席位、后者按账号 + IP 风控；各自独立节流器，与其余渠道互不排队。
     copilot_chat_min_interval: float = 0
     qwen_code_chat_min_interval: float = 0
+    # MiniMax Code 聊天最小间隔：真实订阅渠道（签到积分按日发），默认 0。
+    minimax_code_chat_min_interval: float = 0
     # Qoder 聊天最小间隔：真实账号渠道，上游有账号级频率风控，默认 5s
     # （对齐 CodeBuddy）。与 CB/TRAE/zen/kilo 各自独立，互不排队。
     qoder_chat_min_interval: float = 5
@@ -870,6 +890,34 @@ class Settings(BaseSettings):
                      for e in self.qwen_code_allowed_endpoints.split(",") if e.strip())
 
     @cached_property
+    def minimax_code_allowed(self) -> tuple[str, ...]:
+        return tuple(e.strip().rstrip("/")
+                     for e in self.minimax_code_allowed_endpoints.split(",") if e.strip())
+
+    @cached_property
+    def minimax_code_model_table(self) -> tuple[tuple[str, str, int, int], ...]:
+        """`MINIMAX_CODE_MODELS` → 静态模型表；空/非法段跳过（内置表兜底）。
+
+        段格式 `id:名称:上下文:输出`。名称可省略（回落到 id），两个数字可省略
+        （回落 0 = 未知上限）。解析宽松是刻意的：这张表只是展示与上限提示，
+        解析失败不该让服务起不来；真正决定能不能用的是上游。
+        """
+        table: list[tuple[str, str, int, int]] = []
+        for segment in self.minimax_code_models.split(","):
+            segment = segment.strip()
+            if not segment:
+                continue
+            parts = [part.strip() for part in segment.split(":")]
+            model_id = parts[0] if parts else ""
+            if not model_id:
+                continue
+            name = parts[1] if len(parts) > 1 and parts[1] else model_id
+            context = _int_or_zero(parts[2]) if len(parts) > 2 else 0
+            output = _int_or_zero(parts[3]) if len(parts) > 3 else 0
+            table.append((model_id, name, context, output))
+        return tuple(table)
+
+    @cached_property
     def qoder_allowed(self) -> tuple[str, ...]:
         return tuple(e.strip().rstrip("/") for e in self.qoder_allowed_endpoints.split(",")
                      if e.strip())
@@ -940,6 +988,15 @@ def validate_codebuddy_intl_endpoint_allowed(endpoint: str, settings: Settings) 
     if any(_is_codebuddy_cn_host(entry) for entry in allowed):
         return False
     return endpoint.strip().rstrip("/") in allowed
+
+
+def _int_or_zero(value: str) -> int:
+    """`"512000"` → 512000；非数字/负数 → 0（= 未知上限）。"""
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return parsed if parsed > 0 else 0
 
 
 def _is_codebuddy_cn_host(endpoint: str) -> bool:
@@ -1026,6 +1083,12 @@ def validate_copilot_endpoint_allowed(endpoint: str, settings: Settings) -> bool
 def validate_qwen_code_endpoint_allowed(endpoint: str, settings: Settings) -> bool:
     """Qwen Code 端点白名单校验（防把 token 发往未授权主机）。"""
     return endpoint.strip().rstrip("/") in settings.qwen_code_allowed
+
+
+def validate_minimax_code_endpoint_allowed(endpoint: str,
+                                           settings: Settings) -> bool:
+    """MiniMax Code 端点白名单校验（OAuth token 不能发往未授权主机）。"""
+    return endpoint.strip().rstrip("/") in settings.minimax_code_allowed
 
 
 def validate_qoder_endpoint_allowed(endpoint: str, settings: Settings) -> bool:

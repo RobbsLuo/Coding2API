@@ -141,6 +141,24 @@ def qwen_code_login_identities(credential_data: dict[str, Any]) -> IdentitySet:
     return frozenset(alias for alias in aliases if alias)
 
 
+def minimax_code_login_identity(credential_data: dict[str, Any]) -> str:
+    """MiniMax Code 首选身份：账号 id（`account_id` = 官方 realUserID）。
+
+    额度接口要用它拼 query，故登录时会尽力补全；补不到时退回邮箱。
+    """
+    return (_text(credential_data, "account_id", "real_user_id", "userId")
+            or _text(credential_data, "account", "email", "username"))
+
+
+def minimax_code_login_identities(credential_data: dict[str, Any]) -> IdentitySet:
+    """MiniMax Code 全部别名：账号 id、邮箱、token 哈希（老行只有 token）。"""
+    aliases = {
+        _text(credential_data, "account_id", "real_user_id", "userId"),
+        _text(credential_data, "account", "email", "username"),
+    }
+    return frozenset(alias for alias in aliases if alias)
+
+
 def raccoon_login_identity(credential_data: dict[str, Any]) -> str:
     """小浣熊首选身份：JWT `sub` 解出的 `uid`（同一账号的会话会轮换）。"""
     return _text(credential_data, "uid", "user_id")
@@ -164,6 +182,7 @@ LOGIN_IDENTITIES: dict[str, Callable[[dict[str, Any]], str]] = {
     "officeace": officeace_login_identity,
     "lingxi": lingxi_login_identity,
     "raccoon": raccoon_login_identity,
+    "minimax_code": minimax_code_login_identity,
 }
 
 #: 别名集合（合并匹配用）：与 `LOGIN_IDENTITIES` 必须覆盖同一批渠道。
@@ -174,6 +193,7 @@ LOGIN_IDENTITY_SETS: dict[str, Callable[[dict[str, Any]], IdentitySet]] = {
     "officeace": officeace_login_identities,
     "lingxi": lingxi_login_identities,
     "raccoon": raccoon_login_identities,
+    "minimax_code": minimax_code_login_identities,
 }
 
 #: **手工导入即「重新登录」**的渠道：没有 OAuth 轨道，用户每粘一次新会话

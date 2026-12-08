@@ -254,6 +254,10 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
     HotSetting("opencode_go_chat_min_interval", float, "OpenCode Go 聊天最小间隔（秒）",
                "OpenCode Go 订阅渠道专用节流（0 关闭，默认）。与 zen 各自独立，"
                "不共享。", minimum=0.0, group="chat_throttle"),
+    HotSetting("minimax_code_chat_min_interval", float,
+               "MiniMax Code 聊天最小间隔（秒）",
+               "MiniMax Code 订阅渠道专用节流（0 关闭，默认）。签到积分按日发放，"
+               "与其余渠道各自独立、不共享。", minimum=0.0, group="chat_throttle"),
     HotSetting("raccoon_chat_min_interval", float, "小浣熊聊天最小间隔（秒）",
                "小浣熊真实账号渠道专用节流（0 关闭，默认）。与其余渠道各自独立，"
                "不共享。", minimum=0.0, group="chat_throttle"),
@@ -1084,6 +1088,10 @@ class RuntimeSettings:
     @property
     def qwen_code_chat_min_interval(self) -> float:
         return float(self.get("qwen_code_chat_min_interval"))
+
+    @property
+    def minimax_code_chat_min_interval(self) -> float:
+        return float(self.get("minimax_code_chat_min_interval"))
 
     @property
     def raccoon_max_concurrency(self) -> int:

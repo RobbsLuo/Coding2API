@@ -51,6 +51,7 @@ EN_LABELS: dict[str, str] = {
     "zen_chat_min_interval": "Zen chat minimum interval (s)",
     "kilo_chat_min_interval": "Kilo chat minimum interval (s)",
     "opencode_go_chat_min_interval": "OpenCode Go chat minimum interval (s)",
+    "minimax_code_chat_min_interval": "MiniMax Code chat minimum interval (s)",
     "raccoon_chat_min_interval": "Raccoon chat minimum interval (s)",
     "lingxi_chat_min_interval": "Lingxi chat minimum interval (s)",
     "copilot_chat_min_interval": "Copilot chat minimum interval (s)",
@@ -286,6 +287,9 @@ EN_DESCRIPTIONS: dict[str, str] = {
     "qwen_code_chat_min_interval": "Throttle for the Qwen Code free OAuth tier (0 = off, the "
                                    "default). Risk control keys on account plus IP; "
                                    "independent from the other providers.",
+    "minimax_code_chat_min_interval": "Throttle for the MiniMax Code desktop OAuth tier (0 = "
+                                      "off, the default). Sign-in credits are granted daily; "
+                                      "independent from the other providers.",
     "raccoon_max_concurrency": "Upstream limits by request rate (5 concurrent pass, the 6th "
                                "returns 429 user_model_rate_limited). Default 2 leaves "
                                "headroom; 0 disables the limit.",

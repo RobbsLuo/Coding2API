@@ -33,6 +33,7 @@ const LOGIN_PROVIDERS: BuiltinProvider[] = [
   "officeace",
   "copilot",
   "qwen_code",
+  "minimax_code",
 ];
 
 /** 上次成功导入的渠道：重复加号时不用每次重新选。 */
@@ -71,6 +72,7 @@ const IMPORT_TEMPLATES: Partial<Record<Provider, string>> = {
   copilot: '{\n  "github_token": "gho_…"\n}',
   qwen_code: '{\n  "access_token": ""\n}',
   opencode_go: '{\n  "api_key": "sk-…"\n}',
+  minimax_code: '{\n  "access_token": ""\n}',
 };
 
 type TabValue = "login" | "import";
