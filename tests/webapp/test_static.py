@@ -162,6 +162,24 @@ def test_spa_v1beta_prefix_returns_json_404(tmp_path, monkeypatch):
             assert response.json()["error"]["code"] == "invalid_request"
 
 
+def test_spa_bare_v1beta_write_methods_return_json_404(tmp_path, monkeypatch):
+    """写方法裸 /v1beta 也必须回 JSON 404，不能落回 SPA 的 200 + HTML。
+
+    GET 与任意方法的 `/v1beta/`（带尾斜杠）由 `_API_PREFIXES` 命中；裸
+    `/v1beta` 走的是各自的方法元组，写方法那份曾漏 `v1beta`，导致错误体形状
+    按方法分裂。参数化保留方法维度，回归时能定位到具体漏掉的方法。
+    """
+    with _spa_client(tmp_path, monkeypatch=monkeypatch) as client:
+        for method in ("post", "put", "patch", "delete"):
+            response = getattr(client, method)("/v1beta")
+            assert response.status_code == 404, method
+            assert response.headers["content-type"].startswith("application/json"), method
+            body = response.json()
+            assert body["error"]["code"] == "invalid_request", method
+            assert body["error"]["status"] == 404, method
+            assert "spa" not in response.text, method
+
+
 def test_spa_anthropic_prefix_returns_json_404(tmp_path, monkeypatch):
     """`/anthropic`（Anthropic base 前缀）必须归 API，不能落到 SPA。
 

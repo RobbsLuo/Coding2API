@@ -124,6 +124,12 @@ class AccountModelProbe:
         last = self._last.get(key)
         if last is not None and now - last < self._min_interval:
             return False
+        # 写入时顺带淘汰过期条目：只写不删会让 `_last` 按历史
+        # (凭证, 模型) 组合数无界增长（与 `auth.throttle` 写入时清理窗口同口径）。
+        # 过期判定复用本类已有的节流窗口，不新增配置项。
+        for stale in [k for k, seen in self._last.items()
+                      if now - seen >= self._min_interval]:
+            del self._last[stale]
         self._last[key] = now
         return True
 

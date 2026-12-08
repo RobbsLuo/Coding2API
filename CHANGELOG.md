@@ -11,6 +11,7 @@
 ### Fixed
 
 - Gemini 原生出口 `/v1beta/*` 与 `GET /v1beta/openai/models` 别名此前不产生请求访问日志行（前缀表漏了 `v1beta/`），现与 `/api`、`/v1`、`/anthropic` 一致记录（COD-140）。
+- SPA 兜底路由的写方法前缀补齐 `v1beta`：`POST/PUT/PATCH/DELETE /v1beta`（无尾斜杠）不再落回 SPA 返回 200 + HTML，与 GET `/v1beta`、任意方法 `/v1beta/` 统一回 JSON 404。
 
 ## [0.16.0] - 2026-12-08
 
