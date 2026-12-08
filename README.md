@@ -69,7 +69,7 @@ docker compose exec coding2api python scripts/create_user.py admin --role admin
 
 > **Docker 数据必须放 named volume**：compose 默认用 `coding2api-data`（VM 本地 ext4）。**别改回 `./data:/app/data`**——macOS 的 virtiofs 上放 SQLite 会损坏库。原因与迁移见「[部署注意](#部署注意)」。
 
-拉镜像：`docker compose pull`（或 `docker pull ghcr.io/robbsluo/coding2api:v0.15.1`）。镜像同时提供 `linux/amd64` 与 `linux/arm64` 两层，Apple Silicon 直接拉原生 arm64（不走 Rosetta）。tag `v*` 推 main → `.github/workflows/publish.yml` → 发 `<tag>` + `:latest`。有公网 IP 的 VPS 要 https → 见「[公网部署](#公网部署docker--caddy-自动-https)」。
+拉镜像：`docker compose pull`（或 `docker pull ghcr.io/robbsluo/coding2api:v0.16.0`）。镜像同时提供 `linux/amd64` 与 `linux/arm64` 两层，Apple Silicon 直接拉原生 arm64（不走 Rosetta）。tag `v*` 推 main → `.github/workflows/publish.yml` → 发 `<tag>` + `:latest`。有公网 IP 的 VPS 要 https → 见「[公网部署](#公网部署docker--caddy-自动-https)」。
 
 ## 用户与角色
 

@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-08
+
 ### Added
 
 - Anthropic 兼容链路的 `/anthropic` 前缀别名：`/anthropic/v1/messages`、`/anthropic/v1/messages/count_tokens` 复用同一 handler，与既有 `/anthropic/v1/models` 同前缀；`ANTHROPIC_BASE_URL` 指 `.../anthropic` 时列模型、发消息、计 token 全通，根路径 `/v1/*` 行为不变。`/anthropic/*` 同时纳入 SPA 的 JSON 404 前缀与请求访问日志（拼错端点不再回 200 HTML）。
@@ -66,5 +68,6 @@
 - 登录限流、CSRF、请求体上限、Host 白名单；可选出站脱敏（`PRIVACY_RULES`）。
 - 登录与写操作留审计，凭证加密存储。
 
-[Unreleased]: https://github.com/RobbsLuo/Coding2API/compare/v0.15.1...HEAD
+[Unreleased]: https://github.com/RobbsLuo/Coding2API/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/RobbsLuo/Coding2API/releases/tag/v0.16.0
 [0.15.1]: https://github.com/RobbsLuo/Coding2API/releases/tag/v0.15.1
