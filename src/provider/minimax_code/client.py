@@ -35,9 +35,11 @@
 from __future__ import annotations
 
 import hashlib
+import sys
 import time
 from collections.abc import AsyncIterator
 from typing import Any
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -111,6 +113,10 @@ OAUTH_AUDIENCE = "agent-backend"
 #: 桌面端 UA：聊天与只读接口都用它（官方 `MANAGED_PROVIDER_USER_AGENT`）。
 USER_AGENT = "MiniMaxAgent"
 
+#: gateway query 里的 `desktop_version`（上游取桌面端 `appVersion`）。
+#: 只参与归因、不参与鉴权；与 `version_code=22201` 同一代客户端。
+DESKTOP_VERSION = "2.2.1"
+
 #: 客户端归属头里的两段字面量（官方 `public-gateway.ts` 自称 wire-protocol
 #: 常量，非凭证）。改动需要上游协同发布，故原样保留。
 _SIGNATURE_PREFIX = "I*7Cf%WZ#S&%1RlZJ&C2"
@@ -153,39 +159,80 @@ def _md5(value: str) -> str:
     return hashlib.md5(value.encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
-def _attribution_headers(body: str, now_ms: int, path_with_search: str) -> dict[str, str]:
+def _attribution_headers(signature_body: str, yy_body: str, now_ms: int,
+                         path_with_search: str) -> dict[str, str]:
     """客户端归属头（`yy` / `x-timestamp` / `x-signature`）。
 
     官方注释明确这不是凭证、也不是安全边界（真正的授权是同一请求上的
     `Authorization`），故照抄常量而不是自造。
+
+    两处易错细节，都按上游逐字对齐：
+
+    * `yy` 里的 `pathname?query` 要过 `encodeURIComponent`（Python 侧等价
+      `quote(..., safe="")`）——不编码时服务端重算的摘要对不上，即使 token
+      有效也一律 401；
+    * GET 请求的 `yy` 用 `{}` 占位、`x-signature` 用空串（上游
+      `input.body ?? '{}'` 与 `input.body ?? ''` 是两条不同的默认值）。
     """
     second = now_ms // 1000
+    encoded = quote(path_with_search, safe="")
     return {
-        "yy": _md5(f"{path_with_search}_{body}{_md5(str(now_ms))}{_SIGNATURE_SUFFIX}"),
+        "yy": _md5(f"{encoded}_{yy_body}{_md5(str(now_ms))}{_SIGNATURE_SUFFIX}"),
         "x-timestamp": str(second),
-        "x-signature": _md5(f"{second}{_SIGNATURE_PREFIX}{body}"),
+        "x-signature": _md5(f"{second}{_SIGNATURE_PREFIX}{signature_body}"),
     }
 
 
-def _matrix_query(region: str, user_id: str, now_ms: int) -> dict[str, str]:
-    """matrix / gateway 族共用的十项 query（官方 `public-gateway.ts`）。"""
+def _os_name() -> str:
+    """上游取 `process.platform`；映射成同一套取值。"""
+    if sys.platform.startswith("win"):
+        return "win32"
+    if sys.platform == "darwin":
+        return "darwin"
+    return "linux"
+
+
+def _tail_query(region: str, user_id: str, now_ms: int) -> dict[str, str]:
+    """两族共享的尾部项（时区 / 语言 / 设备 / 账号）。
+
+    **键顺序参与签名**：`yy` 摘的是 `pathname?query` 原文，参数换序就与服务端
+    重算的值对不上（即使 token 有效也一律 401）。故这里严格按上游对象字面量的
+    书写顺序拼，不要重排。
+    """
     language = "zh" if region == "cn" else "en"
     offset = -time.timezone if not time.daylight else -time.altzone
     return {
-        "device_platform": "web",
-        "biz_id": "3",
-        "app_id": "3001",
-        "version_code": "22201",
-        "is_desktop": "1",
         "unix": str(now_ms),
         "timezone_offset": str(offset),
         "sys_language": language,
         "lang": language,
         "device_id": "0",
+        "os_name": _os_name(),
         "browser_name": "mcode",
-        "client": "mcode",
         "user_id": user_id or "0",
+        "client": "mcode",
     }
+
+
+def _matrix_query(region: str, user_id: str, now_ms: int) -> dict[str, str]:
+    """matrix 族 query（官方 `tui/src/account/matrix-account-client.ts::buildUrl`）。
+
+    与 gateway 族**不同**：`device_platform=mcode`，且没有 `is_desktop` /
+    `desktop_version`。两族混用一套参数会让签名与服务端重算的值错开。
+    """
+    return {"device_platform": "mcode", "biz_id": "3", "app_id": "3001",
+            "version_code": "22201", **_tail_query(region, user_id, now_ms)}
+
+
+def _gateway_query(region: str, user_id: str, now_ms: int) -> dict[str, str]:
+    """public gateway（签到）族 query（官方 `tui/src/runtime/public-gateway.ts`）。
+
+    比 matrix 多 `device_platform=web` / `is_desktop=1` / `desktop_version`。
+    """
+    return {"device_platform": "web", "biz_id": "3", "app_id": "3001",
+            "version_code": "22201", "is_desktop": "1",
+            "desktop_version": DESKTOP_VERSION,
+            **_tail_query(region, user_id, now_ms)}
 
 
 def chat_headers(credential: MiniMaxCodeCredential, session_id: str = "",
@@ -350,10 +397,13 @@ class MiniMaxCodeClient(LazyClients):
 
     async def _user_id(self, credential: MiniMaxCodeCredential, now_ms: int) -> str:
         """`GET /v1/api/user/info` → realUserID（缺失返回空串）。"""
+        query = _matrix_query(self.region, "", now_ms)
         response = await self._short.get(
             f"{self.matrix}{EP_USER_INFO}",
-            params=_matrix_query(self.region, "", now_ms),
-            headers=self._signed_headers(credential, "", "", now_ms),
+            params=query,
+            headers=self._signed_headers(
+                credential, "", _path_with_query(EP_USER_INFO, query), now_ms,
+                is_get=True),
         )
         if response.status_code >= 400:
             return ""
@@ -375,13 +425,13 @@ class MiniMaxCodeClient(LazyClients):
                            payload: dict[str, Any], user_id: str,
                            now_ms: int) -> dict[str, Any]:
         body = _json_dumps(payload)
+        query = _matrix_query(self.region, user_id, now_ms)
         response = await self._short.post(
             f"{self.matrix}{path}",
-            params=_matrix_query(self.region, user_id, now_ms),
+            params=query,
             content=body,
-            headers=self._signed_headers(credential, body,
-                                         _path_with_query(path, self.region,
-                                                          user_id, now_ms), now_ms),
+            headers=self._signed_headers(
+                credential, body, _path_with_query(path, query), now_ms),
         )
         if response.status_code >= 400:
             raise UpstreamHTTPError(response.status_code,
@@ -439,13 +489,16 @@ class MiniMaxCodeClient(LazyClients):
                                method: str, payload: dict[str, Any], user_id: str,
                                now_ms: int) -> dict[str, Any]:
         """public gateway 族：同 matrix 签名头，但 origin 与 query 覆盖不同。"""
-        body = _json_dumps(payload) if method != "GET" else ""
-        query = _path_with_query(path, self.region, user_id, now_ms)
+        is_get = method == "GET"
+        body = "" if is_get else _json_dumps(payload)
+        query = _gateway_query(self.region, user_id, now_ms)
         response = await self._short.request(
             method, f"{self.gateway}{path}",
-            params=_matrix_query(self.region, user_id, now_ms),
+            params=query,
             content=body or None,
-            headers=self._signed_headers(credential, body, query, now_ms),
+            headers=self._signed_headers(
+                credential, body, _path_with_query(path, query), now_ms,
+                is_get=is_get),
         )
         if response.status_code >= 400:
             raise UpstreamHTTPError(response.status_code,
@@ -457,14 +510,22 @@ class MiniMaxCodeClient(LazyClients):
         return data
 
     def _signed_headers(self, credential: MiniMaxCodeCredential, body: str,
-                        path_with_query: str, now_ms: int) -> dict[str, str]:
+                        path_with_query: str, now_ms: int, *,
+                        is_get: bool = False) -> dict[str, str]:
+        """matrix / gateway 族的签名头。
+
+        `is_get` 决定两处上游默认值：GET 的 `yy` 用 `{}`、`x-signature` 用空串
+        （官方 `input.body ?? '{}'` 与 `input.body ?? ''`）。GET 我们不发 body，
+        若两边都按空串算，`yy` 摘要就会与服务端不一致。
+        """
         headers = {
             "Accept": "application/json",
             "Content-Type": "application/json",
             "Authorization": f"Bearer {credential.access_token}",
             "User-Agent": USER_AGENT,
         }
-        headers.update(_attribution_headers(body, now_ms, path_with_query))
+        headers.update(_attribution_headers(
+            body, "{}" if is_get else body, now_ms, path_with_query))
         return headers
 
 
@@ -501,15 +562,24 @@ def _business_code(body: dict[str, Any]) -> int | None:
     return None
 
 
-def _path_with_query(path: str, region: str, user_id: str, now_ms: int) -> str:
-    """签名用的 `pathname?query`（与真正发出去的 query 同源）。"""
-    from urllib.parse import urlencode
+def _path_with_query(path: str, query: dict[str, str]) -> str:
+    """签名用的 `pathname?query`（与真正发出去的 query 同源，同一份字典）。"""
+    return f"{path}?{urlencode(query)}"
 
-    return f"{path}?{urlencode(_matrix_query(region, user_id, now_ms))}"
+
+#: 上游 `workspace_type` 里「个人空间」的取值（官方
+#: `subscription-quota/projection.ts::personalWorkspace` 判的是数字 `0`）。
+_PERSONAL_WORKSPACE_TYPE = 0
 
 
 def _personal_workspace_id(body: dict[str, Any]) -> str:
-    """`get_user_extra_info` → 个人 workspace id（`workspaces[]` 里挑 personal）。"""
+    """`get_user_extra_info` → 个人 workspace id。
+
+    上游判据是 `workspace_type === 0`（数字），字段名是 `workspace_id`；
+    为了容错额外接受 `personal` 文案与 `id` 别名，但**不**因为「只有一个
+    workspace」就随便取——团队空间也可能只有一个，取错会把别人组的额度
+    当成自己的。
+    """
     data = body.get("data") if isinstance(body.get("data"), dict) else body
     workspaces = data.get("workspaces")
     if not isinstance(workspaces, list):
@@ -517,29 +587,36 @@ def _personal_workspace_id(body: dict[str, Any]) -> str:
     for item in workspaces:
         if not isinstance(item, dict):
             continue
-        kind = _text(item.get("workspace_type")) or _text(item.get("type"))
-        if kind.lower() in ("personal", "personal_workspace", "0"):
-            return _text(item.get("id")) or _text(item.get("workspace_id"))
-    # 上游可能只给一个 workspace：唯一时直接用它，避免因字段名变更而丢额度。
-    if len(workspaces) == 1 and isinstance(workspaces[0], dict):
-        return _text(workspaces[0].get("id")) or _text(
-            workspaces[0].get("workspace_id"))
+        kind = item.get("workspace_type", item.get("type"))
+        if isinstance(kind, bool):
+            continue
+        personal = (kind == _PERSONAL_WORKSPACE_TYPE
+                    or (isinstance(kind, str)
+                        and kind.strip().lower() in ("0", "personal",
+                                                     "personal_workspace")))
+        if personal:
+            return _text(item.get("workspace_id")) or _text(item.get("id"))
     return ""
 
 
 def _group_id_from(body: dict[str, Any]) -> str:
-    """从会员信息里取 groupId（字段名有两套口径，挨个试）。"""
+    """从会员信息里取 groupId。
+
+    上游（`subscription-quota/projection.ts::membership`）读的是
+    `op_group_id`，且顶层与 `data` 都要看；`group_id` / `groupId` 是别处的
+    口径，一并兼容。workspace 条目自带内嵌 `membership`，也要能取到。
+    """
     data = body.get("data") if isinstance(body.get("data"), dict) else body
     # 两个容器按构造都是 dict（`data` 非 dict 时回落成 `body` 本身），故不做
     # 类型判空分支——加一层 `if not isinstance(...): continue` 只会是死代码。
     for container in (data, body):
-        for key in ("group_id", "groupId", "op_group_id", "opGroupId"):
+        for key in ("op_group_id", "opGroupId", "group_id", "groupId"):
             value = _text(container.get(key))
             if value:
                 return value
         membership = container.get("membership")
         if isinstance(membership, dict):
-            for key in ("group_id", "groupId", "op_group_id"):
+            for key in ("op_group_id", "opGroupId", "group_id", "groupId"):
                 value = _text(membership.get(key))
                 if value:
                     return value
@@ -552,45 +629,88 @@ def _num(value: Any) -> float | None:
     return float(value)
 
 
-def _quota_from_remains(body: dict[str, Any]) -> Quota:
-    """`coding_plan/remains` → Quota（剩余/总量任一缺失就判「未知」）。
+#: `current_<kind>_status` 里表示「不限量」的取值（官方 `status === 3`）。
+_QUOTA_UNLIMITED_STATUS = 3
 
-    字段口径按官方桌面端的投影（`subscription-quota/projection.ts` 的
-    `windows[]`）：每个窗口给 `used` / `total` / `reset_time`。名称不固定，
-    故只在拿得到「明确数值对」的窗口上做加总，绝不猜。
+
+def _window_percent(item: dict[str, Any], prefix: str) -> float | None:
+    """一个额度窗口的剩余百分比（`None` = 该窗口没有可用口径）。
+
+    上游口径（`tui/src/account/matrix-account-client.ts::readQuotaWindow`）：
+
+    * `current_<kind>_status == 3` → 不限量（这里返回 100）；
+    * 优先 `current_<kind>_remaining_percent`；
+    * 老协议回落 `current_<kind>_usage_count / current_<kind>_total_count`
+      ——**`usage_count` 在这套协议里表示「剩余量」**，与名字直觉相反。
+    """
+    status = _num(item.get(f"{prefix}_status"))
+    if status == _QUOTA_UNLIMITED_STATUS:
+        return 100.0
+    explicit = _num(item.get(f"{prefix}_remaining_percent"))
+    if explicit is not None:
+        return min(100.0, max(0.0, explicit))
+    total = _num(item.get(f"{prefix}_total_count"))
+    remaining = _num(item.get(f"{prefix}_usage_count"))
+    if total is None or total <= 0 or remaining is None:
+        return None
+    return min(100.0, max(0.0, remaining / total * 100.0))
+
+
+def _quota_from_remains(body: dict[str, Any]) -> Quota:
+    """`coding_plan/remains` → Quota（拿不到明确口径就判「未知」）。
+
+    真实响应是 `model_remains[]`（官方 `projection.ts::projectQuotaWindows`
+    与 `matrix-account-client.ts::fetchTokenPlanQuota`），每个模型条目里带
+    `current_interval_*`（5 小时窗）与 `current_weekly_*`（周窗）两套**百分比**
+    口径，不是 `windows[]` 的绝对数。上游只给百分比，故这里把百分比换算成
+    一个 0-100 的额度刻度：`total=100`、`remaining=百分比`——引擎按比例判
+    「快耗尽」，绝对值本身不可知也不该编。
+
+    优先取 `model_name == "general"`（文本共享额度），没有才取第一条；纯
+    `video` 条目不算文本额度。
     """
     data = body.get("data") if isinstance(body.get("data"), dict) else body
-    windows = data.get("windows")
-    if not isinstance(windows, list):
+    items = data.get("model_remains")
+    if not isinstance(items, list):
         return Quota(probe_failed=True, probed_at=int(time.time()))
-    remaining_total = 0.0
-    total_total = 0.0
-    earliest_end: int | None = None
-    packages: list[dict[str, Any]] = []
-    saw_any = False
-    for item in windows:
-        if not isinstance(item, dict):
-            continue
-        total = _num(item.get("total")) or _num(item.get("limit"))
-        used = _num(item.get("used"))
-        if total is None or used is None:
-            continue
-        saw_any = True
-        remaining = max(0.0, total - used)
-        remaining_total += remaining
-        total_total += total
-        end = item.get("reset_time") or item.get("expire_at")
-        end = int(end) if isinstance(end, (int, float)) and not isinstance(
-            end, bool) else None
-        if end is not None and (earliest_end is None or end < earliest_end):
-            earliest_end = end
-        packages.append({"name": str(item.get("name") or "plan"),
-                         "total": total, "used": used, "end": end})
-    if not saw_any or total_total <= 0:
+    rows = [item for item in items if isinstance(item, dict)]
+    # 候选按「general 优先 → 非 video → 其余」排好，取第一个**真有可用窗口**
+    # 的条目：形状抖动的行（如百分比给成 bool）不该把整条额度判成未知。
+    ranked = [item for item in rows
+              if _text(item.get("model_name")).lower() == "general"]
+    ranked += [item for item in rows
+               if item not in ranked
+               and "video" not in _text(item.get("model_name")).lower()]
+    general: dict[str, Any] | None = None
+    windows: list[tuple[str, float]] = []
+    for item in ranked:
+        found: list[tuple[str, float]] = []
+        for kind, prefix in (("5h", "current_interval"),
+                             ("week", "current_weekly")):
+            percent = _window_percent(item, prefix)
+            if percent is not None:
+                found.append((kind, percent))
+        if found:
+            general, windows = item, found
+            break
+    if general is None:
         return Quota(probe_failed=True, probed_at=int(time.time()))
-    return Quota(remaining=remaining_total, total=total_total,
-                 cycle_end=earliest_end, packages=packages,
-                 probed_at=int(time.time()))
+
+    # 取最紧的那个窗口当整体额度：5h 与周窗同时存在时，先耗尽的是 5h。
+    remaining = min(percent for _, percent in windows)
+    cycle_end: int | None = None
+    end_candidates = []
+    for key in ("end_time", "weekly_end_time"):
+        end = _num(general.get(key))
+        if end is not None and end > 0:
+            end_candidates.append(int(end))
+    if end_candidates:
+        cycle_end = min(end_candidates)
+
+    packages = [{"name": name, "total": 100.0, "used": 100.0 - percent,
+                 "end": cycle_end} for name, percent in windows]
+    return Quota(remaining=remaining, total=100.0, cycle_end=cycle_end,
+                 packages=packages, probed_at=int(time.time()))
 
 
 __all__ = [

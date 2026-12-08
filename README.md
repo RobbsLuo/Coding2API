@@ -347,8 +347,10 @@ MiniMax Code 桌面端的 OAuth 档（PROPOSAL §8.4）。**与「M Plan 订阅 
   （`X-Mavis-*` / `MiniMaxAgent` UA）。
 - **模型**：上游无公开 `/models` → 内置静态表；`MINIMAX_CODE_MODELS` 可覆盖，
   格式 `id:名称:上下文:输出`（名称与两个数字可省略）。
-- **额度**：`coding_plan/remains` 两跳（先 `get_user_extra_info` 取个人 workspace，
-  再 `get_membership_info` 取 `groupId`）。拿不到 `account_id` / `groupId` 时返回
+- **额度**：`coding_plan/remains` 两跳（先 `get_user_extra_info` 取 `workspace_type=0`
+  的个人 workspace，再 `get_membership_info` 取 `op_group_id`）。真实响应是
+  `model_remains[]` 的**百分比**口径（`current_interval_*` 5 小时窗、`current_weekly_*`
+  周窗），取最紧的窗口当整体额度；拿不到 `account_id` / `groupId` 时返回
   **未知**（`probe_failed`），绝不返回「已耗尽」。
 - **签到**：`signin/status` / `signin/claim`（主机 `agent.minimaxi.com`）。响应缺
   `data` 视为协议违规而非「已签到」——否则任务会按成功封账到当天，用户当天再也签不了。

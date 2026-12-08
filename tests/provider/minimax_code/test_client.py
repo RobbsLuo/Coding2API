@@ -156,20 +156,54 @@ async def test_fetch_models_uses_static_table_and_override():
         ("X-1", "X One", 1000)]
 
 
-def test_quota_from_remains_sums_windows_and_reports_unknown():
-    body = {"data": {"windows": [
-        {"name": "5h", "total": 100, "used": 40, "reset_time": 200},
-        {"name": "week", "total": 300, "used": 100, "reset_time": 100},
-        {"name": "junk"},
+def test_quota_from_remains_reads_percent_windows():
+    """真实响应是 `model_remains[]` 的百分比口径（上游 `readQuotaWindow`）。"""
+    body = {"data": {"model_remains": [
+        {"model_name": "general",
+         "current_interval_remaining_percent": 80,
+         "current_interval_status": 1,
+         "end_time": 1_700_000_000_000,
+         "current_weekly_remaining_percent": 40,
+         "current_weekly_status": 1,
+         "weekly_end_time": 1_700_100_000_000},
+        {"model_name": "video-01", "current_interval_total_count": 10},
     ]}}
     quota = _quota_from_remains(body)
-    assert quota.remaining == 260.0
-    assert quota.total == 400.0
-    assert quota.cycle_end == 100
+    assert quota.probe_failed is False
+    # 取最紧的窗口（周窗 40%）当整体额度
+    assert quota.remaining == 40.0
+    assert quota.total == 100.0
+    # 到期取最早的那个（毫秒时间戳原样保留，与上游一致）
+    assert quota.cycle_end == 1_700_000_000_000
     assert [p["name"] for p in quota.packages or []] == ["5h", "week"]
 
-    for broken in ({}, {"data": {}}, {"data": {"windows": []}},
-                   {"data": {"windows": [{"total": 0, "used": 0}]}}):
+
+def test_quota_from_remains_supports_legacy_count_and_unlimited():
+    """老协议 `usage_count` 表示**剩余量**；`status == 3` 表示不限量。"""
+    legacy = {"data": {"model_remains": [
+        {"model_name": "general",
+         "current_interval_total_count": 100,
+         "current_interval_usage_count": 25,
+         "current_interval_status": 1}]}}
+    assert _quota_from_remains(legacy).remaining == 25.0
+
+    unlimited = {"data": {"model_remains": [
+        {"model_name": "general", "current_interval_status": 3}]}}
+    assert _quota_from_remains(unlimited).remaining == 100.0
+
+
+def test_quota_from_remains_reports_unknown_on_broken_shapes():
+    for broken in ({}, {"data": {}}, {"data": {"model_remains": []}},
+                   {"data": {"model_remains": ["junk"]}},
+                   {"data": {"model_remains": [{"model_name": "general"}]}},
+                   {"data": {"model_remains": [
+                       {"model_name": "video-01",
+                        "current_interval_remaining_percent": 50}]}},
+                   # total 为 0 时老协议无口径 → 未知
+                   {"data": {"model_remains": [
+                       {"model_name": "general",
+                        "current_interval_total_count": 0,
+                        "current_interval_usage_count": 0}]}}):
         assert _quota_from_remains(broken).probe_failed is True
 
 
@@ -182,12 +216,14 @@ async def test_probe_quota_walks_user_extra_and_membership():
             return httpx.Response(200, json={"real_user_id": "u9"})
         if request.url.path.endswith("/get_user_extra_info"):
             return httpx.Response(200, json={"data": {"workspaces": [
-                {"id": "ws-personal", "workspace_type": "personal"}]}})
+                {"workspace_id": "ws-personal", "workspace_type": 0}]}})
         if request.url.path.endswith("/get_membership_info"):
-            return httpx.Response(200, json={"data": {"group_id": "g1"}})
+            return httpx.Response(200, json={"data": {"op_group_id": "g1"}})
         if request.url.path == EP_REMAINS:
-            return httpx.Response(200, json={"data": {"windows": [
-                {"name": "week", "total": 100, "used": 25}]}})
+            return httpx.Response(200, json={"data": {"model_remains": [
+                {"model_name": "general",
+                 "current_interval_remaining_percent": 75,
+                 "current_interval_status": 1}]}})
         return httpx.Response(404)
 
     client = _client(handler)
@@ -279,8 +315,10 @@ async def test_checkin_rejects_response_without_data():
 
 async def test_personal_workspace_fallbacks():
     texts = [
-        ({"data": {"workspaces": [{"id": "w", "type": "0"}]}}, "w"),
-        ({"data": {"workspaces": [{"workspace_id": "w2"}]}}, "w2"),
+        ({"data": {"workspaces": [{"id": "w", "workspace_type": 0}]}}, "w"),
+        ({"data": {"workspaces": [{"workspace_id": "w2", "workspace_type": 0}]}},
+         "w2"),
+        # 多个非个人空间 → 不猜（取错会把别人组的额度当成自己的）
         ({"data": {"workspaces": [{"id": "a"}, {"id": "b"}]}}, ""),
         ({"data": {}}, ""),
     ]
@@ -296,3 +334,45 @@ async def test_group_id_variants():
     assert _group_id_from({"membership": {"groupId": "g2"}}) == "g2"
     assert _group_id_from({}) == ""
 
+
+
+def test_query_order_and_signature_match_upstream_vectors():
+    """签名向量的回归锁。
+
+    `yy` 摘的是 `pathname?query` **原文**，参数换序就会与服务端重算的值错开，
+    表现为「token 明明有效却一律 401」。下面两组期望值是用上游
+    `matrix-account-client.ts::buildUrl/postMatrixJson` 与
+    `public-gateway.ts::createPublicGatewayRequest` 在同一输入下算出来的。
+    """
+    from src.provider.minimax_code import client as mm_client
+
+    now = 1_796_771_889_123
+
+    matrix_query = mm_client._matrix_query("cn", "u1", now)
+    assert list(matrix_query)[:4] == ["device_platform", "biz_id", "app_id",
+                                      "version_code"]
+    assert matrix_query["device_platform"] == "mcode"
+    assert "is_desktop" not in matrix_query
+    headers = mm_client._attribution_headers(
+        "{}", "{}", now,
+        mm_client._path_with_query("/matrix/api/v1/user/get_user_extra_info",
+                                   matrix_query))
+    assert headers == {
+        "yy": "87c54f7c618b2de37896f21bce8a1aaf",
+        "x-timestamp": "1796771889",
+        "x-signature": "5f1556314807358d970300ceee252c7e",
+    }
+
+    gateway_query = mm_client._gateway_query("cn", "u1", now)
+    assert gateway_query["device_platform"] == "web"
+    assert gateway_query["is_desktop"] == "1"
+    assert gateway_query["desktop_version"] == mm_client.DESKTOP_VERSION
+    headers = mm_client._attribution_headers(
+        "", "{}", now,
+        mm_client._path_with_query("/minimax-cloud/api/v1/signin/status",
+                                   gateway_query))
+    assert headers == {
+        "yy": "0dcf7e176b0b833d84b0c667568b6b1a",
+        "x-timestamp": "1796771889",
+        "x-signature": "6561f4e4c8a6e3452663e951040dee40",
+    }

@@ -195,19 +195,21 @@ async def test_probe_quota_and_remains_endpoint_used():
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request.url.path)
         if request.url.path == EP_REMAINS:
-            return httpx.Response(200, json={"data": {"windows": [
-                {"total": 10, "used": 5}]}})
+            return httpx.Response(200, json={"data": {"model_remains": [
+                {"model_name": "general",
+                 "current_interval_remaining_percent": 50,
+                 "current_interval_status": 1}]}})
         if request.url.path.endswith("/get_user_extra_info"):
             return httpx.Response(200, json={"data": {"workspaces": [
-                {"id": "w", "workspace_type": "personal"}]}})
+                {"workspace_id": "w", "workspace_type": 0}]}})
         if request.url.path.endswith("/get_membership_info"):
-            return httpx.Response(200, json={"data": {"group_id": "g"}})
+            return httpx.Response(200, json={"data": {"op_group_id": "g"}})
         return httpx.Response(404)
 
     provider = MiniMaxCodeProvider(client=_client(handler))
     quota = await provider.probe_quota({"access_token": "at", "account_id": "u1"})
     assert isinstance(quota, Quota)
-    assert quota.remaining == 5.0
+    assert quota.remaining == 50.0
     assert EP_REMAINS in seen
 
 

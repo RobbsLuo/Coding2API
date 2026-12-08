@@ -377,10 +377,11 @@ Qwen Subscription 档，聊天走 OpenAI 兼容端点（`api.qwen.ai/compatible-
 
 MiniMax Code 桌面端 OAuth 档。**与「M Plan 订阅 Key」是两条通道**：付费订阅 Key 走官方公开端点（`api.minimax.cn/v1` 或 `/anthropic`），配 `GENERIC_CHANNELS` 即可；本渠道花的是官方限「仅 MiniMax Code 使用」的每日签到积分（400/日，第 4/7 天 1000，周 4000，30 天有效）。
 
-- **主机分族**（`client.py`，region 决定）：聊天 `agent.minimax.cn`（`/mavis/api/v1/llm/v1/messages`，标准 Anthropic Messages）；OAuth `account.minimax.cn`；matrix `agent.minimax.cn`；open-platform `www.minimaxi.com`；签到 `agent.minimaxi.com`。`MINIMAX_CODE_REGION` 只接受 `cn` / `en`，写错在装配期（`_minimax_code_endpoints`）报错——两套账号体系互不相通，发错站会 401/404。
+- **主机分族**（`client.py`，region 决定）：聊天 `agent.minimax.cn`（`/mavis/api/v1/llm/v1/messages`，标准 Anthropic Messages）；OAuth `account.minimax.cn`；matrix `agent.minimaxi.com`；open-platform `www.minimaxi.com`；签到 `agent.minimaxi.com`。`MINIMAX_CODE_REGION` 只接受 `cn` / `en`，写错在装配期（`_minimax_code_endpoints`）报错——两套账号体系互不相通，发错站会 401/404。
 - **协议**：载荷翻译与 SSE 解析复用 `provider/generic/protocol.py` 的 `anthropic_body` / `AnthropicStreamParser`，本模块只做认证头族（`Authorization` + `anthropic-version` + `X-Mavis-*` + `MiniMaxAgent` UA）与 `X-Mavis-Session-Id` 派生。
 - **登录轨**：设备码 + PKCE（`client_id=mcode-public`、`scope=agent.default`、`audience=agent-backend`），走现有 `poll` 轨。两个上游怪癖：无 `device_code` 时轮询参数换 `user_code`；`interval` 是毫秒（自动折算秒）。`refresh_token` 一次性轮转 → 整份写回。
-- **额度**：`coding_plan/remains` 两跳——`get_user_extra_info` 取个人 workspace → `get_membership_info` 取 `groupId`（`X-Group-Id`）。拿不到 `account_id` / `groupId` 返回 `probe_failed=True`（未知），**绝不返回 `total=None`**（会被判已耗尽）。
+- **额度**：`coding_plan/remains` 两跳——`get_user_extra_info` 取 `workspace_type == 0` 的个人 workspace（`workspace_id`）→ `get_membership_info` 取 `op_group_id`（`X-Group-Id`）。响应是 `model_remains[]` 的**百分比**口径（每条模型带 `current_interval_*` 5 小时窗与 `current_weekly_*` 周窗；`status == 3` 为不限量，老协议用 `*_usage_count / *_total_count`，其中 `usage_count` 表示**剩余量**），优先取 `model_name == "general"`，取最紧的窗口当整体额度（`total=100` 的百分比刻度）。拿不到 `account_id` / `groupId` 返回 `probe_failed=True`（未知），**绝不返回 `total=None`**（会被判已耗尽）。
+- **签名**：matrix 与 public gateway 两族 query **不是同一套**（前者 `device_platform=mcode`，后者 `device_platform=web` + `is_desktop=1` + `desktop_version`），且 `yy` 里 `pathname?query` 必须 percent-encode、**键顺序参与摘要**。GET 请求的 `yy` 用 `` 占位、`x-signature` 用空串（上游 `input.body ?? ''` 与 `?? ''` 两条不同默认值）。实现在 `_matrix_query` / `_gateway_query` / `_attribution_headers`，`test_query_order_and_signature_match_upstream_vectors` 用上游算法算出的向量锁住。
 - **签到**：`signin/status` / `signin/claim`。响应缺 `data` 视为协议违规（`UpstreamProtocolViolation`）而非「已签到」——否则任务按成功封账到当天，用户当天再也签不了。
 - **模型**：上游无公开 `/models` → 内置静态表；`MINIMAX_CODE_MODELS`（`id:名称:上下文:输出`，名称与数字可省略）覆盖。
 - **错误分类**：401/403 → `DEAD`；402 → `CREDIT`；400/404/422 → `INVALID`；429 → `SOFT`；5xx → `OTHER`；业务码 `1000048` → 需重新登录。

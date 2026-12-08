@@ -66,7 +66,7 @@ def test_num_rejects_bool_and_non_number():
 
 
 def test_personal_workspace_handles_non_dict_items():
-    body = {"data": {"workspaces": ["junk", {"id": "w", "workspace_type": "personal"}]}}
+    body = {"data": {"workspaces": ["junk", {"id": "w", "workspace_type": 0}]}}
     assert _personal_workspace_id(body) == "w"
 
 
@@ -76,10 +76,13 @@ def test_group_id_from_nested_membership_and_non_dict_data():
     assert _group_id_from({"data": {"membership": {"nothing": 1}}}) == ""
 
 
-def test_quota_ignores_junk_window_rows():
-    quota = _quota_from_remains({"data": {"windows": ["junk", {"total": True,
-                                                              "used": 1},
-                                                    {"total": 10, "used": 10}]}})
+def test_quota_ignores_junk_rows_and_bool_numbers():
+    """`True` 不是数字：不能当成 1% 或 1 份额度（bool 是 int 的子类）。"""
+    quota = _quota_from_remains({"data": {"model_remains": [
+        "junk",
+        {"model_name": "general", "current_interval_remaining_percent": True},
+        {"model_name": "general", "current_interval_remaining_percent": 0},
+    ]}})
     assert quota.probe_failed is False
     assert quota.remaining == 0.0
     assert quota.cycle_end is None
@@ -92,9 +95,9 @@ async def test_remains_http_error_propagates_as_unknown_quota():
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == EP_USER_EXTRA:
             return httpx.Response(200, json={"data": {"workspaces": [
-                {"id": "w", "workspace_type": "personal"}]}})
+                {"workspace_id": "w", "workspace_type": 0}]}})
         if request.url.path == EP_MEMBERSHIP:
-            return httpx.Response(200, json={"data": {"group_id": "g"}})
+            return httpx.Response(200, json={"data": {"op_group_id": "g"}})
         return httpx.Response(500, content=b"down")
 
     quota = await _client(handler).probe_quota(CRED)
@@ -316,3 +319,28 @@ async def test_poll_keeps_account_id_from_token_response():
     result = await oauth.poll(session.state, "admin")
     assert result.credential_data["account_id"] == "from-token"
     assert not any(path.endswith("/v1/api/user/info") for path in hits)
+
+
+# ---------------------------------------------------------------- 平台 / 形状
+
+
+def test_os_name_maps_each_platform(monkeypatch):
+    """query 里的 `os_name` 对齐上游 `process.platform`；三个平台都要覆盖。"""
+    from src.provider.minimax_code import client as mm_client
+
+    for platform, expected in (("win32", "win32"), ("darwin", "darwin"),
+                               ("linux", "linux"), ("freebsd13", "linux")):
+        monkeypatch.setattr(mm_client.sys, "platform", platform)
+        assert mm_client._os_name() == expected
+
+
+def test_personal_workspace_skips_bool_and_team_workspaces():
+    """`True` 是 int 的子类，不能当成 workspace_type=0 命中个人空间。"""
+    assert _personal_workspace_id({"data": {"workspaces": [
+        {"workspace_id": "bad", "workspace_type": True}]}}) == ""
+    # 团队空间（type=1）不取；只有团队空间时返回空而不是猜
+    assert _personal_workspace_id({"data": {"workspaces": [
+        {"workspace_id": "team", "workspace_type": 1}]}}) == ""
+    # 字符串口径仍兼容
+    assert _personal_workspace_id({"data": {"workspaces": [
+        {"workspace_id": "w", "workspace_type": "personal"}]}}) == "w"

@@ -248,7 +248,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 
 - **协议**：标准 Anthropic Messages，载荷翻译与 SSE 解析直接复用 `provider/generic/protocol.py`，不另写状态机；私有部分只有五族主机（聊天 / OAuth / matrix / open-platform / 签到）与 `X-Mavis-*` 头族。
 - **登录轨**：设备码 + PKCE 走现有 `poll` 轨；两个上游怪癖已处理——无 `device_code` 时轮询参数换 `user_code`、`interval` 是毫秒。
-- **额度**：`coding_plan/remains` 两跳（个人 workspace → `groupId`）；拿不到 `account_id` / `groupId` 返回**未知**而非「已耗尽」。
+- **额度**：`coding_plan/remains` 两跳（个人 workspace → `op_group_id`），响应是 `model_remains[]` 的百分比口径；拿不到 `account_id` / `groupId` 返回**未知**而非「已耗尽」。
 - **签到**：`signin/status|claim`；响应缺 `data` 判协议违规而非「已签到」，避免任务按成功封账到当天。
 - **风险**：ToS 记 `gray`（`provider/tos.py`）。上游无公开 `/models`，模型表为静态内置 + `MINIMAX_CODE_MODELS` 覆盖。
 
