@@ -148,7 +148,9 @@ def oauth_host(region: str) -> str:
 
 
 def _md5(value: str) -> str:
-    return hashlib.md5(value.encode("utf-8")).hexdigest()
+    # 上游签名算法规定用 MD5，且它不承担任何安全职责（真正的授权是
+    # `Authorization`），故显式声明 `usedforsecurity=False`。
+    return hashlib.md5(value.encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
 def _attribution_headers(body: str, now_ms: int, path_with_search: str) -> dict[str, str]:
