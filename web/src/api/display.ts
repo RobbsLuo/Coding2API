@@ -737,6 +737,7 @@ export const SPARSE_METRICS = new Set([
 export type UsageErrorType =
   | "account_restricted"
   | "client_disconnect"
+  | "content_rejected"
   | "context_overflow"
   | "credential_unavailable"
   | "empty_output"
@@ -763,6 +764,8 @@ export type UsageErrorType =
 export const USAGE_ERROR_LABEL: Record<UsageErrorType, string> = {
   account_restricted: "账号被上游限制",
   client_disconnect: "客户端中断",
+  // 内容安全拒绝（COD-144）：真实归因在 access_freezes，明细单列一类便于申诉对账
+  content_rejected: "内容拒绝",
   context_overflow: "上下文超限",
   credential_unavailable: "凭证失效",
   empty_output: "上游零输出",

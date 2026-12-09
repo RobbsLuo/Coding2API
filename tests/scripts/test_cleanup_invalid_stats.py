@@ -173,3 +173,56 @@ def test_main_reports_nothing_to_clean(db, capsys):
 def test_main_rejects_missing_db(tmp_path):
     with pytest.raises(SystemExit):
         CLEANUP.main(["--db", str(tmp_path / "nope.sqlite3")])
+
+
+def test_freeze_hit_protects_group_from_deletion(db):
+    """COD-144 兜底：内容拒绝的归因在 access_freezes，同窗口有命中就整组保留。"""
+    database, collector = db
+    now = 1_700_000_000
+    collector.record(username="u", provider="trae", model="solo", ok=False,
+                     error_type="invalid_request", now=now)
+    collector.record(username="u", provider="codebuddy", model="solo", ok=True, now=now)
+    conn = database.connect()
+    # 无命中：按原条件认定白打（正向：清理范围没被兜底顺手扩大掉）
+    assert [(group[0], group[1], group[2]) for group in CLEANUP.stale_groups(conn)] == [
+        ("trae", "solo", 1)]
+
+    # 同 provider、窗口内命中一次内容拒绝 → 这组不再算白打（反向：证据不被清除）
+    conn.execute("INSERT INTO access_freezes (subject, provider, reason, frozen_at, frozen_by)"
+                 " VALUES ('u', 'trae', 'code=11128', ?, 'auto')",
+                 (now + CLEANUP.FREEZE_WINDOW_SECONDS,))
+    conn.commit()
+    assert CLEANUP.stale_groups(conn) == []
+    assert conn.execute("SELECT COUNT(*) FROM usage_events WHERE error_type ="
+                        " 'invalid_request'").fetchone()[0] == 1
+
+
+def test_freeze_hit_outside_window_or_other_provider_does_not_protect(db):
+    """兜底只认「同 provider + 窗口内」：别的渠道 / 窗口外的命中不改变判定。"""
+    database, collector = db
+    now = 1_700_000_000
+    collector.record(username="u", provider="trae", model="solo", ok=False,
+                     error_type="invalid_request", now=now)
+    collector.record(username="u", provider="codebuddy", model="solo", ok=True, now=now)
+    conn = database.connect()
+    window = CLEANUP.FREEZE_WINDOW_SECONDS
+    for subject, provider, at in (("u", "codebuddy", now),         # 另一个渠道
+                                  ("u", "trae", now + window + 1),  # 窗口外（之后）
+                                  ("u", "trae", now - window - 1)):  # 窗口外（之前）
+        conn.execute("INSERT INTO access_freezes"
+                     " (subject, provider, reason, frozen_at, frozen_by)"
+                     " VALUES (?, ?, 'code=11128', ?, 'auto')", (subject, provider, at))
+    conn.commit()
+    assert [(group[0], group[1]) for group in CLEANUP.stale_groups(conn)] == [("trae", "solo")]
+
+
+def test_content_rejected_rows_are_never_cleanup_targets(db):
+    """新口径本身不在清理范围：content_rejected 明细一条都不删。"""
+    database, collector = db
+    collector.record(username="u", provider="trae", model="solo", ok=False,
+                     error_type="content_rejected")
+    collector.record(username="u", provider="codebuddy", model="solo", ok=True)
+    conn = database.connect()
+    assert CLEANUP.stale_groups(conn) == []
+    assert conn.execute("SELECT COUNT(*) FROM usage_events WHERE error_type ="
+                        " 'content_rejected'").fetchone()[0] == 1

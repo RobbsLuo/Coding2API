@@ -1361,6 +1361,7 @@ export const TEXT_EN: Record<string, string> = {
   "请求失败（{0}）": "Request failed ({0})",
   "请求失败，请稍后重试。": "Request failed; please try again later.",
   "请求无效": "Invalid request",
+  "内容拒绝": "Content rejected",
   "请求超时（{0} 秒未收到响应），请稍后重试。": "Request timed out ({0}s without a response); please try again later.",
   "读取文件失败": "Failed to read the file",
   "调用一次，验证链路": "Call once to verify the path",

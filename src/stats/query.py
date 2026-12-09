@@ -328,6 +328,21 @@ ERROR_MAX_GROUPS = 5000
 NON_UPSTREAM_ERROR_TYPES = frozenset({"client_disconnect"})
 
 
+#: 内容安全拒绝（COD-144）：与 `invalid_request` 分开成类，否则会被
+#: `scripts/cleanup_invalid_stats.py` 当白打整组删掉（失败归因页显示 0，而
+#: `access_freezes` 计数还在）。真实归因仍在 `access_freezes`，明细行只作逐行
+#: 申诉凭证。
+#:
+#: **不进成功率分母**：`requests` 是「被服务的请求数」，内容拒绝属用户内容问题、
+#: 不是上游失败，算进分母等于让刷内容的账号把渠道成功率打下去。故小时汇总层面
+#: 该类的 `requests` 记 0（`collector._HOURLY_ROLLUP_EXPRESSIONS`），成功率
+#: （`ok_count / requests`）自然不含它；它的计数走明细（`errors()`）。
+#:
+#: 定义放这里而不是 `collector`：`collector` 反向依赖本模块，常量必须在被依赖
+#: 一侧才能避免循环导入。
+CONTENT_REJECTED_ERROR_TYPE = "content_rejected"
+
+
 def not_non_upstream_sql(alias: str = "") -> str:
     """SQL 谓词：只保留「与上游健康相关」的行（剔除 `NON_UPSTREAM_ERROR_TYPES`）。
 
