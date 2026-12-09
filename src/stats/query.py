@@ -338,8 +338,35 @@ def not_non_upstream_sql(alias: str = "") -> str:
     会把「失败但未上报 error_type」的历史行一起漏掉——口径调整不该让历史失败
     凭空消失。空串同理（`''` 是 `usage_hourly_dim` 的哨兵）。
     """
-    types = ", ".join(f"'{item}'" for item in sorted(NON_UPSTREAM_ERROR_TYPES))
-    return f"COALESCE({alias}error_type, '') NOT IN ({types})"
+    return f"COALESCE({alias}error_type, '') NOT IN ({_non_upstream_types_sql()})"
+
+
+def _non_upstream_types_sql() -> str:
+    """`NON_UPSTREAM_ERROR_TYPES` 的 SQL 字面量列表（`'a', 'b'` 形式）。
+
+    正反两个谓词（`not_non_upstream_sql` / `non_upstream_sql`）都从这里取，
+    保证「剔除」与「单列」永远是同一批类型，不会各自漂移。
+    """
+    return ", ".join(f"'{item}'" for item in sorted(NON_UPSTREAM_ERROR_TYPES))
+
+
+def non_upstream_sql(alias: str = "") -> str:
+    """`not_non_upstream_sql()` 的反面：只取与上游健康无关的行（单列计数用）。
+
+    与「剔除」谓词共用 `_non_upstream_types_sql()`；同样用 `COALESCE` 让 NULL /
+    空串落到反面（它们仍是失败，属上游/未上报，不进非上游桶）。
+    """
+    return f"COALESCE({alias}error_type, '') IN ({_non_upstream_types_sql()})"
+
+
+def _trend_bucket(error_type: str | None, failures: int) -> dict[str, Any]:
+    """失败趋势的一组（小时桶内 / 全窗口图例）：计数 + `non_upstream` 标记。
+
+    标记让前端能把 `client_disconnect` 显式画成非上游（排行里它被剔除），
+    不必前端再维护一份类型清单。
+    """
+    return {"error_type": error_type, "failures": failures,
+            "non_upstream": error_type in NON_UPSTREAM_ERROR_TYPES}
 
 # 失败趋势（`/api/stats/error-trend`）：只读聚合，读 `usage_hourly_dim`。
 # 默认窗口 7 天；上限 `ERROR_TREND_MAX_HOURS` 个整点桶（约 208 天），超出部分
@@ -1426,8 +1453,7 @@ class StatsQuery:
             since = (now if now is not None else int(time.time())) - ERROR_WINDOW_SECONDS
         where, params = self._where(username=username, since=since, since_col="ts",
                                     until=until, until_col="ts", ok=0, alias="e.")
-        types = ", ".join(f"'{item}'" for item in sorted(NON_UPSTREAM_ERROR_TYPES))
-        predicate = f"COALESCE(e.error_type, '') IN ({types})"
+        predicate = non_upstream_sql("e.")
         where = f"{where} AND {predicate}" if where else f"WHERE {predicate}"
         row = self._db.connect().execute(
             f"SELECT COUNT(*) AS failures FROM usage_events e {where}",
@@ -1454,6 +1480,13 @@ class StatsQuery:
         前端显示成「失败」，与 `errors()` 同口径。
 
         `points` 只给**有失败**的小时（稀疏）：前端按时间戳定位，空档不插点。
+
+        **与失败归因排行的口径差**（COD-146）：`failures` 这里是**全量**失败数，
+        含 `client_disconnect`——小时汇总行永久保留，过滤等于永久删数。排行
+        （`errors()`）则剔除它并单列。故响应附加 `client_disconnect` 合计与
+        `error_types[].non_upstream` 标记，让两块数据能显式对账：
+        `failures - client_disconnect` 才对应排行口径（窗口一致时）；默认窗口
+        也不同（这里 7 天、排行 24 小时），差值大多来自窗口而非漏算。
         """
         current = int(now if now is not None else time.time())
         coverage_until = until if until is not None else current
@@ -1489,19 +1522,23 @@ class StatsQuery:
             error_type = row["error_type"] or None
             failures = int(row["failures"])
             by_hour.setdefault(int(row["hour_utc"]), []).append(
-                {"error_type": error_type, "failures": failures})
+                _trend_bucket(error_type, failures))
             totals[error_type] = totals.get(error_type, 0) + failures
             failures_total += failures
+        # 非上游（客户端断连）合计：不过滤历史行，只把同一批行单列出来供对账
+        non_upstream_total = sum(value for key, value in totals.items()
+                                 if key in NON_UPSTREAM_ERROR_TYPES)
         return {
             "points": [{"hour": hour,
                         "failures": sum(item["failures"] for item in items),
                         "error_types": items}
                        for hour, items in sorted(by_hour.items())],
             # 图例：全窗口按错误类型汇总，按失败数降序（与 points 同一批行）
-            "error_types": [{"error_type": key, "failures": value}
+            "error_types": [_trend_bucket(key, value)
                             for key, value in sorted(totals.items(),
                                                      key=lambda kv: (-kv[1], kv[0] or ""))],
             "failures": failures_total,
+            "client_disconnect": non_upstream_total,
             "since": since_hour,
             "until": until_hour,
             "truncated": truncated,

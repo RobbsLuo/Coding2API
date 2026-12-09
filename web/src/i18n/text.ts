@@ -462,6 +462,10 @@ export const TEXT_EN: Record<string, string> = {
     "Failed to load the failure trend. Refresh to retry; if you just upgraded, make sure the backend restarted to load the new endpoint.",
   "该时间窗内没有失败请求": "No failed requests in this window",
   "失败合计 {0}": "{0} failures in total",
+  "其中客户端断连 {0}（非上游，排行已剔除）":
+    "{0} of them are client disconnects (not upstream failures; excluded from the ranking)",
+  "本图是**全量**失败（含客户端断连）；失败归因排行会剔除断连并单列，且默认窗口是最近 24 小时（这里是 7 天）——两块数字不等是可解释的，先对齐时间窗再比对。":
+    "This chart counts **all** failures, including client disconnects; the failure ranking excludes them into a separate row, and its default window is the last 24 hours (7 days here) \u2014 the two totals differ for explainable reasons, so align the time window before comparing.",
   "口径说明（失败趋势）": "Definitions (failure trend)",
   "小时桶没有 request_id，无法判定换号是否救回，因此这里只有失败行数。":
     "hourly buckets have no request_id, so whether an account switch rescued the request cannot be determined; only failure counts are available here.",

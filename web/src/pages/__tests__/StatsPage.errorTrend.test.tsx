@@ -31,6 +31,7 @@ const TREND = {
     { error_type: "upstream_error", failures: 3 },
   ],
   failures: 12,
+  client_disconnect: 2,
   since: BASE_TS,
   until: BASE_TS + 2 * HOUR,
   truncated: false,
@@ -87,6 +88,9 @@ describe("StatsPage 失败趋势", () => {
       .toHaveTextContent("额度耗尽");
     expect(within(panel).getByTestId("error-trend-legend-rate_limit"))
       .toHaveTextContent("9");
+    // 与失败归因排行对账：趋势是全量（含断连），排行剔除并单列
+    expect(within(panel).getByTestId("error-trend-disconnect"))
+      .toHaveTextContent("其中客户端断连 2（非上游，排行已剔除）");
     expect(within(panel).getByTestId("error-trend-legend-upstream_error"))
       .toHaveTextContent("3");
     expect(within(panel).getByTestId("error-trend-legend"))

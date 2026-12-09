@@ -421,14 +421,17 @@ def test_error_trend_groups_by_hour_and_error_type(stats):
     hour = (now // 3600) * 3600
     assert trend["points"] == [
         {"hour": hour, "failures": 4, "error_types": [
-            {"error_type": "rate_limit", "failures": 3},
-            {"error_type": "upstream_error", "failures": 1}]},
+            {"error_type": "rate_limit", "failures": 3, "non_upstream": False},
+            {"error_type": "upstream_error", "failures": 1, "non_upstream": False}]},
         {"hour": hour + 3600, "failures": 1, "error_types": [
-            {"error_type": "rate_limit", "failures": 1}]},
+            {"error_type": "rate_limit", "failures": 1, "non_upstream": False}]},
     ]
     assert trend["failures"] == 5
-    assert trend["error_types"] == [{"error_type": "rate_limit", "failures": 4},
-                                    {"error_type": "upstream_error", "failures": 1}]
+    assert trend["error_types"] == [
+        {"error_type": "rate_limit", "failures": 4, "non_upstream": False},
+        {"error_type": "upstream_error", "failures": 1, "non_upstream": False}]
+    # 窗口内无客户端断连 → 单列合计为 0（不是缺字段）
+    assert trend["client_disconnect"] == 0
     assert all("rescued" not in item for point in trend["points"]
                for item in point["error_types"])
     assert trend["truncated"] is False
@@ -447,7 +450,7 @@ def test_error_trend_reaches_beyond_detail_retention(stats):
     trend = query.error_trend(since=old - 60, until=old + 60, now=now)
     assert trend["failures"] == 1
     assert trend["points"][0]["error_types"] == [
-        {"error_type": "rate_limit", "failures": 1}]
+        {"error_type": "rate_limit", "failures": 1, "non_upstream": False}]
 
 
 def test_error_trend_sums_match_hourly_dim(stats):
@@ -481,7 +484,8 @@ def test_error_trend_unknown_error_type_grouped_as_none(stats):
     now = 1_700_000_000
     collector.record(username="u", provider="trae", model="glm", ok=False, now=now)
     trend = query.error_trend(since=now - 60, now=now)
-    assert trend["error_types"] == [{"error_type": None, "failures": 1}]
+    assert trend["error_types"] == [
+        {"error_type": None, "failures": 1, "non_upstream": False}]
 
 
 def test_error_trend_default_window_is_7_days(stats):
@@ -501,6 +505,41 @@ def test_error_trend_default_window_is_7_days(stats):
     wide = query.error_trend(since=0, until=now, now=now)
     assert wide["truncated"] is True
     assert (wide["until"] - wide["since"]) // 3600 == ERROR_TREND_MAX_HOURS
+
+
+def test_error_trend_keeps_client_disconnect_and_lists_it(
+    stats,
+):
+    """失败趋势**不过滤**非上游失败（小时汇总永久保留），而是单列合计对账。
+
+    COD-146：同一窗口下 `errors()` 剔除 `client_disconnect` 并单列，趋势曾完全
+    不区分，运维按趋势失败数对排行会得到无解释的差值。这里断言：`failures`
+    仍是全量（含断连）、`client_disconnect` 单列合计、`error_types` 带
+    `non_upstream` 标记，行本身一行不少。
+    """
+    collector, query = stats
+    now = 1_700_000_000
+    _seed_hourly_failures(collector, now=now)
+    for index in range(2):
+        collector.record(username="u", provider="trae", model="glm", ok=False,
+                         error_type="client_disconnect", now=now + index)
+
+    window = {"since": now - 60, "until": now + 7200, "now": now}
+    trend = query.error_trend(**window)
+    assert trend["failures"] == 7                      # 5 真失败 + 2 断连，全在
+    assert trend["client_disconnect"] == 2
+    assert trend["error_types"][0] == {"error_type": "rate_limit", "failures": 4,
+                                       "non_upstream": False}
+    assert {"error_type": "client_disconnect", "failures": 2,
+            "non_upstream": True} in trend["error_types"]
+    assert all(item["non_upstream"] is (item["error_type"] == "client_disconnect")
+               for point in trend["points"] for item in point["error_types"])
+    # 与排行对账：排行（明细）+ 断连单列 == 同窗口趋势全量
+    ranked = sum(row["failures"] for row in query.errors(
+        since=window["since"], until=window["until"], now=now))
+    assert ranked == 5
+    assert ranked + query.client_disconnect_count(
+        since=window["since"], until=window["until"], now=now) == trend["failures"]
 
 
 def test_errors_excludes_client_disconnect_from_ranking(stats):

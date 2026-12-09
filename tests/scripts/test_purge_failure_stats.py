@@ -154,7 +154,8 @@ def test_sync_hourly_clears_dim_orphans(db):
     trend = StatsQuery(database).error_trend(
         since=hours[0], until=hours[1] + 3599, now=hours[1] + 3599)
     assert trend["failures"] == 1                      # 只剩 zen 那条
-    assert trend["error_types"] == [{"error_type": "upstream_error", "failures": 1}]
+    assert trend["error_types"] == [
+        {"error_type": "upstream_error", "failures": 1, "non_upstream": False}]
 
 
 def test_sync_hourly_keeps_dim_rows_outside_range_and_matching(db):
