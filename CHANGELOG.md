@@ -25,6 +25,7 @@
 - 账号级风控（`restricted`）在**冷却期内**的重复命中不再升级退避：同一批在途请求的迟到响应（实测 2026-12-08 21:08:52 小浣熊 055920 首撞 200109 写入 3h，一个 61s 后才回来的并发请求把 `err_count` 从 1 抬到 2 → 6h）和人工强制恢复后的重放会把一次命中链越拖越长；现在只保留原冷却（上游点名更晚的恢复时刻仍可延长），冷却到期后的再次命中才按次数翻倍。
 - 统计页两块失败数据不可对账：失败趋势（`/api/stats/error-trend`）读永久小时汇总、含 `client_disconnect`（客户端断连），失败归因排行剔除并单列，趋势图上的失败数减排行必然出现无法解释的差值。趋势响应现附加窗口内 `client_disconnect` 合计与 `error_types[].non_upstream` 标记（既有字段不变），历史小时行不过滤不删除，`failures − client_disconnect` 即排行口径；README / TECHNICAL 补口径差异与 24h vs 7d 默认窗口说明（COD-146）。
 - SPA 兜底路由的写方法前缀补齐 `v1beta`：`POST/PUT/PATCH/DELETE /v1beta`（无尾斜杠）不再落回 SPA 返回 200 + HTML，与 GET `/v1beta`、任意方法 `/v1beta/` 统一回 JSON 404。
+- `scripts/purge_failure_stats.py --days` 的预览与 `--apply` 存在秒级漂移：预览、`hour_range`、`delete_groups` 各自采一次 `time.time()`，挂在秒边界上的失败明细会「预览命中却没删」或「没预览到却删了」。现在 `main()` 入口只取一次 `now = int(time.time())` 并显式传给 `failure_groups` / `hour_range` / `delete_groups`（三者不再有 `now=None` 隐式采样），两条路径都打印该 `now` 与命中条数（`--apply` 额外打印「预览命中 N 条」）供人工核对；窗口取整口径、CLI 参数与 SQL 不变（COD-152）。
 
 ## [0.16.0] - 2026-12-08
 

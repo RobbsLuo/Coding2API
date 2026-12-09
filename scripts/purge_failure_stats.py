@@ -54,7 +54,7 @@ from src.db.conn import Database  # noqa: E402
 
 
 def _filters(*, provider: str | None, error_type: str | None,
-             days: int | None, now: int | None) -> tuple[str, list[object]]:
+             days: int | None, now: int) -> tuple[str, list[object]]:
     """构造 `ok=0` 之外的过滤条件（只允许 AND 收窄）。"""
     clauses = ["ok = 0"]
     params: list[object] = []
@@ -66,7 +66,8 @@ def _filters(*, provider: str | None, error_type: str | None,
         params.append(error_type)
     if days is not None:
         clauses.append("ts >= ?")
-        params.append((now if now is not None else int(time.time())) - days * 86400)
+        # now 由调用方一次性给出（main 取一次）：预览与删除必须同一时间基准。
+        params.append(now - days * 86400)
     return " AND ".join(clauses), params
 
 
@@ -89,7 +90,7 @@ def failure_groups(conn, *, provider: str | None = None,
 
 def delete_groups(conn, *, provider: str | None = None,
                   error_type: str | None = None, days: int | None = None,
-                  now: int | None = None) -> int:
+                  now: int) -> int:
     """按同一组条件删除失败明细，返回删除条数。"""
     where, params = _filters(provider=provider, error_type=error_type,
                              days=days, now=now)
@@ -120,6 +121,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.all and args.apply and not args.yes:
         parser.error("--all --apply 需要 --yes 二次确认")
 
+    # 时间基准只取一次：预览与 --apply 之间不再重复采样，秒级漂移会改变命中的行。
+    now = int(time.time())
+
     from src.config import load_settings
 
     db_path = Path(args.db) if args.db else Path(load_settings().db_path)
@@ -130,8 +134,10 @@ def main(argv: list[str] | None = None) -> int:
     database = Database(db_path, read_only=not args.apply)
     conn = database.connect()
     groups = failure_groups(conn, provider=args.provider,
-                            error_type=args.error_type, days=args.days)
+                            error_type=args.error_type, days=args.days, now=now)
     print(f"目标库: {db_path}")
+    print(f"时间基准 now={now}（{time.strftime('%Y-%m-%d %H:%M:%S',
+                                              time.localtime(now))}）")
     if not groups:
         # 空结果不是「无需清理」的结论：本机空库/仅 log_events 的备份只是基线证据。
         print("各分组 0 行：usage_events 中没有 ok=0 的失败明细")
@@ -154,12 +160,14 @@ def main(argv: list[str] | None = None) -> int:
     # 先取区间再删：删完就查不出自己动过哪些小时了
     hours = hour_range(conn, *_filters(provider=args.provider,
                                        error_type=args.error_type, days=args.days,
-                                       now=None))
+                                       now=now))
     deleted = delete_groups(conn, provider=args.provider,
-                            error_type=args.error_type, days=args.days)
+                            error_type=args.error_type, days=args.days, now=now)
     sync_hourly(conn, hours)
     conn.commit()
-    print(f"已删除 {deleted} 条明细，小时汇总已同步（备份: {target}）")
+    # 打印同一个 now：人可直接把这两个数与预览的「共 N 条」对齐核对。
+    print(f"已删除 {deleted} 条明细（时间基准 now={now}，预览命中 {total} 条），"
+          f"小时汇总已同步（备份: {target}）")
     return 0
 
 
