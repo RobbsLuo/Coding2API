@@ -529,6 +529,11 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 - **老库回填（v45）**：周期 rollup 只覆盖最近 2 小时，升级前的历史小时不会自己进 `usage_hourly_dim`。`stats.rollup.HourlyDimBackfill` 以「表空 + 明细有行」为条件，在启动 lifespan 里跑一次全量 rollup（`asyncio.to_thread`，不阻塞启动，失败只记 WARNING 并在下次启动重试），完成后条件自然不再成立（幂等，无需另写哨兵行）。回填与 `RetentionTask` 的周期 rollup 共用模块级 `ROLLUP_BACKFILL_LOCK`，同一时刻只有一个写者在重算汇总表；已在跑时重复调用返回 `skipped='running'`。管理台 `/api/stats/hourly-backfill`（GET 状态 / POST 重算 / POST dismiss，operator+，重算写审计 `stats.hourly_backfill`）是观测与人工兜底入口。只回填仍在明细保留期内的区间，更早的历史不可恢复、不伪造。
 - 成本 = 刊例价 × token（输入 − 命中 / 命中 / 输出三段），写入时按 `USD_CNY_RATE` 折 CNY，历史不重算；匹配不到不计（`cost_known=0`）。
 - 失败归因：`failures` 是尝试口径，`rescued` 为同用户同 `request_id` 另有成功行，`failures − rescued` 为未救回次数。`client_disconnect`（客户端自己关页面/断连）**是非上游故障**：与 `window_error_rate` 告警共用 `query.NON_UPSTREAM_ERROR_TYPES` / `not_non_upstream_sql()`，从 `failures` 与错误率分子中排除（NULL / 空串仍算失败，不丢历史行），原 `/api/stats/errors` 响应另以 `client_disconnect` 字段单列计数下发，面板显示为「非上游故障（客户端断连）」、不参与「谁最该修」排序；分母仍是全部请求。`BLOCKED` → `model_not_found`；`CONTEXT` → `context_overflow`；`CAPABILITY` → `model_capability`；`NETWORK` → `network_error`；`SOFT` → `rate_limit`。
+- **失败明细可被运维脚本删除（不可逆）**：失败归因直接聚合明细里 `ok=0` 的行，没有独立表可清——所以「失败面板为什么是空的」「历史成功率为什么变过」，先查是不是有人跑过删明细脚本，而不是统计口径变了。三个脚本都**真删** `usage_events` 的 `ok=0` 行（成功行不动），并在同一事务里重算 `usage_hourly` / `usage_hourly_dim`、清掉本次删除覆盖的小时里已无明细对应的孤儿行（`scripts/_common.sync_hourly`）：
+  - `scripts/cleanup_invalid_stats.py`：保守判定，只删「本上游对该模型从无成功、另一上游有成功」的 `invalid_request` 组；确认参数 `--apply`。
+  - `scripts/purge_failure_stats.py`：按 `--provider` / `--error-type` / `--days` 显式条件删；`--all` 无条件删全部失败明细，最危险，必须 `--apply --yes` 同时确认。
+  - `scripts/cleanup_orphan_dim.py`：只清 `usage_hourly_dim` 里的孤儿失败分组，不动明细；**一次性历史修复工具**——`scripts/_common.sync_hourly` 已在每次删明细时清同一区间的孤儿，日常无需运行。确认参数 `--apply`。
+  - 三个脚本默认**只预览、不写库**，确认后再加 `--apply`（写库前备份，`--all` 另需 `--yes`）。删除不可逆：救援数（`failures − rescued`）随之丢失，该小时 `requests` 下降、成功率变「好」——删除会**永久改写小时汇总与成功率历史**（`purge_expired` 按 `RETENTION_DAYS` 自动裁剪属同一后果），无告警无告知，回滚只能靠 `scripts/backup_db.py` 的备份。
 - 时序指标在聚合后相除，无样本给 `null`；时间轴补小时（上限 `MAX_DENSE_HOURS` 92 天）。实时流 `GET /api/stats/events/stream`：进程内广播，订阅者有界 200、上限 8，超出 429 + `Retry-After: 10`。列表排序 `sort` 白名单 + `order`，未知键回落默认；分页 `limit` + `offset` + `total`。
 
 ## 10. 后台任务
