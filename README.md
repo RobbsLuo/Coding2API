@@ -691,6 +691,16 @@ uv run python scripts/backup_db.py --keep 14       # 保留 14 份（0 = 不清�
 uv run python scripts/backup_db.py --out /path/dir
 ```
 
+**清理失败明细（`usage_events.ok = 0`）**：禁止直连生产库预览或删除，顺序固定为「快照 → 只读预览 → 人工确认 → 在快照副本上 `--apply`」。
+
+```bash
+uv run python scripts/backup_db.py                                     # 1. 取生产一致性快照
+uv run python scripts/purge_failure_stats.py --db <快照> --provider qoder   # 2. 只读预览（组 / 行数 / 时间范围）
+uv run python scripts/purge_failure_stats.py --db <快照副本> --provider qoder --apply   # 3. 确认后执行
+```
+
+预览默认只读（`mode=ro`，不改文件、不建 WAL、不落备份），输出按渠道 + 模型 + 错误分类分组的行数与最早/最晚时间。**本机空库（或仅含 `log_events` 的备份）预览出「各分组 0 行」只是基线证据，不能作为「无需清理」的结论**——必须先取生产快照再判断。
+
 恢复（**先停服**）：
 
 ```bash

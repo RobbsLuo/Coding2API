@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import time
 from pathlib import Path
@@ -37,12 +38,16 @@ def _seed(collector: StatsCollector) -> None:
 
 
 def test_failure_groups_group_and_order(db):
-    """分组口径：provider+model+error_type，按条数降序。"""
+    """分组口径：provider+model+error_type，按条数降序，并带最早/最晚时刻。"""
     _database, collector = db
     _seed(collector)
     groups = PURGE.failure_groups(collector._db.connect())
     assert [(g[0], g[2], g[3]) for g in groups] == [
         ("qoder", "invalid_request", 2), ("zen", "upstream_error", 1)]
+    # 第 5/6 位是时间范围：单点数据下 first == last
+    _p, _m, _e, _n, first_ts, last_ts = groups[0]
+    assert first_ts == last_ts
+    assert first_ts > 0
 
 
 def test_filters_narrow_by_provider_and_error_type(db):
@@ -255,12 +260,39 @@ def test_main_all_flag_purges_every_failure(db, capsys):
         "SELECT COUNT(*) FROM usage_events WHERE ok = 0").fetchone()[0] == 0
 
 
-def test_main_reports_nothing_to_clean(db, capsys):
+def test_main_reports_zero_groups_baseline(db, capsys):
+    """空库预览必须报「各分组 0 行」并提示先取生产快照，而不是「无需清理」。"""
     database, _collector = db
     db_path = Path(database.path)
     database.close()
     assert PURGE.main(["--db", str(db_path), "--all"]) == 0
-    assert "没有需要清理的记录" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "各分组 0 行" in out
+    assert "不能作为「无需清理」的依据" in out
+    assert "backup_db.py" in out
+
+
+def test_main_preview_is_read_only(db, capsys):
+    """预览只读：文件校验和不变、三张 usage 表行数不变、不落备份。"""
+    database, collector = db
+    _seed(collector)
+    db_path = Path(database.path)
+    database.close()
+    counts = lambda: [sqlite3.connect(str(db_path)).execute(  # noqa: E731
+        f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        for table in ("usage_events", "usage_hourly", "usage_hourly_dim")]
+    rows_before = counts()
+    # 先计数再取哈希：开启的读写连接关闭时可能 checkpoint WAL，反过来会误报。
+    before = hashlib.sha256(db_path.read_bytes()).hexdigest()
+
+    assert PURGE.main(["--db", str(db_path), "--provider", "qoder"]) == 0
+    out = capsys.readouterr().out
+    assert "目标库" in out
+    assert " ~ " in out, "预览要给出每组的时间范围"
+    assert hashlib.sha256(db_path.read_bytes()).hexdigest() == before
+    assert counts() == rows_before
+    assert not list(db_path.parent.glob(f"{db_path.stem}-*.sqlite3")), \
+        "预览不得产生备份稿"
 
 
 def test_main_requires_filter_and_rejects_missing_db(db, tmp_path):
