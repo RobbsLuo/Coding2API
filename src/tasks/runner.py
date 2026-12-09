@@ -518,9 +518,12 @@ class TaskRunner:
         if key is not None and result is not None:
             self.status.record(key, started_at=started, ok=True,
                                report=_as_report(result), error=None)
-            # 整轮成功 → 该任务的后台失败聚合清零（成功即恢复，不必等窗口过期）。
+            # 整轮成功 → 清掉该任务**之前**的后台失败聚合（成功即恢复），但保留
+            # 本轮新记的失败：凭证解不开时任务会跳过坏凭证并照常返回报告，
+            # `_guarded` 看到的是成功，无条件清零会让连续失败永远停在 1 次、
+            # 永不升级成告警（COD-145 返工）。
             if self._failure_ledger is not None:
-                self._failure_ledger.clear(task=key)
+                self._failure_ledger.clear(task=key, keep_since=started)
         return True
 
     def task_status(self) -> list[dict[str, Any]]:

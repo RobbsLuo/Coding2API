@@ -320,3 +320,70 @@ def test_tasks_payload_exposes_background_failures(tmp_path):
         checkin=None, refresh=_R(_Creds(), {}, skew_seconds=3600),
         retention=_Ret(_Stats()), status=TaskStatusStore())
     assert bare.background_failures() == []
+
+
+# ------------------------------- 返工：成功轮不得清掉本轮新记的失败（COD-145）
+
+
+def test_clear_keeps_failures_recorded_in_the_same_round(tmp_path):
+    """`keep_since` = 本轮开始：本轮内记过的失败不清，之前的不再重复计数才清。"""
+    clock = _Clock()
+    ledger, _alerts, _db = _ledger(tmp_path, now=clock)
+    ledger.record(task="quota_probe", credential_id="cred_1",
+                  kind=KIND_CREDENTIAL_DECRYPT, hint=DECRYPT_HINT)
+    # 本轮成功（任务照常返回报告），但失败是本轮刚记的 → 保留，计数才累得起来
+    assert ledger.clear(task="quota_probe", keep_since=clock.now) == 0
+    assert ledger.entries()[0]["count"] == 1
+    # 下一轮开始得晚一点、且没再失败 → 旧记录按「成功即恢复」清掉
+    assert ledger.clear(task="quota_probe", keep_since=clock.now + 60) == 1
+    assert ledger.entries() == []
+
+
+async def test_runner_keeps_escalating_across_successful_rounds(repo):
+    """端到端：坏凭证每轮都被跳过、任务每轮都「成功」，计数仍要累加并在第 3 轮升级。
+
+    返工前的现场：`_guarded` 每轮成功都无条件 `clear(task=key)`，实测连续 4 轮
+    解密失败 `count` 恒为 1，永远进不了 `alert_events`。
+    """
+    from src.tasks.quota_probe import QuotaProbeTask as _Q
+    from src.tasks.refresh import RefreshTask as _R
+    from src.tasks.retention import RetentionTask as _Ret
+    from src.tasks.runner import TaskRunner
+    from tests.tasks._support import ProbeProvider as _P
+    from tests.tasks.test_decrypt_failure import _break_ciphertext
+
+    credentials, db = repo
+    bad = credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"})
+    _break_ciphertext(credentials, db, bad)
+    before = db.connect().execute(
+        "SELECT COUNT(*) AS n FROM credentials").fetchone()["n"]
+
+    ledger = BackgroundFailureLedger(AlertRepository(db))
+    alerts = AlertRepository(db)
+    probe = _Q(credentials, {"codebuddy": _P()}, ledger=ledger)
+
+    class _Stats:
+        def purge(self, **_kwargs):
+            return 0
+
+    runner = TaskRunner(
+        quota_probe=probe, checkin=None,
+        refresh=_R(credentials, {}, skew_seconds=3600),
+        retention=_Ret(_Stats()), failure_ledger=ledger)
+
+    for _ in range(4):
+        # 每轮任务都「成功」（好凭证照常跑，坏凭证只是被跳过）
+        assert await runner._guarded(probe.run_once(), "额度探测",
+                                     key="quota_probe") is True
+
+    entries = runner.background_failures()
+    assert len(entries) == 1
+    entry = entries[0]
+    assert (entry["task"], entry["kind"]) == ("quota_probe", KIND_CREDENTIAL_DECRYPT)
+    assert entry["credential"] == bad[:12]
+    assert entry["count"] == 4          # 返工前恒为 1
+    assert entry["alerting"] is True    # 第 3 轮起升级
+    assert alerts.count_all() == 1      # 静默窗内只落一条，不刷屏
+    # 只诊断不处置：凭证条数与字段值不变
+    assert db.connect().execute(
+        "SELECT COUNT(*) AS n FROM credentials").fetchone()["n"] == before

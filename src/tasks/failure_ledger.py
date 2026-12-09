@@ -123,12 +123,23 @@ class BackgroundFailureLedger:
         """当前窗口内的聚合记录（供 `/api/tasks` 健康摘要），稳定排序。"""
         return [dict(entry) for _, entry in sorted(self._entries.items())]
 
-    def clear(self, *, task: str) -> int:
-        """某任务跑成功一轮 → 丢掉它的聚合记录，返回清除条数。
+    def clear(self, *, task: str, keep_since: float | None = None) -> int:
+        """某任务跑成功一轮 → 丢掉它的**过期**聚合记录，返回清除条数。
 
-        成功即恢复：继续留着计数只会让「已修好的任务」在摘要里挂到窗口过期。
+        `keep_since` 是本轮开始时间：本轮内又记过失败的条目（`last_ts`
+        不早于它）一律保留。原因见 COD-145 返工——凭证解不开**不是**任务
+        异常：额度探测/预刷新/探活会跳过坏凭证、照常返回报告，`_guarded`
+        看到的是「成功一轮」。无条件清掉会让 `count` 永远停在 1，第 3 次
+        升级成告警永远不会发生（实测连续 4 轮解密失败 count 恒为 1）。
+
+        「成功即恢复」仍然成立：本轮没再失败的旧记录照旧清掉，只是不再清
+        掉本轮新产生的那批。比较用整秒（计数本身就是整秒精度），本轮同一
+        秒内记的失败按「保留」处理——宁可晚一轮清，也不吞掉失败。
         """
-        keys = [key for key in self._entries if key[0] == task]
+        keep_from = None if keep_since is None else int(keep_since)
+        keys = [key for key, entry in self._entries.items()
+                if key[0] == task
+                and (keep_from is None or entry["last_ts"] < keep_from)]
         for key in keys:
             del self._entries[key]
         return len(keys)
