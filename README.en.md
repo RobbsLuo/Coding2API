@@ -605,6 +605,16 @@ uv run python scripts/backup_db.py --keep 14       # keep 14 (0 = never prune)
 uv run python scripts/backup_db.py --out /path/dir
 ```
 
+**Purging failure details (`usage_events.ok = 0`)**: never preview or delete against the live production DB. The order is fixed: snapshot → read-only preview → human confirmation → `--apply` on a snapshot copy.
+
+```bash
+uv run python scripts/backup_db.py                                     # 1. consistent production snapshot
+uv run python scripts/purge_failure_stats.py --db <snapshot> --provider qoder   # 2. read-only preview (groups / rows / time range)
+uv run python scripts/purge_failure_stats.py --db <snapshot copy> --provider qoder --apply   # 3. apply after confirming
+```
+
+Preview is read-only by default (`mode=ro`: no file writes, no WAL, no backup artifact) and prints row counts plus earliest/latest timestamps per provider + model + error type. **An empty local DB (or a backup holding only `log_events`) previewing "0 rows in every group" is baseline evidence only, never a "nothing to purge" conclusion** — take a production snapshot first.
+
 Restore (**stop the service first**):
 
 ```bash

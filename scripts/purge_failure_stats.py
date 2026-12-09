@@ -25,6 +25,14 @@
 删掉后，该小时的 `requests` 会下降、成功率会「变好」——这是删数据的必然结果，
 不是统计口径变了。
 
+执行顺序（禁止直连生产库预览/删除）：
+    1. 取生产一致性快照：`python3 scripts/backup_db.py`
+    2. 对快照只读预览（按渠道/模型/错误分类给出组、行数与时间范围）：
+       `python3 scripts/purge_failure_stats.py --db <快照> --provider qoder`
+    3. 人工确认预览结论后，才在快照副本上加 `--apply` 执行
+本机空库（或仅含 log_events 的备份）预览出「各分组 0 行」只是基线证据，
+不能作为「无需清理」的结论。
+
 用法：
     python3 scripts/purge_failure_stats.py --provider qoder       # 预览
     python3 scripts/purge_failure_stats.py --provider qoder --apply
@@ -64,16 +72,19 @@ def _filters(*, provider: str | None, error_type: str | None,
 
 def failure_groups(conn, *, provider: str | None = None,
                    error_type: str | None = None, days: int | None = None,
-                   now: int | None = None) -> list[tuple[str, str, str | None, int, int]]:
-    """待删分组：`(provider, model, error_type, 条数, 最近时刻)`，按条数降序。"""
+                   now: int | None = None,
+                   ) -> list[tuple[str, str, str | None, int, int, int]]:
+    """待删分组：`(provider, model, error_type, 条数, 最早时刻, 最晚时刻)`，按条数降序。"""
     where, params = _filters(provider=provider, error_type=error_type,
                              days=days, now=now)
     rows = conn.execute(
-        f"SELECT provider, model, error_type, COUNT(*) AS n, MAX(ts) AS last_ts "
+        f"SELECT provider, model, error_type, COUNT(*) AS n, "
+        f"MIN(ts) AS first_ts, MAX(ts) AS last_ts "
         f"FROM usage_events WHERE {where} "
         f"GROUP BY provider, model, error_type ORDER BY n DESC, provider, model",
         params).fetchall()
-    return [(row[0], row[1], row[2], int(row[3]), int(row[4])) for row in rows]
+    return [(row[0], row[1], row[2], int(row[3]), int(row[4]), int(row[5]))
+            for row in rows]
 
 
 def delete_groups(conn, *, provider: str | None = None,
@@ -115,17 +126,23 @@ def main(argv: list[str] | None = None) -> int:
     if not db_path.is_file():
         parser.error(f"数据库不存在: {db_path}")
 
-    database = Database(db_path)
+    # 预览只读：mode=ro URI，不建 WAL/SHM、不 chmod、不写库，快照文件校验和不变。
+    database = Database(db_path, read_only=not args.apply)
     conn = database.connect()
     groups = failure_groups(conn, provider=args.provider,
                             error_type=args.error_type, days=args.days)
+    print(f"目标库: {db_path}")
     if not groups:
-        print("没有需要清理的记录")
+        # 空结果不是「无需清理」的结论：本机空库/仅 log_events 的备份只是基线证据。
+        print("各分组 0 行：usage_events 中没有 ok=0 的失败明细")
+        print("注意：本机空库不能作为「无需清理」的依据；"
+              "请先用 scripts/backup_db.py 取生产一致性快照，再用 --db <快照> 预览")
         return 0
-    for provider, model, error_type, count, last_ts in groups:
-        stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(last_ts))
+    for provider, model, error_type, count, first_ts, last_ts in groups:
+        first = time.strftime("%Y-%m-%d %H:%M", time.localtime(first_ts))
+        last = time.strftime("%Y-%m-%d %H:%M", time.localtime(last_ts))
         print(f"  {provider:<14} {model:<24} {error_type or '(未上报)':<22} "
-              f"x{count:<4} 最近 {stamp}")
+              f"x{count:<4} {first} ~ {last}")
     total = sum(group[3] for group in groups)
     print(f"共 {total} 条失败明细（{len(groups)} 组）")
 
