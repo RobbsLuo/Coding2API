@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import sqlite3
 import time
 from pathlib import Path
@@ -41,7 +42,7 @@ def test_failure_groups_group_and_order(db):
     """分组口径：provider+model+error_type，按条数降序，并带最早/最晚时刻。"""
     _database, collector = db
     _seed(collector)
-    groups = PURGE.failure_groups(collector._db.connect())
+    groups = PURGE.failure_groups(collector._db.connect(), now=int(time.time()))
     assert [(g[0], g[2], g[3]) for g in groups] == [
         ("qoder", "invalid_request", 2), ("zen", "upstream_error", 1)]
     # 第 5/6 位是时间范围：单点数据下 first == last
@@ -55,9 +56,11 @@ def test_filters_narrow_by_provider_and_error_type(db):
     _database, collector = db
     _seed(collector)
     conn = collector._db.connect()
-    assert [g[3] for g in PURGE.failure_groups(conn, provider="qoder")] == [2]
-    assert [g[3] for g in PURGE.failure_groups(conn, error_type="upstream_error")] == [1]
-    assert PURGE.failure_groups(conn, provider="trae") == []
+    now = int(time.time())
+    assert [g[3] for g in PURGE.failure_groups(conn, provider="qoder", now=now)] == [2]
+    assert [g[3] for g in PURGE.failure_groups(
+        conn, error_type="upstream_error", now=now)] == [1]
+    assert PURGE.failure_groups(conn, provider="trae", now=now) == []
 
 
 def test_days_filter_uses_window(db):
@@ -69,8 +72,28 @@ def test_days_filter_uses_window(db):
         "INSERT INTO usage_events (id, ts, username, provider, model, ok, error_type) "
         "VALUES ('old', ?, 'u', 'qoder', 'm', 0, 'invalid_request')", (old,))
     conn.commit()
-    assert PURGE.failure_groups(conn, days=1) == []
-    assert [g[3] for g in PURGE.failure_groups(conn, days=7)] == [1]
+    now = int(time.time())
+    assert PURGE.failure_groups(conn, days=1, now=now) == []
+    assert [g[3] for g in PURGE.failure_groups(conn, days=7, now=now)] == [1]
+
+
+def test_failure_groups_cutoff_uses_given_now_aligned_up(db):
+    """`days` 的切点用调用方给的 now，且向上对齐到整点：边界小时不半删。"""
+    _database, collector = db
+    conn = collector._db.connect()
+    now = 1_800_000_000
+    raw = now - 7 * 86400                              # 恰好整点
+    assert raw % 3600 == 0
+    for row_id, ts in (("edge", raw), ("inside", raw + 3600)):
+        conn.execute(
+            "INSERT INTO usage_events (id, ts, username, provider, model, ok, "
+            "error_type) VALUES (?, ?, 'u', 'qoder', 'm', 0, 'invalid_request')",
+            (row_id, ts))
+    conn.commit()
+    # 切点落在整点上 → 上取一小时，`now - 7*86400` 那一小时整小时保留
+    assert [g[3] for g in PURGE.failure_groups(conn, days=7, now=now)] == [1]
+    # now 往后走一点，切点仍对齐同一小时：命中集合不变（不切分边界小时）
+    assert [g[3] for g in PURGE.failure_groups(conn, days=7, now=now + 1)] == [1]
 
 
 def test_delete_groups_keeps_success_rows(db):
@@ -78,7 +101,7 @@ def test_delete_groups_keeps_success_rows(db):
     database, collector = db
     _seed(collector)
     conn = database.connect()
-    assert PURGE.delete_groups(conn, provider="qoder") == 2
+    assert PURGE.delete_groups(conn, provider="qoder", now=int(time.time())) == 2
     conn.commit()
     remaining = [tuple(r) for r in conn.execute(
         "SELECT provider, ok FROM usage_events ORDER BY provider")]
@@ -91,7 +114,8 @@ def test_sync_hourly_aligns_aggregate(db):
     _seed(collector)
     conn = database.connect()
     hours = PURGE.hour_range(conn, "ok = 0", [])
-    PURGE.delete_groups(conn, provider="qoder", error_type="invalid_request")
+    PURGE.delete_groups(conn, provider="qoder", error_type="invalid_request",
+                        now=int(time.time()))
     conn.commit()
     PURGE.sync_hourly(conn, hours)
     rows = [tuple(r) for r in conn.execute(
@@ -134,7 +158,8 @@ def test_sync_hourly_deletes_dim_row_when_failure_count_hits_zero(db):
     assert _dim_row(conn, keys[0]) == (2, 0)
 
     hours = PURGE.hour_range(conn, "ok = 0", [])
-    PURGE.delete_groups(conn, provider="qoder", error_type="invalid_request")
+    PURGE.delete_groups(conn, provider="qoder", error_type="invalid_request",
+                        now=int(time.time()))
     conn.commit()
     PURGE.sync_hourly(conn, hours)
 
@@ -149,7 +174,8 @@ def test_sync_hourly_clears_dim_orphans(db):
     _seed(collector)
     conn = database.connect()
     hours = PURGE.hour_range(conn, "ok = 0", [])
-    PURGE.delete_groups(conn, provider="qoder", error_type="invalid_request")
+    PURGE.delete_groups(conn, provider="qoder", error_type="invalid_request",
+                        now=int(time.time()))
     conn.commit()
     PURGE.sync_hourly(conn, hours)
     dim = [tuple(r) for r in conn.execute(
@@ -178,7 +204,7 @@ def test_sync_hourly_keeps_dim_rows_outside_range_and_matching(db):
                         (old_hour,)).fetchone()[0] == 1
 
     hours = PURGE.hour_range(conn, "ok = 0", [])
-    PURGE.delete_groups(conn, provider="qoder")
+    PURGE.delete_groups(conn, provider="qoder", now=int(time.time()))
     conn.commit()
     PURGE.sync_hourly(conn, hours)
     assert conn.execute("SELECT COUNT(*) FROM usage_hourly_dim WHERE hour_utc = ?",
@@ -200,7 +226,7 @@ def test_sync_hourly_keeps_permanent_hours_outside_deleted_range(db):
                         (old_hour,)).fetchone()[0] == 1
 
     hours = PURGE.hour_range(conn, "ok = 0", [])
-    PURGE.delete_groups(conn, provider="qoder")
+    PURGE.delete_groups(conn, provider="qoder", now=int(time.time()))
     conn.commit()
     PURGE.sync_hourly(conn, hours)
     assert conn.execute("SELECT COUNT(*) FROM usage_hourly WHERE hour_utc = ?",
@@ -224,7 +250,7 @@ def test_sync_hourly_keeps_permanent_dim_hours_outside_deleted_range(db):
     assert snapshot == (1, 0)
 
     hours = PURGE.hour_range(conn, "ok = 0", [])
-    PURGE.delete_groups(conn, provider="qoder")      # 与旧行同分组键，只差小时
+    PURGE.delete_groups(conn, provider="qoder", now=int(time.time()))  # 同组键，只差小时
     conn.commit()
     PURGE.sync_hourly(conn, hours)
     assert tuple(conn.execute(
@@ -248,6 +274,42 @@ def test_main_preview_and_apply(db, tmp_path, capsys):
     assert sqlite3.connect(str(db_path)).execute(
         "SELECT COUNT(*) FROM usage_events").fetchone()[0] == 2
     assert list(tmp_path.glob("t-*.sqlite3")), "apply 前必须留下备份"
+
+
+MONO = itertools.count(1_000_000_000)
+
+
+def _monotonic_time() -> int:
+    """模拟真实时钟：每次调用都往后走一秒（跨秒边界正是漂移的成因）。"""
+    return next(MONO)
+
+
+def test_main_preview_and_apply_share_one_now(db, capsys, monkeypatch):
+    """`main()` 只采一次 now：同一次 --apply 的预览与删除用同一时间基准。
+
+    边界行（`ts == now - 7*86400`）在第二次采样下会落到窗口外：若删除侧再取一次
+    时间，预览列出的行就不会被删。这里让 `time.time()` 每次调用都递增，断言删除
+    条数与预览命中条数一致，且窗口外的行既不列出也不删。
+    """
+    database, collector = db
+    db_path = Path(database.path)
+    now = 1_000_000_000
+    raw = now - 7 * 86400
+    collector.record(username="u", provider="qoder", model="m", ok=False,
+                     error_type="invalid_request", now=PURGE.aligned_cutoff(raw) + 60)
+    collector.record(username="u", provider="zen", model="m", ok=False,
+                     error_type="upstream_error", now=raw - 1)
+    database.close()
+
+    monkeypatch.setattr(PURGE.time, "time", _monotonic_time)
+    assert PURGE.main(["--db", str(db_path), "--days", "7", "--apply"]) == 0
+    out = capsys.readouterr().out
+    assert "时间基准 now=1000000000" in out
+    assert "共 1 条失败明细" in out                       # 边界行列出，窗口外不列
+    assert "已删除 1 条明细（时间基准 now=1000000000，预览命中 1 条）" in out
+    conn = sqlite3.connect(str(db_path))
+    assert [r[0] for r in conn.execute(
+        "SELECT provider FROM usage_events ORDER BY provider")] == ["zen"]
 
 
 def test_main_all_flag_purges_every_failure(db, capsys):
@@ -350,8 +412,9 @@ def test_partial_delete_keeps_hourly_exact_and_warns(db, capsys):
     """同一小时内部分明细被删后：汇总不得被 REPLACE 成残缺值。
 
     构造「该小时汇总记了 4 条、明细只剩 3 条（别处删的）」的半删状态——旧版
-    秒级切点或保留期裁剪都会留下这种偏差。脚本必须打 warning 且不重算该小时，
-    而不是把它覆盖成 3。
+    秒级切点或保留期裁剪都会留下这种偏差。`sync_hourly_guarded` 跑的是**全量**
+    rollup（整行 REPLACE，没有按小时跳过的开关），所以它必须把不安全小时的
+    汇总行原样放回，而不是把它覆盖成 3。
     """
     database, collector = db
     conn = database.connect()
@@ -368,16 +431,76 @@ def test_partial_delete_keeps_hourly_exact_and_warns(db, capsys):
     conn.commit()
 
     hours = (hour, hour)
-    PURGE.sync_hourly_guarded(conn, hours, {})
+    skipped = PURGE.sync_hourly_guarded(conn, hours, {})
     conn.commit()
+    assert skipped == [hour]
     assert tuple(conn.execute(
         "SELECT requests FROM usage_hourly WHERE hour_utc = ?", (hour,)).fetchone()) == (4,)
     assert tuple(conn.execute(
-        "SELECT requests FROM usage_hourly_dim WHERE hour_utc = ?", (hour,)).fetchone()) == (4,)
+        "SELECT provider, error_type, requests FROM usage_hourly_dim "
+        "WHERE hour_utc = ?", (hour,)).fetchone()) == ("qoder", "invalid_request", 4)
     out = capsys.readouterr().out
     assert "warning:" in out
     assert "跳过的 1 个小时" in out
     assert "明细已不全" in out
+
+
+def test_guarded_rollup_covers_all_hours_next_to_unsafe_one(db, capsys):
+    """兜底必须是「跳过不安全小时」而非「只重算安全小时」。
+
+    安全小时若在删完后仍有明细行，全量重算会把它更新成新值；不安全（半删）
+    小时保持原值。反例：把 safe 的区间当参数传给全量 rollup 时，不安全小时
+    照样被整行 REPLACE 成残缺值（本轮评审打回的那个 bug）。
+    """
+    database, collector = db
+    conn = database.connect()
+    base = (int(time.time()) // 3600) * 3600
+    unsafe, safe = base, base + 3600
+    for hour, count in ((unsafe, 4), (safe, 2)):
+        for i in range(count):
+            collector.record(username="u", provider="qoder", model="m", ok=False,
+                             error_type="invalid_request", now=hour + i)
+    collector.rollup_hourly()
+    # 不安全小时半删（别处删的）；安全小时明细保持完整（本次一条没删）
+    conn.execute("DELETE FROM usage_events WHERE ts = ?", (unsafe,))
+    conn.commit()
+
+    skipped = PURGE.sync_hourly_guarded(conn, (unsafe, safe), {})
+    conn.commit()
+    assert skipped == [unsafe]
+    assert conn.execute("SELECT requests FROM usage_hourly WHERE hour_utc = ?",
+                        (unsafe,)).fetchone()[0] == 4
+    assert conn.execute("SELECT requests FROM usage_hourly WHERE hour_utc = ?",
+                        (safe,)).fetchone()[0] == 2
+    assert "跳过的 1 个小时" in capsys.readouterr().out
+
+
+def test_partial_hours_compares_content_rejected_requests(db):
+    """残缺判定与 rollup 同口径：`requests` 扣掉内容拒绝，不是 COUNT(*)。
+
+    内容拒绝的明细进库但 `requests` 记 0；拿 COUNT(*) 去比 SUM(requests) 会把
+    「4 条明细里 2 条内容拒绝」误判成残缺。
+    """
+    database, collector = db
+    conn = database.connect()
+    hour = (int(time.time()) // 3600) * 3600
+    for i in range(2):
+        collector.record(username="u", provider="qoder", model="m", ok=False,
+                         error_type="invalid_request", now=hour + i)
+    for i in range(2):
+        collector.record(username="u", provider="qoder", model="m", ok=False,
+                         error_type="content_rejected", now=hour + 10 + i)
+    collector.rollup_hourly()
+    assert conn.execute("SELECT requests FROM usage_hourly WHERE hour_utc = ?",
+                        (hour,)).fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM usage_events WHERE ok = 0"
+                        ).fetchone()[0] == 4
+    assert PURGE.partial_hours(conn, (hour, hour), {}) == []
+
+    # 真的少了明细才判残缺：删掉一条计数的 invalid_request
+    conn.execute("DELETE FROM usage_events WHERE ts = ?", (hour,))
+    conn.commit()
+    assert PURGE.partial_hours(conn, (hour, hour), {}) == [hour]
 
 
 def test_partial_hours_ignores_hours_fully_explained_by_this_run(db):
@@ -391,8 +514,9 @@ def test_partial_hours_ignores_hours_fully_explained_by_this_run(db):
     collector.rollup_hourly()
     where, params = "ok = 0", []
     hours = PURGE.hour_range(conn, where, params)
-    doomed = PURGE.doomed_hours(conn, where, params)
-    PURGE.delete_groups(conn)
+    doomed = {table: PURGE.doomed_groups(conn, where, params, table)
+              for table in PURGE._HOUR_TABLES}
+    PURGE.delete_groups(conn, now=0)
     conn.commit()
     assert PURGE.partial_hours(conn, hours, doomed) == []
     assert PURGE.sync_hourly_guarded(conn, hours, doomed) == []

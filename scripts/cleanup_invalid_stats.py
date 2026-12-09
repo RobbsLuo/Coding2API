@@ -111,7 +111,8 @@ def main(argv: list[str] | None = None) -> int:
     if not db_path.is_file():
         parser.error(f"数据库不存在: {db_path}")
 
-    database = Database(db_path)
+    # 预览走 SQLite mode=ro：不建库、不改权限/mtime、不落备份。
+    database = Database(db_path, read_only=not args.apply)
     conn = database.connect()
     stale = stale_groups(conn)
     if not stale:
