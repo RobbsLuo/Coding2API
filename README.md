@@ -615,6 +615,11 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 - **输出速度** = `token 总量 ÷ 生成时间总和`（非逐条比值平均）。两口径：**正文速度** `output_tokens - reasoning_tokens`、**总产出速度**含思考。仅算经本服务路由、产出 ≥1 token 的成功请求；生成时间 = `latency_ms - ttfb_ms`，剔除窗口 <200ms 或单条 >1000 tok/s。无样本 → 估算口径（前置 `≈`），两口径皆无 → `—`。
 - **图表**：请求次数 / Token / 成本 / 单请求成本 / 耗时 / 首字延迟 / 成功率 / 缓存命中率。派生指标按 `sum ÷ sum` 算，无样本给 `—`（断线）不画 0；耗时 / 首字另配分位图（P50 + P95，读明细，仅保留期）。时间轴按小时补齐。`metric` 取值域外显式 400；自定义范围非法时暂停取数。
 - **压缩收益面板**：触发次数（tool 输出 / 上下文体裁剪）、省下的字符与 token（下界估算）、同期前缀缓存命中率、两个压缩开关状态，同屏展示。省 token 必须与缓存代价一起看，否则无法判断「该开还是该关」；`GET /api/stats/compression?since=&until=`（operator+，按小时桶汇总，与总览同时间窗；不传两端为终身累计）。小时桶与终身累计落盘到 `DATA_DIR/compress_buckets.json`（60s 节流、退出补写），重启续接、保留 45 天。
+- **失败明细可被运维脚本删除（不可逆）**：失败归因直接聚合明细里 `ok=0` 的行，没有独立表可清——所以「失败面板为什么是空的」「历史成功率为什么变过」，先查是不是有人跑过删明细脚本，而不是统计口径变了。三个脚本都**真删** `usage_events` 的 `ok=0` 行（成功行不动），并在同一事务里重算 `usage_hourly` / `usage_hourly_dim`、清掉本次删除覆盖的小时里已无明细对应的孤儿行：
+  - `scripts/cleanup_invalid_stats.py`：保守判定，只删「本上游对该模型从无成功、另一上游有成功」的 `invalid_request` 组；确认参数 `--apply`。
+  - `scripts/purge_failure_stats.py`：按 `--provider` / `--error-type` / `--days` 显式条件删；`--all` 无条件删全部失败明细，最危险，必须 `--apply --yes` 同时确认。
+  - `scripts/cleanup_orphan_dim.py`：只清 `usage_hourly_dim` 里的孤儿失败分组，不动明细；**一次性历史修复工具**——`scripts/_common.sync_hourly` 已在每次删明细时清同一区间的孤儿，日常无需运行。确认参数 `--apply`。
+  - 三个脚本默认**只预览、不写库**，确认后再加 `--apply`（写库前备份，`--all` 另需 `--yes`）。删除不可逆：失败明细没了，救援数（`failures − rescued`）一并丢失，该小时的 `requests` 会下降、成功率会「变好」——这是删数据的必然结果，**删除会永久改写小时汇总与成功率历史**，且无告警、无告知，回滚只能靠备份（`scripts/backup_db.py`）。
 
 ### 积分与签到记录
 
@@ -630,8 +635,8 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 
 - **口径差异**：渠道 / 模型 / 用户读 `usage_hourly`，凭证 / Key 读 `usage_hourly_dim`（两张汇总表均永久保留，近 5 分钟未计入）；只有逐请求明细、延迟分位、失败归因的「救回数」读明细表（保留期，默认 45 天）；失败趋势读小时汇总，故可回看超过保留期。
 - **延迟**：只统计成功请求。平均 = `latency_sum ÷ 成功数`；分位从明细算（仅保留期）。`ttfb_ms` 为 `NULL` 的两列各自独立排名。
-- **失败归因**（`GET /api/stats/errors`，operator+）：按 `(渠道, 模型, 错误类型)` 聚合 `ok=0`，返回失败次数 / **未救回数** / 最近失败时刻（`limit` ≤5000）。**落行口径**：硬失败（`credential_unavailable` / `account_restricted` / `invalid_request` / `model_capability`）每次尝试各一行；其余分类每次请求只落收尾一行。同用户同 `request_id` 另有成功行 = 已救回。特殊判据：凭证 401 落 `credential_unavailable`，**额度耗尽证据成立时**（officeace `401 APIG.1009`）改判 `CREDIT`（冷却到次日 04:00、不硬禁用）；`11140` → `account_restricted`（2h 账号级冷却；同渠道 10 分钟内**全部**凭证都中招才整渠道退避）；`11102` / `11158` → `model_not_found`（负缓存，不冷却账号）；`11115` → `context_overflow`、`001001020` → `model_capability`（不惩罚凭证）；`001001044` → `invalid_request`。一次凭证都没选中时明细落**候选渠道**。完整分类与冷却时长见 TECHNICAL.md §3.2。
-- **失败趋势**（`GET /api/stats/error-trend`，viewer+）：读 `usage_hourly_dim`（小时汇总，**永久保留**）按小时桶 × `error_type` 聚合失败行数（`requests - ok_count`），可选 `provider` / `model` 下钻。**不含逐行救援判定**（小时桶没有 `request_id`，无法关联成功行），故没有「未救回」——长窗口的失败走向看这里，救援口径看上面的失败归因。窗口缺省最近 7 天，桶数上限 5000（约 208 天），超出从下界截断并在 `truncated` + 实际 `since` / `until` 里标注。
+- **失败归因**（`GET /api/stats/errors`，operator+，明细可被运维脚本永久删除，见「口径」）：按 `(渠道, 模型, 错误类型)` 聚合 `ok=0`，返回失败次数 / **未救回数** / 最近失败时刻（`limit` ≤5000）。**落行口径**：硬失败（`credential_unavailable` / `account_restricted` / `invalid_request` / `model_capability`）每次尝试各一行；其余分类每次请求只落收尾一行。同用户同 `request_id` 另有成功行 = 已救回。特殊判据：凭证 401 落 `credential_unavailable`，**额度耗尽证据成立时**（officeace `401 APIG.1009`）改判 `CREDIT`（冷却到次日 04:00、不硬禁用）；`11140` → `account_restricted`（2h 账号级冷却；同渠道 10 分钟内**全部**凭证都中招才整渠道退避）；`11102` / `11158` → `model_not_found`（负缓存，不冷却账号）；`11115` → `context_overflow`、`001001020` → `model_capability`（不惩罚凭证）；`001001044` → `invalid_request`。一次凭证都没选中时明细落**候选渠道**。完整分类与冷却时长见 TECHNICAL.md §3.2。
+- **失败趋势**（`GET /api/stats/error-trend`，viewer+，删明细会连带改写这里的失败数，见「口径」）：读 `usage_hourly_dim`（小时汇总，**永久保留**）按小时桶 × `error_type` 聚合失败行数（`requests - ok_count`），可选 `provider` / `model` 下钻。**不含逐行救援判定**（小时桶没有 `request_id`，无法关联成功行），故没有「未救回」——长窗口的失败走向看这里，救援口径看上面的失败归因。窗口缺省最近 7 天，桶数上限 5000（约 208 天），超出从下界截断并在 `truncated` + 实际 `since` / `until` 里标注。
 - **钻取**：点分组表任一行 → 明细按该行过滤，条件可叠加；`GET /api/stats/events` 接受 `provider` / `model` / `credential_id`（AND）+ `ok=0`。
 - **列合并**：Token、延迟、速度、渠道 / 凭证各并一列，悬停展开；合并列头可下拉选子列排序（`sort=cache_rate` / `tps_visible` / `tps` / `provider` / `credential`）。
 - **导出 CSV**：`GET /api/stats/events?format=csv`，UTF-8 BOM、`\r\n`、ISO 8601 UTC；`= + - @` 开头加前导单引号防公式注入。单次 ≤10000 行，超出截断 + `X-Export-Truncated: 1`。
