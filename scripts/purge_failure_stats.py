@@ -10,14 +10,25 @@
 判定（必须显式给条件之一，避免误删全部历史）：
   - `--provider`     只删该渠道
   - `--error-type`   只删该错误类型
-  - `--days N`       只删最近 N 天
+  - `--days N`       只删最近 N 天（切点按整点**向上**对齐，按整天删除）
   - `--all`          无条件删全部失败明细（最危险，需 `--apply --yes` 同时确认，
                      且不能再叠加 `--provider` / `--error-type` / `--days`）
 成功行（`ok=1`）一律不动。
 
+`--days` 的切点为什么按整点：`rollup_hourly` 对小时行是整行 REPLACE，只有
+保证「仍有明细的小时保有全部明细」重算才精确。秒级切点会在一小时内只删掉
+后半段明细，随后重算把该小时汇总写成「剩下的那一半」，被删部分永久丢失——
+这正是 `StatsCollector.purge_expired` 把切点向上对齐到整点要规避的问题，本脚本
+与之同口径（`aligned_cutoff`）。代价：明细最多多留 1 小时。
+
 汇总同步：`usage_hourly` 与 `usage_hourly_dim` 都由明细全量重算
 （`StatsCollector.rollup_hourly` 幂等），删除后再清掉**本次删除覆盖的小时**里
 不再有明细对应的孤儿行（两张表同口径），保证明细与汇总严格一致。
+重算前的兜底校验（`sync_hourly_guarded`）：区间内「仍有明细、但条数少于现有
+汇总 requests」的小时视为明细已被部分删除（历史保留期裁剪或旧版秒级切点
+留下的偏差），该小时**跳过 REPLACE** 并打印 warning，保留原汇总而不是写入
+残缺值。被跳过的小时列表会打印出来便于核对；已删掉的明细无法还原，既有偏差
+不回填。
 `usage_hourly_dim` 是失败趋势 `/api/stats/error-trend` 的唯一数据源，漏清会让
 已删的失败数永久留着。只清这些小时是关键：小时汇总永久保留，而超出保留期的
 明细已被 `purge_expired` 删掉，无条件清孤儿会把历史汇总一起删掉。
@@ -25,13 +36,14 @@
 删掉后，该小时的 `requests` 会下降、成功率会「变好」——这是删数据的必然结果，
 不是统计口径变了。
 
-执行顺序（禁止直连生产库预览/删除）：
-    1. 取生产一致性快照：`python3 scripts/backup_db.py`
+执行顺序（禁止直连生产库预览/删除）：    1. 取生产一致性快照：`python3 scripts/backup_db.py`
     2. 对快照只读预览（按渠道/模型/错误分类给出组、行数与时间范围）：
        `python3 scripts/purge_failure_stats.py --db <快照> --provider qoder`
     3. 人工确认预览结论后，才在快照副本上加 `--apply` 执行
 本机空库（或仅含 log_events 的备份）预览出「各分组 0 行」只是基线证据，
 不能作为「无需清理」的结论。
+无法覆盖整小时的小时不会被重算（汇总保持原值，只打 warning）；已删掉的明细
+无法还原，这些小时的历史偏差需运维自行评估。
 
 用法：
     python3 scripts/purge_failure_stats.py --provider qoder       # 预览
@@ -52,6 +64,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts._common import backup, hour_range, sync_hourly  # noqa: E402
 from src.db.conn import Database  # noqa: E402
 
+# 汇总表：孤儿清理与残缺校验都要两张表同口径（dim 表是失败趋势的唯一数据源）。
+_HOUR_TABLES = ("usage_hourly", "usage_hourly_dim")
+
+
+def aligned_cutoff(raw_ts: int) -> int:
+    """把切点向上对齐到整点（与 `StatsCollector.purge_expired` 同口径）。
+
+    不对齐就会在一小时内只删掉后半段明细，随后 rollup 的整行 REPLACE 把该
+    小时汇总覆盖成「剩下的那一半」，被删部分永久丢失（明细已删无法还原）。
+    切点本身就落在整点时再上取一小时：宁可多留一小时明细，也不切分任何小时。
+    """
+    return (raw_ts // 3600 + 1) * 3600
+
 
 def _filters(*, provider: str | None, error_type: str | None,
              days: int | None, now: int) -> tuple[str, list[object]]:
@@ -65,9 +90,11 @@ def _filters(*, provider: str | None, error_type: str | None,
         clauses.append("error_type = ?")
         params.append(error_type)
     if days is not None:
-        clauses.append("ts >= ?")
         # now 由调用方一次性给出（main 取一次）：预览与删除必须同一时间基准。
-        params.append(now - days * 86400)
+        # 切点向上对齐到整点：秒级切点会在一小时内只删后半段明细。
+        params.append(aligned_cutoff((now if now is not None else int(time.time()))
+                                     - days * 86400))
+        clauses.append("ts >= ?")
     return " AND ".join(clauses), params
 
 
@@ -97,13 +124,145 @@ def delete_groups(conn, *, provider: str | None = None,
     return conn.execute(f"DELETE FROM usage_events WHERE {where}", params).rowcount
 
 
+def _expressions() -> dict[str, str]:
+    """`collector` 的逐列 rollup 表达式（本脚本只读它，不改 collector 语义）。"""
+    from src.stats.collector import _HOURLY_ROLLUP_EXPRESSIONS
+
+    return _HOURLY_ROLLUP_EXPRESSIONS
+
+
+def _rollup_spec(table: str) -> tuple[tuple[str, ...], tuple[str, ...], str]:
+    """`(列清单, 冲突键清单, requests 聚合表达式)`，全部取自 `collector` 的常量。
+
+    校验必须与 rollup **同源同口径**：`requests` 不是 `COUNT(*)`（内容拒绝的
+    明细只留明细、不进成功率分母），拿 COUNT(*) 去比 SUM(requests) 会在内容
+    拒绝存在时误判/漏判。
+    """
+    from src.stats.collector import _HOURLY_TABLES
+
+    columns, conflict = _HOURLY_TABLES[table]
+    return (columns, conflict, _expressions()["requests"])
+
+
+def _grouped_by_hour(conn, sql: str,
+                     params: list[object] | tuple[object, ...]) -> dict[tuple, int]:
+    """`sql` 每行是「冲突键 + requests」，返回 `{(键元组...): requests}`。"""
+    return {tuple(row[:-1]): int(row[-1]) for row in conn.execute(sql, params)}
+
+
+def doomed_groups(conn, where: str, params: list[object],
+                  table: str) -> dict[tuple, int]:
+    """`where` 命中行按 rollup 的「小时 + 冲突键」分组统计 requests。
+
+    `sync_hourly_guarded` 用它把「本脚本删掉的」与「别处早就删掉的」分开：
+    只有 `现存明细 + 本次删除 == 汇总里的 requests` 时，缺额才有解释。
+    """
+    _columns, conflict, requests = _rollup_spec(table)
+    keys = ", ".join(_expressions()[column] for column in conflict)
+    return _grouped_by_hour(
+        conn, f"SELECT {keys}, {requests} AS requests FROM usage_events "
+              f"WHERE {where} GROUP BY {keys}", params)
+
+
+def _hour_groups(conn, hours: tuple[int, int], table: str, *,
+                 from_events: bool) -> dict[tuple, int]:
+    """`hours` 区间内（明细 / 汇总行）按 rollup 的冲突键分组的 requests。"""
+    _columns, conflict, requests = _rollup_spec(table)
+    keys = ", ".join(_expressions()[column] for column in conflict)
+    if from_events:
+        return _grouped_by_hour(
+            conn, f"SELECT {keys}, {requests} AS requests FROM usage_events "
+                  f"WHERE ts >= ? AND ts < ? GROUP BY {keys}",
+            (hours[0], hours[1] + 3600))
+    return _grouped_by_hour(
+        conn, f"SELECT {', '.join(conflict)}, requests FROM {table} "
+              f"WHERE hour_utc BETWEEN ? AND ?", hours)
+
+
+def partial_hours(conn, hours: tuple[int, int] | None,
+                  doomed: dict[str, dict[tuple, int]] | None = None) -> list[int]:
+    """区间内「明细不能覆盖整小时」的小时（升序），即汇总已不可信的小时。
+
+    逐组比对（与 `rollup_hourly` 同源同口径：`requests` 扣掉内容拒绝、按
+    小时 + 冲突键分组）：`现存明细 + 本次删除 < 汇总行里的 requests` → 该组
+    还有明细在本脚本之外消失了（保留期裁剪、或旧版秒级切点的部分删除），
+    全量重算会用剩下的一半 REPLACE 出残缺值，该小时必须跳过。
+
+    无明细的组不算：rollup 不产出它，由孤儿清理/重算前后的一致性兜底处理。
+    """
+    if hours is None:
+        return []
+    doomed = doomed or {}
+    unsafe: set[int] = set()
+    for table in _HOUR_TABLES:
+        recorded = _hour_groups(conn, hours, table, from_events=False)
+        live = _hour_groups(conn, hours, table, from_events=True)
+        ran = doomed.get(table, {})
+        for key, total in recorded.items():
+            covered = live.get(key, 0)
+            if covered and covered + ran.get(key, 0) < total:
+                unsafe.add(key[0])
+    return sorted(unsafe)
+
+
+def _save_hours(conn, hours: list[int]) -> dict[str, tuple[tuple[str, ...], list]]:
+    """快照这些小时的汇总行（整行原值），供重算后原样放回。"""
+    marks = ", ".join("?" * len(hours))
+    saved = {}
+    for table in _HOUR_TABLES:
+        columns = _rollup_spec(table)[0]
+        saved[table] = (columns, conn.execute(
+            f"SELECT {', '.join(columns)} FROM {table} "
+            f"WHERE hour_utc IN ({marks})", hours).fetchall())
+    return saved
+
+
+def _restore_hours(conn, saved: dict[str, tuple[tuple[str, ...], list]]) -> None:
+    """把快照原样放回：跳过的小时连汇总行都回到执行前的数值。"""
+    for table, (columns, rows) in saved.items():
+        if not rows:
+            continue
+        marks = ", ".join("?" * len(columns))
+        conn.executemany(
+            f"INSERT OR REPLACE INTO {table} ({', '.join(columns)}) "
+            f"VALUES ({marks})", rows)
+
+
+def sync_hourly_guarded(conn, hours: tuple[int, int] | None,
+                        doomed: dict[str, dict[tuple, int]] | None = None) -> list[int]:
+    """全量重算小时汇总（含孤儿清理），再还原「明细不完整」的小时；返回被跳过的小时。
+
+    `rollup_hourly` 是全量整行 REPLACE，**没有按小时跳过的开关**：只把安全
+    小时递给自己并不能保护不安全的小时（全量重算照样会覆盖它们）。所以这里
+    先对 `partial_hours` 判出的不安全小时做整行快照，跑完全量重算 + 区间孤儿
+    清理后把这些行原样放回——不安全小时的汇总保持执行前的数值，不写入残缺值，
+    同时其余小时照常重算/清孤儿（本次删空的组不会留残行）。
+
+    已删掉的明细无法还原，既有偏差不回填；被跳过的小时列表会打印出来便于核对。
+    """
+    unsafe = partial_hours(conn, hours, doomed)
+    saved = _save_hours(conn, unsafe) if unsafe else {}
+    for hour in unsafe:
+        print(f"warning: {time.strftime('%Y-%m-%d %H', time.localtime(hour))} "
+              f"的明细已不全（有明细在本脚本之外被删），"
+              f"跳过该小时重算以免汇总被覆盖成残缺值")
+    if unsafe:
+        stamps = [time.strftime("%Y-%m-%d %H", time.localtime(hour)) for hour in unsafe]
+        print(f"跳过的 {len(unsafe)} 个小时: " + ", ".join(stamps))
+    sync_hourly(conn, hours)
+    _restore_hours(conn, saved)
+    return unsafe
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="清理失败明细（失败归因数据源）")
     parser.add_argument("--db", help="SQLite 路径（默认 DATA_DIR/coding2api.sqlite3）")
     parser.add_argument("--provider", help="只删该渠道的失败明细")
     parser.add_argument("--error-type", dest="error_type",
                         help="只删该错误类型的失败明细")
-    parser.add_argument("--days", type=int, help="只删最近 N 天的失败明细")
+    parser.add_argument("--days", type=int,
+                        help="只删最近 N 天的失败明细；切点按整点向上对齐、"
+                             "按整天删除（不切分任何小时）")
     parser.add_argument("--all", action="store_true",
                         help="删除全部失败明细（必须再叠加 --yes）")
     parser.add_argument("--yes", action="store_true",
@@ -158,12 +317,15 @@ def main(argv: list[str] | None = None) -> int:
 
     target = backup(db_path)
     # 先取区间再删：删完就查不出自己动过哪些小时了
-    hours = hour_range(conn, *_filters(provider=args.provider,
-                                       error_type=args.error_type, days=args.days,
-                                       now=now))
+    # 与预览同一个 now、同一组条件：预览命中的行就是将被删的行。
+    where, params = _filters(provider=args.provider, error_type=args.error_type,
+                             days=args.days, now=now)
+    hours = hour_range(conn, where, params)
+    doomed = {table: doomed_groups(conn, where, params, table)
+              for table in _HOUR_TABLES}
     deleted = delete_groups(conn, provider=args.provider,
                             error_type=args.error_type, days=args.days, now=now)
-    sync_hourly(conn, hours)
+    sync_hourly_guarded(conn, hours, doomed)
     conn.commit()
     # 打印同一个 now：人可直接把这两个数与预览的「共 N 条」对齐核对。
     print(f"已删除 {deleted} 条明细（时间基准 now={now}，预览命中 {total} 条），"
