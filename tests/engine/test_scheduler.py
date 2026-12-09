@@ -817,3 +817,30 @@ def test_select_without_weight_keeps_existing_order():
             cand("burn", health=10, expiry_ladder=[(NOW + 600, 100.0)]),
             cand("zero", health=99, routing_weight=0)]
     assert Scheduler().select(pool, set(), NOW) == "burn"
+
+
+def test_credit_with_balance_left_cools_only_the_model_for_minimax():
+    """余额还在却 402：只锁这个模型（M4 要购买），不能把同号其他模型一起锁到次日。"""
+    s = Scheduler()
+    out = s.note_error(cand(provider="minimax_code", quota_remaining=799.51),
+                       ErrKind.CREDIT, NOW, model="MiniMax-M4")
+    assert out.cooling_until is None            # 账号级冷却不写
+    assert out.cooling_kind == ""               # 模型级条目不带账号级来源
+    assert out.model_cooldowns["MiniMax-M4"].reason == "blocked"
+    assert out.model_cooldowns["MiniMax-M4"].cooling_until == NOW + BLOCKED_BASE_SECONDS
+
+
+def test_credit_with_zero_balance_still_cools_account_for_minimax():
+    """账号真的没积分（账本 0）时仍按账号级冷却到次日 04:00，别每轮空撞。"""
+    out = Scheduler().note_error(
+        cand(provider="minimax_code", quota_remaining=0.0),
+        ErrKind.CREDIT, NOW, model="MiniMax-M3.1-Flash")
+    assert out.cooling_until == next_credit_reset(NOW)
+    assert out.model_cooldowns is None
+
+
+def test_credit_with_balance_left_is_account_level_for_other_providers():
+    """其它渠道的 402 语义仍是「整账号余额不足」，不能顺带改成模型级。"""
+    out = Scheduler().note_error(cand(provider="trae", quota_remaining=10),
+                                 ErrKind.CREDIT, NOW, model="m")
+    assert out.cooling_until == next_credit_reset(NOW)

@@ -267,7 +267,7 @@ async def test_poll_tolerates_5xx_non_json_and_missing_token():
     assert await oauth3.poll(session3.state, "admin") is None
 
 
-async def test_poll_fills_account_id_from_user_info():
+async def test_poll_fills_account_id_and_nickname_from_user_info():
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == EP_DEVICE_CODE:
             return _device_response()
@@ -276,7 +276,9 @@ async def test_poll_fills_account_id_from_user_info():
                 "access_token": "at", "refresh_token": "rt",
                 "token_type": "bearer", "expires_in": 60})
         if request.url.path.endswith("/v1/api/user/info"):
-            return httpx.Response(200, json={"real_user_id": "u9"})
+            return httpx.Response(200, json={"data": {"userInfo": {
+                "userID": "u9", "name": "MiniMax586289",
+                "phone": "18627546203"}}})
         return httpx.Response(404)
 
     account_client = _account_client(handler)
@@ -284,6 +286,44 @@ async def test_poll_fills_account_id_from_user_info():
     session = await oauth.start("admin")
     result = await oauth.poll(session.state, "admin")
     assert result.credential_data["account_id"] == "u9"
+    assert result.credential_data["account"] == "MiniMax586289"
+    assert result.nickname == "MiniMax586289"
+
+
+async def test_poll_falls_back_to_masked_phone_then_generic_name():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == EP_DEVICE_CODE:
+            return _device_response()
+        if request.url.path == EP_TOKEN:
+            return httpx.Response(200, json={
+                "access_token": "at", "refresh_token": "rt",
+                "token_type": "bearer", "expires_in": 60})
+        if request.url.path.endswith("/v1/api/user/info"):
+            return httpx.Response(200, json={"data": {"userInfo": {
+                "userID": "u9", "phone": "18627546203"}}})
+        return httpx.Response(404)
+
+    account_client = _account_client(handler)
+    oauth = _oauth(handler, account_client=account_client)
+    session = await oauth.start("admin")
+    result = await oauth.poll(session.state, "admin")
+    assert result.credential_data["account"] == "186****6203"
+    assert result.nickname == "186****6203"
+
+    # user/info 失败：仍能登录，昵称回落账号 id / 通用名
+    def failing(request: httpx.Request) -> httpx.Response:
+        if request.url.path == EP_DEVICE_CODE:
+            return _device_response()
+        if request.url.path == EP_TOKEN:
+            return httpx.Response(200, json={
+                "access_token": "at", "refresh_token": "rt",
+                "token_type": "bearer", "expires_in": 60})
+        return httpx.Response(500)
+
+    oauth2 = _oauth(failing, account_client=_account_client(failing))
+    session2 = await oauth2.start("admin")
+    result2 = await oauth2.poll(session2.state, "admin")
+    assert result2.nickname == "MiniMax Code"
 
 
 async def test_poll_rejects_non_bearer_token_type():
@@ -315,3 +355,32 @@ async def test_aclose_is_safe_without_client():
     oauth = MiniMaxCodeOAuth(host="https://oauth.test")
     await oauth.aclose()
 
+
+
+async def test_poll_fills_only_the_missing_half_of_identity():
+    """token 里只带了 id 或只带了展示名时，user/info 只补另一半。"""
+    cases = [
+        ({"account_id": "from-token", "real_user_id": "1"},
+         {"userID": "u9", "name": "MiniMax1", "realUserID": "9"},
+         "from-token", "MiniMax1"),
+        ({"account": "TokenName"}, {"userID": "u9", "name": "MiniMax1"},
+         "u9", "TokenName"),
+    ]
+    for extra, user_info, expected_id, expected_name in cases:
+        def handler(request: httpx.Request, extra=extra, user_info=user_info):
+            if request.url.path == EP_DEVICE_CODE:
+                return _device_response()
+            if request.url.path == EP_TOKEN:
+                return httpx.Response(200, json={
+                    "access_token": "at", "refresh_token": "rt",
+                    "token_type": "bearer", "expires_in": 60, **extra})
+            if request.url.path.endswith("/v1/api/user/info"):
+                return httpx.Response(200, json={"data": {"userInfo": user_info}})
+            return httpx.Response(404)
+
+        oauth = _oauth(handler, account_client=_account_client(handler))
+        session = await oauth.start("admin")
+        result = await oauth.poll(session.state, "admin")
+        assert result.credential_data["account_id"] == expected_id
+        assert result.credential_data["account"] == expected_name
+        assert result.nickname == expected_name

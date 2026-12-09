@@ -62,6 +62,18 @@ _EN_PHRASES: dict[str, str] = {
     "今日已签到": "already checked in today",
     "今日已签到（上游幂等，余额未变化）":
         "already checked in today (upstream is idempotent, balance unchanged)",
+    "今日已签到（每日积分已领取）":
+        "already checked in today (daily credits claimed)",
+    "需在网页端手动领取每日积分（自动领取被安全验证拦截）":
+        "claim today's daily credits manually on the web portal "
+        "(automatic claim is blocked by verification)",
+    "领取准备响应格式异常，稍后重试":
+        "unexpected daily-claim preparation response, try again later",
+    "领取响应格式异常，稍后重试":
+        "unexpected daily-claim response, try again later",
+    "每日积分领取繁忙（上游系统繁忙），稍后重试":
+        "daily credit claim is busy upstream, try again later",
+    "每日积分领取失败，稍后重试": "daily credit claim failed, try again later",
     "签到成功（活动响应异常）": "checked in (unexpected campaign response)",
     "今日暂无可领取的签到奖励": "no check-in reward to claim today",
     "上游未返回签到活动 campaignId，稍后重试":
@@ -93,6 +105,12 @@ _EN_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"^流水查询失败（HTTP (\d+)）$"), r"credit query failed (HTTP \1)"),
     (re.compile(r"^签到失败：(.*)$"), r"check-in failed: \1"),
     (re.compile(r"^领取被拒（(.*)）$"), r"claim rejected (\1)"),
+    (re.compile(r"^今日每日积分不可领取（(.*)）$"),
+     r"today's daily credits cannot be claimed (\1)"),
+    (re.compile(r"^每日积分领取失败：(.*)，稍后重试$"),
+     r"daily credit claim failed: \1, try again later"),
+    (re.compile(r"^每日积分领取失败（(.*)），稍后重试$"),
+     r"daily credit claim failed (\1), try again later"),
     # 带变量的成功/上报文案：长模式在前，避免被短模式先吃掉后半截。
     (re.compile(r"^签到成功，领到 (.*) 积分$"), r"checked in, earned \1 credits"),
     (re.compile(r"^签到成功 \+(.*)$"), r"checked in +\1"),

@@ -30,6 +30,8 @@ REFRESH_TOKEN_KEY = "refresh_token"
 EXPIRES_AT_KEY = "expires_at"
 ACCOUNT_KEY = "account"
 ACCOUNT_ID_KEY = "account_id"
+#: 签到网关要的 `realUserID`（数字），与矩阵族的短 `account_id` 不是同一个值。
+REAL_USER_ID_KEY = "real_user_id"
 REGION_KEY = "region"
 
 #: 预刷新提前量：官方桌面端 `refreshLeadMs = 10 * 60 * 1000`，同口径。
@@ -50,6 +52,8 @@ class MiniMaxCodeCredential:
     expires_at: int = 0
     account: str = ""
     account_id: str = ""
+    #: 签到网关要求的数字 `realUserID`；矩阵族（额度/会员）用短 `account_id`。
+    real_user_id: str = ""
     region: str = DEFAULT_REGION
 
     @classmethod
@@ -66,7 +70,8 @@ class MiniMaxCodeCredential:
             refresh_token=text_field(raw, REFRESH_TOKEN_KEY),
             expires_at=expires_at,
             account=text_field(raw, ACCOUNT_KEY, "email", "username", "nickname"),
-            account_id=text_field(raw, ACCOUNT_ID_KEY, "real_user_id", "userId"),
+            account_id=text_field(raw, ACCOUNT_ID_KEY, "userId"),
+            real_user_id=text_field(raw, REAL_USER_ID_KEY),
             region=region if region in REGIONS else DEFAULT_REGION,
         )
 
@@ -102,6 +107,8 @@ class MiniMaxCodeCredential:
             out[ACCOUNT_KEY] = self.account
         if self.account_id:
             out[ACCOUNT_ID_KEY] = self.account_id
+        if self.real_user_id:
+            out[REAL_USER_ID_KEY] = self.real_user_id
         return out
 
     def needs_refresh(self, skew_seconds: int = REFRESH_SKEW_SECONDS,
@@ -137,6 +144,7 @@ class MiniMaxCodeCredential:
             expires_at=self.expires_at,
             account=sanitize_header_value(self.account),
             account_id=sanitize_header_value(self.account_id),
+            real_user_id=sanitize_header_value(self.real_user_id),
             region=self.region,
         )
 
@@ -162,8 +170,10 @@ def credential_from_token(body: dict[str, Any], access_token: str,
         expires_at=expires_at,
         account=text_field(body, ACCOUNT_KEY, "email", "username") or (
             old.account if old is not None else ""),
-        account_id=text_field(body, ACCOUNT_ID_KEY, "real_user_id", "userId") or (
+        account_id=text_field(body, ACCOUNT_ID_KEY, "userId") or (
             old.account_id if old is not None else ""),
+        real_user_id=text_field(body, REAL_USER_ID_KEY) or (
+            old.real_user_id if old is not None else ""),
         region=(region if region in REGIONS else (
             old.region if old is not None else DEFAULT_REGION)),
     )
@@ -178,6 +188,7 @@ __all__ = [
     "MiniMaxCodeCredential",
     "REGIONS",
     "REFRESH_SKEW_SECONDS",
+    "REAL_USER_ID_KEY",
     "REFRESH_TOKEN_KEY",
     "REGION_KEY",
     "credential_from_token",

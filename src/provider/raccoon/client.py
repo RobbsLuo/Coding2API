@@ -13,6 +13,7 @@ import copy
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -24,6 +25,7 @@ from ...tasks.pacer import paced
 from ..http_json import json_or_raise
 from ..lazy_clients import LazyClients
 from . import activity as raccoon_activity
+from . import captcha_bridge as raccoon_captcha_bridge
 from . import credential as raccoon_credential
 from . import events as raccoon_events
 from . import login as raccoon_login
@@ -35,6 +37,11 @@ EP_CHAT = "/api/web/llm/v2/chat/completions"
 EP_MODELS = "/api/web/llm/v2/model_catalog"
 EP_BALANCE = "/api/web/points/v1/balance"
 EP_BILLS = "/api/web/points/v2/bills"
+#: 每日积分领取（2026-12 起上游现行签到方式）：先 prepare 拿 `claim_token`，
+#: 再用 `{claim_token, captcha_param}` 领。`captcha_param` 来自阿里云滑块，
+#: 纯后端拿不到；裸领失败时由 provider 提示「网页端手动领取」。
+EP_DAILY_CLAIM_PREPARE = "/api/web/points/v2/daily-claim/prepare"
+EP_DAILY_CLAIM = "/api/web/points/v2/daily-claim"
 #: 流水过滤口径：`all` 混消费；`income` 只留发放（签到/到期阶梯用后者）
 BILL_TYPE_ALL = "all"
 BILL_TYPE_INCOME = "income"
@@ -189,6 +196,39 @@ class LoginRejected(base.UpstreamReloginRequired):
     累积风控与锁定风险。签到任务捕获它之后把凭证标成「需重新登录」并停手，
     与「刷新令牌已作废」同一处置（见 `tasks/refresh.py` 的同名分支）。
     """
+
+
+class DailyClaimRejected(RuntimeError):
+    """每日积分领取被上游按业务码拒绝（验证码 / 已领 / 过期…）。
+
+    `code` 保留上游业务码（1000201~1000207），由 `activity.daily_claim_failure`
+    翻译成「成功（已领）/ 需网页端手动领 / 稍后重试」三类结论。
+    """
+
+    def __init__(self, code: int) -> None:
+        self.code = code
+        super().__init__(f"daily claim rejected: {code}")
+
+
+def _nonzero_code(data: Any) -> int | None:
+    """响应信封 `code` → 非零 int；缺失 / 0 / 非法一律 None（= 成功）。"""
+    if not isinstance(data, dict):
+        return None
+    try:
+        code = int(data.get("code"))
+    except (TypeError, ValueError):
+        return None
+    return code or None
+
+
+def _is_number(value: Any) -> bool:
+    """积分字段：接受 int/float，排除 bool（`True` 会被当成 1）。"""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _codes_from_body(body: bytes) -> frozenset[int]:
+    """HTTP 错误正文里的业务码；脏 body 匹配不到就是空集。"""
+    return base.business_codes(base.body_text(body))
 
 
 # 设备绑定互斥（issue #57）：签到与活跃上报是两个并发循环（`tasks/runner.py`），
@@ -350,6 +390,83 @@ class RaccoonClient(LazyClients):
         if not isinstance(items, list):
             raise UpstreamProtocolViolation("bills response missing items")
         return items
+
+    async def fetch_daily_claim_state(self, token: str) -> dict[str, Any]:
+        """GET `setting_info` → `data.daily_point_claim`（现行签到状态源）。
+
+        上游已把每日积分从「当天登录自动补发」改成「网页端手动领取」：
+        `status=claimable` 才表示今天还能领，`claimed` 表示已领。字段缺失
+        （账号未灰度 / 上游改版）按协议违规上抛，调用方据此回落旧流水判定。
+        """
+        response = await self._short.get(
+            f"{self.host}{EP_OFFICE_SETTING}",
+            headers=request_headers(token, accept="application/json"))
+        data = await json_or_raise(
+            response, UpstreamHTTPError, "setting_info",
+            message="non-JSON setting_info response",
+            violation_cls=UpstreamProtocolViolation)
+        payload = data.get("data") if isinstance(data, dict) else None
+        claim = payload.get("daily_point_claim") if isinstance(payload, dict) else None
+        if not isinstance(claim, dict):
+            raise UpstreamProtocolViolation("setting_info missing daily_point_claim")
+        return claim
+
+    async def prepare_daily_claim(self, token: str) -> dict[str, Any]:
+        """POST `daily-claim/prepare`（空 body）→ `{claim_token, points}`。
+
+        浏览器端紧接着用 `claim_token` 去领；`prepare` 本身不消耗领取资格。
+        业务码非 0 时抛 `DailyClaimRejected`，调用方统一翻译。
+        """
+        response = await self._short.post(
+            f"{self.host}{EP_DAILY_CLAIM_PREPARE}", json={},
+            headers=request_headers(token, accept="application/json"))
+        data = await json_or_raise(
+            response, UpstreamHTTPError, "daily-claim/prepare",
+            message="non-JSON daily claim prepare response",
+            violation_cls=UpstreamProtocolViolation)
+        code = _nonzero_code(data)
+        if code is not None:
+            raise DailyClaimRejected(code)
+        payload = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(payload, dict):
+            raise UpstreamProtocolViolation("daily claim prepare missing data")
+        claim_token = payload.get("claim_token")
+        if not isinstance(claim_token, str) or not claim_token:
+            raise UpstreamProtocolViolation("daily claim prepare missing claim_token")
+        if not _is_number(payload.get("points")):
+            raise UpstreamProtocolViolation("daily claim prepare missing points")
+        return payload
+
+    async def claim_daily_points(self, token: str, claim_token: str, *,
+                                 captcha_param: str = "") -> dict[str, Any]:
+        """POST `daily-claim` → 确认领取结果（`status=claimed` 才算成功）。
+
+        `captcha_param` 是阿里云滑块产出的凭证；服务端拿不到，故默认发一个
+        **非空占位值**（见 `activity.CLAIM_CAPTCHA_PLACEHOLDER`——空串会被上游
+        判 `400 100000` 请求体非法，连验证码校验都到不了）。验证码类业务码
+        （1000201/1000202）由调用方转成「需网页端手动领取」；`alreadyClaimed`
+        （1000204）按已签到收口。
+        """
+        placeholder = captcha_param or raccoon_activity.CLAIM_CAPTCHA_PLACEHOLDER
+        response = await self._short.post(
+            f"{self.host}{EP_DAILY_CLAIM}",
+            json={"claim_token": claim_token, "captcha_param": placeholder},
+            headers=request_headers(token, accept="application/json"),
+            timeout=15.0)
+        data = await json_or_raise(
+            response, UpstreamHTTPError, "daily-claim",
+            message="non-JSON daily claim response",
+            violation_cls=UpstreamProtocolViolation)
+        code = _nonzero_code(data)
+        if code is not None:
+            raise DailyClaimRejected(code)
+        payload = data.get("data") if isinstance(data, dict) else None
+        if (not isinstance(payload, dict)
+                or payload.get("status") != "claimed"
+                or not _is_number(payload.get("granted_points"))
+                or not _is_number(payload.get("available_points"))):
+            raise UpstreamProtocolViolation("unconfirmed daily claim result")
+        return payload
 
     async def visit(self, token: str) -> dict[str, Any]:
         """GET 网页会话 `user_info`：模拟一次页面访问（幂等、只读）。
@@ -619,6 +736,9 @@ class RaccoonProvider:
 
     client: RaccoonClient = field(default_factory=RaccoonClient)
     pacer: Any | None = None
+    #: 可选验证码侧车基址（`bridge/raccoon_captcha`）。空 = 不启用，签到撞到
+    #: 验证码就直接报「需网页端手动领取」。
+    captcha_bridge_url: str = ""
 
     id: str = "raccoon"
     # 最近一次目录里的模型（小写）；用于发请求前的廉价校验。空集表示还没拉过
@@ -685,24 +805,106 @@ class RaccoonProvider:
     # ---------------------------------------------------------- 签到 / 活跃
 
     async def checkin(self, credential_data: dict) -> CheckinResult:
-        """「签到」= 页面访问 + （未到账时）页面启动 + 核对流水。
+        """「签到」= 读 `daily_point_claim` → （可领时）prepare + 裸领一次。
 
-        上游没有领取接口（见 `activity.py` 模块文档），故本方法是**幂等只读**
-        的组合：`user_info`（顺带读会话信任状态）→ bills 先看今天有没有 →
-        没有就走一遍 `page_boot`（浏览器打开 `/work/home` 的启动序列，每日积分
-        的**实际入账点**）→ 再读 bills 核对。只认流水，不看 HTTP 200——否则会
-        重演「界面显示签到成功、积分没到」。
+        2026-12 起上游改成网页端手动领取（见 `activity.py` 模块文档）：先读
+        `setting_info.daily_point_claim`；`claimable` 就 prepare + claim。
+        `captcha_param` 来自阿里云滑块，纯后端拿不到——上游若回验证码错误，
+        本方法明确报「需在网页端手动领取」并把重试推到次日，不每轮空锤。
 
-        **不能把「账户里还有旧积分」当今天已签**：上游当天没登录就不会补发
-        `daily_grant`（2026-11-18 复测，见 `activity.py`）。旧实现这么做，导致
-        缺当天登录的号连续两天报「今日额度可用 300」的假绿。
+        注意**不能**回成功：只有 `status=claimed` / `alreadyClaimed` 才算签过。
+        上游 `503 1000208 claim_busy` 是常态，按失败 + 半小时重试收口。
 
-        页面访问失败不阻断核对：签到本身还带了余额与流水两个请求，只要流水能
-        读出来就照样能判定；失败原因会经 `user_info` 的 `trusted_device` 反映。
+        `setting_info` 没有该字段（未灰度 / 老账号）时回落 `_legacy_checkin`
+        的流水判定，灰度期两套口径都能用。
         """
         credential = RaccoonCredential.from_dict(credential_data)
         if not credential.access_token:
             return CheckinResult(ok=False, message="凭证缺少 token")
+        state = await self._daily_claim_state(credential.access_token)
+        if state is not None:
+            return await self._checkin_daily_claim(credential.access_token, state)
+        return await self._legacy_checkin(credential)
+
+    async def _daily_claim_state(self, token: str) -> dict[str, Any] | None:
+        """读现行领取状态；读不到 / 未灰度 / 功能关闭 → None（回落旧流水）。"""
+        try:
+            state = await self.client.fetch_daily_claim_state(token)
+        except (UpstreamHTTPError, UpstreamProtocolViolation):
+            return None
+        if not isinstance(state, dict) or not state:
+            return None
+        if state.get("enabled") is False:
+            return None
+        return state
+
+    async def _checkin_daily_claim(self, token: str,
+                                   state: dict[str, Any]) -> CheckinResult:
+        """按 `daily_point_claim` 领一次；验证码失败转「需网页端手动领取」。"""
+        early = raccoon_activity.daily_claim_state_result(state)
+        if early is not None:
+            return early
+        now = raccoon_activity.now_cst()
+        try:
+            prepared = await self.client.prepare_daily_claim(token)
+        except DailyClaimRejected as error:
+            return raccoon_activity.daily_claim_failure(
+                frozenset({error.code}), now=now)
+        except UpstreamHTTPError as error:
+            return raccoon_activity.daily_claim_failure(
+                _codes_from_body(error.body), now=now,
+                detail=f"HTTP {error.status}")
+        except UpstreamProtocolViolation:
+            return CheckinResult(ok=False, message="领取准备响应格式异常，稍后重试")
+        # 有验证码侧车就先让它解一次；拿到真参数直接领，成功就返回。
+        if self.captcha_bridge_url:
+            solved = await raccoon_captcha_bridge.solve_captcha(
+                self.captcha_bridge_url, token, prepared["claim_token"])
+            if solved:
+                outcome = await self._claim_once(
+                    token, prepared["claim_token"], solved, now)
+                if outcome.ok:
+                    return outcome
+        # 没有侧车 / 侧车没解出来 / 解出来仍被拒：按原流程裸领一次。
+        return await self._claim_once(token, prepared["claim_token"], "", now)
+
+    async def _claim_once(self, token: str, claim_token: str,
+                          captcha_param: str, now: datetime) -> CheckinResult:
+        """用给定 `captcha_param` 领一次，把各类失败统一翻成签到结论。"""
+        try:
+            claimed = await self.client.claim_daily_points(
+                token, claim_token, captcha_param=captcha_param)
+        except DailyClaimRejected as error:
+            return raccoon_activity.daily_claim_failure(
+                frozenset({error.code}), now=now)
+        except UpstreamHTTPError as error:
+            return raccoon_activity.daily_claim_failure(
+                _codes_from_body(error.body), now=now,
+                detail=f"HTTP {error.status}")
+        except UpstreamProtocolViolation:
+            return CheckinResult(ok=False, message="领取响应格式异常，稍后重试")
+        credit = float(claimed["granted_points"])
+        expire = raccoon_activity.parse_iso(claimed.get("expire_at"))
+        suffix = ""
+        if expire is not None:
+            suffix = f"（{expire.astimezone(raccoon_activity.CST):%Y-%m-%d} 到期）"
+        return CheckinResult(ok=True, credit=credit, already_checked_in=False,
+                             message=f"每日积分 +{credit:g}{suffix}")
+
+    async def _legacy_checkin(self, credential: RaccoonCredential) -> CheckinResult:
+        """未灰度账号的旧口径：页面访问 + （未到账时）页面启动 + 流水核对。
+
+        上游没有领取接口（见 `activity.py` 模块文档），故本方法是**幂等只读**
+        的组合：`user_info`（顺带读会话信任状态）→ bills 先看今天有没有 →
+        没有就走一遍 `page_boot`（浏览器打开 `/work/home` 的启动序列，每日积分
+        的**实际入账点**）→ 再读 bills 核对。只认流水，不看 HTTP 200。
+
+        **不能把「账户里还有旧积分」当今天已签**：上游当天没登录就不会补发
+        `daily_grant`（2026-11-18 复测，见 `activity.py`）。
+
+        页面访问失败不阻断核对：签到本身还带了余额与流水两个请求，只要流水能
+        读出来就照样能判定；失败原因会经 `user_info` 的 `trusted_device` 反映。
+        """
         started = time.time()
         # ① 页面级访问，同时拿到会话信任状态（需重登的唯一机器可读信号）
         user_info: dict[str, Any] | None = None
@@ -764,15 +966,25 @@ class RaccoonProvider:
         return raccoon_activity.checkin_result(items, started, user_info=user_info)
 
     async def checkin_status(self, credential_data: dict) -> dict:
-        """只读签到状态：「今天到底有没有发过积分」。
+        """只读签到状态：优先读 `daily_point_claim`，未灰度时回落流水。
 
-        与 `checkin` 的区别：这里不触发任何访问，只读流水。判据与 `checkin`
-        **同一口径**（`pick_today_grant`）——今天没有 `daily_grant` 就是未签，
-        绝不拿「账户里还有旧积分」冒充今天已签（旧实现这么干，见 `activity.py`）。
+        与 `checkin` 同一口径——`status=claimed` 才算今天已签；`claimable`
+        表示还没领，绝不拿「账户里还有旧积分」冒充今天已签。
         """
         credential = RaccoonCredential.from_dict(credential_data)
         if not credential.access_token:
             return {"active": False, "today_checked_in": False}
+        state = await self._daily_claim_state(credential.access_token)
+        if state is not None:
+            status = state.get("status")
+            claimed = status == raccoon_activity.CLAIM_STATUS_CLAIMED
+            return {
+                "active": True,
+                "today_checked_in": claimed,
+                "today_credit": (raccoon_activity.daily_claim_points(state)
+                                 if claimed else None),
+                "activity_name": "每日积分（网页端领取）",
+            }
         items = await self.client.fetch_bills(credential.access_token,
                                               bill_type=BILL_TYPE_INCOME)
         row = raccoon_activity.pick_today_grant(items, raccoon_activity.now_cst())
@@ -796,13 +1008,17 @@ class RaccoonProvider:
     async def relogin(self, credential_data: dict) -> dict[str, Any] | None:
         """按需登录：手机号 + 密码换一份**新会话**凭据（没有登录凭据时返回 None）。
 
-        为什么需要它：上游只在**当天第一次登录**时补发每日 300 分，而旧 token
-        无论怎么访问都不会触发（见 `activity.py`）。`RefreshTask` 的 refresh
-        轨道在这里没用——`/refresh` 只是原样换回同一张 token（sid 与 iat 都不变，
-        实测），产生不了「新登录」这一事件。所以只能真登录。
+        为什么需要它：会话过期 / 设备被判定异常时，旧 token 无论怎么访问都
+        不会自愈（见 `activity.py`）。`RefreshTask` 的 refresh 轨道在这里没用
+        ——`/refresh` 只是原样换回同一张 token（sid 与 iat 都不变，实测），
+        产生不了「新登录」这一事件。所以只能真登录。
+
+        **登录本身不再补发每日积分**（2026-12 起改为网页端手动领取，见
+        `activity.py` 模块文档）；登录的意义是恢复一份可用会话，签到随后按
+        `daily_point_claim` 走 prepare + claim。
 
         **登录链路必须是 IAM 那条**（`client.login` 内部已含 `iam/confirm`）：
-        旧的 `login_with_password` 能换 token 但不再补发当天积分，2026-11-19
+        旧的 `login_with_password` 能换 token 但拿不到可用会话，2026-11-19
         三大号「自动登录成功、签到仍无积分」就是栽在这上面。
 
         返回的 dict 沿用落库形态并保留 `phone` / `password`（否则下一次按需登录

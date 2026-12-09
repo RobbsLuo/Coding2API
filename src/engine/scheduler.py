@@ -113,6 +113,11 @@ BLOCKED_MAX_SECONDS = 24 * 3600
 BLOCKED_SHIFT_MAX = 2
 # 「余额不足」（402 / 14018）硬冷却的目标时刻：次日 04:00（签到任务全天恢复）
 CREDIT_RESET_HOUR = 4
+# 402 也按**模型级**处理的渠道：账号明明还有余额，402 只可能是「这个模型要
+# 额外购买 / M Plan」，锁整个账号会让同号其余模型一起不可用。实测 MiniMax
+# Code 免费号的 M4 直接回 402 `insufficient_balance_error`，而 M3.1-Flash
+# 同一时刻正常——按账号级冷却等于把 799 积分锁到次日 04:00。
+CREDIT_MODEL_SCOPED_PROVIDERS = frozenset({"minimax_code"})
 # 主到期排序窗口：把「距到期 ≤ 该时长」的额度加总，作为选号第一排序指标（多者先用）
 # CodeBuddy 是每日 100 积分 × N 的小包，36h 覆盖今天与后天的到期点；
 # CodeArts 的每日积分池（1000 万 token 折 1000 积分）0 点清零，到期点始终落在该窗口内
@@ -500,7 +505,9 @@ class Scheduler:
         RESTRICTED → 账号级指数冷却（2h 起按命中次数翻倍，封顶 7 天；
                     executor 另外跳过该渠道其余凭证，不逐个号去撞）
         PLAN    → 12h 长冷却，清空 err_count（权益耗尽）
-        CREDIT  → 冷却到次日 04:00（余额不足，等签到恢复）
+        CREDIT  → 冷却到次日 04:00（余额不足，等签到恢复）；对
+                   `CREDIT_MODEL_SCOPED_PROVIDERS` 且账号仍有余额（`quota_remaining
+                   > 0`）时降级为模型级 BLOCKED——那种 402 只说明该模型要额外购买
         SOFT    → 短冷却，不累计 err_count（防雪崩）
         OTHER   → 累计，达到阈值 → 中冷却
         MODEL / BLOCKED / CONCURRENCY → 只写 (凭证, 模型) 条目，不动账号级状态；
@@ -562,12 +569,19 @@ class Scheduler:
                 cooling_kind=kind.value,
                 err_count=level + 1)
         if kind is ErrKind.CREDIT:
-            return ErrorOutcome(
-                cooling_until=self._cooling_until(
-                    candidate, kind, now, retry_at,
-                    max(next_credit_reset(now) - now, 0), model),
-                cooling_kind=kind.value,
-                err_count=0)
+            # 「账号还有余额却收到 402」只可能是这个模型单独不够（要购买 /
+            # M Plan），按账号级冷却会误伤同号的其他模型（MiniMax Code 实测：
+            # M4 回 402 时 M3.1-Flash 同一时刻可用）。降级为模型级负缓存。
+            if (model and candidate.provider in CREDIT_MODEL_SCOPED_PROVIDERS
+                    and (candidate.quota_remaining or 0) > 0):
+                kind = ErrKind.BLOCKED
+            else:
+                return ErrorOutcome(
+                    cooling_until=self._cooling_until(
+                        candidate, kind, now, retry_at,
+                        max(next_credit_reset(now) - now, 0), model),
+                    cooling_kind=kind.value,
+                    err_count=0)
         if kind is ErrKind.PLAN:
             return ErrorOutcome(
                 cooling_until=self._cooling_until(

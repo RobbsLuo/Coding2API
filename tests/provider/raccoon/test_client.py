@@ -16,6 +16,8 @@ from src.provider.raccoon.client import (
     EP_BILLS,
     EP_BIND_DEVICE,
     EP_CHAT,
+    EP_DAILY_CLAIM,
+    EP_DAILY_CLAIM_PREPARE,
     EP_HEARTBEAT,
     EP_IAM_CONFIRM,
     EP_LOGIN,
@@ -25,11 +27,14 @@ from src.provider.raccoon.client import (
     EP_ONLINE_ACTIVITY,
     EP_USER_INFO,
     LOGIN_UA,
+    DailyClaimRejected,
     LoginRejected,
     RaccoonClient,
     UpstreamHTTPError,
     UpstreamProtocolViolation,
+    _is_number,
     _model_from_item,
+    _nonzero_code,
     prepare_body,
     request_headers,
 )
@@ -400,6 +405,144 @@ async def test_fetch_bills_errors():
 
     with pytest.raises(UpstreamProtocolViolation):
         await _client(no_items).fetch_bills("tok")
+
+
+def test_nonzero_code_and_number_helpers():
+    assert _nonzero_code({"code": 1000201}) == 1000201
+    assert _nonzero_code({"code": "1000201"}) == 1000201
+    assert _nonzero_code({"code": 0}) is None
+    assert _nonzero_code({"code": "0"}) is None
+    assert _nonzero_code({}) is None
+    assert _nonzero_code({"code": "oops"}) is None
+    assert _nonzero_code([]) is None
+    assert _is_number(300) and _is_number(300.0)
+    assert not _is_number(True) and not _is_number("300") and not _is_number(None)
+
+
+async def test_fetch_daily_claim_state_returns_daily_point_claim():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == EP_OFFICE_SETTING
+        assert request.method == "GET"
+        assert request.headers["Authorization"] == "Bearer tok"
+        return httpx.Response(200, json={"code": 0, "data": {
+            "daily_point_claim": {"enabled": True, "status": "claimable",
+                                  "points": 300, "business_date_timestamp": 1}}})
+
+    state = await _client(handler).fetch_daily_claim_state("tok")
+    assert state["status"] == "claimable" and state["points"] == 300
+
+
+async def test_fetch_daily_claim_state_errors_and_missing_claim():
+    def http_error(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, content=b'{"code":401}')
+
+    with pytest.raises(UpstreamHTTPError):
+        await _client(http_error).fetch_daily_claim_state("tok")
+
+    def non_json(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="nope")
+
+    with pytest.raises(UpstreamProtocolViolation):
+        await _client(non_json).fetch_daily_claim_state("tok")
+
+    for payload in ({"code": 0}, {"code": 0, "data": {}},
+                    {"code": 0, "data": {"daily_point_claim": None}}, []):
+        def handler(_request: httpx.Request, body=payload) -> httpx.Response:
+            return httpx.Response(200, json=body)
+
+        with pytest.raises(UpstreamProtocolViolation):
+            await _client(handler).fetch_daily_claim_state("tok")
+
+
+async def test_prepare_daily_claim_posts_empty_object():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == EP_DAILY_CLAIM_PREPARE
+        assert request.method == "POST"
+        assert json.loads(request.content) == {}
+        return httpx.Response(200, json={"code": 0, "data": {
+            "claim_token": "ct", "points": 300}})
+
+    prepared = await _client(handler).prepare_daily_claim("tok")
+    assert prepared == {"claim_token": "ct", "points": 300}
+
+
+async def test_prepare_daily_claim_rejects_business_code():
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"code": 1000206, "message": "nope"})
+
+    with pytest.raises(DailyClaimRejected) as info:
+        await _client(handler).prepare_daily_claim("tok")
+    assert info.value.code == 1000206
+
+
+async def test_prepare_daily_claim_validates_payload():
+    payloads = [
+        [],
+        {"code": 0},
+        {"code": 0, "data": {"points": 300}},
+        {"code": 0, "data": {"claim_token": "", "points": 300}},
+        {"code": 0, "data": {"claim_token": "ct"}},
+        {"code": 0, "data": {"claim_token": "ct", "points": True}},
+    ]
+    for payload in payloads:
+        def handler(_request: httpx.Request, body=payload) -> httpx.Response:
+            return httpx.Response(200, json=body)
+
+        with pytest.raises(UpstreamProtocolViolation):
+            await _client(handler).prepare_daily_claim("tok")
+
+
+async def test_claim_daily_points_posts_token_and_captcha():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == EP_DAILY_CLAIM
+        assert request.method == "POST"
+        # 占位值不能是空串：上游对空串回 400 100000 请求体非法（真号实测）
+        assert json.loads(request.content) == {
+            "claim_token": "ct", "captcha_param": "x"}
+        return httpx.Response(200, json={"code": 0, "data": {
+            "status": "claimed", "granted_points": 300,
+            "available_points": 600,
+            "expire_at": "2026-12-16T23:59:59+08:00"}})
+
+    claimed = await _client(handler).claim_daily_points("tok", "ct")
+    assert claimed["granted_points"] == 300
+    assert claimed["available_points"] == 600
+
+
+async def test_claim_daily_points_passes_captcha_param():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content)["captcha_param"] == "cap"
+        return httpx.Response(200, json={"code": 0, "data": {
+            "status": "claimed", "granted_points": 300,
+            "available_points": 600}})
+
+    await _client(handler).claim_daily_points("tok", "ct", captcha_param="cap")
+
+
+async def test_claim_daily_points_rejects_code_and_unconfirmed_result():
+    def rejected(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"code": "1000204"})
+
+    with pytest.raises(DailyClaimRejected) as info:
+        await _client(rejected).claim_daily_points("tok", "ct")
+    assert info.value.code == 1000204
+
+    payloads = [
+        [],
+        {"code": 0},
+        {"code": 0, "data": {"status": "processing", "granted_points": 300,
+                             "available_points": 600}},
+        {"code": 0, "data": {"status": "claimed", "available_points": 600}},
+        {"code": 0, "data": {"status": "claimed", "granted_points": 300}},
+        {"code": 0, "data": {"status": "claimed", "granted_points": 300,
+                             "available_points": True}},
+    ]
+    for payload in payloads:
+        def handler(_request: httpx.Request, body=payload) -> httpx.Response:
+            return httpx.Response(200, json=body)
+
+        with pytest.raises(UpstreamProtocolViolation):
+            await _client(handler).claim_daily_points("tok", "ct")
 
 
 async def test_visit_gets_user_info_and_returns_data():

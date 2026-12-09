@@ -235,8 +235,15 @@ class MiniMaxCodeOAuth:
             raise UpstreamProtocolViolation("MiniMax token response has non-Bearer type")
         credential = credential_from_token(body, access_token)
         credential.region = self.region
-        if not credential.account_id:
-            credential.account_id = await self._probe_account_id(credential)
+        if not (credential.account_id and credential.account
+                and credential.real_user_id):
+            profile = await self._probe_profile(credential)
+            if not credential.account_id:
+                credential.account_id = profile.get("id", "")
+            if not credential.account:
+                credential.account = profile.get("name", "")
+            if not credential.real_user_id:
+                credential.real_user_id = profile.get("real_id", "")
         if not self.store.consume(auth_state, username):
             raise UpstreamProtocolViolation("auth state was consumed concurrently")
         return AuthResult(
@@ -244,14 +251,14 @@ class MiniMaxCodeOAuth:
             nickname=credential.account or credential.account_id
             or "MiniMax Code")
 
-    async def _probe_account_id(self, credential: MiniMaxCodeCredential) -> str:
-        """尽力补账号 id（额度接口要用）：读不到不算登录失败。"""
+    async def _probe_profile(self, credential: MiniMaxCodeCredential) -> dict[str, str]:
+        """尽力补账号身份（额度接口要 id，展示要 name）：读不到不算登录失败。"""
         client = self._account_client or mm_client.MiniMaxCodeClient(
             region=self.region, proxy=self._proxy)
         try:
-            return await client.user_id(credential)
+            return await client.account_profile(credential)
         except (httpx.HTTPError, UpstreamProtocolViolation, ValueError):
-            return ""
+            return {}
 
 
 def _positive_number(value: Any) -> float | None:

@@ -281,6 +281,84 @@ def test_grant_grace_at_is_cst_0130():
         "2026-11-05T01:30:00+08:00"
 
 
+def test_daily_claim_points_reads_numeric_only():
+    assert raccoon_activity.daily_claim_points({"points": 300}) == 300.0
+    assert raccoon_activity.daily_claim_points({"points": 0}) == 0.0
+    for bad in ({}, {"points": "300"}, {"points": True}, {"points": None}, None):
+        assert raccoon_activity.daily_claim_points(bad) is None
+
+
+def test_next_claim_window_is_next_day_0010_cst():
+    expected = datetime.fromisoformat("2026-11-05T00:10:00+08:00")
+    assert raccoon_activity.next_claim_window(NOW) == int(expected.timestamp())
+    # UTC 输入也归一成 CST 的次日窗口
+    utc = datetime.fromisoformat("2026-11-04T15:00:00+00:00")
+    assert raccoon_activity.next_claim_window(utc) == int(expected.timestamp())
+
+
+def test_daily_claim_state_result_three_states():
+    claimable = {"enabled": True, "status": "claimable", "points": 300}
+    assert raccoon_activity.daily_claim_state_result(claimable) is None
+    assert raccoon_activity.daily_claim_state_result(None) is None
+
+    claimed = raccoon_activity.daily_claim_state_result(
+        {"enabled": True, "status": "claimed", "points": 300}, now=NOW)
+    assert claimed.ok and claimed.already_checked_in and claimed.credit == 300
+
+    expired = raccoon_activity.daily_claim_state_result(
+        {"enabled": True, "status": "expired"}, now=NOW)
+    assert not expired.ok and "expired" in expired.message
+    assert expired.retry_at == raccoon_activity.next_claim_window(NOW)
+
+    unknown = raccoon_activity.daily_claim_state_result(
+        {"enabled": True, "status": ""}, now=NOW)
+    assert not unknown.ok and "未开放" in unknown.message
+    # 非字符串状态同样按「未开放」，不把 int 拼进文案
+    weird = raccoon_activity.daily_claim_state_result(
+        {"enabled": True, "status": 1}, now=NOW)
+    assert not weird.ok and "未开放" in weird.message
+
+
+def test_daily_claim_failure_captcha_asks_manual_and_defers():
+    result = raccoon_activity.daily_claim_failure(
+        frozenset({1000201}), now=NOW)
+    assert not result.ok and "手动领取" in result.message
+    assert result.retry_at == raccoon_activity.next_claim_window(NOW)
+    # 验证服务不可用同一处置
+    assert raccoon_activity.daily_claim_failure(
+        frozenset({1000202}), now=NOW).retry_at == \
+        raccoon_activity.next_claim_window(NOW)
+
+
+def test_daily_claim_failure_already_claimed_is_success():
+    result = raccoon_activity.daily_claim_failure(frozenset({1000204}), now=NOW)
+    assert result.ok and result.already_checked_in
+
+
+def test_daily_claim_failure_known_code_retries_soon():
+    result = raccoon_activity.daily_claim_failure(frozenset({1000206}), now=NOW)
+    assert not result.ok and "领取失败" in result.message
+    assert result.retry_at == (int(NOW.timestamp())
+                               + raccoon_activity.CLAIM_RETRY_SECONDS)
+
+
+def test_daily_claim_failure_busy_is_not_success():
+    """503 claim_busy 不是签成功：必须报失败并半小时后再试。"""
+    result = raccoon_activity.daily_claim_failure(frozenset({1000208}), now=NOW)
+    assert not result.ok and not result.already_checked_in
+    assert "繁忙" in result.message
+    assert result.retry_at == (int(NOW.timestamp())
+                               + raccoon_activity.CLAIM_BUSY_RETRY_SECONDS)
+
+
+def test_daily_claim_failure_unknown_code_and_detail():
+    plain = raccoon_activity.daily_claim_failure(frozenset(), now=NOW)
+    assert not plain.ok and plain.retry_at is None
+    detailed = raccoon_activity.daily_claim_failure(
+        frozenset(), now=NOW, detail="HTTP 502")
+    assert "HTTP 502" in detailed.message
+
+
 def test_quota_packages_maps_four_pools():
     packages = raccoon_activity.quota_packages({
         "daily_points": 274, "reward_points": 6000,

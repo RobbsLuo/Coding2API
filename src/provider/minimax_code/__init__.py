@@ -17,7 +17,8 @@
 1. 主机分族（聊天 / OAuth / matrix / open-platform / 签到，各一组，见 `client.py`）；
 2. 认证头族（`Authorization` + `anthropic-version` + `X-Mavis-*`）；
 3. OAuth 设备码 + PKCE 与两个上游怪癖（`user_code` 轮询 / 毫秒 interval）；
-4. 签到（`signin/status|claim`）与订阅额度（`coding_plan/remains` 两跳 groupId）。
+4. 签到（`signin/status|claim`）与额度（现行 `token_plan/remains`，旧
+   `coding_plan/remains` 兜底，免费账号回落会员积分 `op_credit_summary`）。
 
 协议翻译（chat 载荷 → Anthropic Messages、SSE → 中立事件）**复用**
 `provider/generic/protocol.py`，不另写一份状态机。
@@ -46,7 +47,8 @@ class MiniMaxCodeProvider:
     client: MiniMaxCodeClient = field(
         default_factory=lambda: MiniMaxCodeClient())
     pacer: Any | None = None
-    #: 静态模型表覆盖（`MINIMAX_CODE_MODELS` 配置解析后注入）；None = 内置表。
+    #: 模型表覆盖（`MINIMAX_CODE_MODELS` 配置解析后注入）；None = 先读上游
+    #: 公开目录、失败才回落内置静态表。
     models: tuple[tuple[str, str, int, int], ...] | None = None
 
     id: str = "minimax_code"

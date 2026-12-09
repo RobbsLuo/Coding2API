@@ -21,8 +21,11 @@ from src.provider.minimax_code.client import (
     EP_SIGNIN_CLAIM,
     EP_SIGNIN_STATUS,
     EP_TOKEN,
+    EP_TOKEN_PLAN_CREDIT,
     MAVIS_ROOT,
     MiniMaxCodeClient,
+    _quota_from_ledger,
+    _quota_from_membership,
     _quota_from_remains,
     chat_headers,
 )
@@ -156,6 +159,257 @@ async def test_fetch_models_uses_static_table_and_override():
         ("X-1", "X One", 1000)]
 
 
+def _catalog(**overrides) -> dict:
+    config = {
+        "model_order": ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"],
+        "whitelist": ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"],
+        "models": {
+            "MiniMax-M3": {
+                "name": "M3", "tool_call": True, "reasoning": True,
+                "limit": {"context": 512000, "output": 128000},
+                "modalities": {"input": ["text", "image"]},
+                "context_window_options": [512000, 1000000],
+            },
+            "MiniMax-M3.1-Flash": {
+                "name": "M3.1-Flash", "tool_call": True, "reasoning": True,
+                "limit": {"context": 512000, "output": 128000},
+                "context_window_options": [512000, 1000000],
+            },
+            "MiniMax-M4": {
+                "name": "M4", "tool_call": False, "reasoning": False,
+                "limit": {"context": 400000, "output": 128000},
+                "context_window_options": [400000, 1000000],
+            },
+        },
+    }
+    config.update(overrides)
+    return {"providers": [{"providerId": "minimax", "config": config}]}
+
+
+async def test_fetch_models_prefers_live_catalog():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path.endswith("/get_membership_info"):
+            # 没有 model_display → 不过滤模型（本用例只验证目录解析）
+            return httpx.Response(200, json={})
+        assert request.url.path == "/mavis/api/v1/models"
+        assert request.url.params["region"] == "cn"
+        assert request.url.params["buildEnv"] == "prod"
+        assert request.headers["Authorization"] == "Bearer at"
+        return httpx.Response(200, json=_catalog())
+
+    models = await _client(handler).fetch_models(CRED)
+    assert [model.id for model in models] == [
+        "MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"]
+    m4 = models[0]
+    assert (m4.name, m4.max_input_tokens, m4.max_output_tokens) == (
+        "M4", 1_000_000, 128_000)
+    assert m4.supports_tool_call is False
+    assert m4.supports_reasoning is False
+    # 无 modalities 时能力未知（None），不编造
+    assert m4.supports_images is None
+    assert models[1].supports_images is None
+    assert models[2].supports_images is True
+
+
+async def test_fetch_models_without_token_skips_authorization():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "Authorization" not in request.headers
+        return httpx.Response(200, json=_catalog())
+
+    models = await _client(handler).fetch_models(
+        MiniMaxCodeCredential(access_token=""))
+    assert models[0].id == "MiniMax-M4"
+
+
+async def test_fetch_models_filters_by_membership_model_display():
+    display = {
+        "minimax/MiniMax-M4": {"access_state": "upgrade"},
+        "minimax/MiniMax-M3.1-Flash": {"access_state": "available"},
+        "minimax/MiniMax-M3": {"access_state": "available"},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/mavis/api/v1/models":
+            return httpx.Response(200, json=_catalog())
+        if request.url.path.endswith("/get_membership_info"):
+            return httpx.Response(200, json={"model_display": display})
+        return httpx.Response(404)
+
+    models = await _client(handler).fetch_models(CRED)
+    assert [model.id for model in models] == ["MiniMax-M3.1-Flash", "MiniMax-M3"]
+
+
+async def test_fetch_models_keeps_all_when_membership_is_unavailable():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/mavis/api/v1/models":
+            return httpx.Response(200, json=_catalog())
+        return httpx.Response(500)
+
+    models = await _client(handler).fetch_models(CRED)
+    assert [model.id for model in models] == [
+        "MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"]
+
+
+async def test_available_models_shapes_and_fallbacks():
+    display = {
+        "minimax/MiniMax-M3": {"access_state": "available"},
+        "minimax/MiniMax-M4": {"access_state": "upgrade"},
+        "junk": "junk",
+        "/": {"access_state": "available"},
+        "minimax/MiniMax-M2": {"access_state": "available"},
+    }
+
+    def build(user_info: dict, membership: dict) -> MiniMaxCodeClient:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/v1/api/user/info"):
+                return httpx.Response(200, json={"data": {"userInfo": user_info}})
+            if request.url.path.endswith("/get_membership_info"):
+                return httpx.Response(200, json=membership)
+            return httpx.Response(404)
+        return _client(handler)
+
+    # 没有 account_id：先查 user/info，再查 membership
+    allowed = await build({"userID": "u1"}, {"model_display": display}) \
+        ._available_models(MiniMaxCodeCredential(access_token="at"))  # noqa: SLF001
+    assert allowed == {"minimax-m3", "minimax-m2"}
+    # 已有 account_id：不再查 user/info；没有 model_display → 不过滤
+    assert await build({"userID": "u1"}, {})._available_models(CRED) is None  # noqa: SLF001
+    # 没有 token / 没有账号 id → 不过滤
+    assert await build({"userID": "u1"}, {"model_display": display}) \
+        ._available_models(MiniMaxCodeCredential(access_token="")) is None  # noqa: SLF001
+    assert await build({}, {"model_display": display}) \
+        ._available_models(MiniMaxCodeCredential(access_token="at")) is None  # noqa: SLF001
+
+
+async def test_probe_quota_uses_membership_credits_for_free_account():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == EP_TOKEN_PLAN_CREDIT:
+            return httpx.Response(200, json={"base_resp": {"status_code": 0}})
+        if request.url.path.endswith("/v1/api/user/info"):
+            return httpx.Response(200, json={"data": {"userInfo": {"userID": "u1"}}})
+        if request.url.path.endswith("/get_membership_info"):
+            return httpx.Response(200, json={"op_credit_summary": {
+                "total_remaining_amount": "799.508",
+                "free_remaining_amount": "799.508",
+                "purchased_remaining_amount": "0"}})
+        if request.url.path.endswith("/get_user_extra_info"):
+            return httpx.Response(200, json={"workspaces": []})
+        return httpx.Response(404)
+
+    quota = await _client(handler).probe_quota(
+        MiniMaxCodeCredential(access_token="at", account_id="u1"))
+    assert quota.probe_failed is False
+    assert (quota.remaining, quota.total) == (799.508, 799.508)
+    assert quota.packages == [
+        {"name": "free", "total": 799.508, "used": 0.0}]
+
+
+async def test_fetch_models_live_failures_fall_back_to_static():
+    # HTTP 错误 → 静态表
+    models = await _client(lambda request: httpx.Response(
+        500)).fetch_models(CRED)
+    assert models[0].id == "MiniMax-M4"
+
+    # 传输异常 → 静态表
+    def boom(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down")
+
+    models = await _client(boom).fetch_models(CRED)
+    assert models[0].id == "MiniMax-M4"
+
+    # 200 但不是可读目录 → 静态表
+    models = await _client(lambda request: httpx.Response(
+        200, content=b"not json")).fetch_models(CRED)
+    assert models[0].id == "MiniMax-M4"
+
+
+async def test_fetch_models_catalog_shape_tolerances():
+    from src.provider.minimax_code.client import _models_from_catalog
+
+    # 非列表 providers / 空列表
+    assert _models_from_catalog({"providers": "junk"}) == []
+    assert _models_from_catalog({"providers": []}) == []
+    # 没有 minimax provider 时取第一个对象
+    first = {"providerId": "other", "config": {
+        "models": {"X": {"name": "X"}}}}
+    assert [m.id for m in _models_from_catalog({"providers": [first]})] == ["X"]
+    # 非对象条目跳过
+    assert _models_from_catalog({"providers": ["junk", {"config": {}}]}) == []
+    # config / models 形状不对
+    assert _models_from_catalog({"providers": [{"config": "junk"}]}) == []
+    assert _models_from_catalog({"providers": [{"config": {"models": []}}]}) == []
+    # model_order / whitelist 非列表时按对象键顺序，且不过滤
+    catalog = {"providers": [{"providerId": "minimax", "config": {
+        "model_order": "junk", "whitelist": "junk",
+        "models": {"A": {"name": "A"}, "B": "junk"}}}]}
+    assert [m.id for m in _models_from_catalog(catalog)] == ["A"]
+    # enabled=false 与不在 whitelist 内的条目被摘掉
+    catalog["providers"][0]["config"].update({
+        "whitelist": ["A"], "models": {
+            "A": {"name": "A", "enabled": False},
+            "B": {"name": "B"},
+        }})
+    assert _models_from_catalog(catalog) == []
+
+
+def test_model_entry_tolerates_missing_and_bad_limits():
+    from src.provider.minimax_code.client import _model_from_catalog_entry
+
+    bare = _model_from_catalog_entry("M", {"name": ""})
+    assert (bare.id, bare.name) == ("M", "M")
+    assert bare.max_input_tokens is None
+    assert bare.max_output_tokens is None
+    assert bare.supports_images is None
+    assert bare.supports_tool_call is None
+    assert bare.supports_reasoning is None
+
+    # limit 非对象、context_window_options 含非法值
+    odd = _model_from_catalog_entry("M", {
+        "limit": "junk",
+        "context_window_options": [None, "x", True, 700],
+        "tool_call": "yes", "reasoning": 1,
+        "modalities": {"input": "text"},
+    })
+    assert odd.max_input_tokens == 700
+    assert odd.max_output_tokens is None
+    assert odd.supports_images is None
+    assert odd.supports_tool_call is None
+    assert odd.supports_reasoning is None
+
+    # 窗口列表里没有一个合法数字 → 不覆盖 limit 的上下文
+    fallback = _model_from_catalog_entry("M", {
+        "limit": {"context": 123},
+        "context_window_options": [None, "x"],
+    })
+    assert fallback.max_input_tokens == 123
+
+
+async def test_stream_chat_requests_adaptive_thinking_for_forced_models():
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, content=_anthropic_stream())
+
+    client = _client(handler)
+    for model in ("MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"):
+        [event async for event in client.stream_chat(
+            CRED, {"messages": []}, model)]
+        assert bodies[-1]["thinking"] == {"type": "adaptive"}
+    # 未知/自定义模型不乱加字段
+    [event async for event in client.stream_chat(
+        CRED, {"messages": []}, "custom-model")]
+    assert "thinking" not in bodies[-1]
+    # 调用方显式给的对象原样透传
+    [event async for event in client.stream_chat(
+        CRED, {"messages": [], "thinking": {"type": "disabled"}},
+        "MiniMax-M4")]
+    assert bodies[-1]["thinking"] == {"type": "disabled"}
+
+
 def test_quota_from_remains_reads_percent_windows():
     """真实响应是 `model_remains[]` 的百分比口径（上游 `readQuotaWindow`）。"""
     body = {"data": {"model_remains": [
@@ -192,6 +446,29 @@ def test_quota_from_remains_supports_legacy_count_and_unlimited():
     assert _quota_from_remains(unlimited).remaining == 100.0
 
 
+def test_quota_from_membership_prefers_credit_summary():
+    quota = _quota_from_membership({"op_credit_summary": {
+        "total_remaining_amount": "799.508",
+        "free_remaining_amount": "749.508",
+        "purchased_remaining_amount": "50"}})
+    assert quota is not None
+    assert (quota.remaining, quota.total) == (799.508, 799.508)
+    assert quota.packages == [
+        {"name": "free", "total": 749.508, "used": 0.0},
+        {"name": "purchased", "total": 50.0, "used": 0.0}]
+    # 旧字段兜底（老账号/测试形状）
+    assert _quota_from_membership({"total_remains_credit": 12}).remaining == 12.0
+    assert _quota_from_membership(
+        {"opcredit_balance": "3.5"}).remaining == 3.5
+    # 0 是「确实没积分」，不是未知：total=0 会让健康度判已耗尽
+    zero = _quota_from_membership({"op_credit_summary": {
+        "total_remaining_amount": "0"}})
+    assert zero is not None and (zero.remaining, zero.total) == (0.0, 0.0)
+    assert _quota_from_membership({}) is None
+    assert _quota_from_membership({"op_credit_summary": {
+        "total_remaining_amount": "junk"}}) is None
+
+
 def test_quota_from_remains_reports_unknown_on_broken_shapes():
     for broken in ({}, {"data": {}}, {"data": {"model_remains": []}},
                    {"data": {"model_remains": ["junk"]}},
@@ -218,7 +495,12 @@ async def test_probe_quota_walks_user_extra_and_membership():
             return httpx.Response(200, json={"data": {"workspaces": [
                 {"workspace_id": "ws-personal", "workspace_type": 0}]}})
         if request.url.path.endswith("/get_membership_info"):
-            return httpx.Response(200, json={"data": {"op_group_id": "g1"}})
+            # 先按官方 `{}` 查会员/积分；没有 group id 时 `_group_id` 再按
+            # workspace 查一次（带 workspace_id）补 group id。
+            if b"workspace_id" in request.content:
+                return httpx.Response(200, json={"op_group_id": "g1"})
+            return httpx.Response(200, json={"op_credit_summary": {
+                "total_remaining_amount": "75"}})
         if request.url.path == EP_REMAINS:
             return httpx.Response(200, json={"data": {"model_remains": [
                 {"model_name": "general",
@@ -230,11 +512,16 @@ async def test_probe_quota_walks_user_extra_and_membership():
     quota = await client.probe_quota(MiniMaxCodeCredential(access_token="at"))
     assert quota.probe_failed is False
     assert quota.remaining == 75.0
-    assert calls[0].endswith("/v1/api/user/info")
-    # 已有 account_id 时不需要再查 user/info
+    # 先试现行额度路径（token_plan_credit），没有 key 才走 user/info → 会员
+    assert calls[0].endswith(EP_TOKEN_PLAN_CREDIT)
+    assert (calls.index("/v1/api/user/info")
+            < calls.index("/matrix/api/v1/commerce/get_membership_info"))
+    assert ("/matrix/api/v1/user/get_user_extra_info"
+            in calls)
+    # 已有 account_id 且带 real_user_id 时不再查 user/info
     calls.clear()
     quota2 = await client.probe_quota(MiniMaxCodeCredential(
-        access_token="at", account_id="u9"))
+        access_token="at", account_id="u9", real_user_id="123456789"))
     assert "/v1/api/user/info" not in " ".join(calls)
     assert quota2.probe_failed is False
 
@@ -383,3 +670,96 @@ def test_query_order_and_signature_match_upstream_vectors(monkeypatch):
         "x-timestamp": "1796771889",
         "x-signature": "6561f4e4c8a6e3452663e951040dee40",
     }
+
+
+def test_quota_from_ledger_builds_balance_and_expiry_ladder():
+    quota = _quota_from_ledger({"details": [
+        {"granted_amount": "400.00", "remaining_amount": "399.51",
+         "expire_at_ms": 1_799_251_200_000},
+        {"granted_amount": "400.00", "remaining_amount": "400.00",
+         "expire_at_ms": 1_799_337_600_000},
+        "junk",
+        {"remaining_amount": "junk"},
+        {"granted_amount": "400.00", "remaining_amount": "0.00",
+         "expire_at_ms": 1_799_000_000_000},
+    ]})
+    assert quota is not None
+    assert quota.remaining == 799.51
+    assert quota.total == 799.51
+    # 到期升序；已用完的那笔不进阶梯（避免虚增「即将到期」）
+    assert quota.expiry_ladder == [(1_799_251_200, 399.51),
+                                   (1_799_337_600, 400.0)]
+    assert quota.cycle_end == 1_799_251_200
+    assert [package["total"] for package in quota.packages] == [400.0, 400.0, 400.0]
+    assert quota.probe_failed is False
+
+
+def test_quota_from_ledger_distinguishes_empty_ledger_from_failure():
+    # 上游明确回 total_count=0：这个账号确实没有积分（不是读取失败）
+    empty = _quota_from_ledger({"total_count": 0})
+    assert empty is not None
+    assert (empty.remaining, empty.total) == (0.0, 0.0)
+    assert empty.expiry_ladder is None
+    assert empty.packages is None
+    # 形状不可读 → 未知
+    assert _quota_from_ledger({}) is None
+    assert _quota_from_ledger({"details": "junk"}) is None
+
+
+async def test_credit_ledger_uses_real_user_id_and_degrades_on_failure():
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/api/user/info":
+            return httpx.Response(200, json={"data": {"userInfo": {
+                "userID": "short", "realUserID": "123456789"}}})
+        assert request.url.path == "/minimax-cloud/api/v1/credit/details"
+        seen.append(request.url.params.get("user_id", ""))
+        return httpx.Response(200, json={"details": [
+            {"granted_amount": "400.00", "remaining_amount": "400.00",
+             "expire_at_ms": 1_799_337_600_000}]})
+
+    client = _client(handler)
+    quota = await client._credit_ledger(   # noqa: SLF001
+        MiniMaxCodeCredential(access_token="at"), 1)
+    assert quota is not None and quota.remaining == 400.0
+    # 没有 real_user_id 时现查一次 user/info，把数字 id 填进 query
+    assert seen == ["123456789"]
+
+    async def ledger_for(kwargs, status=200, body=None, boom=False):
+        def h(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/api/user/info":
+                return httpx.Response(200, json={})
+            if boom:
+                raise httpx.ConnectError("down")
+            return httpx.Response(status, json=body or {})
+        return await _client(h)._credit_ledger(   # noqa: SLF001
+            MiniMaxCodeCredential(access_token="at", **kwargs), 1)
+
+    assert await ledger_for({}, status=500) is None
+    assert await ledger_for({}, body={"base_resp": {"status_code": 7}}) is None
+    assert await ledger_for({}, boom=True) is None
+    assert await ledger_for({"real_user_id": "1"}, body={"total_count": 0}) is not None
+
+
+async def test_probe_quota_prefers_credit_ledger_over_membership_summary():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path == EP_TOKEN_PLAN_CREDIT:
+            return httpx.Response(200, json={"base_resp": {"status_code": 0}})
+        if request.url.path == "/minimax-cloud/api/v1/credit/details":
+            return httpx.Response(200, json={"details": [
+                {"granted_amount": "400.00", "remaining_amount": "250.00",
+                 "expire_at_ms": 1_799_337_600_000}]})
+        return httpx.Response(404)
+
+    quota = await _client(handler).probe_quota(
+        MiniMaxCodeCredential(access_token="at", account_id="u1",
+                              real_user_id="123456789"))
+    assert quota.probe_failed is False
+    assert quota.remaining == 250.0
+    assert quota.expiry_ladder == [(1_799_337_600, 250.0)]
+    # 账本已经给出结论，就不再打会员接口
+    assert "/matrix/api/v1/commerce/get_membership_info" not in calls

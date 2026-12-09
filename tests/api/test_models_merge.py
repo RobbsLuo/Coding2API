@@ -866,3 +866,48 @@ def test_entry_response_omits_token_aliases_when_absent():
     result = _entry_response(entry)
     assert "context_length" not in result
     assert "max_completion_tokens" not in result
+
+
+def test_minimax_code_short_display_name_merges_with_other_channels(tmp_path):
+    """MiniMax Code 的 `M3.1-Flash` 与其余渠道的 `MiniMax-M3.1-Flash` 是同一条。
+
+    桌面端目录只给短名（`M3.1-Flash` / `M3` / `M4`），不收敛会多出一条
+    `m3.1-flash`，用户从列表里选到它只会路由到 minimax_code；反之选
+    `minimax-m3.1-flash` 又只用 trae。收敛后一条条目带两个渠道，旧 id
+    `m3.1-flash` 仍可直连（别名表保留）。
+    """
+    settings = Settings(_env_file=None, APP_SECRET=SECRET, DATA_DIR=str(tmp_path))
+
+    class Stub:
+        def __init__(self, pid: str, models):
+            self.id = pid
+            self._models = models
+
+        async def list_models(self, _data):
+            return list(self._models)
+
+        def import_credential(self, raw):
+            return raw
+
+    from src.provider.base import Model
+
+    app = build_app(settings, providers={
+        "minimax_code": Stub("minimax_code", [
+            Model(id="MiniMax-M3.1-Flash", name="M3.1-Flash")]),
+        "trae": Stub("trae", [
+            Model(id="minimax-m3.1-flash", name="MiniMax-M3.1-Flash")]),
+    })
+    app.state.credentials.add(provider="minimax_code", credential_data={"token": "a"})
+    app.state.credentials.add(provider="trae", credential_data={"accessToken": "b"})
+    key = app.state.api_keys.create("root")["api_key"]
+    with TestClient(app) as client:
+        data = {m["id"]: m for m in client.get("/v1/models", headers={
+            "Authorization": f"Bearer {key}"}).json()["data"]}
+    assert set(data) == {"minimax-m3.1-flash"}
+    merged = data["minimax-m3.1-flash"]
+    assert merged["name"] == "MiniMax M3.1 Flash"
+    assert set(merged["by_provider"]) == {"minimax_code", "trae"}
+    # 旧对外 id 继续路由到 minimax_code 的原始模型名
+    aliases = app.state.model_aliases["minimax_code"]
+    assert aliases["m3.1-flash"] == "MiniMax-M3.1-Flash"
+    assert aliases["minimax-m3.1-flash"] == "MiniMax-M3.1-Flash"

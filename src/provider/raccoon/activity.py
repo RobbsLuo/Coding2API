@@ -1,32 +1,41 @@
-"""小浣熊的「签到」与「活跃上报」：都是 GET/POST 幂等探测，没有领取动作。
+"""小浣熊的「签到」与「活跃上报」。
 
 ## 签到（`checkin`）
 
-上游**没有**「点击领取」接口（官方前端 points 客户端只有 `getBalance` /
-`getBills`，整包搜不到「签到」）。每日 300 积分在**当天第一次网页登录**时
-补发一笔 `biz_type="daily_grant"`；当天没登录就没有这一笔。
+**2026-12 起上游改成「网页端手动领取每日积分」**，旧结论「当天第一次网页
+登录自动补发 `daily_grant`」已失效（历史证据保留在下方，仅供理解旧流水）：
 
-**2026-11-18 更正（旧结论有误，勿回退）**：旧版本这里写的是「服务端 00:00
-自动发放、当天登录只是把有效期延长到 7 天」，据此把「今天没有新发放但还有
-未过期旧积分」判成「已签（积分可用）」。真号复测证明那是假的：
+1. `GET /api/web/office/v3/setting_info` → `data.daily_point_claim`：
+   `status="claimable"` 表示今天还有一笔可领，`status="claimed"` 表示已领；
+   `points` 是这笔的点数，`business_date_timestamp` 是业务日。
+2. `POST /api/web/points/v2/daily-claim/prepare`（空 body）→ `claim_token`。
+3. `POST /api/web/points/v2/daily-claim` body `{claim_token, captcha_param}` →
+   `{status:"claimed", granted_points, available_points, expire_at}`。
+
+第 3 步的 `captcha_param` 来自**阿里云滑块**（官方前端 `initAliyunCaptcha`，
+SceneId `1pkmy0x3`），纯后端拿不到。故自动签到只做「裸领一次」：
+
+* 上游放行 → 直接成功；
+* 验证码类业务码（1000201 / 1000202）→ `ok=False`，明确提示「需在网页端
+  手动领取」，`retry_at` 推到次日窗口，避免每轮空锤与增加风控暴露；
+* `1000204 alreadyClaimed` → 按「今日已签到」收口（手工领过 / 并发重放）。
+
+`setting_info` 没有 `daily_point_claim`（未灰度 / 老账号）时，`checkin` 回落
+旧的流水判定（`checkin_result` + 页面启动），灰度期两边都能用。
+
+## 旧签到结论（2026-11-18，已失效但说明了 `daily_grant` 从哪来）
+
+旧实现把「当天第一次网页登录补发一笔 `daily_grant`」当签到：
 
 * 三张号的 `daily_grant.created_at` 与上游 `sessions[].login_at` **秒级对齐**
-  （09:41:38 登录 → 09:41:40 发放）；当天没有任何登录的号，11-16 ~ 11-18
-  一条 `daily_grant` 都没有；
+  （09:41:38 登录 → 09:41:40 发放）；当天没有任何登录的号没有这一笔；
 * 光用旧 token 打 `user_info` / `balance` / `tasks` / `model_catalog` / `refresh`
   / 免费模型 chat，连续 67 秒、几十次请求，流水**零变化**；
 * 官方规则原文（前端 i18n）：`每日积分每天 00:00 发放，默认当日 24:00 清零，
-  当天登录后有效期延长至 7 天` —— 未登录的那天连「当天 24:00 清零」那条
-  发放记录都不会有，也就是当天 **0 积分**。
+  当天登录后有效期延长至 7 天`。
 
-所以签到只有两种真实结论，绝不能拿「账户里还有昨天没花完的」冒充今天已签：
-
-* 今天有 `daily_grant` → 已签（再按 `created_at` 是否在本次窗口内区分
-  「本次触发」/「早些已发」）；
-* 今天没有 `daily_grant` → **失败**，并明确告诉用户「需在网页重新登录」。
-  重试时刻推到 `GRANT_GRACE`（01:30），给账单同步留出延迟窗口。
-
-「只认流水、不看 HTTP 200」的纪律保持不变——余额接口 200 不等于有积分。
+旧流水判定保留给未灰度账号：今天有 `daily_grant` → 已签；没有 → 失败，
+重试推到 `GRANT_GRACE`（01:30）等账单同步；「只认流水、不看 HTTP 200」。
 
 ## 会话需要重登的信号
 
@@ -120,6 +129,34 @@ DAILY_EXPIRE = "daily_expire"
 GRANT_GRACE_HOUR = 1
 GRANT_GRACE_MINUTE = 30
 
+#: 每日领取（上游现行签到方式）的状态值，来自 `setting_info.daily_point_claim`
+CLAIM_STATUS_CLAIMABLE = "claimable"
+CLAIM_STATUS_CLAIMED = "claimed"
+
+#: 验证码类业务码：自动领取过不了阿里云滑块，只能提示用户去网页端手动领。
+CLAIM_CAPTCHA_CODES = frozenset({1000201, 1000202})
+#: 已领（幂等重放 / 手工领过）：按「今日已签到」收口，不算失败。
+CLAIM_ALREADY_CODES = frozenset({1000204})
+#: 领取忙碌（2026-12-09 真号实测：503 `POINTS_DAILY_CLAIM_BUSY`）。**不是**成功，
+#: 也不能当成「已签」——半小时后重试；官方前端对它也是 `unknown` 态重试。
+CLAIM_BUSY_CODES = frozenset({1000208})
+#: 其余已知业务码 → 可读原因（与官方前端 72795 模块同一张表，2026-12 抓包）。
+CLAIM_ERROR_TEXT = {
+    1000203: "领取凭证已失效",
+    1000205: "领取处理中",
+    1000206: "领取失败",
+    1000207: "领取凭证已过期",
+}
+#: 非验证码类领取失败的最短重试间隔：给上游一次「处理中 → 落账」的时间。
+CLAIM_RETRY_SECONDS = 600
+#: 领取忙碌后的重试间隔（半小时）：上游按账号节流，密集重试只会继续 503。
+CLAIM_BUSY_RETRY_SECONDS = 1800
+#: 领取体里的验证码占位值。**不能是空串**：上游对 `captcha_param: ""` 直接回
+#: `400 100000 COMMON_REQUEST_BODY_INVALID`（「request body empty or json
+#: invalid」），连验证码校验都到不了（2026-12-09 真号实测：空串 / null / 缺字段
+#: 一律 400；填任意非空串才回 `1000201 captcha_invalid`）。
+CLAIM_CAPTCHA_PLACEHOLDER = "x"
+
 
 def now_cst() -> datetime:
     """当前时间（+08:00）。单点封装便于测试注入，也让「今天」的判定只在一处。"""
@@ -166,6 +203,82 @@ def grant_grace_at(now: datetime) -> datetime:
     current = now.astimezone(CST)
     return current.replace(hour=GRANT_GRACE_HOUR, minute=GRANT_GRACE_MINUTE,
                            second=0, microsecond=0)
+
+
+def daily_claim_points(state: Any) -> float | None:
+    """`daily_point_claim.points` → 数字；缺失 / 非法 / bool 返回 None。"""
+    if not isinstance(state, dict):
+        return None
+    points = state.get("points")
+    if isinstance(points, (int, float)) and not isinstance(points, bool):
+        return float(points)
+    return None
+
+
+def next_claim_window(now: datetime | None = None) -> int:
+    """下一个领取窗口的起点（次日 00:10 +08:00，epoch 秒）。
+
+    自动领取被验证码拦住后，当天重试只会反复撞同一道滑块并增加风控暴露面；
+    把最早重试推到次日窗口。留 10 分钟缓冲给上游日切。
+    """
+    current = (now or now_cst()).astimezone(CST)
+    window = current.replace(hour=0, minute=10, second=0, microsecond=0)
+    return int((window + timedelta(days=1)).timestamp())
+
+
+def daily_claim_state_result(state: Any, *,
+                             now: datetime | None = None) -> CheckinResult | None:
+    """`setting_info.daily_point_claim` → 无需再领时的签到结论。
+
+    * `status=claimable` → 返回 None，调用方继续 prepare + claim；
+    * `status=claimed` → 已签到（真实成功，不是错误）；
+    * 其它状态（窗口过期 / 未开放）→ 失败，重试推到次日窗口。
+    """
+    if not isinstance(state, dict):
+        return None
+    status = state.get("status")
+    if status == CLAIM_STATUS_CLAIMABLE:
+        return None
+    if status == CLAIM_STATUS_CLAIMED:
+        return CheckinResult(ok=True, credit=daily_claim_points(state),
+                             already_checked_in=True,
+                             message="今日已签到（每日积分已领取）")
+    label = status if isinstance(status, str) and status else "未开放"
+    return CheckinResult(ok=False, retry_at=next_claim_window(now),
+                         message=f"今日每日积分不可领取（{label}）")
+
+
+def daily_claim_failure(codes: frozenset[int], *, now: datetime | None = None,
+                        detail: str = "") -> CheckinResult:
+    """领取被拒（业务码 / HTTP 错误）→ 签到结论。
+
+    * `alreadyClaimed` 按成功收口（手工领过 / 并发重放都会落到这里）；
+    * 验证码类：自动领取过不了滑块 → 明确报「需网页端手动领取」，重试推到
+      次日窗口，避免每轮空锤；
+    * 忙碌（`1000208`）：**不算成功**，半小时后重试；
+    * 其它已知码：短退避后重试（可能只是上游处理中）；
+    * 完全未知：不猜，报可读失败。
+    """
+    current = now or now_cst()
+    if codes & CLAIM_ALREADY_CODES:
+        return CheckinResult(ok=True, already_checked_in=True,
+                             message="今日已签到（每日积分已领取）")
+    if codes & CLAIM_CAPTCHA_CODES:
+        return CheckinResult(
+            ok=False, retry_at=next_claim_window(current),
+            message="需在网页端手动领取每日积分（自动领取被安全验证拦截）")
+    if codes & CLAIM_BUSY_CODES:
+        return CheckinResult(
+            ok=False, retry_at=int(current.timestamp()) + CLAIM_BUSY_RETRY_SECONDS,
+            message="每日积分领取繁忙（上游系统繁忙），稍后重试")
+    reason = next((CLAIM_ERROR_TEXT[code] for code in sorted(codes)
+                   if code in CLAIM_ERROR_TEXT), "")
+    if reason:
+        return CheckinResult(
+            ok=False, retry_at=int(current.timestamp()) + CLAIM_RETRY_SECONDS,
+            message=f"每日积分领取失败：{reason}，稍后重试")
+    suffix = f"（{detail}）" if detail else ""
+    return CheckinResult(ok=False, message=f"每日积分领取失败{suffix}，稍后重试")
 
 
 def _trusted_device(user_info: dict[str, Any] | None) -> dict[str, Any] | None:

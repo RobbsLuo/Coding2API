@@ -78,9 +78,31 @@ MODEL_SYNONYMS: dict[str, tuple[str, str]] = {
     "sensenova-6-8-flash": ("sensenova-6.8-flash", "Sensenova 6.8 Flash"),
     "sensenova-6-8-flash-lite": ("sensenova-6.8-flash-lite",
                                  "Sensenova 6.8 Flash Lite"),
+    # MiniMax Code 桌面端只把展示名给成 `M3.1-Flash` / `M3` / `M4`（没有厂商
+    # 前缀），其余渠道都叫 `MiniMax-M3.1-Flash` 一类。不收敛会让同一模型拆成
+    # 两条（`m3.1-flash` 走 minimax_code、`minimax-m3.1-flash` 走 trae/qoder/
+    # codebuddy），用户选错渠道就路由不通。
+    "m3.1-flash": ("minimax-m3.1-flash", "MiniMax M3.1 Flash"),
+    "m3": ("minimax-m3", "MiniMax M3"),
+    "m4": ("minimax-m4", "MiniMax M4"),
 }
 _SYNONYM_DISPLAY: dict[str, str] = {
     key: display for key, (_, display) in MODEL_SYNONYMS.items()}
+# 规范键 → 曾用异名键（供别名表保留旧写法路由，见 `synonym_aliases_for`）。
+_SYNONYM_ALIASES: dict[str, frozenset[str]] = {}
+for _alias, (_canonical, _display) in MODEL_SYNONYMS.items():
+    _SYNONYM_ALIASES[_canonical] = (
+        _SYNONYM_ALIASES.get(_canonical, frozenset()) | {_alias})
+
+
+def synonym_aliases_for(canonical_key: str) -> frozenset[str]:
+    """规范归一键 → 收敛前的异名键集合（空集合 = 没有旧写法要兼容）。
+
+    别名表据此把 `m3.1-flash` 这类**曾用对外 id** 继续登记到新条目上：
+    `MODEL_SYNONYMS` 把对外 id 收敛成 `minimax-m3.1-flash` 后，之前保存了
+    `m3.1-flash` 的客户端不该立刻 400。
+    """
+    return _SYNONYM_ALIASES.get(canonical_key, frozenset())
 
 # 命名空间前缀：上游两种写法都带厂商名——原代号的 `厂商/模型`（kilo 的
 # `nvidia/nemotron-3-ultra:free`、`stealth/space-bunny-alpha`）与展示名的

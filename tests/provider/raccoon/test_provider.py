@@ -13,8 +13,10 @@ import pytest
 
 from src.provider.base import ErrKind, Event, EventKind, Model, Quota
 from src.provider.raccoon import activity as raccoon_activity
+from src.provider.raccoon import captcha_bridge as raccoon_captcha_bridge
 from src.provider.raccoon import client as raccoon_client
 from src.provider.raccoon.client import (
+    DailyClaimRejected,
     RaccoonProvider,
     UpstreamHTTPError,
     UpstreamProtocolViolation,
@@ -221,7 +223,9 @@ class CheckinFakeClient(FakeClient):
     """签到/活跃用的替身：bills、visit 与 heartbeat 分别可控。"""
 
     def __init__(self, *, bills=None, heartbeat_payload=None, error=None,
-                 visit_error=None, user_info=None):
+                 visit_error=None, user_info=None, claim_state=None,
+                 prepare=None, claimed=None, claim_state_error=None,
+                 prepare_error=None, claim_error=None):
         super().__init__()
         self.bills = bills if bills is not None else []
         # 显式区分「空字典」与「未传」：`or` 会把 {} 换成默认值
@@ -232,6 +236,34 @@ class CheckinFakeClient(FakeClient):
         self.visit_error = visit_error
         # `user_info` 的返回：签到/活跃靠它读会话信任状态（trusted_device）
         self.user_info = user_info if user_info is not None else {}
+        # 现行签到（每日领取）：默认 `{}` = 未灰度 → 回落旧流水判定
+        self.claim_state = claim_state if claim_state is not None else {}
+        self.prepare = prepare if prepare is not None else {
+            "claim_token": "ct", "points": 300}
+        self.claimed = claimed if claimed is not None else {
+            "status": "claimed", "granted_points": 300, "available_points": 600,
+            "expire_at": "2026-11-11T23:59:59+08:00"}
+        self.claim_state_error = claim_state_error
+        self.prepare_error = prepare_error
+        self.claim_error = claim_error
+
+    async def fetch_daily_claim_state(self, token):
+        self.calls.append(("daily_claim_state", token))
+        if self.claim_state_error is not None:
+            raise self.claim_state_error
+        return self.claim_state
+
+    async def prepare_daily_claim(self, token):
+        self.calls.append(("prepare_daily_claim", token))
+        if self.prepare_error is not None:
+            raise self.prepare_error
+        return self.prepare
+
+    async def claim_daily_points(self, token, claim_token, *, captcha_param=""):
+        self.calls.append(("claim_daily_points", token, claim_token, captcha_param))
+        if self.claim_error is not None:
+            raise self.claim_error
+        return self.claimed
 
     async def visit(self, token):
         self.calls.append(("visit", token))
@@ -291,7 +323,8 @@ async def test_checkin_returns_early_when_grant_already_present(frozen_now):
     provider = RaccoonProvider(client=fake)
     result = await provider.checkin(DATA)
     assert result.ok and result.credit == 300
-    assert fake.calls == [("visit", TOKEN), ("bills", TOKEN, "income")]
+    assert fake.calls == [("daily_claim_state", TOKEN),
+                          ("visit", TOKEN), ("bills", TOKEN, "income")]
 
 
 async def test_checkin_boots_page_then_rereads_bills(frozen_now):
@@ -311,12 +344,13 @@ async def test_checkin_boots_page_then_rereads_bills(frozen_now):
     fake.fetch_bills = two_phase
     result = await RaccoonProvider(client=fake).checkin(DATA)
     assert result.ok and result.credit == 300
-    assert fake.calls[0] == ("visit", TOKEN)
-    assert fake.calls[1] == ("bills", TOKEN, "income")
+    assert fake.calls[0] == ("daily_claim_state", TOKEN)
+    assert fake.calls[1] == ("visit", TOKEN)
+    assert fake.calls[2] == ("bills", TOKEN, "income")
     # 页面启动用派生设备 id；`user_info` 为空 → 不盲绑（bind=False）
-    assert fake.calls[2][0] == "page_boot" and fake.calls[2][1] == TOKEN
-    assert fake.calls[2][2].startswith("dev") and fake.calls[2][3] is False
-    assert fake.calls[3] == ("quota", TOKEN)
+    assert fake.calls[3][0] == "page_boot" and fake.calls[3][1] == TOKEN
+    assert fake.calls[3][2].startswith("dev") and fake.calls[3][3] is False
+    assert fake.calls[4] == ("quota", TOKEN)
 
 
 async def test_checkin_binds_when_session_is_unbound(frozen_now):
@@ -426,7 +460,8 @@ async def test_checkin_reports_relogin_when_session_untrusted(frozen_now):
     assert "重新登录" in result.message
     assert "device_session_mismatch" in result.message
     # suspicious 态任何 device_id 都 400：不该白发一次 bind
-    assert [call[0] for call in fake.calls] == ["visit", "bills", "quota", "bills"]
+    assert [call[0] for call in fake.calls] == [
+        "daily_claim_state", "visit", "bills", "quota", "bills"]
 
 
 async def test_checkin_reports_already_when_grant_is_old(frozen_now):
@@ -448,12 +483,228 @@ async def test_checkin_without_token():
     assert not result.ok and "token" in result.message
 
 
+CLAIMABLE_STATE = {"enabled": True, "status": "claimable", "points": 300,
+                   "business_date_timestamp": 1762272000}
+
+
+async def test_checkin_claims_daily_points_when_claimable(frozen_now):
+    """现行口径：`claimable` → prepare + 裸领一次 → 成功。"""
+    fake = CheckinFakeClient(claim_state=CLAIMABLE_STATE)
+    result = await RaccoonProvider(client=fake).checkin(DATA)
+    assert result.ok and result.credit == 300
+    assert not result.already_checked_in
+    assert "每日积分 +300" in result.message
+    assert ("prepare_daily_claim", TOKEN) in fake.calls
+    assert ("claim_daily_points", TOKEN, "ct", "") in fake.calls
+    # 新口径不再走页面启动 / 流水
+    assert not [call for call in fake.calls if call[0] in ("visit", "bills")]
+
+
+async def test_checkin_claim_busy_is_failure_not_success(frozen_now):
+    """上游 503 claim_busy（1000208）不能让签到报成功。"""
+    fake = CheckinFakeClient(
+        claim_state=CLAIMABLE_STATE,
+        claim_error=UpstreamHTTPError(
+            503, b'{"biz_code":"POINTS_DAILY_CLAIM_BUSY","code":1000208}'))
+    result = await RaccoonProvider(client=fake).checkin(DATA)
+    assert not result.ok and not result.already_checked_in
+    assert result.retry_at == (int(NOW.timestamp())
+                               + raccoon_activity.CLAIM_BUSY_RETRY_SECONDS)
+
+
+async def test_checkin_claim_success_without_expire_date(frozen_now):
+    fake = CheckinFakeClient(
+        claim_state=CLAIMABLE_STATE,
+        claimed={"status": "claimed", "granted_points": 300,
+                 "available_points": 600})
+    result = await RaccoonProvider(client=fake).checkin(DATA)
+    assert result.ok and "到期" not in result.message
+
+
+async def test_checkin_uses_captcha_bridge(monkeypatch, frozen_now):
+    """配置侧车时：用解出的真参数领取，成功即返回，不再发占位值。"""
+    fake = CheckinFakeClient(claim_state=CLAIMABLE_STATE)
+
+    async def claim(token, claim_token, *, captcha_param=""):
+        fake.calls.append(("claim", token, claim_token, captcha_param))
+        if captcha_param == "SOLVED":
+            return {"status": "claimed", "granted_points": 300,
+                    "available_points": 600}
+        raise DailyClaimRejected(1000201)
+
+    async def solve(url, token, claim_token):
+        fake.calls.append(("solve", url, claim_token))
+        return "SOLVED"
+
+    fake.claim_daily_points = claim
+    monkeypatch.setattr(raccoon_captcha_bridge, "solve_captcha", solve)
+    provider = RaccoonProvider(client=fake, captcha_bridge_url="http://bridge")
+    result = await provider.checkin(DATA)
+    assert result.ok and result.credit == 300
+    assert ("solve", "http://bridge", "ct") in fake.calls
+    assert ("claim", TOKEN, "ct", "SOLVED") in fake.calls
+    # 成功之后不应再用占位值重试
+    assert [c for c in fake.calls if c[0] == "claim"] == [
+        ("claim", TOKEN, "ct", "SOLVED")]
+
+
+async def test_checkin_bridge_none_falls_back_to_placeholder(monkeypatch, frozen_now):
+    fake = CheckinFakeClient(claim_state=CLAIMABLE_STATE)
+
+    async def solve(url, token, claim_token):
+        return None
+
+    monkeypatch.setattr(raccoon_captcha_bridge, "solve_captcha", solve)
+    provider = RaccoonProvider(client=fake, captcha_bridge_url="http://bridge")
+    result = await provider.checkin(DATA)
+    assert result.ok  # 默认 fake 的 claim 成功
+    assert ("claim_daily_points", TOKEN, "ct", "") in fake.calls
+
+
+async def test_checkin_bridge_param_rejected_falls_back_to_placeholder(
+        monkeypatch, frozen_now):
+    """侧车给了参数但仍被拒（1000201）→ 再裸领一次，最终仍报手动。"""
+    fake = CheckinFakeClient(claim_state=CLAIMABLE_STATE)
+    calls: list[str] = []
+
+    async def claim(token, claim_token, *, captcha_param=""):
+        calls.append(captcha_param)
+        raise DailyClaimRejected(1000201)
+
+    async def solve(url, token, claim_token):
+        return "BAD"
+
+    fake.claim_daily_points = claim
+    monkeypatch.setattr(raccoon_captcha_bridge, "solve_captcha", solve)
+    provider = RaccoonProvider(client=fake, captcha_bridge_url="http://bridge")
+    result = await provider.checkin(DATA)
+    assert not result.ok and "手动领取" in result.message
+    assert calls == ["BAD", ""]
+
+
+async def test_checkin_reports_already_when_state_claimed(frozen_now):
+    state = {**CLAIMABLE_STATE, "status": "claimed"}
+    result = await RaccoonProvider(
+        client=CheckinFakeClient(claim_state=state)).checkin(DATA)
+    assert result.ok and result.already_checked_in and result.credit == 300
+    assert "已领取" in result.message
+
+
+async def test_checkin_reports_unavailable_state(frozen_now):
+    state = {**CLAIMABLE_STATE, "status": "expired"}
+    result = await RaccoonProvider(
+        client=CheckinFakeClient(claim_state=state)).checkin(DATA)
+    assert not result.ok and "不可领取" in result.message
+    assert result.retry_at is not None
+
+
+async def test_checkin_captcha_rejection_asks_manual(frozen_now):
+    """验证码过不了：报「网页端手动领取」，重试推到次日窗口。"""
+    fake = CheckinFakeClient(claim_state=CLAIMABLE_STATE,
+                             claim_error=DailyClaimRejected(1000201))
+    result = await RaccoonProvider(client=fake).checkin(DATA)
+    assert not result.ok and "手动领取" in result.message
+    assert result.retry_at == raccoon_activity.next_claim_window(NOW)
+
+
+async def test_checkin_already_claimed_code_is_success(frozen_now):
+    """并发重放 / 手工已领 → `alreadyClaimed` 按今日已签收口。"""
+    fake = CheckinFakeClient(claim_state=CLAIMABLE_STATE,
+                             claim_error=DailyClaimRejected(1000204))
+    result = await RaccoonProvider(client=fake).checkin(DATA)
+    assert result.ok and result.already_checked_in
+
+
+async def test_checkin_known_claim_error_retries_sooner(frozen_now):
+    fake = CheckinFakeClient(claim_state=CLAIMABLE_STATE,
+                             claim_error=DailyClaimRejected(1000206))
+    result = await RaccoonProvider(client=fake).checkin(DATA)
+    assert not result.ok and "领取失败" in result.message
+    assert result.retry_at == (int(NOW.timestamp())
+                               + raccoon_activity.CLAIM_RETRY_SECONDS)
+
+
+async def test_checkin_prepare_http_error_with_business_code(frozen_now):
+    fake = CheckinFakeClient(
+        claim_state=CLAIMABLE_STATE,
+        prepare_error=UpstreamHTTPError(400, b'{"code":1000206}'))
+    result = await RaccoonProvider(client=fake).checkin(DATA)
+    assert not result.ok and "领取失败" in result.message
+
+
+async def test_checkin_prepare_rejected_code(frozen_now):
+    """prepare 也可能直接回业务码（HTTP 200 + `code`）。"""
+    fake = CheckinFakeClient(claim_state=CLAIMABLE_STATE,
+                             prepare_error=DailyClaimRejected(1000206))
+    result = await RaccoonProvider(client=fake).checkin(DATA)
+    assert not result.ok and "领取失败" in result.message
+
+
+async def test_checkin_claim_http_error_with_business_code(frozen_now):
+    """claim 非 2xx 时正文业务码同样要翻译（如验证码不可用）。"""
+    fake = CheckinFakeClient(
+        claim_state=CLAIMABLE_STATE,
+        claim_error=UpstreamHTTPError(400, b'{"code":1000202}'))
+    result = await RaccoonProvider(client=fake).checkin(DATA)
+    assert not result.ok and "手动领取" in result.message
+
+
+async def test_checkin_prepare_http_error_without_code(frozen_now):
+    fake = CheckinFakeClient(
+        claim_state=CLAIMABLE_STATE,
+        prepare_error=UpstreamHTTPError(502, b"bad gateway"))
+    result = await RaccoonProvider(client=fake).checkin(DATA)
+    assert not result.ok and "HTTP 502" in result.message
+
+
+async def test_checkin_claim_protocol_violations(frozen_now):
+    prepare_bad = CheckinFakeClient(
+        claim_state=CLAIMABLE_STATE,
+        prepare_error=UpstreamProtocolViolation("bad"))
+    result = await RaccoonProvider(client=prepare_bad).checkin(DATA)
+    assert not result.ok and "准备响应格式异常" in result.message
+
+    claim_bad = CheckinFakeClient(
+        claim_state=CLAIMABLE_STATE,
+        claim_error=UpstreamProtocolViolation("bad"))
+    result = await RaccoonProvider(client=claim_bad).checkin(DATA)
+    assert not result.ok and "领取响应格式异常" in result.message
+
+
+async def test_checkin_falls_back_when_claim_state_unavailable(frozen_now):
+    """未灰度 / 读取失败 → 回落旧流水判定，不让账号整天报错。"""
+    fake = CheckinFakeClient(bills=[_grant()],
+                             claim_state_error=UpstreamHTTPError(500, b"boom"))
+    result = await RaccoonProvider(client=fake).checkin(DATA)
+    assert result.ok and result.credit == 300
+    assert ("visit", TOKEN) in fake.calls
+
+
+async def test_checkin_falls_back_when_claim_disabled(frozen_now):
+    fake = CheckinFakeClient(bills=[_grant()], claim_state={
+        "enabled": False, "status": "claimable", "points": 300})
+    result = await RaccoonProvider(client=fake).checkin(DATA)
+    assert result.ok and result.credit == 300
+    assert ("visit", TOKEN) in fake.calls
+
+
+async def test_checkin_falls_back_when_claim_state_not_an_object(frozen_now):
+    fake = CheckinFakeClient(bills=[_grant()], claim_state=[])
+    result = await RaccoonProvider(client=fake).checkin(DATA)
+    assert result.ok and result.credit == 300
+    assert ("visit", TOKEN) in fake.calls
+
+
 class BillsErrorClient(FakeClient):
     """只让 bills 失败（余额探测正常）：验证流水的失败会变成可读的签到失败。"""
 
     def __init__(self, error: Exception) -> None:
         super().__init__()
         self.error = error
+
+    async def fetch_daily_claim_state(self, token):
+        """返回空 = 未灰度 → 回落旧流水判定（本用例只测流水失败）。"""
+        return {}
 
     async def fetch_quota(self, token):
         # 余额探测必须成功：签到先摸余额触发懒发放，失败的是随后的流水
@@ -511,6 +762,33 @@ async def test_checkin_status_without_token():
     provider = RaccoonProvider(client=CheckinFakeClient())
     status = await provider.checkin_status({})
     assert status == {"active": False, "today_checked_in": False}
+
+
+async def test_checkin_status_prefers_daily_claim_state(frozen_now):
+    claimed = {**CLAIMABLE_STATE, "status": "claimed"}
+    status = await RaccoonProvider(
+        client=CheckinFakeClient(claim_state=claimed)).checkin_status(DATA)
+    assert status["active"] is True
+    assert status["today_checked_in"] is True
+    assert status["today_credit"] == 300
+    assert status["activity_name"] == "每日积分（网页端领取）"
+
+
+async def test_checkin_status_claimable_is_not_checked_in(frozen_now):
+    status = await RaccoonProvider(
+        client=CheckinFakeClient(claim_state=CLAIMABLE_STATE)).checkin_status(DATA)
+    assert status["active"] is True
+    assert status["today_checked_in"] is False
+    assert status["today_credit"] is None
+
+
+async def test_checkin_status_falls_back_on_state_error(frozen_now):
+    fake = CheckinFakeClient(bills=[_grant()],
+                             claim_state_error=UpstreamHTTPError(500, b"boom"))
+    status = await RaccoonProvider(client=fake).checkin_status(DATA)
+    assert status["today_checked_in"] is True
+    assert status["today_credit"] == 300
+    assert status["activity_name"] == "每日积分（当天网页登录后发放）"
 
 
 def test_checkin_scope_and_activity_scope_use_uid():

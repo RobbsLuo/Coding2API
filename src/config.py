@@ -197,6 +197,10 @@ class Settings(BaseSettings):
     # `xhx_token`）。白名单只为防误配，避免把用户的会话 JWT 发往未授权主机。
     raccoon_api_endpoint: str = "https://xiaohuanxiong.com"
     raccoon_allowed_endpoints: str = "https://xiaohuanxiong.com"
+    # 小浣熊每日积分领取的**可选**验证码侧车（`bridge/raccoon_captcha`）。
+    # 空 = 不启用：签到自动试领失败即提示「需网页端手动领取」。指向侧车后，
+    # 遇 `1000201 captcha_invalid` 会请它开浏览器过一次阿里云滑块。
+    raccoon_captcha_url: str = ""
     # WPS 灵犀：桌面端 agent-runtime 通路（三条请求一次对话），鉴权是 WPS 账号
     # cookie `wps_sid`。白名单同时收主域与 kdocs 回落域——对话面按这两个域
     # 顺序回落（kdocs 账号的集群在 lingxi.kdocs.cn），漏收会让回落直接 404。
@@ -234,8 +238,8 @@ class Settings(BaseSettings):
     # 站点区域：`cn`（国内站）或 `en`（国际站）。两套账号体系互不相通，
     # 写错会把 token 发往另一站（404/401），故取值在装配期校验。
     minimax_code_region: str = "cn"
-    # 静态模型表覆盖（上游无公开 /models）：`id:名称:上下文:输出`，逗号分隔。
-    # 留空 = 用内置表（见 provider/minimax_code/client.py 的 STATIC_MODELS）。
+    # 模型表覆盖（`id:名称:上下文:输出`，逗号分隔）。留空 = 先读上游公开
+    # `/mavis/api/v1/models`，失败回落内置静态表（见 MINIMAX_CODE_MODELS）。
     minimax_code_models: str = ""
     # Qoder（阿里，COSY 私有协议）：真实账号渠道，端点白名单防止误把带 COSY
     # 签名的请求发往未授权主机。默认取国内版；国际版改这两个值并把国际版域名
@@ -896,7 +900,7 @@ class Settings(BaseSettings):
 
     @cached_property
     def minimax_code_model_table(self) -> tuple[tuple[str, str, int, int], ...]:
-        """`MINIMAX_CODE_MODELS` → 静态模型表；空/非法段跳过（内置表兜底）。
+        """`MINIMAX_CODE_MODELS` → 覆盖模型表；空/非法段跳过（回落上游目录）。
 
         段格式 `id:名称:上下文:输出`。名称可省略（回落到 id），两个数字可省略
         （回落 0 = 未知上限）。解析宽松是刻意的：这张表只是展示与上限提示，

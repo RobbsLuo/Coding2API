@@ -82,6 +82,8 @@ def test_localize_en_checkin_success_phrases():
         "今日已签到": "already checked in today",
         "今日已签到（上游幂等，余额未变化）":
             "already checked in today (upstream is idempotent, balance unchanged)",
+        "今日已签到（每日积分已领取）":
+            "already checked in today (daily credits claimed)",
         "签到成功（活动响应异常）": "checked in (unexpected campaign response)",
         "今日暂无可领取的签到奖励": "no check-in reward to claim today",
         "签到成功，领到 5 积分": "checked in, earned 5 credits",
@@ -94,6 +96,34 @@ def test_localize_en_checkin_success_phrases():
     }
     for message, expected in cases.items():
         assert localize(message, "checkin_succeeded", "en") == expected
+
+
+def test_localize_en_daily_claim_failure_phrases():
+    """每日领取的新失败 / 手动提示必须译出，不能落到错误码兜底。"""
+    cases = {
+        "需在网页端手动领取每日积分（自动领取被安全验证拦截）":
+            "claim today's daily credits manually on the web portal "
+            "(automatic claim is blocked by verification)",
+        "今日每日积分不可领取（expired）":
+            "today's daily credits cannot be claimed (expired)",
+        "每日积分领取失败（HTTP 502），稍后重试":
+            "daily credit claim failed (HTTP 502), try again later",
+        "每日积分领取失败，稍后重试":
+            "daily credit claim failed, try again later",
+        "领取准备响应格式异常，稍后重试":
+            "unexpected daily-claim preparation response, try again later",
+        "领取响应格式异常，稍后重试":
+            "unexpected daily-claim response, try again later",
+    }
+    for message, expected in cases.items():
+        assert localize(message, "checkin_failed", "en") == expected
+    assert localize("每日积分领取繁忙（上游系统繁忙），稍后重试",
+                    "checkin_failed", "en") == (
+        "daily credit claim is busy upstream, try again later")
+    # reason 是变量，按原文回填（与其它模式一致）
+    assert localize("每日积分领取失败：领取凭证已失效，稍后重试",
+                    "checkin_failed", "en") == (
+        "daily credit claim failed: 领取凭证已失效, try again later")
 
 
 def test_localize_en_activity_phrases():

@@ -255,7 +255,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 - **未知模型静默回落默认模型**（实测）→ 两层拦截：发请求前按目录校验，回包首帧比对 `model` 回显，不一致直接失败。
 - **额度＝积分**：每笔请求扣 1 分（与 token 无关），每日 00:00 发 300 分（7 天有效）。`billing_effective_multiplier` 当倍率，**0 = 限免**（如 `sn-sensenova-6-8-flash`），调度优先选。
 - **额度明细**：上游分四个池（每日 / 奖励 / 月度 / 充值），套餐明细按发放流水逐笔展开（`type=income` 的 `daily_grant` / `reward_grant`）。上游不给逐笔剩余 → 每日积分按「到期早的先消耗」分摊（推断）；奖励积分实测「每日额度用光后才扣」，按发放额列。流水拿不到才退回四池。到期阶梯与明细同源，参与「快过期先用」排序。
-- **每日签到**：上游没有领取接口——300 积分在**当天第一次网页登录**时补发一笔 `daily_grant`（旧结论「00:00 自动发放、登录只是延期」已于 2026-11-18 真号复测推翻）。故「签到」= 页面访问 → 摸余额 → 读流水核对，**只认流水不看 HTTP 200**；**今天没有 `daily_grant` 就是失败**；凌晨 00:00~01:30 之间把重试推到 01:30 等账单同步。流水用 `type=income` 过滤（`type=all` 里消费流水会把每日发放挤出窗口）。
+- **每日签到**：2026-12 起上游改为**网页端手动领取每日积分**。状态读 `setting_info.daily_point_claim`（`claimable` 可领 / `claimed` 已领），可领时自动走 `daily-claim/prepare` → `daily-claim` 裸领一次。领取需要阿里云滑块 `captcha_param`（纯后端拿不到，只能发非空占位值；空串会被判请求体非法）：验证码失败明确提示「需在网页端手动领取」，重试推到次日，不每轮空锤；`alreadyClaimed` 按已签收口；`503 claim_busy` 不算成功，半小时后重试。可选验证码侧车 `bridge/raccoon_captcha`（Playwright，宿主机原生运行，不并入主镜像）：不配置 `RACCOON_CAPTCHA_URL` 时行为不变；配置后自动过滑块，失败仍回落手动提示。未灰度账号回落旧口径（当天登录补发 `daily_grant`，只认流水不看 HTTP 200，今天没有即失败）。
 - **会话需重登 vs 只差绑定**（`GET /api/web/auth/v1/user_info` 的 `trusted_device`）：`device_bind_state=suspicious`（`reason=device_session_mismatch`）/ `needs_relogin=true` → 会话已绑在别的设备，心跳恒回 `400 200811 device_bind_required`、当天无 `daily_grant`，且**无自愈通道**（`devices_current_bind` 同样 400；`refresh` 只换回同一张 token），签到与活跃上报直接写「需在网页端重新登录后重新导入凭据」。而 `device_bind_state=unbound`（`session_without_bound_device`，此时 `trusted` 必为 `false`）**只差一次绑定**：签到会调 `devices_current_bind` 绑一次，绑完即 `trusted=true`、当天积分随之到账——**这两种状态不能合并判定**，否则新导入账号的 bind 入口被挡死，永远报「需重登」。**重复 bind 会永久锁死账号**：上游首次绑定自行分配 device_id，之后若再拿派生值去 bind 会被判 `device_session_mismatch`（此后 bind/心跳恒 400），故已绑会话一律沿用 `user_info` 里那台设备、不再 bind。
 - **按需登录（可选，默认关）**：凭证行「更多操作 → 账号密码」填手机号与密码（也可在导入 JSON 带 `phone`/`password` / `phone_number`），打开 `RACCOON_AUTO_LOGIN` 后，签到发现「今天没发」就调 `POST /api/web/auth/v1/login_with_password` 换新会话并重核。实测口径：`phone`/`password` 走 **AES-CFB（key `senseraccoon2023`、16 字节随机 IV 前置、Base64）**，密码 ≥8 位，**不需要验证码**。限制：每天每凭证最多一次；上游拒绝（`200004 phone_or_password_verify_error`）→ 标「需重新登录」并停手；`password_status=unset` 的账号填了也登不进。接口 `PUT /api/credentials/{id}/login-secret`（都留空 = 清除），密码加密落库、**不回显**、导出不含。登录成功后调 `devices_current_bind` 绑新会话（不绑则 `trusted=false`、心跳恒 400）；绑定失败不判登录失败。`derive_device_id` ≤64 字符（上游对超长回 `500 value too long for character varying(64)`）。
 - **活跃上报**：`POST /api/web/auth/v1/devices_current_heartbeat`，补 `x-client-*` 头族即 200、幂等。默认关，与 CodeBuddy 共用 `ACTIVITY_REPORT_ENABLED` / `ACTIVITY_REPORT_HOUR`。
@@ -340,23 +340,44 @@ MiniMax Code 桌面端的 OAuth 档（PROPOSAL §8.4）。**与「M Plan 订阅 
   与官方客户端同口径：`client_id=mcode-public`、`scope=agent.default`、
   `audience=agent-backend`，主机 `account.minimax.cn`（国际站 `account.minimax.io`，
   由 `MINIMAX_CODE_REGION` 决定）。两个上游怪癖已处理：无 `device_code` 时轮询参数
-  换 `user_code`；`interval` 是毫秒（自动折算成秒）。手工导入贴
-  `{"access_token": "…", "refresh_token": "…"}` 也可。
+  换 `user_code`；`interval` 是毫秒（自动折算成秒）。登录后读
+  `data.userInfo.{userID,name}` 补账号身份，昵称优先用上游 `name`（缺失用打码
+  手机号/账号 id），不再是清一色「MiniMax Code」。手工导入贴
+  `{"access_token": "…", "refresh_token": "…"}` 也可（昵称可手填）。
 - **聊天**：`{region host}/mavis/api/v1/llm/v1/messages`，标准 Anthropic Messages
   （复用 `provider/generic/protocol.py` 的载荷翻译与 SSE 解析）。头族伪装官方桌面端
-  （`X-Mavis-*` / `MiniMaxAgent` UA）。
-- **模型**：上游无公开 `/models` → 内置静态表；`MINIMAX_CODE_MODELS` 可覆盖，
-  格式 `id:名称:上下文:输出`（名称与两个数字可省略）。
-- **额度**：`coding_plan/remains` 两跳（先 `get_user_extra_info` 取 `workspace_type=0`
-  的个人 workspace，再 `get_membership_info` 取 `op_group_id`）。真实响应是
-  `model_remains[]` 的**百分比**口径（`current_interval_*` 5 小时窗、`current_weekly_*`
-  周窗），取最紧的窗口当整体额度；拿不到 `account_id` / `groupId` 时返回
-  **未知**（`probe_failed`），绝不返回「已耗尽」。
-- **签到**：`signin/status` / `signin/claim`（主机 `agent.minimaxi.com`）。响应缺
-  `data` 视为协议违规而非「已签到」——否则任务会按成功封账到当天，用户当天再也签不了。
+  （`X-Mavis-*` / `MiniMaxAgent` UA）。`M3.1-Flash` / `M4` 是 `forced_on` 模型，
+  上游拒绝 `thinking.type=disabled`；请求没显式带 `thinking` 时自动补
+  `{"type": "adaptive"}`（否则会被当成关闭思考回 400）。
+- **模型**：先读上游公开目录 `{region host}/mavis/api/v1/models?region=&buildEnv=prod`
+  （桌面端同款，按 `model_order` / `whitelist` 过滤 `enabled:false`），再按当前
+  凭证的 `get_membership_info.model_display.access_state` 只保留 `available`——
+  免费档的 `M4` 标 `upgrade`，展示出来也只会 402。目录/会员接口失败才回落
+  内置静态表；`MINIMAX_CODE_MODELS` 可整体覆盖，格式 `id:名称:上下文:输出`
+  （名称与两个数字可省略）。免费积分实际只能打 `M3.1-Flash`，`M4` / `M3` 需要
+  M Plan 或购买积分。
+- **额度**：四级兜底。① 现行路径 `token_plan_credit`（OAuth）取 `sk-cp-` 计划 key，
+  再读 `{open-platform}/v1/token_plan/remains`（M Plan 的 5h/周窗口）；② 旧
+  `coding_plan/remains`（OAuth + `X-Group-Id`）；③ **积分账本**
+  `{matrix}/minimax-cloud/api/v1/credit/details`——免费账号的唯一真实余额，逐笔
+  给 `granted_amount` / `remaining_amount` / `expire_at_ms`，因此还能生成
+  **到期阶梯**（调度优先花快过期的积分）；④ 汇总
+  `get_membership_info.op_credit_summary.total_remaining_amount` 兜底
+  （`token_plan_credit` 的 `total_credits` 对免费号恒为 0，不能拿它判余额）。
+  M Plan 窗口响应是 `model_remains[]` 的**百分比**口径（`current_interval_*` 5
+  小时窗、`current_weekly_*` 周窗；兼容老协议的 `*_used_percent` 字符串与
+  `usage_count` 剩余量），取最紧的窗口当整体额度；全部来源都失败才返回**未知**
+  （`probe_failed`），绝不返回「已耗尽」。
+- **签到**：`signin/status` / `signin/claim`（主机 `agent.minimaxi.com`）。query 里的
+  `user_id` **必须是数字 `realUserID`**（官方 `resolveAuth` 以它为签到前提）——
+  传短 `userID` 或空串时上游仍回 200，但发放会落到别的口径，表现正是「签到成功、
+  积分账本里没有这笔」。响应缺 `data` 或缺 `claim_result` 都视为协议违规而非
+  「已签到」——否则任务会按成功封账到当天，用户当天再也签不了。
 - **刷新**：refresh_token 一次性轮转 → 整份写回。
-- **错误分类**：401/403 → `DEAD`；402 → `CREDIT`；400/404/422 → `INVALID`；
-  429 → `SOFT`；5xx → `OTHER`；业务码 `1000048` → 需重新登录。
+- **错误分类**：401/403 → `DEAD`；402 → `CREDIT`，但账号**还有积分**时会降级为
+  模型级 `BLOCKED`——免费号请求 M4 回 402 时 M3.1-Flash 同一时刻可用，按账号级
+  冷却会把整个号锁到次日 04:00；400/404/422 → `INVALID`；429 → `SOFT`；5xx →
+  `OTHER`；业务码 `1000048` → 需重新登录。
 - **ToS 灰区**：复用桌面端 OAuth 并伪装官方头族，官方 FAQ 只说「可多工具同时使用、
   额度共享」，未明确允许第三方中转，见 `provider/tos.py`。
 
@@ -816,7 +837,7 @@ uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqli
 | `MINIMAX_CODE_OAUTH_ENDPOINT` | `https://account.minimax.cn` | MiniMax Code 登录地址 |
 | `MINIMAX_CODE_ALLOWED_ENDPOINTS` | `https://agent.minimax.cn,https://account.minimax.cn,https://agent.minimaxi.com,https://www.minimaxi.com` | MiniMax Code 白名单（OAuth token 不能发往未授权主机） |
 | `MINIMAX_CODE_REGION` | `cn` | `cn` / `en`；写错装配期报错（两套账号体系互不相通） |
-| `MINIMAX_CODE_MODELS` | 空 | 静态模型表覆盖，`id:名称:上下文:输出`，逗号分隔；空 = 内置表 |
+| `MINIMAX_CODE_MODELS` | 空 | 模型表覆盖，`id:名称:上下文:输出`，逗号分隔；空 = 读上游公开目录、失败回落内置表 |
 | `MINIMAX_CODE_CHAT_MIN_INTERVAL` | `0` | MiniMax Code 聊天最小间隔；可热更 |
 | `QODER_CHAT_MIN_INTERVAL` | `5` | Qoder 节流；可热更 |
 | `CODEARTS_CHAT_MIN_INTERVAL` | `5` | CodeArts 节流；可热更 |

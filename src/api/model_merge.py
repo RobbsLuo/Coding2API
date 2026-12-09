@@ -74,6 +74,7 @@ from ..provider.naming import (
     model_key_variants,
     name_matches,
     normalize_model_key,
+    synonym_aliases_for,
 )
 
 logger = logging.getLogger(__name__)
@@ -533,6 +534,9 @@ def _register_entry_alias(entry: dict[str, Any], provider_id: str,
     raw_id = entry["raw_ids"][provider_id]
     provider_aliases = aliases.setdefault(provider_id, {})
     keys = [entry["id"].lower(), raw_id.lower()]
+    # 归一键收敛前用过的对外 id 继续可路由：`MODEL_SYNONYMS` 把
+    # `m3.1-flash` 并进 `minimax-m3.1-flash` 后，存了旧 id 的客户端不能 400。
+    keys.extend(sorted(synonym_aliases_for(entry["id"].lower())))
     # 「按展示名入键」的渠道额外登记展示名键：用户按 `Kimi K3` 或
     # `kimi-k3` 直连都能落到该渠道。不登记同渠道重名项（CB 的
     # `hy4-preview` / `hy4-preview-x` 都叫「Hy4 Preview」，登记任一个

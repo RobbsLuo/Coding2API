@@ -10,10 +10,18 @@
 
 ### Added
 
-- 新增第 14 个内置渠道 `minimax_code`（MiniMax Code 桌面端 OAuth 档）：设备码 + PKCE 登录轨，聊天走 `{region}/mavis/api/v1/llm/v1/messages`（标准 Anthropic Messages，载荷翻译与 SSE 解析复用 `provider/generic/protocol.py`），额度走 `coding_plan/remains` 两跳（个人 workspace → `op_group_id`，`model_remains[]` 百分比口径），另有每日签到（`signin/status|claim`）。**与「M Plan 订阅 Key」是两条通道**：付费订阅 Key 走官方公开端点，配 `GENERIC_CHANNELS=名字=https://api.minimax.cn/anthropic#anthropic` 即可；本渠道花的是官方限「仅 MiniMax Code 使用」的签到积分。拿不到 `account_id` / `groupId` 时额度判「未知」而非「耗尽」；签到响应缺 `data` 判协议违规而非「已签到」（否则任务按成功封账到当天）。新增 `MINIMAX_CODE_*` 六个配置项，`MINIMAX_CODE_REGION` 写错装配期即报错。ToS 记 `gray`。
+- 新增第 14 个内置渠道 `minimax_code`（MiniMax Code 桌面端 OAuth 档）：设备码 + PKCE 登录轨，聊天走 `{region}/mavis/api/v1/llm/v1/messages`（标准 Anthropic Messages，载荷翻译与 SSE 解析复用 `provider/generic/protocol.py`），额度四级兜底（`token_plan/remains` → 旧 `coding_plan/remains` → 积分账本 `credit/details` → 会员汇总，见下方 Fixed），模型优先读上游公开目录，另有每日签到（`signin/status|claim`）。**与「M Plan 订阅 Key」是两条通道**：付费订阅 Key 走官方公开端点，配 `GENERIC_CHANNELS=名字=https://api.minimax.cn/anthropic#anthropic` 即可；本渠道花的是官方限「仅 MiniMax Code 使用」的签到积分。拿不到 `account_id` / `groupId` 时额度判「未知」而非「耗尽」；签到响应缺 `data` 判协议违规而非「已签到」（否则任务按成功封账到当天）。新增 `MINIMAX_CODE_*` 六个配置项，`MINIMAX_CODE_REGION` 写错装配期即报错。ToS 记 `gray`。
+
+### Changed
+
+- 新增可选的小浣熊领取验证码侧车 `bridge/raccoon_captcha`（Playwright + 阿里云滑块），宿主机原生运行、不并入主镜像；主服务配置 `RACCOON_CAPTCHA_URL` 后，签到遇 `1000201 captcha_invalid` 会先请侧车过一次滑块，求解失败/未配置仍回落「需网页端手动领取」。
+- 小浣熊签到改为上游现行的「网页端手动领取每日积分」：状态源为 `setting_info.daily_point_claim`，`claimable` 时自动 `daily-claim/prepare` → `daily-claim` 裸领一次；阿里云滑块 `captcha_param` 纯后端拿不到，领取体必须带非空占位值（空串会被上游判 `400 100000` 请求体非法），验证码失败明确提示「需在网页端手动领取」并推到次日重试，`alreadyClaimed` 按已签收口，`503 claim_busy` 不算成功、半小时后重试；未灰度账号回落旧流水判定（`daily_grant`），避免灰度期误报。
 
 ### Fixed
 
+- `minimax_code` 的模型对外 id 与其余渠道收敛：桌面端目录只给短名（`M3.1-Flash` / `M3` / `M4`），此前会多出一条 `m3.1-flash`，与 trae / qoder / codebuddy / raccoon 的 `minimax-m3.1-flash` 是同一模型却分成两条条目；现在 `MODEL_SYNONYMS` 把它们并成 `minimax-m3.1-flash`（`m3` / `m4` 同理），旧 id 仍登记为别名可直连。
+- `minimax_code` 的 402 不再无条件锁整个账号：账号仍有积分（`quota_remaining > 0`）时只对触发模型做负缓存（`BLOCKED`）——免费号请求 M4 会回 402 `insufficient_balance_error`，而同一时刻 M3.1-Flash 正常，此前按 `CREDIT` 把整条凭证锁到次日 04:00（实测 12:17 一次 M4 请求让 799 积分的号全天不可用）。账号确实为 0 积分时仍按原口径冷却到次日。
+- `minimax_code` 按上游 2026-12 的协议修正四处：① 聊天对 `M3.1-Flash` / `M4` 这类 `forced_on` 模型自动补 `thinking={"type":"adaptive"}`——不带该字段会被上游当成「关闭思考」回 400，表现为整条渠道不可用；② 模型表改为先读公开目录 `/mavis/api/v1/models`（`model_order` / `whitelist` / `enabled`，上下文取 1M 硬上限），失败才回落静态表，并按 `get_membership_info.model_display.access_state` 只保留当前账号可用的模型（免费档的 `M4` 标 `upgrade`，不再展示后 402），静态表同步为现行的 `M4` / `M3.1-Flash` / `M3`；③ 额度改为 `token_plan_credit` 取 `sk-cp-` 计划 key → `/v1/token_plan/remains`，旧 `coding_plan/remains` 兜底，免费账号回落 `get_membership_info.op_credit_summary.total_remaining_amount`（`token_plan_credit` 的 `total_credits` 对免费号恒为 0），不再一律判「无法获取」；④ 账号身份改读 `data.userInfo.{userID,name,realUserID}`，`account_id` 不再恒为空，登录昵称用上游 `name`（缺失用打码手机号/账号 id），凭证列表不再清一色「MiniMax Code」；⑤ **签到必须带数字 `realUserID`**：此前 query 传短 `userID`（登录早期甚至传空串），上游照回 200 但发放落到别处，症状是「签到成功、积分账本里没有这笔」，`claim_result` 缺失时也不再当成功；⑥ 额度新增积分账本 `credit/details`（逐笔剩余 + 到期，生成到期阶梯）作为免费账号的首选来源，会员汇总降为兜底。
 - Gemini 原生出口 `/v1beta/*` 与 `GET /v1beta/openai/models` 别名此前不产生请求访问日志行（前缀表漏了 `v1beta/`），现与 `/api`、`/v1`、`/anthropic` 一致记录（COD-140）。
 - 账号级风控（`restricted`）在**冷却期内**的重复命中不再升级退避：同一批在途请求的迟到响应（实测 2026-12-08 21:08:52 小浣熊 055920 首撞 200109 写入 3h，一个 61s 后才回来的并发请求把 `err_count` 从 1 抬到 2 → 6h）和人工强制恢复后的重放会把一次命中链越拖越长；现在只保留原冷却（上游点名更晚的恢复时刻仍可延长），冷却到期后的再次命中才按次数翻倍。
 - SPA 兜底路由的写方法前缀补齐 `v1beta`：`POST/PUT/PATCH/DELETE /v1beta`（无尾斜杠）不再落回 SPA 返回 200 + HTML，与 GET `/v1beta`、任意方法 `/v1beta/` 统一回 JSON 404。

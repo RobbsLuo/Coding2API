@@ -21,9 +21,14 @@ def test_from_dict_defaults_and_aliases():
     assert aliased.access_token == "t"
 
     nested = MiniMaxCodeCredential.from_dict({
-        "access_token": "at", "real_user_id": "u1", "nickname": "n",
+        "access_token": "at", "account_id": "u1", "nickname": "n",
         "expires_at": 123})
     assert (nested.account_id, nested.account, nested.expires_at) == ("u1", "n", 123)
+
+    # 短 `userID` 与数字 `realUserID` 是两个字段，不能互相顶替
+    both = MiniMaxCodeCredential.from_dict({
+        "access_token": "at", "userId": "short", "real_user_id": "123456789"})
+    assert (both.account_id, both.real_user_id) == ("short", "123456789")
 
 
 def test_from_dict_rejects_unknown_region_and_bad_expires():
@@ -44,9 +49,10 @@ def test_to_dict_drops_empty_fields():
 
     full = MiniMaxCodeCredential(access_token="at", refresh_token="rt",
                                  expires_at=9, account="a@b", account_id="u1",
-                                 region="en").to_dict()
+                                 real_user_id="123456789", region="en").to_dict()
     assert full["refresh_token"] == "rt"
     assert full["account_id"] == "u1"
+    assert full["real_user_id"] == "123456789"
     assert full["region"] == "en"
 
 
@@ -93,11 +99,17 @@ def test_sanitized_strips_header_unsafe_bytes():
 
 def test_credential_from_token_computes_expiry_and_keeps_old():
     old = MiniMaxCodeCredential(access_token="at1", refresh_token="rt1",
-                                account="a@b", account_id="u1", region="en")
+                                account="a@b", account_id="u1",
+                                real_user_id="123456789", region="en")
     refreshed = credential_from_token(
         {"access_token": "at2", "expires_in": 60}, "at2", old=old)
     assert refreshed.refresh_token == "rt1"       # 上游没给新值就沿用
     assert refreshed.account_id == "u1"
+    assert refreshed.real_user_id == "123456789"
+    # token 响应直接带 realUserID 时用它，不回落旧值
+    direct = credential_from_token(
+        {"access_token": "at2", "real_user_id": "987654321"}, "at2", old=old)
+    assert direct.real_user_id == "987654321"
     assert refreshed.region == "en"
     assert refreshed.expires_at > 0
 

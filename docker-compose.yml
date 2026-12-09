@@ -204,6 +204,8 @@ services:
       # 防误配（避免把用户的会话 JWT 发往未授权主机）。
       RACCOON_API_ENDPOINT: ${RACCOON_API_ENDPOINT:-https://xiaohuanxiong.com}
       RACCOON_ALLOWED_ENDPOINTS: ${RACCOON_ALLOWED_ENDPOINTS:-https://xiaohuanxiong.com}
+      # 可选：小浣熊领取验证码侧车（宿主机原生运行，见 bridge/raccoon_captcha/README.md）。空=不启用。
+      RACCOON_CAPTCHA_URL: ${RACCOON_CAPTCHA_URL:-}
       # WPS 灵犀：桌面端 agent-runtime 私有通路，鉴权是 WPS 账号 cookie。
       # 白名单必须同时含主域与 kdocs 回落域（对话面按这两个域顺序回落）。
       LINGXI_API_ENDPOINT: ${LINGXI_API_ENDPOINT:-https://lingxi.wps.cn}

@@ -13,6 +13,7 @@ from src.provider.naming import (
     model_key_variants,
     name_matches,
     normalize_model_key,
+    synonym_aliases_for,
 )
 
 
@@ -388,3 +389,24 @@ class TestCrossChannelAlignment:
         for alias, (key, display) in MODEL_SYNONYMS.items():
             assert normalize_model_key(display) == key
             assert normalize_model_key(alias) == key
+
+
+def test_minimax_code_short_name_collapses_to_vendor_prefixed_key():
+    """桌面端短名 `M3.1-Flash` 与其余渠道 `MiniMax-M3.1-Flash` 是同一模型。
+
+    只收敛短名（m3.1-flash / m3 / m4），全名本身不动；旧短 id 仍要能路由，
+    故 `synonym_aliases_for` 要能反查回去。
+    """
+    assert normalize_model_key("M3.1-Flash") == "minimax-m3.1-flash"
+    assert normalize_model_key("M3.1-Flash") == \
+        normalize_model_key("MiniMax-M3.1-Flash")
+    assert normalize_model_key("M3") == "minimax-m3"
+    assert normalize_model_key("M4") == "minimax-m4"
+    assert display_model_name("M3.1-Flash") == "MiniMax M3.1 Flash"
+    # 收敛前的对外 id 仍要登记为别名，否则存量客户端立刻 400
+    assert synonym_aliases_for("minimax-m3.1-flash") == {"m3.1-flash"}
+    assert synonym_aliases_for("minimax-m3") == {"m3"}
+    assert synonym_aliases_for("minimax-m4") == {"m4"}
+    assert synonym_aliases_for("deepseek-v4.1-flash") == {
+        "deepseek-flash", "deepseek-v4-1-flash-1017"}
+    assert synonym_aliases_for("qwen3.8-max") == frozenset()

@@ -807,7 +807,8 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
         "raccoon": RaccoonProvider(
             client=RaccoonClient(host=_raccoon_endpoint(config),
                                  proxy=proxies.get("raccoon")),
-            pacer=raccoon_pacer),
+            pacer=raccoon_pacer,
+            captcha_bridge_url=config.raccoon_captcha_url),
         "lingxi": LingxiProvider(
             client=LingxiClient(host=_lingxi_endpoint(config),
                                 proxy=proxies.get("lingxi")),
