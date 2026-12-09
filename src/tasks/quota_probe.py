@@ -11,6 +11,12 @@ from ..provider.base import Quota
 from ..provider.probe_failure import relogin_reason
 from ..request_context import credential_scope
 from . import TaskReport
+from .failure_ledger import (
+    DECRYPT_HINT,
+    KIND_CREDENTIAL_DECRYPT,
+    KIND_PROBE_FAILED,
+    BackgroundFailureLedger,
+)
 from .pacer import Pacer
 
 logger = logging.getLogger(__name__)
@@ -20,10 +26,14 @@ class QuotaProbeTask:
     """周期额度探测 → 写回 credentials.quota_* 与 health。"""
 
     def __init__(self, credentials: CredentialRepository, providers: dict,
-                 pacer: Pacer | None = None) -> None:
+                 pacer: Pacer | None = None,
+                 ledger: BackgroundFailureLedger | None = None) -> None:
         self._credentials = credentials
         self._providers = providers
         self._pacer = pacer
+        # 失败可见性（COD-145）：解不开 / 探测失败按三元组聚合进告警与健康摘要。
+        # None = 不落库（老调用方与测试保持原行为）。
+        self._ledger = ledger
 
     async def run_once(self, *, apply_pacing: bool = True) -> TaskReport:
         report = TaskReport()
@@ -44,8 +54,13 @@ class QuotaProbeTask:
             try:
                 data = self._credentials.credential_data(candidate.credential_id)
             except CredentialDecryptError:
-                logger.error("额度探测跳过 %s：凭证解密失败（APP_SECRET 是否被更换过？）",
-                             candidate.credential_id)
+                logger.error("额度探测跳过 %s：凭证解密失败（%s）",
+                             candidate.credential_id, DECRYPT_HINT)
+                if self._ledger is not None:
+                    self._ledger.record(task="quota_probe",
+                                        credential_id=candidate.credential_id,
+                                        kind=KIND_CREDENTIAL_DECRYPT,
+                                        hint=DECRYPT_HINT)
                 report.skipped += 1
                 continue
             if data is None:
@@ -61,6 +76,11 @@ class QuotaProbeTask:
             except Exception as error:  # noqa: BLE001 - 探测失败不能中断整批
                 logger.warning("quota probe failed for %s: %s", candidate.credential_id,
                                error_text(error))
+                if self._ledger is not None:
+                    # 只落错误类别，不落异常原文（可能含上游响应 / 请求 URL）。
+                    self._ledger.record(task="quota_probe",
+                                        credential_id=candidate.credential_id,
+                                        kind=KIND_PROBE_FAILED)
                 reason = relogin_reason(candidate.provider, error, provider)
                 if reason:
                     # DEAD 是确定性的登录态死亡：端口探测已经证实，留着它

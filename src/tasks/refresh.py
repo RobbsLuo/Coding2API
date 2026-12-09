@@ -18,6 +18,12 @@ from ..error_text import error_text
 from ..provider.base import UpstreamReloginRequired
 from ..request_context import credential_scope
 from . import TaskReport
+from .failure_ledger import (
+    DECRYPT_HINT,
+    KIND_CREDENTIAL_DECRYPT,
+    KIND_PROBE_FAILED,
+    BackgroundFailureLedger,
+)
 from .pacer import Pacer
 
 logger = logging.getLogger(__name__)
@@ -31,12 +37,15 @@ class RefreshTask:
 
     def __init__(self, credentials: CredentialRepository, providers: dict,
                  *, skew_seconds: int, now: Callable[[], int] | None = None,
-                 pacer: Pacer | None = None) -> None:
+                 pacer: Pacer | None = None,
+                 ledger: BackgroundFailureLedger | None = None) -> None:
         self._credentials = credentials
         self._providers = providers
         self.skew_seconds = skew_seconds
         self._now = now or (lambda: int(time.time()))
         self._pacer = pacer
+        # 失败可见性（COD-145）：解不开 / 刷新失败按三元组聚合进告警与健康摘要。
+        self._ledger = ledger
 
     async def run_once(self) -> TaskReport:
         report = TaskReport()
@@ -53,8 +62,10 @@ class RefreshTask:
             try:
                 data = self._credentials.credential_data(candidate.credential_id)
             except CredentialDecryptError:
-                logger.error("预刷新跳过 %s：凭证解密失败（APP_SECRET 是否被更换过？）",
-                             candidate.credential_id)
+                logger.error("预刷新跳过 %s：凭证解密失败（%s）",
+                             candidate.credential_id, DECRYPT_HINT)
+                self._record_failure(candidate.credential_id, KIND_CREDENTIAL_DECRYPT,
+                                     DECRYPT_HINT)
                 report.skipped += 1
                 continue
             if provider is None or data is None:
@@ -76,8 +87,10 @@ class RefreshTask:
                 try:
                     data = self._credentials.credential_data(candidate.credential_id)
                 except CredentialDecryptError:
-                    logger.error("预刷新跳过 %s：凭证解密失败（APP_SECRET 是否被更换过？）",
-                                 candidate.credential_id)
+                    logger.error("预刷新跳过 %s：凭证解密失败（%s）",
+                                 candidate.credential_id, DECRYPT_HINT)
+                    self._record_failure(candidate.credential_id,
+                                         KIND_CREDENTIAL_DECRYPT, DECRYPT_HINT)
                     report.skipped += 1
                     continue
                 if data is None:
@@ -103,12 +116,21 @@ class RefreshTask:
                 except Exception as error:  # noqa: BLE001
                     logger.warning("refresh failed for %s: %s",
                                    candidate.credential_id, error_text(error))
+                    # 只落错误类别，不落异常原文（可能含上游响应）。
+                    self._record_failure(candidate.credential_id, KIND_PROBE_FAILED)
                     report.failed += 1
                     continue
                 # 先持久化轮换后的 token，再同步账号（AGENTS.md 顺序约束）
                 self._credentials.save_credential_data(candidate.credential_id, refreshed)
             report.succeeded += 1
         return report
+
+
+    def _record_failure(self, credential_id: str, kind: str, hint: str = "") -> None:
+        """记一次失败到运维可见性账本（未装配时 no-op）。"""
+        if self._ledger is not None:
+            self._ledger.record(task="refresh", credential_id=credential_id,
+                                kind=kind, hint=hint)
 
 
 def _needs_refresh(provider, data: dict, skew_seconds: int, now: int) -> bool:

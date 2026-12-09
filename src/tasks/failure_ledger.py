@@ -1,0 +1,146 @@
+"""后台任务失败的运维可见性：三元组聚合 + 阈值升级成告警。
+
+**为什么需要**（COD-145）：失败归因面板只聚合 `usage_events`（真实请求），
+而后台任务（额度探测 / 预刷新 / 模型探活）里「凭证解不开」这类失败早先只落
+一条 `logger.error`——两枚凭证解密失败 8 小时，面板一条都没有，只能翻日志。
+
+口径（与需求一致，**不污染请求侧**）：
+- 聚合键 = `(task, 脱敏凭证标识, 错误类别)`：同一 task+凭证在窗口内重复失败
+  只累加次数，不新增记录（避免每轮刷一条）。
+- 凭证标识只存 id 前 12 位（`cred_783779b`），不落明文异常消息。
+- 告警升级：同一三元组累计 ≥ `escalate_after` 次，或同一 `(task, 类别)` 波及
+  ≥ `escalate_credentials` 个凭证，才写 `alert_events`；前两次仅计数。
+- **不写 `usage_events` / 不影响 `window_error_rate`**：那是按请求的口径，
+  后台失败混进去会把失败率与告警阈值一起带偏。
+
+落库复用 `AlertRepository`（`rule="task_failed"`，scope 为该三元组，与告警任务
+自己按任务 key 落的行互不冲突），因此管理台「站内告警记录」与侧栏角标无需改动。
+`entries()` 供 `/api/tasks` 的健康摘要下发。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from typing import Any
+
+from .alerting import SEVERITY_WARNING
+
+# 落库使用的规则名：复用「后台任务连续失败」的展示名与筛选语义。
+RULE = "task_failed"
+
+# 错误类别（受控字符串，绝不写异常原文或上游响应）。
+KIND_CREDENTIAL_DECRYPT = "credential_decrypt"
+KIND_PROBE_FAILED = "probe_failed"
+
+# 解密失败的诊断提示：只诊断，绝不自动轮换密钥、删改或重建凭证。
+DECRYPT_HINT = "APP_SECRET 可能已轮换，需要重录凭证"
+
+# 凭证标识截断长度：只存前缀，够定位又不落全量内部 id。
+CREDENTIAL_PREFIX = 12
+
+
+def short_credential(credential_id: str) -> str:
+    """凭证 id → 前 12 位截断形式（落库与展示统一口径）。"""
+    return credential_id[:CREDENTIAL_PREFIX]
+
+
+class BackgroundFailureLedger:
+    """进程内聚合（重启归零）+ 阈值升级写 `alert_events`。
+
+    计数不落库：它描述「最近窗口内重复了几次」，与 `TaskStatusStore` 的连续
+    失败计数同范式——重启后重新累积，不编造重启前的历史。已升级的告警本身
+    落在 `alert_events` 里，重启不丢。
+    """
+
+    def __init__(self, alerts: Any = None, *,
+                 window_seconds: int = 3600,
+                 escalate_after: int = 3,
+                 escalate_credentials: int = 2,
+                 silence_seconds: int = 1800,
+                 now: Callable[[], float] | None = None) -> None:
+        # None = 不落库（老调用方 / 测试保持原行为），只做进程内聚合。
+        self._alerts = alerts
+        self._window = max(1, int(window_seconds))
+        self._escalate_after = max(1, int(escalate_after))
+        self._escalate_credentials = max(1, int(escalate_credentials))
+        self._silence = max(0, int(silence_seconds))
+        self._now = now or time.time
+        # (task, 凭证前缀, 类别) → 聚合记录。
+        self._entries: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+    def record(self, *, task: str, credential_id: str | None,
+               kind: str, hint: str = "") -> None:
+        """记一次后台失败并按阈值决定是否升级成告警。"""
+        now = int(self._now())
+        credential = short_credential(credential_id) if credential_id else ""
+        key = (task, credential, kind)
+        entry = self._entries.get(key)
+        # 窗口外的旧计数不再累加：否则「一天前失败两次 + 今天一次」会被误判
+        # 成「连续三次」直接升级告警。
+        if entry is None or now - entry["last_ts"] > self._window:
+            entry = {"task": task, "credential": credential, "kind": kind,
+                     "count": 0, "first_ts": now, "last_ts": now,
+                     "hint": hint, "alerting": False}
+            self._entries[key] = entry
+        entry["count"] += 1
+        entry["last_ts"] = now
+        if hint:
+            entry["hint"] = hint
+        spread = len({k[1] for k in self._entries
+                      if k[0] == task and k[2] == kind})
+        if entry["count"] < self._escalate_after and spread < self._escalate_credentials:
+            return
+        # 已达阈值：`alerting` 先置真（摘要要说「在告警中」），落库本身受
+        # 静默窗去重——同一条三元组在窗口内不重复刷记录。
+        # 「波及 ≥2 个凭证」是**类别级**判定：同 (task, 类别) 的兄弟条目一起
+        # 标成告警中，否则摘要里只有一个凭证在响，看起来像单点故障。
+        if spread >= self._escalate_credentials:
+            for other_key, other in self._entries.items():
+                if other_key[0] == task and other_key[2] == kind:
+                    other["alerting"] = True
+        entry["alerting"] = True
+        if self._alerts is None:
+            return
+        scope = f"{task}:{credential}:{kind}"
+        last = self._alerts.last_ts(RULE, scope)
+        if last is not None and now - last < self._silence:
+            return
+        self._alerts.record(
+            rule=RULE, severity=SEVERITY_WARNING, scope=scope,
+            message=self._message(entry), detail=json.dumps(
+                # `name` 供管理台「对象」列直接展示（前端 task_failed 分支读它），
+                # 否则会显示 `quota_probe:cred_783779b:credential_decrypt` 这种
+                # 内部键串。三者仍各自单独保留，便于按字段筛。
+                {"task": task, "credential": credential, "kind": kind,
+                 "count": entry["count"], "hint": entry["hint"],
+                 "name": self._label(entry)},
+                ensure_ascii=False),
+            now=now)
+
+    def entries(self) -> list[dict[str, Any]]:
+        """当前窗口内的聚合记录（供 `/api/tasks` 健康摘要），稳定排序。"""
+        return [dict(entry) for _, entry in sorted(self._entries.items())]
+
+    def clear(self, *, task: str) -> int:
+        """某任务跑成功一轮 → 丢掉它的聚合记录，返回清除条数。
+
+        成功即恢复：继续留着计数只会让「已修好的任务」在摘要里挂到窗口过期。
+        """
+        keys = [key for key in self._entries if key[0] == task]
+        for key in keys:
+            del self._entries[key]
+        return len(keys)
+
+    def _label(self, entry: dict[str, Any]) -> str:
+        """对象列文案：任务 / 脱敏凭证 / 错误类别三元组，人能认出的那一份。"""
+        who = f"凭证 {entry['credential']}" if entry["credential"] else "凭证池"
+        return f"{entry['task']} · {who} · {entry['kind']}"
+
+    def _message(self, entry: dict[str, Any]) -> str:
+        """告警文案：任务 / 凭证前缀 / 类别 / 次数，解密失败带诊断提示。"""
+        who = f"凭证 {entry['credential']}" if entry["credential"] else "凭证池"
+        text = (f"后台任务「{entry['task']}」对 {who} 连续失败 {entry['count']} 次"
+                f"（{entry['kind']}）")
+        return f"{text}：{entry['hint']}" if entry["hint"] else text

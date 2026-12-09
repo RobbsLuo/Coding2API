@@ -38,6 +38,11 @@ from ..db.crypto import CredentialDecryptError
 from ..error_text import error_text
 from ..provider.base import ErrKind, EventKind, UpstreamHTTPError, event_error_kind
 from . import TaskReport
+from .failure_ledger import (
+    DECRYPT_HINT,
+    KIND_CREDENTIAL_DECRYPT,
+    BackgroundFailureLedger,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -66,11 +71,16 @@ class ModelProbeTask:
 
     def __init__(self, credentials, providers: dict, probes, *,
                  pacer=None, timeout: float = PROBE_TIMEOUT_SECONDS,
-                 upstream_model=None) -> None:
+                 upstream_model=None,
+                 ledger: BackgroundFailureLedger | None = None) -> None:
         self._credentials = credentials
         self._providers = providers
         self._probes = probes
         self._pacer = pacer
+        # 失败可见性（COD-145）：凭证解不开时按三元组聚合进告警与健康摘要。
+        # 探活本身的 ok/failed/inconclusive 是业务结论（已落 model_probes），
+        # 不属于「哪里在坏」，故只记解密失败。
+        self._ledger = ledger
         self._timeout = timeout
         # (渠道, 归一名) → 上游原始名。负缓存里存的通常已是上游名，映射交给
         # 调用方（None = 原样传），避免 tasks 层硬编码命名规则。
@@ -165,8 +175,13 @@ class ModelProbeTask:
                 try:
                     data = self._credentials.credential_data(candidate.credential_id)
                 except CredentialDecryptError:
-                    logger.error("探活跳过 %s：凭证解密失败（APP_SECRET 是否被更换过？）",
-                                 candidate.credential_id)
+                    logger.error("探活跳过 %s：凭证解密失败（%s）",
+                                 candidate.credential_id, DECRYPT_HINT)
+                    if self._ledger is not None:
+                        self._ledger.record(task="model_probe",
+                                            credential_id=candidate.credential_id,
+                                            kind=KIND_CREDENTIAL_DECRYPT,
+                                            hint=DECRYPT_HINT)
                     continue
                 if data is not None:
                     return data
