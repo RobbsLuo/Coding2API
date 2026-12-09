@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
+import stat
 import time
 from pathlib import Path
 
@@ -160,6 +162,35 @@ def test_main_preview_and_apply(db, tmp_path, capsys):
     assert sqlite3.connect(str(db_path)).execute(
         "SELECT COUNT(*) FROM usage_events").fetchone()[0] == 1
     assert list(tmp_path.glob("t-*.sqlite3")), "apply 前必须留下备份"
+
+
+def test_preview_is_read_only(db, tmp_path, capsys):
+    """COD-151：预览不得写库，连文件属性都不能动。
+
+    与 `tests/scripts/test_purge_failure_stats.py` 的只读断言同形：`Database(...)`
+    不带 read_only 会在构造期 secure_dir/_secure_files 把 0644 的库改成 0600 并
+    刷新 mtime，对一个「只预览」入口就是持久副作用。
+    """
+    database, collector = db
+    collector.record(username="u", provider="trae", model="solo", ok=False,
+                     error_type="invalid_request")
+    collector.record(username="u", provider="codebuddy", model="solo", ok=True)
+    db_path = Path(database.path)
+    database.close()
+    db_path.chmod(0o644)                       # 让「被收紧成 0600」可被观测
+    # 先取 stat 再取哈希：读文件只动 atime，反过来顺序会误报 mtime 变化。
+    before_stat = db_path.stat()
+    before = hashlib.sha256(db_path.read_bytes()).hexdigest()
+
+    assert CLEANUP.main(["--db", str(db_path)]) == 0
+    assert "预览模式" in capsys.readouterr().out
+    after_stat = db_path.stat()
+    assert hashlib.sha256(db_path.read_bytes()).hexdigest() == before
+    assert stat.S_IMODE(after_stat.st_mode) == 0o644, "预览不得改库文件权限"
+    assert after_stat.st_mtime_ns == before_stat.st_mtime_ns
+    assert sqlite3.connect(str(db_path)).execute(
+        "SELECT COUNT(*) FROM usage_events").fetchone()[0] == 2
+    assert not list(tmp_path.glob("t-*.sqlite3")), "预览不得产生备份稿"
 
 
 def test_main_reports_nothing_to_clean(db, capsys):
