@@ -336,15 +336,22 @@ async def test_group_id_variants():
 
 
 
-def test_query_order_and_signature_match_upstream_vectors():
+def test_query_order_and_signature_match_upstream_vectors(monkeypatch):
     """签名向量的回归锁。
 
     `yy` 摘的是 `pathname?query` **原文**，参数换序就会与服务端重算的值错开，
     表现为「token 明明有效却一律 401」。下面两组期望值是用上游
     `matrix-account-client.ts::buildUrl/postMatrixJson` 与
     `public-gateway.ts::createPublicGatewayRequest` 在同一输入下算出来的。
+
+    `os_name` 与 `timezone_offset` 是平台相关的（CI 是 linux/UTC，开发机常是
+    darwin/+08:00），故显式钉死，否则期望向量只能在一种机器上成立。
     """
     from src.provider.minimax_code import client as mm_client
+
+    monkeypatch.setattr(mm_client.sys, "platform", "darwin")
+    monkeypatch.setattr(mm_client.time, "timezone", -28800)
+    monkeypatch.setattr(mm_client.time, "daylight", 0)
 
     now = 1_796_771_889_123
 
