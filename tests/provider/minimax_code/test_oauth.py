@@ -52,7 +52,8 @@ async def test_start_sends_pkce_and_hides_device_code():
     oauth = _oauth(handler)
     session = await oauth.start("admin")
     assert session.flow is AuthFlow.POLL
-    assert session.auth_url == "https://account.minimax.cn/device"
+    # 授权页要求链接带 user_code：上游没给 complete 时自己补 query
+    assert session.auth_url == "https://account.minimax.cn/device?user_code=ABCD-1234"
     assert session.user_code == "ABCD-1234"
     assert session.interval == 5
     form = _form(seen[0])
@@ -63,6 +64,39 @@ async def test_start_sends_pkce_and_hides_device_code():
     assert form["code_challenge_method"] == ["S256"]
     # 对外 state 是本地 reservation，不是上游 device_code
     assert session.state and session.state != "dc"
+
+
+async def test_start_prefers_verification_uri_complete():
+    """上游通常直接给带码的完整链接，优先用它（可能与裸链接不同主机/路径）。"""
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _device_response(
+            verification_uri_complete="https://account.minimax.cn/oauth-authorize?user_code=ABCD-1234")
+
+    session = await _oauth(handler).start("admin")
+    assert session.auth_url == (
+        "https://account.minimax.cn/oauth-authorize?user_code=ABCD-1234")
+
+
+async def test_start_keeps_existing_query_when_appending_user_code():
+    """裸链接本身带 query 时不能丢掉（如 region / lang 参数）。"""
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _device_response(
+            verification_uri="https://account.minimax.cn/device?lang=zh")
+
+    session = await _oauth(handler).start("admin")
+    assert session.auth_url == (
+        "https://account.minimax.cn/device?lang=zh&user_code=ABCD-1234")
+
+
+async def test_start_does_not_duplicate_user_code_already_present():
+    """裸链接已带 `user_code` 时不要重复追加成两个同名参数。"""
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _device_response(
+            verification_uri="https://account.minimax.cn/device?user_code=ABCD-1234")
+
+    session = await _oauth(handler).start("admin")
+    assert session.auth_url == (
+        "https://account.minimax.cn/device?user_code=ABCD-1234")
 
 
 async def test_start_reuses_pending_for_same_user():
@@ -91,6 +125,8 @@ async def test_start_supports_user_code_polling_shape_with_ms_interval():
     session = await _oauth(handler).start("admin")
     assert session.interval == 5            # 毫秒 / 1000
     assert session.user_code == "EFGH-5678"
+    assert session.auth_url == (
+        "https://account.minimax.cn/device?user_code=EFGH-5678")
 
 
 async def test_start_rejects_incomplete_and_non_200():

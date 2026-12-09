@@ -28,6 +28,7 @@ import hashlib
 import secrets
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 import httpx
 
@@ -79,6 +80,23 @@ def _pkce_pair() -> tuple[str, str]:
     challenge = base64.urlsafe_b64encode(
         hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode()
     return verifier, challenge
+
+
+def _authorize_url(body: dict[str, Any], verification_uri: str, user_code: str) -> str:
+    """拼出可直接打开的授权链接（带 `user_code`）。
+
+    上游响应通常直接给 `verification_uri_complete`；没有时把 `user_code` 作为
+    query 补上，避免用户点到只带路径的裸链接后看到「缺少有效的 user_code」。
+    """
+    complete = (text_field(body, "verification_uri_complete")
+                or text_field(body, "verification_uriComplete"))
+    if complete:
+        return complete
+    parts = urlsplit(verification_uri)
+    query = parse_qs(parts.query, keep_blank_values=True)
+    if not query.get("user_code"):
+        query["user_code"] = [user_code]
+    return urlunsplit(parts._replace(query=urlencode(query, doseq=True)))
 
 
 class MiniMaxCodeOAuth:
@@ -147,6 +165,11 @@ class MiniMaxCodeOAuth:
                             or text_field(body, "verification_url"))
         if not device_code or not user_code or not verification_uri:
             raise UpstreamProtocolViolation("MiniMax device code response incomplete")
+        # 授权页**要求** `user_code` 出现在 URL 上：只给裸 `verification_uri`
+        # 会被回「授权链接无效 / 缺少有效的 user_code」。上游优先用
+        # `verification_uri_complete`（官方 `auth-command.ts` 的
+        # `verificationUriComplete ?? verificationUri`），缺失时自己补 query。
+        verification_uri = _authorize_url(body, verification_uri, user_code)
         raw_interval = _positive_number(body.get("interval"))
         if poll_by_user_code and raw_interval is not None:
             interval = max(1, int(raw_interval / 1000))
