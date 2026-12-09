@@ -104,6 +104,10 @@ def create_router(services: Services) -> APIRouter:
         runner = getattr(request.app.state, "task_runner", None)
         return localize_tasks_payload({
             "tasks": runner.task_status() if runner is not None else [],
+            # 后台任务失败聚合（凭证解不开 / 探测失败）：运行态只说明「哪一轮挂了」，
+            # 这里说明「坏在哪个凭证的哪一类错误上」，且不含明文异常。
+            "background_failures": (
+                runner.background_failures() if runner is not None else []),
             # 任务业务分组随响应下发：前端据此把任务拆成二级 tab，
             # 不在前端硬编码 key→分组映射（后端加任务/改归属不用动前端）。
             "groups": [{"value": key, "label": label} for key, label in TASK_GROUPS],

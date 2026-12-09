@@ -176,6 +176,7 @@ from .stats.rollup import HourlyDimBackfill
 from .tasks.account_probe import AccountModelProbe
 from .tasks.backup import BackupTask
 from .tasks.cache_ratio import CacheRatioTask
+from .tasks.failure_ledger import BackgroundFailureLedger
 from .tasks.model_probe import ModelProbeTask
 from .tasks.otlp_export import OtlpExportTask
 from .tasks.pacer import Pacer
@@ -627,6 +628,10 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     audit = AuditRepository(db)
     access_freezes = AccessFreezeRepository(db)
     alerts = AlertRepository(db)
+    # 后台任务失败的运维可见性账本（COD-145）：quota_probe / refresh / model_probe
+    # 与 `/api/tasks` 摘要共用同一实例（同一个进程内聚合视图）。放这里而不是
+    # build_runner 内部：模型探活任务在 build_runner 之前构造。
+    failure_ledger = BackgroundFailureLedger(alerts)
     # 上游状态页快照：纯内存、不落盘（状态分钟级易变，旧快照比没有更危险）。
     # 装配在这里、路由层每请求现读 app.state，任务就地替换整批。
     upstream_status_store = UpstreamStatusStore()
@@ -1107,7 +1112,8 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
         model_probe_task = ModelProbeTask(
             credentials, registry, model_probes,
             upstream_model=lambda provider_id, name: (
-                model_aliases.get(provider_id, {}).get(name.lower(), name)))
+                model_aliases.get(provider_id, {}).get(name.lower(), name)),
+            ledger=failure_ledger)
         app_.state.model_probe_task = model_probe_task
         # 按账号单测一个模型（`POST /api/models/availability/probe`）：只读模型列表
         # 缓存做「不在目录」判定，写一行 `username='system'` 的 usage_events。
@@ -1145,6 +1151,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                               otlp_export_enabled=lambda: otlp_exporter.enabled,
                               model_catalog=_refresh_channel_models,
                               openrouter_catalog=_refresh_model_catalog,
+                              failure_ledger=failure_ledger,
                               on_checkin_success=schedule_probe,
                               openrouter_catalog_minutes=(
                                   lambda: runtime.openrouter_catalog_minutes))

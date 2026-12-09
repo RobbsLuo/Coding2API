@@ -21,6 +21,7 @@ from .alerting import AlertTask
 from .backup import BackupTask
 from .cache_ratio import CacheRatioTask
 from .checkin import CheckinTask
+from .failure_ledger import BackgroundFailureLedger
 from .growth import GrowthTask
 from .model_probe import ModelProbeTask
 from .otlp_export import OtlpExportTask
@@ -89,6 +90,10 @@ class TaskRunner:
     # OTLP 指标导出：None 表示不装配该循环（老调用方/测试保持原行为）。
     # 端点未配置时 `run_once` 返回 None，每轮是 no-op。
     otlp_export: OtlpExportTask | None = None,
+    # 后台任务失败的运维可见性账本（COD-145）：凭证解不开 / 探测失败按
+    # (task, 脱敏凭证, 类别) 聚合并按阈值升级成 alert_events 记录。None = 不装配
+    # （老调用方与测试保持原行为）。
+    failure_ledger: BackgroundFailureLedger | None = None,
     quota_probe_minutes: int | Callable[[], int] = 60,
     growth_interval_minutes: int | Callable[[], int] = 60,
     refresh_interval_minutes: int | Callable[[], int] = 60,
@@ -107,6 +112,7 @@ class TaskRunner:
     upstream_status_enabled: Callable[[], bool] | None = None,
     status: TaskStatusStore | None = None,
 ) -> None:
+        self._failure_ledger = failure_ledger
         self._quota_probe = quota_probe
         self._checkin = checkin
         self._growth = growth
@@ -512,6 +518,12 @@ class TaskRunner:
         if key is not None and result is not None:
             self.status.record(key, started_at=started, ok=True,
                                report=_as_report(result), error=None)
+            # 整轮成功 → 清掉该任务**之前**的后台失败聚合（成功即恢复），但保留
+            # 本轮新记的失败：凭证解不开时任务会跳过坏凭证并照常返回报告，
+            # `_guarded` 看到的是成功，无条件清零会让连续失败永远停在 1 次、
+            # 永不升级成告警（COD-145 返工）。
+            if self._failure_ledger is not None:
+                self._failure_ledger.clear(task=key, keep_since=started)
         return True
 
     def task_status(self) -> list[dict[str, Any]]:
@@ -524,6 +536,17 @@ class TaskRunner:
         assembled = {spec.key for spec in self._loop_specs()}
         return [self._task_item(spec.key)
                 for spec in TASK_SPECS if spec.key in assembled]
+
+    def background_failures(self) -> list[dict[str, Any]]:
+        """后台任务失败的聚合条目（COD-145 健康摘要）：窗口内按三元组计数。
+
+        为什么挂在 `/api/tasks` 而不是新增端点：管理台「任务与配置」页就是
+        「哪个任务在坏」的入口，失败明细与运行态同一视野才看得出因果；也避免
+        新增端点与前端路由。
+        """
+        if self._failure_ledger is None:
+            return []
+        return self._failure_ledger.entries()
 
     def _task_item(self, key: str) -> dict[str, Any]:
         """一个任务的最新运行态（`task_status()` 与手动触发响应的共同形状）。"""
@@ -626,6 +649,7 @@ def build_runner(credentials, providers: dict, stats_collector, config,
                  otlp_export_seconds: int | Callable[[], int] = 60,
                  otlp_export_enabled: Callable[[], bool] | None = None,
                  status: TaskStatusStore | None = None,
+                 failure_ledger: BackgroundFailureLedger | None = None,
                  on_checkin_success: Callable[[str], None] | None = None) -> TaskRunner:
     """按配置装配后台任务（Pacer 由两个 provider 共享）。
 
@@ -672,6 +696,10 @@ def build_runner(credentials, providers: dict, stats_collector, config,
     """
     pacer = Pacer(lambda: config.pacer_min_seconds,
                   lambda: config.pacer_max_seconds)
+    # 失败可见性账本（COD-145）：要与告警仓储共用同一实例，才既能在
+    # `/api/tasks` 摘要里露出聚合计数，又能在阈值升级时写 `alert_events`。
+    ledger = failure_ledger if failure_ledger is not None else (
+        BackgroundFailureLedger(alerts) if alerts is not None else None)
     growth = None
     if growth_events is not None:
         growth = GrowthTask(credentials, providers, growth_events,
@@ -719,7 +747,8 @@ def build_runner(credentials, providers: dict, stats_collector, config,
                           clear_ticks=lambda: config.alert_clear_ticks,
                           app_secret=lambda: config.app_secret)
     return TaskRunner(
-        quota_probe=QuotaProbeTask(credentials, providers, pacer),
+        failure_ledger=ledger,
+        quota_probe=QuotaProbeTask(credentials, providers, pacer, ledger=ledger),
         checkin=CheckinTask(credentials, providers, pacer=pacer,
                             events=checkin_events,
                             times=lambda: config.checkin_times,
@@ -730,7 +759,8 @@ def build_runner(credentials, providers: dict, stats_collector, config,
         growth=growth,
         activity=activity,
         refresh=RefreshTask(credentials, providers, skew_seconds=config.refresh_skew_hours * 3600,
-                            now=lambda: int(time.time()), pacer=pacer),
+                            now=lambda: int(time.time()), pacer=pacer,
+                            ledger=ledger),
         retention=RetentionTask(stats_collector,
                                 retention_days=lambda: config.retention_days,
                                 credentials=credentials,
