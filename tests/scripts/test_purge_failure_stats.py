@@ -318,3 +318,95 @@ def test_main_all_requires_yes_and_rejects_narrowing_flags(db):
         PURGE.main(["--db", str(db_path), "--all", "--apply"])       # 缺 --yes
     with pytest.raises(SystemExit):
         PURGE.main(["--db", str(db_path), "--all", "--days", "7"])   # 静默收窄
+
+
+def test_days_cutoff_aligns_up_to_hour_boundary(db):
+    """`--days` 切点按整点向上对齐：同一小时内只删掉切点之后的半段会被禁止。
+
+    切点落在 10:30 时，实际删除起点是 11:00；10 点这一小时要么整小时都不删，
+    要么整小时全删，绝不半删——否则 rollup 会把该小时汇总 REPLACE 成残缺值。
+    """
+    _database, collector = db
+    conn = collector._db.connect()
+    base = (int(time.time()) // 86400) * 86400 + 10 * 3600   # 某天 10:00
+    assert PURGE.aligned_cutoff(base + 1800) == base + 3600    # 10:30 → 11:00
+    assert PURGE.aligned_cutoff(base) == base + 3600, "整点切点也不切分该小时"
+    for i in range(4):
+        conn.execute(
+            "INSERT INTO usage_events (id, ts, username, provider, model, ok, "
+            "error_type) VALUES (?, ?, 'u', 'qoder', 'm', 0, 'invalid_request')",
+            (f"e{i}", base + i * 900))
+    conn.commit()
+    # 窗口截止 10:30（now - days*86400 = 10:30）→ 切点对齐到 11:00 → 一条都不删
+    now = base + 1800 + 7 * 86400
+    assert PURGE.failure_groups(conn, days=7, now=now) == []
+    assert PURGE.delete_groups(conn, days=7, now=now) == 0
+    # 窗口截止 09:30 → 切点 10:00 → 该小时四条全删
+    now = base - 1800 + 7 * 86400
+    assert PURGE.delete_groups(conn, days=7, now=now) == 4
+
+
+def test_partial_delete_keeps_hourly_exact_and_warns(db, capsys):
+    """同一小时内部分明细被删后：汇总不得被 REPLACE 成残缺值。
+
+    构造「该小时汇总记了 4 条、明细只剩 3 条（别处删的）」的半删状态——旧版
+    秒级切点或保留期裁剪都会留下这种偏差。脚本必须打 warning 且不重算该小时，
+    而不是把它覆盖成 3。
+    """
+    database, collector = db
+    conn = database.connect()
+    hour = (int(time.time()) // 3600) * 3600
+    for i in range(4):
+        collector.record(username="u", provider="qoder", model="m", ok=False,
+                         error_type="invalid_request", now=hour + i)
+    collector.rollup_hourly()
+    assert tuple(conn.execute(
+        "SELECT requests FROM usage_hourly WHERE hour_utc = ?", (hour,)).fetchone()) == (4,)
+
+    # 半删：绕过脚本直接删掉一条（模拟旧版秒级切点/保留期裁剪留下的偏差）
+    conn.execute("DELETE FROM usage_events WHERE ts = ?", (hour,))
+    conn.commit()
+
+    hours = (hour, hour)
+    PURGE.sync_hourly_guarded(conn, hours, {})
+    conn.commit()
+    assert tuple(conn.execute(
+        "SELECT requests FROM usage_hourly WHERE hour_utc = ?", (hour,)).fetchone()) == (4,)
+    assert tuple(conn.execute(
+        "SELECT requests FROM usage_hourly_dim WHERE hour_utc = ?", (hour,)).fetchone()) == (4,)
+    out = capsys.readouterr().out
+    assert "warning:" in out
+    assert "跳过的 1 个小时" in out
+    assert "明细已不全" in out
+
+
+def test_partial_hours_ignores_hours_fully_explained_by_this_run(db):
+    """缺额全部由本次删除解释的小时不算残缺：整小时删除后汇总必须跟着归零。"""
+    database, collector = db
+    conn = database.connect()
+    hour = (int(time.time()) // 3600) * 3600
+    for i in range(3):
+        collector.record(username="u", provider="qoder", model="m", ok=False,
+                         error_type="invalid_request", now=hour + i)
+    collector.rollup_hourly()
+    where, params = "ok = 0", []
+    hours = PURGE.hour_range(conn, where, params)
+    doomed = PURGE.doomed_hours(conn, where, params)
+    PURGE.delete_groups(conn)
+    conn.commit()
+    assert PURGE.partial_hours(conn, hours, doomed) == []
+    assert PURGE.sync_hourly_guarded(conn, hours, doomed) == []
+    conn.commit()
+    # 明细全删 → 孤儿行清理掉，而不是留下 requests=3 的残缺汇总
+    assert conn.execute("SELECT COUNT(*) FROM usage_hourly WHERE hour_utc = ?",
+                        (hour,)).fetchone()[0] == 0
+
+
+def test_sync_hourly_guarded_noop_without_hours(db, capsys):
+    """没有待删行（hours=None / 空区间）时只重算，不报残缺也不清孤儿。"""
+    database, collector = db
+    _seed(collector)
+    conn = database.connect()
+    assert PURGE.partial_hours(conn, None) == []
+    assert PURGE.sync_hourly_guarded(conn, None) == []
+    assert "warning:" not in capsys.readouterr().out
