@@ -14,8 +14,7 @@
 
 ### Changed
 
-- 新增可选的小浣熊领取验证码侧车 `bridge/raccoon_captcha`（Playwright + 阿里云滑块），宿主机原生运行、不并入主镜像；主服务配置 `RACCOON_CAPTCHA_URL` 后，签到遇 `1000201 captcha_invalid` 会先请侧车过一次滑块，求解失败/未配置仍回落「需网页端手动领取」。
-- 小浣熊签到改为上游现行的「网页端手动领取每日积分」：状态源为 `setting_info.daily_point_claim`，`claimable` 时自动 `daily-claim/prepare` → `daily-claim` 裸领一次；阿里云滑块 `captcha_param` 纯后端拿不到，领取体必须带非空占位值（空串会被上游判 `400 100000` 请求体非法），验证码失败明确提示「需在网页端手动领取」并推到次日重试，`alreadyClaimed` 按已签收口，`503 claim_busy` 不算成功、半小时后重试；未灰度账号回落旧流水判定（`daily_grant`），避免灰度期误报。
+- 小浣熊签到改为上游现行的「网页端领取每日积分」：状态源 `setting_info.daily_point_claim`，`claimable` 时自动 `daily-claim/prepare` → `daily-claim`；`captcha_param` 只能带非空占位值（空串判 `400 100000`），验证码失败提示「需在网页端手动领取」并推次日，`alreadyClaimed` 按已签收、`503 claim_busy` 半小时后重试；未灰度账号回落 `daily_grant` 流水。新增可选侧车 `bridge/raccoon_captcha`（Playwright，宿主机原生运行）：配 `RACCOON_CAPTCHA_URL` 后遇 `1000201` 自动过滑块，失败仍回退手动。
 
 ### Fixed
 
