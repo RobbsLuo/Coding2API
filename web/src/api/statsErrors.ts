@@ -95,12 +95,19 @@ export function useStatsErrors(
  * 数据源是小时汇总（`usage_hourly_dim`，**永久保留**），因此能回看远超明细
  * 保留期（默认 45 天，可热更）的失败趋势；代价是**不含逐行救援判定**（小时桶没有
  * request_id，无法关联成功行），故响应里没有 `rescued`。
+ *
+ * 口径差（COD-146）：趋势的 `failures` 是**全量**失败（含 `client_disconnect`），
+ * 而行数汇总无法也不应剔除历史行；失败归因排行则剔除它并单列。响应因此附加
+ * `client_disconnect` 合计与每项的 `non_upstream` 标记，供页面显式对账。
  */
 export interface StatsErrorTrendBucket {
   /** 错误类型；null = 未上报（前端显示「失败」） */
   error_type: string | null;
   /** 该小时桶内此错误类型的失败行数 */
   failures: number;
+  /** 是否「与上游健康无关」的类型（当前仅 `client_disconnect`）：
+   *  排行里被剔除并单列，趋势里仍计入失败数 */
+  non_upstream?: boolean;
 }
 
 export interface StatsErrorTrendPoint {
@@ -116,7 +123,10 @@ export interface StatsErrorTrendResponse {
   points: StatsErrorTrendPoint[];
   /** 图例：全窗口按错误类型汇总，失败数降序 */
   error_types: StatsErrorTrendBucket[];
+  /** 窗口内全量失败数（**含**非上游的 `client_disconnect`） */
   failures: number;
+  /** 窗口中 `client_disconnect` 合计（排行已剔除并单列的那部分） */
+  client_disconnect?: number;
   /** 实际覆盖区间（已对齐到整点；超上限时从下界截断） */
   since: number;
   until: number;

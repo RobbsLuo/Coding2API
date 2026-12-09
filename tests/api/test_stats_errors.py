@@ -156,10 +156,11 @@ def test_error_trend_groups_by_error_type_without_rescued(admin_client):
     now = _seed_failures(app)
     body = client.get(TREND_PATH, params={"since": now - 3600}).json()
     assert body["failures"] == 4
-    assert body["error_types"] == [{"error_type": "rate_limit", "failures": 3},
-                                   {"error_type": "upstream_error", "failures": 1}]
-    assert set(body) == {"points", "error_types", "failures", "since", "until",
-                         "truncated"}
+    assert body["error_types"] == [
+        {"error_type": "rate_limit", "failures": 3, "non_upstream": False},
+        {"error_type": "upstream_error", "failures": 1, "non_upstream": False}]
+    assert set(body) == {"points", "error_types", "failures", "client_disconnect",
+                         "since", "until", "truncated"}
     assert all("rescued" not in item for point in body["points"]
                for item in point["error_types"])
     # 可选下钻：按渠道 / 模型

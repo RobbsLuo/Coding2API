@@ -120,6 +120,13 @@ export function ErrorTrendPanel({ username }: ErrorTrendPanelProps) {
             <span className="tabular-nums text-muted-foreground">
               {tr("失败合计 {0}", [formatNumber(data?.failures ?? 0)])}
             </span>
+            {/* 与失败归因排行对账：趋势是全量（含客户端断连），排行剔除并单列。
+                同时提醒默认窗口不同（这里 7 天、排行 24 小时），差值多来自窗口。 */}
+            <span data-testid="error-trend-disconnect"
+                  className="tabular-nums text-muted-foreground">
+              {tr("其中客户端断连 {0}（非上游，排行已剔除）",
+                   [formatNumber(data?.client_disconnect ?? 0)])}
+            </span>
           </div>
         </>
       )}
@@ -131,6 +138,7 @@ export function ErrorTrendPanel({ username }: ErrorTrendPanelProps) {
           retentionDays,
           "数据源是小时汇总，永久保留，故可回看超过明细保留期的失败趋势；")}
         {tr("小时桶没有 request_id，无法判定换号是否救回，因此这里只有失败行数。")}
+        {tr("本图是**全量**失败（含客户端断连）；失败归因排行会剔除断连并单列，且默认窗口是最近 24 小时（这里是 7 天）——两块数字不等是可解释的，先对齐时间窗再比对。")}
         {data?.truncated
           ? tr("时间窗超出汇总上限，已截断到 {0} 至 {1}。",
                [formatTime(data.since), formatTime(data.until)])
