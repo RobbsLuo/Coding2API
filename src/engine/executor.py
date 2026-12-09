@@ -54,6 +54,7 @@ from ..request_context import (
     set_credential_id,
     set_provider,
 )
+from ..stats.query import CONTENT_REJECTED_ERROR_TYPE
 from . import privacy
 from .continuation import ContinuationStream
 from .model_resolver import (
@@ -1218,8 +1219,10 @@ class Executor:
         """内容拒绝只归因、不罚号：记冻结命中 + 一行 usage，返回原因标识。
 
         不写凭证冷却、不累计错误数、不换号——这三个动作都属于「账号有问题」，
-        而内容拒绝属于「这次请求内容有问题」。统计 error_type 复用
-        `invalid_request`（受控白名单；真正的归因在 `access_freezes` 表）。
+        而内容拒绝属于「这次请求内容有问题」。统计 error_type 独立成
+        `content_rejected`（受控白名单，不进成功率分母）：复用 `invalid_request`
+        会被 `scripts/cleanup_invalid_stats.py` 当白打整组删掉，失败归因页显示 0
+        而 `access_freezes` 计数还在（COD-144）。
         """
         reason = _content_rejection_reason(error) or "content_rejected"
         freezes = self._deps.access_freezes
@@ -1232,7 +1235,7 @@ class Executor:
         self._deps.record(
             username=username, provider=provider_id,
             credential_id=credential_id, model=model, ok=False,
-            error_type="invalid_request",
+            error_type=CONTENT_REJECTED_ERROR_TYPE,
             **_usage_fields(usage),
             ttfb_ms=ttfb_ms, latency_ms=_elapsed_ms(started))
         return reason

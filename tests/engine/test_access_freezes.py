@@ -84,7 +84,7 @@ async def test_threshold_zero_only_records_and_does_not_rotate(tmp_path):
     assert provider.calls == 1                       # 没有换号重试
     assert freezes.count(subject="alice", provider="trae") == 1
     assert freezes.is_frozen(subject="alice", provider="trae", threshold=0) is False
-    assert tuple(_usage_row(db)) == (0, "invalid_request", "trae")
+    assert tuple(_usage_row(db)) == (0, "content_rejected", "trae")
     candidate = credentials.candidates(providers=["trae"])[0]
     assert candidate.cooling_until is None and candidate.err_count == 0
     db.close()
@@ -177,7 +177,7 @@ async def test_freeze_record_failure_does_not_break_response(tmp_path, monkeypat
     monkeypatch.setattr(freezes, "record_hit", _boom)
     with pytest.raises(ContentRejected):
         await executor.complete(_request(), username="alice")
-    assert tuple(_usage_row(db)) == (0, "invalid_request", "trae")
+    assert tuple(_usage_row(db)) == (0, "content_rejected", "trae")
     db.close()
 
 
@@ -191,7 +191,26 @@ async def test_content_rejection_without_freeze_repo(tmp_path):
         stats=StatsCollector(db)))
     with pytest.raises(ContentRejected):
         await executor.complete(_request(), username="alice")
-    assert tuple(_usage_row(db)) == (0, "invalid_request", "trae")
+    assert tuple(_usage_row(db)) == (0, "content_rejected", "trae")
+    db.close()
+
+
+async def test_content_rejection_type_is_controlled_and_out_of_success_rate(tmp_path):
+    """COD-144：内容拒绝单独成类，且不进成功率分母（与 access_freezes 对齐）。"""
+    from src.stats.collector import CONTROLLED_ERROR_TYPES
+
+    db, credentials, freezes = _open(tmp_path)
+    provider = _Scripted("trae", [CONTENT])
+    executor = _executor(credentials, freezes, {"trae": provider}, 0, db)
+    with pytest.raises(ContentRejected):
+        await executor.complete(_request(), username="alice")
+    assert "content_rejected" in CONTROLLED_ERROR_TYPES
+    # 明细行留作逐行申诉凭证，与冻结命中一一对应
+    assert freezes.count(subject="alice", provider="trae") == 1
+    rows = db.connect().execute(
+        "SELECT requests, ok_count FROM usage_hourly_dim "
+        "WHERE error_type = 'content_rejected'").fetchall()
+    assert [tuple(row) for row in rows] == [(0, 0)], "不进成功率分母"
     db.close()
 
 

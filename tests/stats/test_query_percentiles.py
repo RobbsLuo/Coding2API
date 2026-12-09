@@ -576,3 +576,16 @@ def test_errors_and_window_error_rate_agree_on_failed_set(stats):
     _requests, failed = collector.window_error_rate(**window)
     assert sum(row["failures"] for row in rows) == failed == 4
     assert query.client_disconnect_count(now=now, **window) == 1
+
+
+def test_errors_lists_content_rejected_as_its_own_type(stats):
+    """COD-144：内容拒绝在失败归因里单列一类，不并入 invalid_request。"""
+    collector, query = stats
+    now = 1_700_000_000
+    collector.record(username="u", provider="trae", model="glm", ok=False,
+                     error_type="content_rejected", now=now)
+    collector.record(username="u", provider="trae", model="glm", ok=False,
+                     error_type="invalid_request", now=now + 1)
+    rows = {row["error_type"]: row["failures"] for row in
+            query.errors(since=now - 100, now=now)}
+    assert rows == {"content_rejected": 1, "invalid_request": 1}

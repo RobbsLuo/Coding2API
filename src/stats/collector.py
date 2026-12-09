@@ -23,7 +23,7 @@ from typing import Any
 
 from ..pricing import PriceTable, estimate_cost_usd, to_cny
 from ..request_context import get_api_key_id, get_request_id
-from .query import not_non_upstream_sql, row_speed
+from .query import CONTENT_REJECTED_ERROR_TYPE, not_non_upstream_sql, row_speed
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +107,10 @@ CONTROLLED_ERROR_TYPES = frozenset({
     # （executor `_record_empty_output` / 非流式 `empty` 分支）。零冷却。
     "empty_output",
     "cache_hit",
+    # 内容安全拒绝（COD-144）：归因在 access_freezes，明细单列一类，不进成功率分母。
+    # 字面量写在这里（而非 `CONTENT_REJECTED_ERROR_TYPE`）：web 的枚举双向同步测试
+    # 从本块按字符串抓取值，一致性由 tests/engine/test_access_freezes.py 断言。
+    "content_rejected",
 })
 MAX_MODEL_LENGTH = 64
 
@@ -176,11 +180,13 @@ _HOURLY_TABLES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "usage_hourly_dim": (_HOURLY_DIM_COLUMNS, _HOURLY_DIM_KEY_COLUMNS),
 }
 
-#: 增量累加的取值例外，其余列一律 `col = col + excluded.col`：`requests` 每行
-#: 必 +1；成本三列可 NULL，用 COALESCE 兜底——列定义是 NOT NULL DEFAULT 0，
+#: 增量累加的取值例外，其余列一律 `col = col + excluded.col`：`requests` 的
+#: 取值由 `_hourly_values` 给（内容拒绝记 0，不占成功率分母，见
+#: `CONTENT_REJECTED_ERROR_TYPE`），故这里是 `excluded.requests` 而非常量 1；
+#: 成本三列可 NULL，用 COALESCE 兜底——列定义是 NOT NULL DEFAULT 0，
 #: `x + NULL` 会交出 NULL 把整行污染掉。
 _HOURLY_ADD_EXCEPTIONS = {
-    "requests": "requests + 1",
+    "requests": "requests + excluded.requests",
     "credit_sum": "COALESCE(credit_sum, 0) + excluded.credit_sum",
     "cost_usd_sum": "COALESCE(cost_usd_sum, 0) + excluded.cost_usd_sum",
     "cost_cny_sum": "COALESCE(cost_cny_sum, 0) + excluded.cost_cny_sum",
@@ -195,7 +201,9 @@ _HOURLY_ROLLUP_EXPRESSIONS = {
     "credential_id": "COALESCE(credential_id, '')",
     "api_key_id": "COALESCE(api_key_id, '')",
     "error_type": "COALESCE(error_type, '')",
-    "requests": "COUNT(*)",
+    # 内容拒绝只留明细、不进成功率分母（见 CONTENT_REJECTED_ERROR_TYPE）
+    "requests": ("COUNT(*) - SUM(CASE WHEN error_type = '"
+                 f"{CONTENT_REJECTED_ERROR_TYPE}' THEN 1 ELSE 0 END)"),
     "ok_count": "SUM(ok)",
     "input_tokens": "COALESCE(SUM(input_tokens), 0)",
     "output_tokens": "COALESCE(SUM(output_tokens), 0)",
@@ -334,7 +342,8 @@ def _hourly_values(event: UsageEvent) -> dict[str, Any]:
         "credential_id": event.credential_id or "",
         "api_key_id": event.api_key_id or "",
         "error_type": event.error_type or "",
-        "requests": 1,
+        # 与 `_HOURLY_ROLLUP_EXPRESSIONS` 同口径：内容拒绝不占成功率分母
+        "requests": 0 if event.error_type == CONTENT_REJECTED_ERROR_TYPE else 1,
         "ok_count": int(event.ok),
         "input_tokens": event.input_tokens or 0,
         "output_tokens": event.output_tokens or 0,

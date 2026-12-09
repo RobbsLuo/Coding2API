@@ -510,6 +510,8 @@ describe("display helpers", () => {
     // 「上游没这个模型」与「请求无效」是两回事（2026-10-26 独立成类）
     expect(usageErrorLabel("model_not_found")).toBe("上游无此模型");
     expect(usageErrorLabel("invalid_request")).toBe("请求无效");
+    // 内容安全拒绝独立成类（COD-144）：不再复用 invalid_request，否则会被清理脚本误删
+    expect(usageErrorLabel("content_rejected")).toBe("内容拒绝");
     // A1 流式超时：两个新枚举都要有中文文案（不能落到兜底「失败（xxx）」）
     expect(usageErrorLabel("upstream_first_event_timeout")).toBe("上游首字超时");
     expect(usageErrorLabel("upstream_idle_timeout")).toBe("上游流中断");

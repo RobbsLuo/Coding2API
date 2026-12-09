@@ -609,3 +609,30 @@ def test_src_error_type_literals_are_controlled():
                         for match in pattern.finditer(path.read_text(encoding="utf-8")))
     assert literals, "扫描没提取到任何 error_type 字面量，正则或目录可能已失效"
     assert literals <= CONTROLLED_ERROR_TYPES, sorted(literals - CONTROLLED_ERROR_TYPES)
+
+
+def test_content_rejected_stays_out_of_success_rate(stats):
+    """COD-144：混入 N 条 content_rejected 后成功率与不含时相等（不进分母）。
+
+    内容拒绝是用户内容的问题，不是上游失败；复用 invalid_request 还会被
+    `scripts/cleanup_invalid_stats.py` 当白打整组删掉（失败归因页显示 0 而
+    `access_freezes` 计数还在）。增量写入与全量 rollup 两条路径同口径。
+    """
+    collector, query = stats
+    collector.record(username="u", provider="trae", model="m", ok=True)
+    collector.record(username="u", provider="trae", model="m", ok=False,
+                     error_type="upstream_error")
+    baseline = query.overview(username="u")
+    assert baseline["requests"] == 2 and baseline["success_rate"] == 0.5
+
+    for _ in range(3):
+        collector.record(username="u", provider="trae", model="m", ok=False,
+                         error_type="content_rejected")
+    after = query.overview(username="u")
+    assert (after["requests"], after["ok_count"]) == (2, 1)
+    assert after["success_rate"] == baseline["success_rate"]
+    # 图表口径（小时汇总上的 ratio_ok）同样不变
+    collector.rollup_hourly()
+    rebuilt = query.overview(username="u")
+    assert rebuilt["requests"] == 2 and rebuilt["success_rate"] == 0.5
+    assert query.timeline(username="u", metric="success_rate")[-1]["trae"] == 0.5
