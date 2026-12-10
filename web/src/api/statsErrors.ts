@@ -38,8 +38,12 @@ export interface StatsErrorsResponse {
    *
    * 与 `window_error_rate` 告警同口径，不计入上面的失败归因排行——「用户随手关
    * 页面」不是「谁最该修」。前端单独成一条展示，不参与排序。
+   *
+   * **必填**：后端 `errors()` 恒返回该字段（`client_disconnect_count()` 聚合，
+   * 无失败时为 0）。写成可选会让「后端漏发」在页面上静默显示 0，契约破坏被
+   * 藏起来；现在漏发即 `tsc` 报错。
    */
-  client_disconnect?: number;
+  client_disconnect: number;
 }
 
 function queryString(params: Record<string, string | number | undefined>): string {
@@ -107,7 +111,7 @@ export interface StatsErrorTrendBucket {
   failures: number;
   /** 是否「与上游健康无关」的类型（当前仅 `client_disconnect`）：
    *  排行里被剔除并单列，趋势里仍计入失败数 */
-  non_upstream?: boolean;
+  non_upstream: boolean;
 }
 
 export interface StatsErrorTrendPoint {
@@ -125,8 +129,9 @@ export interface StatsErrorTrendResponse {
   error_types: StatsErrorTrendBucket[];
   /** 窗口内全量失败数（**含**非上游的 `client_disconnect`） */
   failures: number;
-  /** 窗口中 `client_disconnect` 合计（排行已剔除并单列的那部分） */
-  client_disconnect?: number;
+  /** 窗口中 `client_disconnect` 合计（排行已剔除并单列的那部分）。
+   *  后端 `error_trend()` 恒返回（无失败时为 0），故必填。 */
+  client_disconnect: number;
   /** 实际覆盖区间（已对齐到整点；超上限时从下界截断） */
   since: number;
   until: number;

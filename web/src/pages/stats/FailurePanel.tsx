@@ -17,7 +17,11 @@ interface FailurePanelProps {
   isOperator: boolean;
   isError: boolean;
   errorRows: StatsErrorRow[];
-  /** 窗口内 `client_disconnect` 计数：非上游故障，单列展示、不进排行 */
+  /** 窗口内 `client_disconnect` 计数：非上游故障，单列展示、不进排行。
+   *
+   * 可选只为表达「响应还没到」（加载中 / 无权限）——`StatsErrorsResponse`
+   * 里该字段必填，所以这里**不得**用它兜「后端漏发」。
+   */
   clientDisconnect?: number;
   onDrill: (next: StatsDrill & { ok?: number }) => void;
 }
