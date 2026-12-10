@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS usage_events (
     output_tokens    INTEGER,
     reasoning_tokens INTEGER,
     cached_tokens    INTEGER,                  -- 输入中命中缓存的 token（上游可选，NULL=未上报）
+    cache_creation_tokens INTEGER,             -- 输入中写入缓存的 token（Anthropic 口径，NULL=未上报）
     credit           REAL,                     -- 上游可选字段，两边都经常为 NULL
     credit_estimated INTEGER NOT NULL DEFAULT 0,  -- credit 是否本服务推算（1=推算，展示标 ≈）
     -- 成本估算（OpenRouter 刊例价 × 当时汇率，写入时定值）：NULL=未匹配到定价或未上报 token。
@@ -181,6 +182,7 @@ CREATE TABLE IF NOT EXISTS usage_hourly (
     -- 巨大的输入量会把全站命中率稀释成接近 0。老库补列后历史行为 0，查询侧
     -- 对「cached_input_tokens=0 且 cached_known>0」回退用 input_tokens 兜底。
     cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_creation_tokens INTEGER NOT NULL DEFAULT 0,  -- 写入缓存的输入 token 之和（Anthropic 口径）
     credit_sum    REAL,
     credit_known  INTEGER NOT NULL DEFAULT 0,
     credit_estimated_known INTEGER NOT NULL DEFAULT 0,  -- 其中推算值条数（>0 时该值标 ≈）
@@ -229,6 +231,7 @@ CREATE TABLE IF NOT EXISTS usage_hourly_dim (
     cached_tokens INTEGER NOT NULL DEFAULT 0,
     cached_known  INTEGER NOT NULL DEFAULT 0,
     cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
     credit_sum    REAL,
     credit_known  INTEGER NOT NULL DEFAULT 0,
     credit_estimated_known INTEGER NOT NULL DEFAULT 0,

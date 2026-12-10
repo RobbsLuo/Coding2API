@@ -321,6 +321,49 @@ def test_legacy_db_upgrade_adds_token_columns(tmp_path):
     assert db.connect().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     db.close()
 
+def test_legacy_db_upgrade_adds_cache_creation_tokens(tmp_path):
+    """老库升级：usage_events / 两张工时表幂等补 cache_creation_tokens，旧行记 0。"""
+    db = Database(tmp_path / "legacy-cc.sqlite3")
+    conn = sqlite3.connect(db.path)
+    conn.executescript("""
+        CREATE TABLE usage_events (
+            id TEXT PRIMARY KEY, ts INTEGER NOT NULL, username TEXT NOT NULL,
+            provider TEXT NOT NULL, model TEXT NOT NULL, ok INTEGER NOT NULL,
+            input_tokens INTEGER, output_tokens INTEGER);
+        CREATE TABLE usage_hourly (
+            hour_utc INTEGER NOT NULL, username TEXT NOT NULL, provider TEXT NOT NULL,
+            model TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (hour_utc, username, provider, model));
+        CREATE TABLE usage_hourly_dim (
+            hour_utc INTEGER NOT NULL, username TEXT NOT NULL, provider TEXT NOT NULL,
+            model TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (hour_utc, username, provider, model));
+        INSERT INTO usage_events (id, ts, username, provider, model, ok, input_tokens)
+            VALUES ('old', 1, 'u', 'trae', 'm', 1, 100);
+        INSERT INTO usage_hourly (hour_utc, username, provider, model, requests)
+            VALUES (0, 'u', 'trae', 'm', 1);
+        INSERT INTO usage_hourly_dim (hour_utc, username, provider, model, requests)
+            VALUES (0, 'u', 'trae', 'm', 1);
+    """)
+    conn.commit()
+    conn.close()
+    for _ in range(2):                     # 重复启动不报错
+        apply_schema(db.connect())
+    for table in ("usage_events", "usage_hourly", "usage_hourly_dim"):
+        columns = {row[1] for row in
+                   db.connect().execute(f"PRAGMA table_info({table})")}
+        assert "cache_creation_tokens" in columns, table
+    # 旧行补列后为 NULL / 0（不回溯重算）
+    assert db.connect().execute(
+        "SELECT cache_creation_tokens FROM usage_events WHERE id = 'old'"
+    ).fetchone()[0] is None
+    assert db.connect().execute(
+        "SELECT cache_creation_tokens FROM usage_hourly").fetchone()[0] == 0
+    assert db.connect().execute(
+        "SELECT cache_creation_tokens FROM usage_hourly_dim").fetchone()[0] == 0
+    db.close()
+
+
 def test_legacy_db_upgrade_adds_credit_events_table(tmp_path):
     """老库升级：apply_schema 建出 credit_events（CREATE IF NOT EXISTS 生效）。"""
     db = Database(tmp_path / "legacy.sqlite3")

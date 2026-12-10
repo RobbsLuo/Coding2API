@@ -581,13 +581,17 @@ def _cost_of(prices: PriceTable | None, entry: dict[str, Any]
 
     匹配口径与成本估算、能力分共用 `model_match.lookup`（对外 id + 展示名两路
     等值、唯一命中才采用），故「列表里显示的价格」与「统计里估算成本用的价」
-    是同一份数据。我们只有 `input` / `output` / `cache_read` 三项——上游的
-    `cache_write` 本服务不采集，**不编**。
+    是同一份数据。四项：`input` / `output` / `cache_read` / `cache_write`。缓存
+    两项在上游没声明价时与价表同口径回落 input 单价（成本就是这么估的）；
+    老三元组价记录缺 `cache_write`，同样回落 input——不编 1.25 倍系数。
     """
     price = lookup(prices or {}, entry["id"], entry["meta"].get("name"))
-    if not isinstance(price, (list, tuple)) or len(price) != 3:
+    if not isinstance(price, (list, tuple)) or len(price) not in (3, 4):
         return None
-    return {"input": price[0], "output": price[1], "cache_read": price[2]}
+    price_in, price_out, price_read = price[0], price[1], price[2]
+    price_write = price[3] if len(price) > 3 else price_in
+    return {"input": price_in, "output": price_out, "cache_read": price_read,
+            "cache_write": price_write}
 
 
 def _reasoning_efforts(entry: dict[str, Any],

@@ -37,7 +37,7 @@ async def test_refresh_openrouter_catalog_roundtrip(tmp_path, monkeypatch):
         run = runner.status.get("openrouter_catalog")
         assert run.ok is True and run.report == {
             "models": len(app.state.price_table)}
-    assert app.state.price_table["glm-5.3"] == pytest.approx((1.0, 2.0, 1.0))
+    assert app.state.price_table["glm-5.3"] == pytest.approx((1.0, 2.0, 1.0, 1.0))
     assert app.state.model_benchmarks["glm-5.3"]["intelligence_index"] == 44.8
     assert app.state.price_saved_at is not None
     # 明细目录也换入了（与价表同一次抓取）
@@ -50,7 +50,7 @@ async def test_refresh_openrouter_catalog_rejects_empty(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
     app = _benchmarks_app(tmp_path, monkeypatch, table=None)
-    app.state.price_table["glm-5.3"] = (1.0, 2.0, 1.0)
+    app.state.price_table["glm-5.3"] = (1.0, 2.0, 1.0, 1.0)
     app.state.model_benchmarks.update({"glm-5.3": {"source": "openrouter",
                                                    "intelligence_index": 1.0}})
 
@@ -66,7 +66,7 @@ async def test_refresh_openrouter_catalog_rejects_empty(tmp_path, monkeypatch):
                                    "模型目录刷新（OpenRouter）",
                                    key="openrouter_catalog")
         assert ok is False
-    assert app.state.price_table == {"glm-5.3": (1.0, 2.0, 1.0)}
+    assert app.state.price_table == {"glm-5.3": (1.0, 2.0, 1.0, 1.0)}
     assert app.state.model_benchmarks == {"glm-5.3": {"source": "openrouter",
                                                       "intelligence_index": 1.0}}
 
@@ -79,7 +79,7 @@ async def test_startup_warm_model_catalog_only_when_missing(caplog):
         return {"models": 1}
 
     # 有表：直接返回，不拉
-    await main._warm_model_catalog(refresh, {"m": (1.0, 2.0, 1.0)})
+    await main._warm_model_catalog(refresh, {"m": (1.0, 2.0, 1.0, 1.0)})
     assert calls == []
 
     # 无表：补拉一次
@@ -98,11 +98,11 @@ def test_app_restores_catalog_snapshot_and_estimates_cost(tmp_path):
     """启动回灌落盘模型目录：新写入的明细立刻能估出成本（零上游请求）。"""
     from fastapi.testclient import TestClient
 
-    save_catalog(str(tmp_path), {"glm-5.2": (1.0, 2.0, 0.1)}, {},
+    save_catalog(str(tmp_path), {"glm-5.2": (1.0, 2.0, 0.1, 0.12)}, {},
                  {"glm-5.2": {"id": "glm-5.2", "name": "GLM"}})
     app = _price_app(tmp_path)
     with TestClient(app):
-        assert app.state.price_table == {"glm-5.2": (1.0, 2.0, 0.1)}
+        assert app.state.price_table == {"glm-5.2": (1.0, 2.0, 0.1, 0.12)}
         assert app.state.models_dev_catalog == {
             "glm-5.2": {"id": "glm-5.2", "name": "GLM"}}
         app.state.stats_collector.record(

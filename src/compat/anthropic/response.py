@@ -64,8 +64,8 @@ def _usage_payload(usage: Usage | None) -> dict[str, int]:
     """Anthropic usage 形状：input_tokens / output_tokens 必填，缓存命中另计。
 
     Anthropic 语义里 input / cache_read / cache_creation 三者互斥（`input_tokens`
-    **不含**缓存命中）；本网关内部 `Usage.input_tokens` 取 OpenAI 口径的
-    `prompt_tokens`（**含**命中，见各 provider 的 events 解析）。故命中时先从
+    **不含**缓存命中与写入）；本网关内部 `Usage.input_tokens` 取 OpenAI 口径的
+    `prompt_tokens`（**含**命中与写入，见各 provider 的 events 解析）。故命中时先从
     `input_tokens` 扣除、再另记 `cache_read_input_tokens`——否则 Claude Code 会
     把同一批 token 既按全价输入、又按缓存读各计一次。上游没报命中（None）时
     不补 0 占位（与 OpenAI 出口「上游没报就不冒充已上报」同一纪律）。
@@ -84,6 +84,12 @@ def _usage_payload(usage: Usage | None) -> dict[str, int]:
     if cached and input_tokens is not None:
         payload["input_tokens"] = max(0, input_tokens - cached)
         payload["cache_read_input_tokens"] = cached
+    # 缓存写入与命中互斥，同样从 `input_tokens` 里扣除（否则 Claude Code 会把
+    # 这批 token 既按全价输入、又按缓存写入各计一次）。上游没报就不补 0 占位。
+    created = usage.cache_creation_tokens
+    if created and input_tokens is not None:
+        payload["input_tokens"] = max(0, payload["input_tokens"] - created)
+        payload["cache_creation_input_tokens"] = created
     return payload
 
 
@@ -285,9 +291,12 @@ def _completion_usage(usage: dict[str, Any]) -> Usage:
     """chat.completion 的 OpenAI 形状 usage → 内部 Usage（含缓存命中）。"""
     details = usage.get("prompt_tokens_details")
     cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    created = (details.get("cache_creation_tokens")
+               if isinstance(details, dict) else None)
     return Usage(input_tokens=_int_or_none(usage.get("prompt_tokens")),
                  output_tokens=_int_or_none(usage.get("completion_tokens")),
-                 cached_tokens=_int_or_none(cached))
+                 cached_tokens=_int_or_none(cached),
+                 cache_creation_tokens=_int_or_none(created))
 
 
 def completion_to_message(completion: dict[str, Any], *,

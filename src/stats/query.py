@@ -749,6 +749,7 @@ class StatsQuery:
                    COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
                    SUM(cached_tokens) AS cached_tokens,
                    SUM(cached_known) AS cached_known,
+                   COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
                    COALESCE(SUM({_cache_denominator()}), 0) AS cached_input_tokens,
                    SUM(credit_sum) AS credit_sum,
                    SUM(credit_known) AS credit_known,
@@ -796,6 +797,8 @@ class StatsQuery:
             "reasoning_tokens": row["reasoning_tokens"],
             # 缓存命中：任一明细上报过才可信，否则 None（前端显示 —）
             "cached_tokens": row["cached_tokens"] if row["cached_known"] else None,
+            # 缓存写入（Anthropic 口径）：未上报的明细记 0，故直接给累加值
+            "cache_creation_tokens": row["cache_creation_tokens"] or 0,
             "cached_input_tokens": cached_input,
             # 命中率：无上报或分母为 0 时 None（不是 0%，前端断线）
             "cache_rate": (round(row["cached_tokens"] / cached_input, 4)
@@ -966,6 +969,8 @@ class StatsQuery:
             "output_tokens": row["output_tokens"],
             # 缓存命中：任一明细上报过才可信，否则 None（前端显示 —）
             "cached_tokens": row["cached_tokens"] if row["cached_known"] else None,
+            # 缓存写入（Anthropic 口径）：只累加，未上报的明细按 0 计
+            "cache_creation_tokens": row["cache_creation_tokens"] or 0,
             # 命中率分母（只含上报过的输入量）：分组行不单独下发 rate，
             # 需要时用 cached_tokens / cached_input_tokens 自行相除
             "cached_input_tokens": row["cached_input_tokens"] or 0,
@@ -1034,6 +1039,7 @@ class StatsQuery:
                    COALESCE(SUM(output_tokens), 0) AS output_tokens,
                    SUM(cached_tokens) AS cached_tokens,
                    SUM(cached_known) AS cached_known,
+                   COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
                    COALESCE(SUM({_cache_denominator()}), 0) AS cached_input_tokens,
                    SUM(credit_sum) AS credit_sum,
                    SUM(credit_known) AS credit_known,
@@ -1297,7 +1303,8 @@ class StatsQuery:
         columns = (
             "e.rowid, e.ts, e.username, e.provider, e.credential_id, e.model, "
             "e.ok, e.error_type, e.input_tokens, e.output_tokens, "
-            "e.reasoning_tokens, e.cached_tokens, e.credit, e.credit_estimated, "
+            "e.reasoning_tokens, e.cached_tokens, e.cache_creation_tokens, "
+            "e.credit, e.credit_estimated, "
             "e.cost_usd, e.cost_cny, e.latency_ms, "
             f"e.ttfb_ms, e.request_id, e.cache_hit, {_ROW_SPEED_VISIBLE} AS tps_visible, "
             f"{_ROW_SPEED_TOTAL} AS tps, {name_expr} AS credential_name"
@@ -1371,7 +1378,8 @@ class StatsQuery:
             f"""
             SELECT e.ts, e.username, e.provider, e.credential_id, e.model,
                    e.ok, e.error_type, e.input_tokens, e.output_tokens,
-                   e.reasoning_tokens, e.cached_tokens, e.credit, e.credit_estimated,
+                   e.reasoning_tokens, e.cached_tokens, e.cache_creation_tokens,
+                   e.credit, e.credit_estimated,
                    e.cost_usd, e.cost_cny, e.ttfb_ms, e.latency_ms, e.request_id,
                    e.cache_hit,
                    {_ROW_SPEED_VISIBLE} AS tps_visible, {_ROW_SPEED_TOTAL} AS tps,

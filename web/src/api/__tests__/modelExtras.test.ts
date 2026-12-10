@@ -47,7 +47,11 @@ describe("别名 / 价格 / 档位读取", () => {
     expect(aliasTitle(item)).toBe("用户自定义别名，指向 glm-5.2（MODEL_ALIASES）");
   });
 
-  it("价格三项原样读取；缺价不带字段（不是 0）", () => {
+  it("价格四项原样读取；缺价不带字段（不是 0）", () => {
+    expect(modelCost(base({
+      cost: { input: 1, output: 2, cache_read: 0.1, cache_write: 1.25 },
+    }))).toEqual({ input: 1, output: 2, cache_read: 0.1, cache_write: 1.25 });
+    // 老后端不带 cache_write：字段缺失即缺失，不补 0 冒充免费
     expect(modelCost(base({ cost: { input: 1, output: 2, cache_read: 0.1 } })))
       .toEqual({ input: 1, output: 2, cache_read: 0.1 });
     expect(modelCost(base())).toBeUndefined();

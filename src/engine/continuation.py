@@ -70,7 +70,7 @@ def _usage_is_empty(usage: Usage) -> bool:
     与「上游没给数据」是两件事，后者必须透传为 null。
     """
     return not any((usage.input_tokens, usage.output_tokens, usage.reasoning_tokens,
-                    usage.cached_tokens, usage.credit))
+                    usage.cached_tokens, usage.cache_creation_tokens, usage.credit))
 
 
 class ContinuationStream:
@@ -148,6 +148,8 @@ def _add_usage(total: Usage, part: Usage | None) -> Usage:
         output_tokens=_sum(total.output_tokens, part.output_tokens),
         reasoning_tokens=_sum(total.reasoning_tokens, part.reasoning_tokens),
         cached_tokens=_sum(total.cached_tokens, part.cached_tokens),
+        cache_creation_tokens=_sum(total.cache_creation_tokens,
+                                   part.cache_creation_tokens),
         cached_tokens_effective=_sum(total.cached_tokens_effective,
                                      part.cached_tokens_effective),
         credit=_sum(total.credit, part.credit),
