@@ -21,6 +21,19 @@ from enum import StrEnum
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
 
+def carries_openai_stream_options(provider: object) -> bool:
+    """渠道出口是否为原生 OpenAI `chat/completions` 形状（缺省 **False**）。
+
+    只有声明了 `openai_stream_body = True` 的渠道，引擎才会在出口补
+    `stream_options.include_usage`（见 `engine/executor._with_stream_usage`）：
+    Anthropic / Gemini / 各渠道私有信封会静默丢掉不认识的字段，往里塞
+    `stream_options` 拿不到 usage，只是给上游多一个未知字段。
+    同理**已自行注入的渠道**（codebuddy）不声明：它的 `prepare_body` 有自己的
+    口径，引擎层再补一次属于重复改写。
+    """
+    return getattr(provider, "openai_stream_body", False) is True
+
+
 def supports_embeddings(provider: object) -> bool:
     """渠道是否声明了向量能力（`Provider.supports_embeddings`，缺省 **False**）。
 

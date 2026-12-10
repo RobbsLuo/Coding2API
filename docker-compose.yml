@@ -138,6 +138,12 @@ services:
       QUOTA_EXPIRY_WINDOW_SECONDS: ${QUOTA_EXPIRY_WINDOW_SECONDS:-129600}
       # 次到期排序窗口（秒）：主窗口打平（含都为 0）时才比较；≤0 关闭该级
       QUOTA_EXPIRY_SECONDARY_WINDOW_SECONDS: ${QUOTA_EXPIRY_SECONDARY_WINDOW_SECONDS:-604800}
+      # 延迟档（默认关）：同健康档同分凭证按最近窗口内 p50 延迟升序选号
+      LATENCY_ROUTING_ENABLED: ${LATENCY_ROUTING_ENABLED:-false}
+      # 延迟聚合窗口（秒）：只看该窗口内的成功请求；<=0 视为无数据
+      LATENCY_WINDOW_SECONDS: ${LATENCY_WINDOW_SECONDS:-1800}
+      # 延迟样本阈值：窗口内成功样本少于该值的凭证视为无数据
+      LATENCY_MIN_SAMPLES: ${LATENCY_MIN_SAMPLES:-5}
       # 会话粘性 TTL（秒）：同一对话多轮请求固定用同一凭证；≤0 关闭
       CONVERSATION_STICKY_SECONDS: ${CONVERSATION_STICKY_SECONDS:-3600}
       # token 到期预警阈值（秒）：剩余时间低于该值时管理台标红；≤0 关闭预警
@@ -304,6 +310,10 @@ services:
       UPSTREAM_COMPLETE_TIMEOUT_SECONDS: ${UPSTREAM_COMPLETE_TIMEOUT_SECONDS:-600}
       # 流式首事件超时（秒）：出帧前长时间无数据帧就换号重试；0 关闭（推荐 60）
       STREAM_FIRST_EVENT_TIMEOUT_SECONDS: ${STREAM_FIRST_EVENT_TIMEOUT_SECONDS:-0}
+      # 流式 usage 注入：给 OpenAI 兼容渠道的流式请求补
+      # stream_options.include_usage=true（客户端显式传了就不动）；关掉可规避
+      # 个别上游对未知字段报错
+      STREAM_USAGE_INCLUDE: ${STREAM_USAGE_INCLUDE:-true}
       # 流式空闲超时（秒）：已出帧后长时间无数据只能以错误帧收尾；0 关闭（推荐 300）
       STREAM_IDLE_TIMEOUT_SECONDS: ${STREAM_IDLE_TIMEOUT_SECONDS:-0}
       # 短冷却「等待续上」（秒）：全池都在短冷却时最多等这么久再取一次；0 关闭

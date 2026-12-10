@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 from ...provider.base import CheckinResult, ErrKind, Event, Model, Quota
 from ...tasks.pacer import paced
@@ -53,6 +53,11 @@ class CodeArtsProvider:
     pacer: Any | None = None
 
     id: str = "codearts"
+
+    #: v2 出口是原生 OpenAI 形状（`legacy=True` 的 `/v1/chat/chat` 是私有信封，
+    #: 那条路径由 `prepare_body` 白名单式重建，本字段不会被透传）。声明见
+    #: `base.carries_openai_stream_options`。
+    openai_stream_body: ClassVar[bool] = True
 
     def import_credential(self, raw: dict) -> dict:
         """手工导入 AK/SK 凭证 → 归一化落库。

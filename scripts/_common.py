@@ -192,10 +192,15 @@ def _hourly_orphan_sql(table: str) -> str:
 
 
 def sync_hourly(conn, hours: tuple[int, int] | None) -> None:
-    """全量重算小时汇总，并清掉 `hours` 区间内已无明细对应的孤儿行。
+    """重算 `hours` 区间内的小时汇总，并清掉该区间内已无明细对应的孤儿行。
 
     `hours` 必须是**本次删除覆盖**的小时区间（见 `hour_range`）；None = 没有
     待删行，只重算不清孤儿。
+
+    重算范围收窄成 `[hours[0], hours[1] + 3600)`（`rollup_hourly(until=...)`）：
+    区间外的汇总行一行都不碰。否则整行 REPLACE 会把「明细已被保留期裁剪或旧版
+    秒级切点删残」的历史小时覆盖成残缺值，而 `partial_hours` 只看本次删除区间，
+    根本不会去保护它们。
 
     两张小时表都要清：rollup 是 REPLACE 语义的 upsert，已消失的分组不会出现在
     SELECT 里，不清就永远留着删明细前的数值（`usage_hourly_dim` 是失败趋势
@@ -203,8 +208,10 @@ def sync_hourly(conn, hours: tuple[int, int] | None) -> None:
     """
     from src.stats.collector import StatsCollector
 
-    StatsCollector(DbAdapter(conn)).rollup_hourly()
     if hours is None:
+        StatsCollector(DbAdapter(conn)).rollup_hourly()
         return
+    StatsCollector(DbAdapter(conn)).rollup_hourly(
+        since=hours[0], until=hours[1] + 3600)
     for table in ("usage_hourly", "usage_hourly_dim"):
         conn.execute(_hourly_orphan_sql(table), hours)

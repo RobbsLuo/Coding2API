@@ -43,6 +43,7 @@ from ..provider.base import (
     Usage,
     aclose_stream,
     business_codes,
+    carries_openai_stream_options,
     event_error_kind,
     sanitize_tool_patterns,
     supports_embeddings,
@@ -382,6 +383,11 @@ class ExecutorDeps:
     # 截断续写上限：上游 finish_reason=length 时同凭证续写，最多该次数；
     # 0 关闭。续写在事件流包装器内完成，不参与凭证轮换
     max_auto_continues: int = 0
+    # 流式 usage 注入（默认开）：对声明了 `openai_stream_body` 的渠道在出站前
+    # 补 `stream_options.include_usage=true`——多数上游只在该字段存在时才回
+    # usage，缺了它成本/配额统计整列 NULL（见 `_with_stream_usage`）。
+    # 标量或零参 callable（热更），见 config.live
+    stream_usage_include: Any = True
     # 非流式聚合整体超时（秒）：流式路径有心跳与 read=None 兜底，非流式
     # 聚合没有——上游连接半开停滞会让请求无限悬挂并占住凭证。超时按瞬态
     # 错误（SOFT：短冷却不累计）换号重试；≤0 关闭
@@ -425,6 +431,14 @@ class ExecutorDeps:
     # 到期的凭证先只放 1 个在途请求，成功后再全量回池；None 表示不启用
     # （向后兼容，届时到期即全量回池）。
     half_open: Any | None = None
+    # 延迟档（src/engine/latency.py 的 LatencyRanking）：选号前按**当前模型**
+    # 聚合最近窗口内的 p50 延迟（数据源是 usage_events 已有列），注入
+    # `Candidate` 之后的排序键。None = 未装配（此时恒关闭）。**开关与聚合层
+    # 分开传**：零参 callable 时每次选号现读（热更），所以生产装配传
+    # `latency_enabled=lambda: runtime.latency_routing_enabled`，管理台改完
+    # 下一个请求即生效；标量 True/False 用于测试与向后兼容。
+    latency: Any | None = None
+    latency_enabled: Any = False
     # 出站剥离思考内容：真值 → 丢掉 `EventKind.REASONING` 事件（三个出口
     # 一致生效，流式/非流式都覆盖）。**只过滤响应、不改请求体**：上游仍照常
     # 思考（reasoning_effort 原样透传），只是不交给客户端。零参 callable 时
@@ -1466,6 +1480,7 @@ class Executor:
             # 按实际服务渠道压缩（未启用/未知窗口/未超限时原样返回）：窗口
             # 取该渠道自己的上限，不再被更小窗口的兄弟渠道拖累误裁
             payload = self._compress_payload(request, provider_id, target.model)
+            payload = self._with_stream_usage(payload, provider_id, True)
             # 档位映射放在选号之后：目标档位依赖**实际服务渠道**（同名模型
             # 跨渠道接受的档位不同）。返回值可能是新 dict，不改 `request.raw`
             payload = self._map_effort(provider_id, payload)
@@ -1858,6 +1873,39 @@ class Executor:
         if _is_data_event(event):
             state.deadline = None
         return event
+
+    def _with_stream_usage(self, payload: dict[str, Any], provider_id: str | None,
+                           stream: bool) -> dict[str, Any]:
+        """OpenAI 兼容出口补 `stream_options.include_usage=true`（热更可关）。
+
+        统一在引擎出口做（而不是各 provider 各写一遍）：新渠道只声明
+        `openai_stream_body`，就不会再漏注入。四条纪律：
+
+        * 只对流式请求补：`stream=false` 走聚合，上游不认该字段，补了等于给
+          本来逐字节一致的载荷多一个键；
+        * 只对声明了 OpenAI 形状的渠道补：Anthropic / Gemini / 私有信封会静默
+          丢弃未知字段，补了拿不到 usage 只是徒增差异；已自行注入的渠道
+          （codebuddy）不声明，避免重复改写；
+        * `setdefault` 语义：客户端显式给了 `include_usage`（含 false）就不动
+          它——补缺省值不等于替客户端做主；
+        * 返回副本：`request.raw` 同时是会话粘性指纹与续写的输入，不能就地改。
+        """
+        provider = self._deps.providers.get(provider_id or "")
+        if not stream or provider is None:
+            return payload
+        if not carries_openai_stream_options(provider):
+            return payload
+        if not bool(live(self._deps.stream_usage_include)()):
+            return payload
+        options = payload.get("stream_options")
+        if options is not None and not isinstance(options, dict):
+            # 坏形状交给上游裁决：本层只补缺省值，不把畸形体改写成合法体
+            return payload
+        if isinstance(options, dict) and "include_usage" in options:
+            return payload
+        updated = dict(payload)
+        updated["stream_options"] = {**(options or {}), "include_usage": True}
+        return updated
 
     def _compress_payload(self, request: ChatRequest, provider_id: str | None,
                           model: str) -> dict[str, Any]:
@@ -2432,6 +2480,7 @@ class Executor:
             # 与 _stream_loop 同理：按实际服务渠道压缩（对同一请求可能压多次，
             # 但实现必须无副作用——每轮都从原文出发），再按实际服务渠道映射档位
             payload = self._compress_payload(request, provider_id, target.model)
+            payload = self._with_stream_usage(payload, provider_id, False)
             payload = self._map_effort(provider_id, payload)
             payload = self._clamp_effort(payload, effort_cap)
             payload = self._redact_payload(payload, provider_id)
@@ -3209,7 +3258,9 @@ class Executor:
         guard = self._deps.half_open
         while usable:
             credential_id = (self._sticky(usable, tried, affinity_id)
-                             or self._deps.scheduler.select(usable, tried, now))
+                             or self._deps.scheduler.select(
+                                 usable, tried, now,
+                                 latency_ranks=self._latency_ranks(target.model)))
             if credential_id is None:
                 return None
             if guard is None:
@@ -3226,6 +3277,19 @@ class Executor:
             usable = [c for c in usable
                       if c.credential_id != credential_id]
         return None
+
+    def _latency_ranks(self, model: str) -> dict[str, float] | None:
+        """当前模型的延迟档：`{credential_id: p50 毫秒}`；关闭/未装配则 None。
+
+        归一模型名与成功统计行写入的 `model` 列同口径，聚合才能对上同一批样本。
+        聚合层自带短 TTL 缓存，这里只负责一次字典查询，选号热路径零额外开销。
+        开关每次现读（`live`），管理台热更后下一个请求即生效；关闭时直接返回
+        None，连聚合层都不查——排序退回到原链，与改动前逐字节一致。
+        """
+        source = self._deps.latency
+        if source is None or not live(self._deps.latency_enabled)():
+            return None
+        return source.p50_for(model)
 
     def _half_open_key(self, candidate, target: ModelTarget,
                        now: int) -> tuple[str, str] | None:
