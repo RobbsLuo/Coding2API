@@ -712,6 +712,10 @@ export const TEXT_EN: Record<string, string> = {
   " · 缓存命中率 {0}": " · Cache hit rate {0}",
   "成功 {0} · 成功率 {1}": "OK {0} · Success rate {1}",
   "美元 {0} · 按 OpenRouter 刊例价折算": "USD {0} · at OpenRouter list price",
+  " · 未定价 {0} 次": " · Unpriced {0} req",
+  "价表无该模型时不计成本（成本是下限），成本为 0 可能是没定价而非免费":
+    "Requests for models without a list price are not costed (cost is a lower bound), "
+    + "so a 0 cost can mean unpriced rather than free",
   "首字延迟 {0}": "TTFB {0}",
   "总产出（含思考）{0}": "Total output (incl. reasoning) {0}",
   "tool 输出 {0} · 上下文裁剪 {1}": "Tool output {0} · Context trims {1}",

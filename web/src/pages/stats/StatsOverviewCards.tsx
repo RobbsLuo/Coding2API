@@ -123,6 +123,13 @@ export function StatsOverviewCards({
         ? tr("上游未上报缓存字段，命中数与命中率为按校准比例的推算（≈）")
         : tr("上游未上报缓存字段，显示 — 不代表未命中");
 
+  // 未定价请求（拿到 token 但价表无该模型）：成本口径只算已定价部分，所以
+  // 「成本 = 0」可能只是没定价。与 cache_hit 同范式：在成本 hint 里带数字 + 说明，
+  // 不新增卡片、不隐藏成本卡。
+  const unpriced = stats?.unpriced_requests ?? 0;
+  const unpricedNote = stats === undefined
+    ? null
+    : tr("价表无该模型时不计成本（成本是下限），成本为 0 可能是没定价而非免费");
   const compression = useCompressionFeed({ stats, isOperator, since, until, rangeReady });
   const counters = compression.counters;
 
@@ -160,7 +167,11 @@ export function StatsOverviewCards({
           <Metric
             label={tr("成本（估算）")}
             value={formatMoney(stats?.cost_cny, "CNY")}
-            hint={tr("美元 {0} · 按 OpenRouter 刊例价折算", [formatMoney(stats?.cost_usd, "USD")])}
+            hint={
+              tr("美元 {0} · 按 OpenRouter 刊例价折算", [formatMoney(stats?.cost_usd, "USD")])
+              + tr(" · 未定价 {0} 次", [formatNumber(unpriced)])
+              + (unpricedNote ? ` · ${unpricedNote}` : "")
+            }
             className="rounded-none bg-panel shadow-none ring-0"
           />
           <Metric
