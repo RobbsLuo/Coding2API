@@ -146,10 +146,6 @@ def test_main_reports_empty_events_and_missing_db(db, tmp_path, capsys):
         CLEANUP.main(["--db", str(tmp_path / "nope.sqlite3")])
 
 
-def test_apply_writes_one_audit_event_and_preview_does_not(db, capsys):
-    """--apply 留一条审计（清理区间 + 分组清单 + 删除条数 + 备份）。"""
-    import json
-
 def _snapshot(tmp_path, *, journal: str) -> Path:
     """把 fixture 的库落成指定日志模式的「快照」并返回路径（模拟运维拷贝）。"""
     db_path = tmp_path / "t.sqlite3"
@@ -162,6 +158,66 @@ def _snapshot(tmp_path, *, journal: str) -> Path:
 
 def test_preview_does_not_touch_rollback_snapshot(db, tmp_path, capsys):
     """COD-169：回滚日志模式的快照，预览零写入（不改权限/哈希、不建边车）。"""
+    database, collector = db
+    _seed(collector, now=1_800_000_000)
+    db_path = Path(database.path)
+    database.close()
+    db_path = _snapshot(tmp_path, journal="DELETE")
+    db_path.chmod(0o644)                       # 让「被收紧成 0600」可被观测
+    # 先取 stat 再取哈希：读文件只动 atime，反过来顺序会误报 mtime 变化。
+    before_stat = db_path.stat()
+    before = hashlib.sha256(db_path.read_bytes()).hexdigest()
+
+    assert CLEANUP.main(["--db", str(db_path)]) == 0
+    out = capsys.readouterr().out
+    assert "共 1 条孤儿失败数（1 组" in out
+    assert "预览模式" in out
+    after_stat = db_path.stat()
+    assert hashlib.sha256(db_path.read_bytes()).hexdigest() == before
+    assert stat.S_IMODE(after_stat.st_mode) == 0o644, "预览不得改库文件权限"
+    assert after_stat.st_mtime_ns == before_stat.st_mtime_ns
+    assert not list(tmp_path.glob("t.sqlite3-*")), "预览不得建 -wal/-shm"
+    assert not list(tmp_path.glob("t-*.sqlite3")), "预览不得产生备份稿"
+    assert sqlite3.connect(str(db_path)).execute(
+        "SELECT COUNT(*) FROM usage_hourly_dim").fetchone()[0] == 2
+
+
+def test_preview_does_not_touch_wal_snapshot(db, tmp_path, capsys):
+    """COD-169：WAL 快照，预览同样不 chmod（边车若由 SQLite 自建也保持 0644）。"""
+    database, collector = db
+    _seed(collector, now=1_800_000_000)
+    db_path = Path(database.path)
+    database.close()
+    db_path = _snapshot(tmp_path, journal="WAL")
+    db_path.chmod(0o644)
+    before = hashlib.sha256(db_path.read_bytes()).hexdigest()
+
+    assert CLEANUP.main(["--db", str(db_path)]) == 0
+    assert "预览模式" in capsys.readouterr().out
+    assert hashlib.sha256(db_path.read_bytes()).hexdigest() == before
+    for path in tmp_path.glob("t.sqlite3*"):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o644, (
+            f"预览不得改 {path.name} 权限")
+
+
+def test_apply_keeps_write_mode_contract(db, tmp_path, capsys):
+    """COD-169：`--apply` 仍走可写连接——库与边车收成 0600、journal_mode 为 WAL。"""
+    database, collector = db
+    _seed(collector, now=1_800_000_000)
+    db_path = Path(database.path)
+    database.close()
+    db_path = _snapshot(tmp_path, journal="DELETE")
+    db_path.chmod(0o644)
+
+    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 0
+    assert "已删除 1 条汇总行" in capsys.readouterr().out
+    assert stat.S_IMODE(db_path.stat().st_mode) == 0o600, "apply 路径保持收紧 0600"
+    assert sqlite3.connect(str(db_path)).execute(
+        "PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+def test_apply_writes_one_audit_event_and_preview_does_not(db, capsys):
+    """--apply 留一条审计（清理区间 + 分组清单 + 删除条数 + 备份）。"""
+    import json
+
     database, collector = db
     _seed(collector, now=1_800_000_000)
     db_path = Path(database.path)
@@ -192,28 +248,6 @@ def test_preview_does_not_touch_rollback_snapshot(db, tmp_path, capsys):
 
 def test_apply_rolls_back_audit_and_delete_together(db, monkeypatch):
     """审计写入失败 → 汇总删除整体回滚。"""
-    db_path = _snapshot(tmp_path, journal="DELETE")
-    db_path.chmod(0o644)                       # 让「被收紧成 0600」可被观测
-    # 先取 stat 再取哈希：读文件只动 atime，反过来顺序会误报 mtime 变化。
-    before_stat = db_path.stat()
-    before = hashlib.sha256(db_path.read_bytes()).hexdigest()
-
-    assert CLEANUP.main(["--db", str(db_path)]) == 0
-    out = capsys.readouterr().out
-    assert "共 1 条孤儿失败数（1 组" in out
-    assert "预览模式" in out
-    after_stat = db_path.stat()
-    assert hashlib.sha256(db_path.read_bytes()).hexdigest() == before
-    assert stat.S_IMODE(after_stat.st_mode) == 0o644, "预览不得改库文件权限"
-    assert after_stat.st_mtime_ns == before_stat.st_mtime_ns
-    assert not list(tmp_path.glob("t.sqlite3-*")), "预览不得建 -wal/-shm"
-    assert not list(tmp_path.glob("t-*.sqlite3")), "预览不得产生备份稿"
-    assert sqlite3.connect(str(db_path)).execute(
-        "SELECT COUNT(*) FROM usage_hourly_dim").fetchone()[0] == 2
-
-
-def test_preview_does_not_touch_wal_snapshot(db, tmp_path, capsys):
-    """COD-169：WAL 快照，预览同样不 chmod（边车若由 SQLite 自建也保持 0644）。"""
     database, collector = db
     _seed(collector, now=1_800_000_000)
     db_path = Path(database.path)
@@ -228,29 +262,3 @@ def test_preview_does_not_touch_wal_snapshot(db, tmp_path, capsys):
     conn = sqlite3.connect(str(db_path))
     assert conn.execute("SELECT COUNT(*) FROM usage_hourly_dim").fetchone()[0] == 2
     assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
-    db_path = _snapshot(tmp_path, journal="WAL")
-    db_path.chmod(0o644)
-    before = hashlib.sha256(db_path.read_bytes()).hexdigest()
-
-    assert CLEANUP.main(["--db", str(db_path)]) == 0
-    assert "预览模式" in capsys.readouterr().out
-    assert hashlib.sha256(db_path.read_bytes()).hexdigest() == before
-    for path in tmp_path.glob("t.sqlite3*"):
-        assert stat.S_IMODE(path.stat().st_mode) == 0o644, (
-            f"预览不得改 {path.name} 权限")
-
-
-def test_apply_keeps_write_mode_contract(db, tmp_path, capsys):
-    """COD-169：`--apply` 仍走可写连接——库与边车收成 0600、journal_mode 为 WAL。"""
-    database, collector = db
-    _seed(collector, now=1_800_000_000)
-    db_path = Path(database.path)
-    database.close()
-    db_path = _snapshot(tmp_path, journal="DELETE")
-    db_path.chmod(0o644)
-
-    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 0
-    assert "已删除 1 条汇总行" in capsys.readouterr().out
-    assert stat.S_IMODE(db_path.stat().st_mode) == 0o600, "apply 路径保持收紧 0600"
-    assert sqlite3.connect(str(db_path)).execute(
-        "PRAGMA journal_mode").fetchone()[0].lower() == "wal"
