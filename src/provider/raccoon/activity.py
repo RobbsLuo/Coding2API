@@ -13,12 +13,24 @@
    `{status:"claimed", granted_points, available_points, expire_at}`。
 
 第 3 步的 `captcha_param` 来自**阿里云滑块**（官方前端 `initAliyunCaptcha`，
-SceneId `1pkmy0x3`），纯后端拿不到。故自动签到只做「裸领一次」：
+SceneId `1pkmy0x3`），纯后端拿不到。2026-12-10 实测，主服务自己发 `daily-claim`
+（哪怕带非空占位值）必然 `400 1000201 captcha_invalid`，所以**不再裸领**：
 
-* 上游放行 → 直接成功；
-* 验证码类业务码（1000201 / 1000202）→ `ok=False`，明确提示「需在网页端
-  手动领取」，`retry_at` 推到次日窗口，避免每轮空锤与增加风控暴露；
-* `1000204 alreadyClaimed` → 按「今日已签到」收口（手工领过 / 并发重放）。
+* 配置了领取侧车且凭证存了手机号/密码 → 侧车登录官方网页完成领取；
+* 没有侧车 / 缺登录凭据 → `ok=False`，明确提示「需在网页端手动领取」，
+  `retry_at` 推到次日窗口，避免每轮空锤与增加风控暴露；
+* 侧车登录被上游拒绝 → 当天停手，提示重新登录；其它临时失败走签到任务的
+  本地指数退避。
+
+**关键：滑块与领取不可拆**（2026-12-10 真号实测，勿再尝试自己拼参数）。官方
+`captchaVerifyCallback` 内部直接调 `claimDailyPoints({claim_token, captcha_param})`
+——验证与领取在同一次回调里完成。侧车若自己注入 SDK、只为取一段参数再让主服务
+去领，那参数提交后一律 `400 1000201 captcha_invalid`：阿里云在本地就判轨迹
+不合格，只发 `Log3` 设备日志、**根本不发验证请求**。唯一走通的方式是让侧车
+**登录官方网页点真实的「领取积分」按钮**（见 `bridge/raccoon_captcha`）。
+
+同样无效的还有「只注入 cookie」：`xhx_token` / `raccoon_token` / `user_id` 补齐后
+页面仍是「注册/登录」态、看不到领取卡片 —— 必须真登录。
 
 `setting_info` 没有 `daily_point_claim`（未灰度 / 老账号）时，`checkin` 回落
 旧的流水判定（`checkin_result` + 页面启动），灰度期两边都能用。

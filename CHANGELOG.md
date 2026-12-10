@@ -14,7 +14,7 @@
 
 ### Changed
 
-- 小浣熊签到改为上游现行的「网页端领取每日积分」：状态源 `setting_info.daily_point_claim`，`claimable` 时自动 `daily-claim/prepare` → `daily-claim`；`captcha_param` 只能带非空占位值（空串判 `400 100000`），验证码失败提示「需在网页端手动领取」并推次日，`alreadyClaimed` 按已签收、`503 claim_busy` 半小时后重试；未灰度账号回落 `daily_grant` 流水。新增可选侧车 `bridge/raccoon_captcha`（Playwright，宿主机原生运行）：配 `RACCOON_CAPTCHA_URL` 后遇 `1000201` 自动过滑块，失败仍回退手动。
+- 小浣熊签到改为上游现行的「网页端领取每日积分」：状态源 `setting_info.daily_point_claim`；**主服务不再裸领**（`captcha_param` 带占位值也必回 `1000201`），`claimable` 时只交给可选侧车 `bridge/raccoon_captcha`（Playwright，宿主机原生运行）——配 `RACCOON_CAPTCHA_URL` 且凭证存了手机号/密码时，由侧车登录官方网页点真实「领取积分」按钮完成。未配侧车/缺登录凭据直接提示「需在网页端手动领取」并推次日；侧车登录被拒当天停手提示重登，`alreadyClaimed` 按已签收、`503 claim_busy` 半小时后重试，其它瞬时失败走本地指数退避（同一天最多 3 次侧车尝试）。未灰度账号回落 `daily_grant` 流水。
 
 ### Fixed
 
