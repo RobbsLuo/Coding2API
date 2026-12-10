@@ -290,14 +290,22 @@ def _hourly_upsert_row(conn: sqlite3.Connection, table: str,
 
 
 def _hourly_upsert_rollup(conn: sqlite3.Connection, table: str,
-                          since: int | None) -> sqlite3.Cursor:
-    """全量重算：按常量里的聚合表达式从明细重算这张表（幂等整行覆盖）。"""
+                          since: int | None,
+                          until: int | None = None) -> sqlite3.Cursor:
+    """按常量里的聚合表达式从明细重算这张表（幂等整行覆盖）。
+
+    `since`/`until` 都是时间戳下/上界（None = 不限）。调用方传 `until` 时重算
+    范围被收窄成一个有限区间：区间外的汇总行**一行都不碰**（整行 REPLACE 语义
+    下，这是保护「明细已不全的历史小时」的唯一手段）。
+    """
     columns, conflict = _hourly_columns(table)
     selected = ", ".join(f"{_HOURLY_ROLLUP_EXPRESSIONS[column]} AS {column}"
                          for column in columns)
-    body = (f"SELECT {selected}\nFROM usage_events WHERE (? IS NULL OR ts >= ?)\n"
+    body = (f"SELECT {selected}\nFROM usage_events\n"
+            f"WHERE (? IS NULL OR ts >= ?) AND (? IS NULL OR ts < ?)\n"
             f"GROUP BY {', '.join(conflict)}")
-    return _hourly_upsert(conn, table, body, (since, since), _HOURLY_REPLACE_SET[table])
+    return _hourly_upsert(conn, table, body, (since, since, until, until),
+                          _HOURLY_REPLACE_SET[table])
 
 
 @dataclass(slots=True)
@@ -835,11 +843,18 @@ class StatsCollector:
             cursor = conn.execute("DELETE FROM usage_events WHERE ts < ?", (cutoff,))
         return cursor.rowcount
 
-    def rollup_hourly(self, since: int | None = None) -> int:
+    def rollup_hourly(self, since: int | None = None,
+                      until: int | None = None) -> int:
         """把明细汇总进小时表（幂等 upsert）。
 
         默认汇总全部明细：小时汇总要永久保留，不能因为「只看最近 N 小时」
         而丢掉历史数据。需要增量时由调用方显式传 since。
+
+        `until`（时间戳上界，左闭右开）把重算范围收窄成有限区间，**区间外的
+        汇总行一行都不动**：明细已被保留期裁剪、或旧版秒级切点删残的小时，
+        整行 REPLACE 会把它们覆盖成残缺值，收窄范围是唯一不依赖「先重算再
+        还原」的保护方式（运维脚本 `purge_failure_stats` 用它把重算集合压成
+        「本次删除覆盖的小时」，见 `scripts/_common.sync_hourly`）。
 
         整行 REPLACE 语义要求「有明细的小时保有全部明细」——
         `purge_expired` 按整小时删除来保这个前提（见其 docstring）。
@@ -848,11 +863,11 @@ class StatsCollector:
         `_HOURLY_ROLLUP_EXPRESSIONS`，本方法不再逐列枚举。
         """
         with self._db.transaction() as conn:
-            cursor = _hourly_upsert_rollup(conn, "usage_hourly", since)
+            cursor = _hourly_upsert_rollup(conn, "usage_hourly", since, until)
             # 全维度表同样重算。两张表的聚合值必须一致（同一条明细、同一套
             # SUM 口径），所以放在同一事务里，避免中途失败留下「一张新一张旧」；
             # 列清单与聚合表达式同样只在模块常量里定义一次。
-            _hourly_upsert_rollup(conn, "usage_hourly_dim", since)
+            _hourly_upsert_rollup(conn, "usage_hourly_dim", since, until)
         return cursor.rowcount
 
 
