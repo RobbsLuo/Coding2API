@@ -244,7 +244,7 @@ export function CredentialGroupHeader({
                                   <span
                                     className="min-w-0"
                                     title={group.ledger === "credits"
-                                      ? tr("组内各号**积分账**合计（内置模型计费）；未探测到的号不计入")
+                                      ? tr("组内各号的积分账合计（内置模型计费）；未探测到的号不计入")
                                       : tr("组内各号额度合计（只统计有额度接口的号；免费层 —）")}
                                   >
                                     <span className="block text-xs leading-tight text-muted-foreground">
