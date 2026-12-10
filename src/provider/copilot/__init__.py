@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 from ...tasks.pacer import paced
 from ..base import ErrKind, Event, Model, Quota, UpstreamProtocolViolation
@@ -36,6 +36,10 @@ class CopilotProvider:
     pacer: Any | None = None
 
     id: str = "copilot"
+
+    #: 出口是标准 OpenAI `/chat/completions`：引擎据此在流式请求出站前补
+    #: `stream_options.include_usage=true`（见 `base.carries_openai_stream_options`）。
+    openai_stream_body: ClassVar[bool] = True
 
     # ------------------------------------------------------ 凭证生命周期
 

@@ -160,6 +160,12 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
                "（此时切换安全）。注释帧/心跳不重置计时。0 = 关闭；实测慢上下文"
                "首字可达 40–71s，内置默认必须保持关闭，用时按部署实际填（推荐 60）。",
                minimum=0.0, group="stream_thinking"),
+    HotSetting("stream_usage_include", bool, "流式 usage 注入",
+               "对 OpenAI 兼容渠道在出站前补 `stream_options.include_usage=true`，"
+               "让上游在流式末帧稳定回 usage（缺了它多数渠道完全不上报，成本列与"
+               "Key 日额度判定全为 NULL）。客户端显式传了就尊重客户端；Anthropic / "
+               "Gemini 等非 OpenAI 形状的出口不注入。个别上游对未知字段报错时关掉。",
+               group="gateway_control"),
     HotSetting("stream_idle_timeout_seconds", float, "流式空闲超时（秒）",
                "**已出帧**后上游长时间不再吐数据时断流并以错误帧收尾——半截输出"
                "不可回滚，换号会把两个账号的内容拼给客户端。0 = 关闭（推荐 300）。",
@@ -947,6 +953,10 @@ class RuntimeSettings:
     @property
     def stream_first_event_timeout_seconds(self) -> float:
         return float(self.get("stream_first_event_timeout_seconds"))
+
+    @property
+    def stream_usage_include(self) -> bool:
+        return bool(self.get("stream_usage_include"))
 
     @property
     def stream_idle_timeout_seconds(self) -> float:

@@ -947,6 +947,9 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                                      default_model=lambda: runtime.default_model,
                                      stats=stats_collector,
                                      max_auto_continues=config.auto_continue_max,
+                                     # 流式 usage 注入（默认开、可热更）：每次请求现读
+                                     stream_usage_include=lambda: (
+                                         runtime.stream_usage_include),
                                      complete_timeout_seconds=(
                                          config.upstream_complete_timeout_seconds),
                                      # A1 流式计时（默认 0=关，管理台可热更）：每次取

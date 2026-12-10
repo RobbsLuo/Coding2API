@@ -1094,6 +1094,10 @@ class ZenProvider:
 
     id: str = "zen"
 
+    #: 出口是原生 OpenAI `chat/completions`：引擎据此在流式请求出站前补
+    #: `stream_options.include_usage=true`（见 `base.carries_openai_stream_options`）。
+    openai_stream_body: ClassVar[bool] = True
+
     # 可选能力标记：本仓唯一真的实现了上游向量端点的渠道之一
     # （`create_embeddings` 把 `POST {base}/embeddings` 原样透传）。
     # 路由只看这个标记，不看方法存不存在（见 `base.supports_embeddings`）。
