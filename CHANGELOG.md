@@ -16,6 +16,7 @@
 
 - 小浣熊签到改为上游现行的「网页端领取每日积分」：状态源 `setting_info.daily_point_claim`，`claimable` 时自动 `daily-claim/prepare` → `daily-claim`；`captcha_param` 只能带非空占位值（空串判 `400 100000`），验证码失败提示「需在网页端手动领取」并推次日，`alreadyClaimed` 按已签收、`503 claim_busy` 半小时后重试；未灰度账号回落 `daily_grant` 流水。新增可选侧车 `bridge/raccoon_captcha`（Playwright，宿主机原生运行）：配 `RACCOON_CAPTCHA_URL` 后遇 `1000201` 自动过滑块，失败仍回退手动。
 
+- `scripts/cleanup_invalid_stats.py` 的内容拒绝兜底改下推查询：冻结判定从「整张 `access_freezes` 读进内存 + 逐组线性扫描」改为随组执行的 `EXISTS (provider, frozen_at BETWEEN ? AND ?)` 点查，并补 `idx_access_freezes_provider_frozen_at`（`SCHEMA_VERSION` 48，经 `migrate.py` 幂等补建）；冻结行只增不删，旧实现会随表增长越来越慢。判定口径、时间窗与删除结果不变（COD-162）。
 ### Fixed
 
 - `minimax_code` 的模型对外 id 与其余渠道收敛：桌面端目录只给短名（`M3.1-Flash` / `M3` / `M4`），此前会多出一条 `m3.1-flash`，与 trae / qoder / codebuddy / raccoon 的 `minimax-m3.1-flash` 是同一模型却分成两条条目；现在 `MODEL_SYNONYMS` 把它们并成 `minimax-m3.1-flash`（`m3` / `m4` 同理），旧 id 仍登记为别名可直连。

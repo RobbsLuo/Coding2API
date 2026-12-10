@@ -147,7 +147,9 @@ SCHEMA_NAME = "schema.sql"
 # 47：新增 response_sessions 表（Responses `previous_response_id` 会话前缀
 # 缓存）。新增表只需进 schema.sql（CREATE TABLE IF NOT EXISTS 对老库同样
 # 生效），无需迁移动作；老库升级后该特性从空缓存开始，未命中仍是 400。
-SCHEMA_VERSION = 47
+# 48：access_freezes 补 (provider, frozen_at) 索引，供清理脚本的白打兜底按
+# 「渠道 + 时间窗」点查（旧索引最左列是 subject，吃不到）。只加索引，不改语义。
+SCHEMA_VERSION = 48
 
 # (表, 列定义)：历史库升级时逐条补列
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -279,6 +281,10 @@ _MIGRATION_INDEXES: tuple[tuple[str, str, str], ...] = (
     # 日志按渠道 / 凭证筛选：明细保留 45 天，筛「某渠道最近的报错」不能全表扫。
     ("idx_log_events_provider", "log_events", "provider"),
     ("idx_log_events_credential", "log_events", "credential_id"),
+    # 清理脚本的内容拒绝兜底（scripts/cleanup_invalid_stats.py）按
+    # 「provider + frozen_at 时间窗」判每组的冻结命中，旧索引最左列是 subject
+    # 用不上；冻结行只增不删，无索引会退化成每判一组就全表扫。
+    ("idx_access_freezes_provider_frozen_at", "access_freezes", "provider, frozen_at"),
 )
 
 # 已废弃的索引：schema.sql / _MIGRATION_INDEXES 里已删定义，但老库里可能还留着。

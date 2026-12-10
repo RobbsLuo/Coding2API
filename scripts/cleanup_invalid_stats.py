@@ -46,18 +46,17 @@ from src.db.conn import Database  # noqa: E402
 FREEZE_WINDOW_SECONDS = 60
 
 
-def _freeze_hits(conn) -> list[tuple[str, int]]:
-    """全部内容拒绝命中的 (provider, frozen_at)：脚本看不见归因时的兜底证据。"""
-    return [(row[0], int(row[1])) for row in conn.execute(
-        "SELECT provider, frozen_at FROM access_freezes")]
+def _freeze_protected(conn, provider: str, low: int, high: int) -> bool:
+    """该组 [low, high] 窗口内是否有同 provider 的冻结命中。
 
-
-def _freeze_protected(hits: list[tuple[str, int]], provider: str,
-                      low: int, high: int) -> bool:
-    """该组 [low, high] 窗口内是否有同 provider 的冻结命中。"""
-    return any(pid == provider
-               and low - FREEZE_WINDOW_SECONDS <= at <= high + FREEZE_WINDOW_SECONDS
-               for pid, at in hits)
+    下推成 EXISTS 点查（走 `idx_access_freezes_provider_frozen_at`）：冻结行只增
+    不删，全表载进内存再逐组线性扫描会随表增长越来越慢。
+    """
+    return conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM access_freezes"
+        " WHERE provider = ? AND frozen_at BETWEEN ? AND ?)",
+        (provider, low - FREEZE_WINDOW_SECONDS,
+         high + FREEZE_WINDOW_SECONDS)).fetchone()[0] == 1
 
 
 def stale_groups(conn) -> list[tuple[str, str, int, int, int]]:
@@ -67,7 +66,6 @@ def stale_groups(conn) -> list[tuple[str, str, int, int, int]]:
             "SELECT provider, LOWER(model), COUNT(*) FROM usage_events "
             "WHERE ok = 1 GROUP BY provider, LOWER(model)"):
         success[(provider, model)] = count
-    hits = _freeze_hits(conn)
     stale: list[tuple[str, str, int, int, int]] = []
     for provider, model, count, low, high in conn.execute(
             "SELECT provider, model, COUNT(*), MIN(ts), MAX(ts) FROM usage_events "
@@ -76,7 +74,7 @@ def stale_groups(conn) -> list[tuple[str, str, int, int, int]]:
         if success.get((provider, model.lower()), 0) == 0 and any(
                 ok_count for (pid, lower), ok_count in success.items()
                 if pid != provider and lower == model.lower()) and not _freeze_protected(
-                hits, provider, int(low), int(high)):
+                conn, provider, int(low), int(high)):
             stale.append((provider, model, count, low, high))
     return stale
 

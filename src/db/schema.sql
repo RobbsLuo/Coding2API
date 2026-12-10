@@ -552,6 +552,11 @@ CREATE TABLE IF NOT EXISTS access_freezes (
 CREATE INDEX IF NOT EXISTS idx_access_freezes_subject_provider
     ON access_freezes(subject, provider, frozen_at);
 
+-- 清理脚本（scripts/cleanup_invalid_stats.py）的白打兜底按「某渠道 + 时间窗」
+-- 点查冻结命中，上面那张索引最左列是 subject 吃不到，故另有
+-- idx_access_freezes_provider_frozen_at——建在 `_MIGRATION_INDEXES`（与其它
+-- 历史索引同处，见该清单注释）。
+
 -- Responses 多轮会话前缀缓存（`previous_response_id` 命中拼接，COD-125）。
 --
 -- 一行 = 一次**成功且无工具调用**的 Responses 响应的「下一轮最小前缀」：
