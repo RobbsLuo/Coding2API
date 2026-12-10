@@ -58,6 +58,12 @@ ACTION_BACKUP_DOWNLOAD = "backup.download"
 ACTION_BACKUP_DELETE = "backup.delete"
 ACTION_BACKUP_RESTORE = "backup.restore"
 ACTION_ACCESS_FREEZE_UNFREEZE = "access_freeze.unfreeze"
+# 三个一次性运维脚本的 `--apply`：它们真删失败明细 / 孤儿汇总，删除后「失败面板
+# 为什么变好、成功率为什么变过」只能翻 shell 历史——所以与解冻 / 复活凭证同口径
+# 落一条审计（脚本无登录用户，actor 记 `system:script:<脚本名>`）。
+ACTION_STATS_PURGE_FAILURE = "stats.purge_failure"
+ACTION_STATS_CLEANUP_INVALID = "stats.cleanup_invalid"
+ACTION_STATS_CLEANUP_ORPHAN_DIM = "stats.cleanup_orphan_dim"
 
 ACTIONS: tuple[str, ...] = (
     ACTION_LOGIN_SUCCESS, ACTION_LOGIN_FAILURE,
@@ -83,6 +89,9 @@ ACTIONS: tuple[str, ...] = (
     ACTION_BACKUP_CREATE, ACTION_BACKUP_DOWNLOAD,
     ACTION_BACKUP_DELETE, ACTION_BACKUP_RESTORE,
     ACTION_ACCESS_FREEZE_UNFREEZE,
+    ACTION_STATS_PURGE_FAILURE,
+    ACTION_STATS_CLEANUP_INVALID,
+    ACTION_STATS_CLEANUP_ORPHAN_DIM,
 )
 
 # 界面上的中文标签（审计页筛选下拉用）
@@ -124,4 +133,7 @@ ACTION_LABELS: dict[str, str] = {
     ACTION_MODEL_PROBE_ACCOUNT: "单测账号模型",
     ACTION_SETTINGS_UPDATE: "修改运行时配置",
     ACTION_ACCESS_FREEZE_UNFREEZE: "解冻访问",
+    ACTION_STATS_PURGE_FAILURE: "删除失败明细",
+    ACTION_STATS_CLEANUP_INVALID: "清理白打明细",
+    ACTION_STATS_CLEANUP_ORPHAN_DIM: "清理孤儿失败汇总",
 }

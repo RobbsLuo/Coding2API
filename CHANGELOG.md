@@ -10,6 +10,7 @@
 
 ### Added
 
+- 三个清理脚本 `--apply` 补审计：`scripts/purge_failure_stats.py` / `cleanup_invalid_stats.py` / `cleanup_orphan_dim.py` 删除失败明细或孤儿汇总后，与删除同事务写一条 `audit_events`（动作 `stats.purge_failure` / `stats.cleanup_invalid` / `stats.cleanup_orphan_dim`，`actor` 记 `system:script:<脚本名>`，`detail` 统一为 `{filter, deleted, now, backup}` 四键），与解冻 `access_freeze` / 复活凭证同口径。此前库里不留任何痕迹，「失败面板为什么变好、成功率为什么变过」只能翻 shell 历史；预览与 dry-run 路径不写。README / TECHNICAL「回滚只能靠备份、无告知」的口径同步改为「`--apply` 会写审计」（COD-170）。
 - 统计面板暴露「未定价请求」：`/api/stats/overview` 在成本口径旁新增 `unpriced_requests`（同时间窗、同作用域复用 `usage_hourly_dim.cost_unknown`，即拿到 token 但刊例价表无该模型的行；零 token 的失败行不算），前端成本卡按 `cache_hit` 同范式在提示行展示计数与「成本为 0 可能是没定价而非免费」说明，中英文案齐备。此前该计数只被 `key_quota` 用来让成本配额 fail closed，面板看不到，运营无法区分「真免费」与「没定价」；配额判定与预算告警逻辑不变（COD-176）。
 
 - 新增第 14 个内置渠道 `minimax_code`（MiniMax Code 桌面端 OAuth 档）：设备码 + PKCE 登录轨，聊天走 `{region}/mavis/api/v1/llm/v1/messages`（标准 Anthropic Messages，载荷翻译与 SSE 解析复用 `provider/generic/protocol.py`），额度四级兜底（`token_plan/remains` → 旧 `coding_plan/remains` → 积分账本 `credit/details` → 会员汇总，见下方 Fixed），模型优先读上游公开目录，另有每日签到（`signin/status|claim`）。**与「M Plan 订阅 Key」是两条通道**：付费订阅 Key 走官方公开端点，配 `GENERIC_CHANNELS=名字=https://api.minimax.cn/anthropic#anthropic` 即可；本渠道花的是官方限「仅 MiniMax Code 使用」的签到积分。拿不到 `account_id` / `groupId` 时额度判「未知」而非「耗尽」；签到响应缺 `data` 判协议违规而非「已签到」（否则任务按成功封账到当天）。新增 `MINIMAX_CODE_*` 六个配置项，`MINIMAX_CODE_REGION` 写错装配期即报错。ToS 记 `gray`。

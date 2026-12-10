@@ -191,3 +191,55 @@ def test_purge_reuses_common_hourly_helpers():
     for table in ("usage_hourly", "usage_hourly_dim"):
         assert COMMON.hourly_key_sql(table) in purge.events_hourly_sql(table, "ok = 0")
         assert COMMON.requests_expr() in purge.events_hourly_sql(table, "ok = 0")
+
+
+def test_insert_audit_event_uses_caller_transaction(tmp_path):
+    """共享审计 helper 不自己 commit：删除与审计必须同事务。
+
+    三个清理脚本「删明细 → 重算汇总 → 写审计」共用同一条连接，任一失败整体
+    回滚。helper 若自己 commit（或 commit 掉别处未完成的写入），半条审计就会
+    留在库里；这里断言：写入即在本连接可见、别的连接看不到、回滚后一行不留。
+    """
+    path = _make_db(tmp_path / "a.sqlite3")
+    conn = sqlite3.connect(str(path))
+    conn.execute("CREATE TABLE audit_events (id TEXT PRIMARY KEY, ts INTEGER NOT NULL,"
+                 " actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT,"
+                 " detail TEXT NOT NULL DEFAULT '', ip TEXT, ok INTEGER NOT NULL DEFAULT 1)")
+    conn.commit()
+
+    event_id = COMMON.insert_audit_event(conn, script="purge_failure_stats",
+                                        action="stats.purge_failure",
+                                        detail={"deleted": 2}, now=1234)
+    assert event_id.startswith("audit_") and len(event_id) == len("audit_") + 16
+    assert conn.execute(
+        "SELECT ts, actor, action, target, detail, ip, ok FROM audit_events"
+    ).fetchone() == (1234, "system:script:purge_failure_stats",
+                     "stats.purge_failure", None, '{"deleted": 2}', None, 1)
+    other = sqlite3.connect(str(path))
+    assert other.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
+    other.close()
+
+    COMMON.insert_audit_event(conn, script="s", action="a.b", detail={})
+    assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 2
+    conn.rollback()
+    assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
+    conn.close()
+
+
+def test_cleanup_scripts_audit_actions_are_registered():
+    """三个脚本的动作名必须进 ACTIONS 与标签表（审计页筛选与查库同源）。"""
+    from src.audit.actions import (
+        ACTION_LABELS,
+        ACTION_STATS_CLEANUP_INVALID,
+        ACTION_STATS_CLEANUP_ORPHAN_DIM,
+        ACTION_STATS_PURGE_FAILURE,
+        ACTIONS,
+    )
+
+    for action in (ACTION_STATS_PURGE_FAILURE, ACTION_STATS_CLEANUP_INVALID,
+                   ACTION_STATS_CLEANUP_ORPHAN_DIM):
+        assert action in ACTIONS
+        assert action.startswith("stats.")
+        assert ACTION_LABELS[action]
+    assert len({ACTION_STATS_PURGE_FAILURE, ACTION_STATS_CLEANUP_INVALID,
+                ACTION_STATS_CLEANUP_ORPHAN_DIM}) == 3
