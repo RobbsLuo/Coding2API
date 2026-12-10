@@ -67,6 +67,21 @@ _EN_PHRASES: dict[str, str] = {
     "需在网页端手动领取每日积分（自动领取被安全验证拦截）":
         "claim today's daily credits manually on the web portal "
         "(automatic claim is blocked by verification)",
+    "需在网页端手动领取每日积分（未配置自动领取侧车或凭证未存手机号/密码）":
+        "claim today's daily credits manually on the web portal "
+        "(no sidecar or no phone/password stored)",
+    "侧车登录被上游拒绝，今日不再自动尝试；请在网页端重新登录后再试":
+        "the sidecar login was rejected upstream; no more automatic attempts today. "
+        "Sign in on the web portal again and retry",
+    "侧车登录被上游拒绝，今日不再自动尝试":
+        "the sidecar login was rejected upstream; no more automatic attempts today",
+    "请在网页端重新登录后再试": "sign in on the web portal again and retry",
+    "侧车登录被上游拒绝，需在网页端重新登录后再试":
+        "the sidecar login was rejected upstream; sign in on the web portal again "
+        "and retry",
+    "今日自动领取尝试次数已用完，需在网页端手动领取":
+        "automatic claim attempts for today are used up; claim manually on the "
+        "web portal",
     "领取准备响应格式异常，稍后重试":
         "unexpected daily-claim preparation response, try again later",
     "领取响应格式异常，稍后重试":
@@ -111,6 +126,8 @@ _EN_PATTERNS: list[tuple[re.Pattern[str], str]] = [
      r"daily credit claim failed: \1, try again later"),
     (re.compile(r"^每日积分领取失败（(.*)），稍后重试$"),
      r"daily credit claim failed (\1), try again later"),
+    (re.compile(r"^领取侧车失败（(.*)），稍后重试$"),
+     r"claim sidecar failed (\1), try again later"),
     # 带变量的成功/上报文案：长模式在前，避免被短模式先吃掉后半截。
     (re.compile(r"^签到成功，领到 (.*) 积分$"), r"checked in, earned \1 credits"),
     (re.compile(r"^签到成功 \+(.*)$"), r"checked in +\1"),

@@ -958,8 +958,38 @@ export interface TaskStatus {
   last_error: string | null;
 }
 
+/**
+ * 一条后台失败聚合（COD-145）：窗口内按「任务 / 凭证前缀 / 错误类别」计数。
+ *
+ * 运行态（`TaskStatus`）只说「哪一轮挂了」，这条说「坏在哪个凭证的哪一类
+ * 错误上」；阈值以下（count 1~2、还没升级成告警）只有这里看得见。
+ * 凭证是脱敏前缀，不含明文异常。
+ */
+export interface TaskBackgroundFailure {
+  /** 任务 key（与 `TaskStatus.key` 同一套） */
+  task: string;
+  /** 脱敏凭证前缀；空串 = 凭证池级失败（没有具体凭证） */
+  credential: string;
+  /** 错误类别（如 credential_decrypt / quota_probe） */
+  kind: string;
+  /** 窗口内该三元组的失败次数 */
+  count: number;
+  /** 首次 / 最近一次失败时间（epoch 秒） */
+  first_ts: number;
+  last_ts: number;
+  /** 后端给的诊断提示（可能为空串） */
+  hint: string;
+  /** 是否已升级成告警（达阈值） */
+  alerting: boolean;
+}
+
 export interface TasksResponse {
   tasks: TaskStatus[];
+  /**
+   * 后台失败聚合（按任务/凭证/类别计数，窗口内）。旧后端可能不下发该字段，
+   * 因此可选；缺失或空数组时页面整块隐藏。
+   */
+  background_failures?: TaskBackgroundFailure[];
   /** 任务业务分组（顺序即展示顺序）；空列表 = 无已装配任务 */
   groups: SettingsGroup[];
   /** 服务端当前时间（epoch 秒）：算「距今多久」用服务端时钟，避免浏览器偏移 */

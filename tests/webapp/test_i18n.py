@@ -104,6 +104,18 @@ def test_localize_en_daily_claim_failure_phrases():
         "需在网页端手动领取每日积分（自动领取被安全验证拦截）":
             "claim today's daily credits manually on the web portal "
             "(automatic claim is blocked by verification)",
+        "需在网页端手动领取每日积分（未配置自动领取侧车或凭证未存手机号/密码）":
+            "claim today's daily credits manually on the web portal "
+            "(no sidecar or no phone/password stored)",
+        "侧车登录被上游拒绝，今日不再自动尝试；请在网页端重新登录后再试":
+            "the sidecar login was rejected upstream; no more automatic attempts today. "
+            "Sign in on the web portal again and retry",
+        "侧车登录被上游拒绝，需在网页端重新登录后再试":
+            "the sidecar login was rejected upstream; sign in on the web portal again "
+            "and retry",
+        "今日自动领取尝试次数已用完，需在网页端手动领取":
+            "automatic claim attempts for today are used up; claim manually on the "
+            "web portal",
         "今日每日积分不可领取（expired）":
             "today's daily credits cannot be claimed (expired)",
         "每日积分领取失败（HTTP 502），稍后重试":
@@ -120,6 +132,9 @@ def test_localize_en_daily_claim_failure_phrases():
     assert localize("每日积分领取繁忙（上游系统繁忙），稍后重试",
                     "checkin_failed", "en") == (
         "daily credit claim is busy upstream, try again later")
+    assert localize("领取侧车失败（browser down），稍后重试",
+                    "checkin_failed", "en") == (
+        "claim sidecar failed (browser down), try again later")
     # reason 是变量，按原文回填（与其它模式一致）
     assert localize("每日积分领取失败：领取凭证已失效，稍后重试",
                     "checkin_failed", "en") == (

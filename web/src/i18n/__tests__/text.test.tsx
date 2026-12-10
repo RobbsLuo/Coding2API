@@ -34,6 +34,20 @@ describe("就地文案翻译（源串即 msgid）", () => {
     expect(offenders).toEqual([]);
   });
 
+  // COD-161 回归：tr() 只做 {0} 占位替换，不解析 markdown，
+  // 所以中文 msgid 与英文词条里都不允许出现 `**` 这类标记（否则界面原样显示星号）。
+  it("词条表与中文 msgid 都不含 markdown 粗体记号", () => {
+    const offenders = [
+      ...Object.keys(TEXT_EN)
+        .filter((zh) => zh.includes("**"))
+        .map((zh) => `msgid: ${zh}`),
+      ...Object.entries(TEXT_EN)
+        .filter(([, en]) => en.includes("**"))
+        .map(([zh]) => `en: ${zh}`),
+    ];
+    expect(offenders).toEqual([]);
+  });
+
   // 回归：tr() 的 msgid 只要缺英文译文，英文界面就会露出中文。
   // 直接扫源码里的 tr("…") 字面量（而不是渲染结果），漏译一处就红。
   it("源码里每个 tr() 的 msgid 都有英文译文", () => {

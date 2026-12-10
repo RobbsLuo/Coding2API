@@ -128,6 +128,22 @@ def test_spread_across_two_credentials_escalates(tmp_path):
         "alerting"] is False
 
 
+def test_expired_entry_not_counted_in_spread(tmp_path):
+    """窗口外的旧条目不算「波及凭证」：一小时前的 A + 现在的 B 不该升级。"""
+    clock = _Clock()
+    ledger, alerts, _db = _ledger(tmp_path, now=clock, window_seconds=60)
+    ledger.record(task="quota_probe", credential_id="cred_aaaaaaaaaaaa",
+                  kind=KIND_CREDENTIAL_DECRYPT)
+    clock.now += 5000
+    ledger.record(task="quota_probe", credential_id="cred_bbbbbbbbbbbb",
+                  kind=KIND_CREDENTIAL_DECRYPT)
+    # 过期条目留在 _entries 里（不清理），但不参与 spread、也不影响同 key 重置。
+    decrypts = [e for e in ledger.entries() if e["kind"] == KIND_CREDENTIAL_DECRYPT]
+    assert [e["count"] for e in decrypts] == [1, 1]
+    assert all(entry["alerting"] is False for entry in decrypts)
+    assert alerts.count_all() == 0
+
+
 def test_window_expiry_resets_count(tmp_path):
     """窗口外的旧计数不累加：一天的失败 + 今天一次不该被当成连续三次。"""
     clock = _Clock()

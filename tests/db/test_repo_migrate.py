@@ -749,6 +749,35 @@ def test_schema_v38_adds_access_freezes_on_old_db(tmp_path):
     db.close()
 
 
+def test_migrate_adds_access_freezes_provider_index_idempotently(tmp_path):
+    """老库升级：补建 (provider, frozen_at) 索引，重复迁移两遍均不报错且只有一份。"""
+    from src.db.migrate import apply_schema
+
+    db = Database(tmp_path / "legacy_freeze_idx.sqlite3")
+    apply_schema(db.connect())
+    # 模拟「升级前没有这张索引」的老库
+    db.connect().execute("DROP INDEX idx_access_freezes_provider_frozen_at")
+    db.connect().commit()
+    assert "idx_access_freezes_provider_frozen_at" not in {
+        row[0] for row in db.connect().execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index'")}
+
+    for _ in range(2):
+        apply_schema(db.connect())
+        assert "idx_access_freezes_provider_frozen_at" in {
+            row[0] for row in db.connect().execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'")}
+    db.connect().execute(
+        "INSERT INTO access_freezes (subject, provider, reason, frozen_at, frozen_by)"
+        " VALUES ('alice', 'trae', 'code=11128', 1, 'auto')")
+    db.connect().commit()
+    plan = " ".join(row[3] for row in db.connect().execute(
+        "EXPLAIN QUERY PLAN SELECT 1 FROM access_freezes"
+        " WHERE provider = 'trae' AND frozen_at BETWEEN 0 AND 2"))
+    assert "idx_access_freezes_provider_frozen_at" in plan
+    db.close()
+
+
 def test_schema_v39_adds_edit_version_and_model_whitelist_on_old_db(tmp_path):
     """老库（v38）升级：credentials 补 updated_at / allowed_models。
 
