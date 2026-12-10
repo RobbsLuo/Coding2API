@@ -13,7 +13,7 @@
 ## 特性
 
 - **多协议出口**：`/v1/chat/completions`（流式 / 非流式）、`/v1/completions`、`/v1/responses`（Codex CLI）、`/v1/messages`（Claude Code）、`/v1beta/models/{m}:{generateContent,streamGenerateContent}`（Gemini SDK）、`/v1beta/openai/models`（Gemini SDK 走 OpenAI 兼容 base_url 时列模型）、`/v1/embeddings`、`/v1/models`、`/v1/user/balance`、内置检索 `/v1/tools/search` + `/v1/fetch`（另有 Codex CLI 形状的 `/v1/alpha/search`）。
-- **统一调度**：扁平名按健康度选号，`模型@渠道` 强制。顺序：免费渠道 → 在途最少 → 到期额度（36h 主窗口，打平比 7 天）→ 健康度 / 分级冷却 → 同分按 id。凭证**权重**（`-1000..1000`）只在同一健康档内重排；目录里的 x0 按最近 24h 实测扣费校准。模型级限流只避让该模型；多轮对话粘同一凭证。
+- **统一调度**：扁平名按健康度选号，`模型@渠道` 强制。顺序：免费渠道 → 在途最少 → 到期额度（36h 主窗口，打平比 7 天）→ 健康度 / 分级冷却 → **同分内延迟档（默认关）** → 剩余积分 → 同分按 id。凭证**权重**（`-1000..1000`）只在同一健康档内重排；目录里的 x0 按最近 24h 实测扣费校准。模型级限流只避让该模型；多轮对话粘同一凭证。
 - **凭证池与角色**：admin 维护、全员共享、`APP_SECRET` 加密入库；设备码 / OAuth 登录、多账号切换、额度探测、签到、token 预刷新。三角色 `admin` / `operator` / `viewer`，一次性激活、首登改密、改角色 / 停用即时吊销会话，登录与写操作留审计。
 - **模型列表按凭证加载**：只列有可用凭证的渠道，无幽灵模型；目录落盘，重启即用。
 - **脱敏统计**：不存对话；明细 45 天、小时汇总永久；按人 / 渠道 / 模型 / 凭证可视化；成本按 OpenRouter 刊例价估算；明细走 SSE。月度账单（`operator` 起）按月按人 / 按 Key 汇总，CSV / JSONL 导出并写审计。
@@ -155,7 +155,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 2. **归一键**：剥免费档标记（`-free` / `free` 路径段）与命名空间前缀（含小浣熊 `sn-`）→ slug 化。列表按它判同模型、合并；聚合身份键再**删掉多余的分隔符**（`-` / `_` / `.` / 空白）比较（`hy4flash` = `hy4-flash`、`kimi-k3-1-pro` = `kimi-k3.1-pro`），对外 id 仍保留原写法。
 3. **展示名**：可读文本（`LongCat 2.5 Preview`）；上游给就用，否则从原代号派生，品牌写法从官方。
 
-`GET /v1/models` 的 `id` 全是归一键；转发自动换回原代号，`by_provider.{渠道}.raw_id` 可见。**三种写法都能请求**（少写 / 多写 / 换分隔符也行，`hy4flash` ↔ `hy4-flash`、`kimi-k3-1-pro` ↔ `kimi-k3.1-pro`）；同渠道内归一键重复 → 退回原代号。上游按快照日挂 id 的渠道（CodeArts 的 `deepseek-v4.1-flash-1017`）在发现阶段就把展示名收敛到通用名，列表里只有 `deepseek-v4.1-flash` 一条，转发仍发上游那条 id。embedding 条目额外带 `type: "embedding"`（chat 条目不发该字段，历史形状逐字节不变），RAG 客户端可据此筛出向量模型。条目可选带 `cost {input, output, cache_read}`（USD / 百万 token）与 `reasoning_efforts`。上下文 / 输出上限同值双发：本仓字段 `max_input_tokens` / `max_output_tokens` + OpenRouter 风格别名 `context_length` / `max_completion_tokens`（源字段缺省时不发别名）。
+`GET /v1/models` 的 `id` 全是归一键；转发自动换回原代号，`by_provider.{渠道}.raw_id` 可见。**三种写法都能请求**（少写 / 多写 / 换分隔符也行，`hy4flash` ↔ `hy4-flash`、`kimi-k3-1-pro` ↔ `kimi-k3.1-pro`）；同渠道内归一键重复 → 退回原代号。上游按快照日挂 id 的渠道（CodeArts 的 `deepseek-v4.1-flash-1017`）在发现阶段就把展示名收敛到通用名，列表里只有 `deepseek-v4.1-flash` 一条，转发仍发上游那条 id。embedding 条目额外带 `type: "embedding"`（chat 条目不发该字段，历史形状逐字节不变），RAG 客户端可据此筛出向量模型。条目可选带 `cost {input, output, cache_read, cache_write}`（USD / 百万 token；缓存两项在上游未声明价时回落 `input` 单价，成本估算同此口径）与 `reasoning_efforts`。上下文 / 输出上限同值双发：本仓字段 `max_input_tokens` / `max_output_tokens` + OpenRouter 风格别名 `context_length` / `max_completion_tokens`（源字段缺省时不发别名）。
 
 - **自定义别名**（`MODEL_ALIASES`，可热更）：`对外名=模型@渠道;对外名2=模型`，`@渠道` 可省。列表与请求解析共用一份，条目带 `custom_alias: true`；撞名 / 目标不存在 / 渠道不持有 → 该段 ERROR 跳过。无别名链。
 - **按请求特征分档选模型**（`MODEL_TIER_RULES`，可热更）：`档位[:参数]=模型;…`，档位 `background:512`（`max_tokens` ≤ 512 的标题 / 摘要类请求）、`think`（客户端显式要求思考）、`long_context:64000`（估算 prompt token 达阈值）。命中即把该请求解析到档位指定的模型（可带 `@渠道`），再照常走原选号流程——一次会话里的小请求不再与主推理吃同一档额度。目标模型在本部署无**可选**凭证（硬禁用 / 暂停 / 账号级模型白名单排除，与选号同口径）时回落原模型并记 warning；留空 = 不分档，行为与改动前逐请求一致。
@@ -444,7 +444,7 @@ claude
 - **鉴权**：`x-api-key` 与 `Authorization: Bearer` 都接受（`/v1/models` 同）。
 - **模型名**：`GET /anthropic/v1/models` 返回 `anthropic/<渠道>/<模型>` 合成 id 列表（Anthropic 形状，`limit` 默认全量；被 `limit` 截断时 `has_more` 转 `true` 表示还有下一页；`after_id` / `before_id` 仍忽略，不做游标分页）——base 指 `.../anthropic` 时 Claude Code 直接列出合成 id，无需手填 `ANTHROPIC_MODEL`；要强制指定渠道再手填 `ANTHROPIC_MODEL=anthropic/<渠道>/<模型>`（base 指根路径时 `/v1/models` 仍是扁平名，也没有合成 id）；`<渠道>` 即 `模型@渠道` 里的渠道 key（`codebuddy` / `trae` / `kilo` / `generic`，或 `GENERIC_CHANNELS` 里配的实例名），id 原样提交给 `/v1/messages` 就会钉死该渠道。
 - **流式**：`message_start` → `content_block_*` → `message_delta` → `message_stop`，无 `[DONE]`；thinking 块在 `content_block_stop` 前补 `signature_delta`。
-- **缓存命中**：usage 拆两笔——`input_tokens` 只计未命中，命中另记 `cache_read_input_tokens`。
+- **缓存命中**：usage 拆两笔——`input_tokens` 只计未命中，命中另记 `cache_read_input_tokens`；上游报 `cache_creation_input_tokens` 时同样从 `input_tokens` 扣除并单列（未报则不补 0 占位）。
 - **`count_tokens`**：本地估算，不转发。**图片**：`image` 块归一为 chat `image_url`。
 - **不支持 → 400**：`document` 块、`source.type=file`、Anthropic 服务端工具。
 - **`cache_control` 透传**（默认开）：落点同 Anthropic（`system`、内容块、`tool_result` / `tool_calls` 顶层、`tools` 顶层），只校验结构。实测 codebuddy / codebuddy_intl / trae / qoder / codearts / kilo 接受；zen 因上游 `403 FreeTierError`、officeace / 小浣熊 / 灵犀因探针环境无凭证，均记为**无法验证**（三态口径与逐家依据见 `PROPOSAL.md` §7.1）。脚本 `scripts/probe_cache_control.py`（默认干跑，真实出站需 `--real-upstream`）。
@@ -551,6 +551,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 - **凭证批量导出** `POST /api/credentials/export`（`{ids: [...]}`，≤200 条）：输出 `{credentials: [...], failed: [...]}`，条目与「批量导入」同形，可原样回灌；逐条隔离（解密失败 / 不存在只进 `failed`，带受控原因），与单条 `/export` 同一脱敏（去 `web_cookie` / `password`）、同一 `credential.export` 审计、`no-store`。
 - **并发编辑冲突**：编辑端点带 `expected_updated_at`（列表每行已返回），不匹配回 `409 credential_conflict` 并附当前行快照；管理台提示「已被他人修改，请刷新」。版本号只在**人工编辑**时推进，后台轮询/冷却写入不推进，所以打开着的编辑页不会被自己刷成过期。
 - **在途上限** `MAX_INFLIGHT_PER_CREDENTIAL`（默认 0 = 不限，可热更）：同一凭证并发达到该值后不再参与选号；计数进程内，租约在请求结束时释放，另有 600s TTL 兜底。**兼作负载键**：插在「免费优先」之后、到期额度之前 → 并发自动摊到空闲号。
+- **延迟档** `LATENCY_ROUTING_ENABLED`（默认 **false** = 关闭，可热更）：开启后在同一健康档、同分凭证之间按**最近窗口内 p50 延迟升序**（快者优先）选号，插在剩余积分之后、`credential_id` 之前——即延迟仍压不过免费优先 / 在途 / 到期额度 / 健康度，`credential_id` 仍是最终兜底。口径：只读 `usage_events` 已有的 `latency_ms`（**只算 `ok=1` 的成功请求**，失败耗时是超时路径不代表正常速度），按**模型 + 凭证**聚合（跨模型比延迟无意义），用中位数而非均值（一两条超时不会拉偏）；窗口 `LATENCY_WINDOW_SECONDS`（默认 1800s，≤0 = 无数据）、样本阈值 `LATENCY_MIN_SAMPLES`（默认 5，不足视为无数据并排在有样本之后）。聚合结果按模型做 30s 进程内缓存，不加表、不加列、不改 schema。关闭时排序键逐字节不变。cost-based 路由（价表已在 `src/pricing.py` / `src/benchmarks.py`）留作后续。
 - **耗尽语义**：候选全因限额 / 在途跳过 → `no_healthy_credential` 503；模型级冷却 → `model_unavailable`；上游限流 / 额度类冷却统计记 `rate_limit`（对外码仍是 `no_healthy_credential`）。
 
 ### 凭证池界面
@@ -874,6 +875,7 @@ uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqli
 | `UPSTREAM_COMPLETE_TIMEOUT_SECONDS` | `600` | 非流式聚合整体超时；`≤0` 关闭 |
 | `STREAM_FIRST_EVENT_TIMEOUT_SECONDS` | `0` | 首事件超时（出帧前可换号）。**默认必须保持关闭**，推荐 60。可热更 |
 | `STREAM_IDLE_TIMEOUT_SECONDS` | `0` | 流内空闲超时（已出帧只断流不换号），推荐 300。可热更 |
+| `STREAM_USAGE_INCLUDE` | `true` | 对 OpenAI 兼容渠道的流式请求补 `stream_options.include_usage=true`（客户端显式传了就不动；Anthropic / Gemini 出口不补）。缺它多数上游不回 usage → 成本列与 Key 日额度全 NULL。可热更 |
 | `SHORT_COOLDOWN_WAIT_SECONDS` | `60`（compose 显式设 `0`） | 全池短冷却时原地等最短剩余冷却（≤ 该值），等到的号解禁后重取一次；`0` = 快速失败。可热更；非流式建议同时开 `NONSTREAM_KEEPALIVE_SECONDS=15` |
 | `NONSTREAM_KEEPALIVE_SECONDS` | `0` | 非流式出口 N 秒未完成 → 转 chunked 吐空白心跳；`0` = 关，仅 CDN 后需要，推荐 15。可热更 |
 | `MODEL_ALIASES` | `""` | 自定义别名；留空不启用。可热更 |

@@ -161,6 +161,7 @@ _HOURLY_METRIC_COLUMNS: tuple[str, ...] = (
     "requests", "ok_count",
     "input_tokens", "output_tokens", "reasoning_tokens",
     "cached_tokens", "cached_known", "cached_input_tokens",
+    "cache_creation_tokens",
     "credit_sum", "credit_known", "credit_estimated_known",
     "cost_usd_sum", "cost_cny_sum", "cost_known",
 )
@@ -210,6 +211,7 @@ _HOURLY_ROLLUP_EXPRESSIONS = {
     "output_tokens": "COALESCE(SUM(output_tokens), 0)",
     "reasoning_tokens": "COALESCE(SUM(reasoning_tokens), 0)",
     "cached_tokens": "COALESCE(SUM(cached_tokens), 0)",
+    "cache_creation_tokens": "COALESCE(SUM(cache_creation_tokens), 0)",
     "cached_known": "SUM(CASE WHEN cached_tokens IS NULL THEN 0 ELSE 1 END)",
     "cached_input_tokens": (
         "COALESCE(SUM(CASE WHEN cached_tokens IS NOT NULL"
@@ -324,14 +326,22 @@ def _hourly_upsert_row(conn: sqlite3.Connection, table: str,
 
 
 def _hourly_upsert_rollup(conn: sqlite3.Connection, table: str,
-                          since: int | None) -> sqlite3.Cursor:
-    """全量重算：按常量里的聚合表达式从明细重算这张表（幂等整行覆盖）。"""
+                          since: int | None,
+                          until: int | None = None) -> sqlite3.Cursor:
+    """按常量里的聚合表达式从明细重算这张表（幂等整行覆盖）。
+
+    `since`/`until` 都是时间戳下/上界（None = 不限）。调用方传 `until` 时重算
+    范围被收窄成一个有限区间：区间外的汇总行**一行都不碰**（整行 REPLACE 语义
+    下，这是保护「明细已不全的历史小时」的唯一手段）。
+    """
     columns, conflict = _hourly_columns(table)
     selected = ", ".join(f"{_HOURLY_ROLLUP_EXPRESSIONS[column]} AS {column}"
                          for column in columns)
-    body = (f"SELECT {selected}\nFROM usage_events WHERE (? IS NULL OR ts >= ?)\n"
+    body = (f"SELECT {selected}\nFROM usage_events\n"
+            f"WHERE (? IS NULL OR ts >= ?) AND (? IS NULL OR ts < ?)\n"
             f"GROUP BY {', '.join(conflict)}")
-    return _hourly_upsert(conn, table, body, (since, since), _HOURLY_REPLACE_SET[table])
+    return _hourly_upsert(conn, table, body, (since, since, until, until),
+                          _HOURLY_REPLACE_SET[table])
 
 
 @dataclass(slots=True)
@@ -348,6 +358,7 @@ class UsageEvent:
     output_tokens: int | None
     reasoning_tokens: int | None
     cached_tokens: int | None
+    cache_creation_tokens: int | None
     credit: float | None
     credit_estimated: bool
     cost_usd: float | None
@@ -383,6 +394,7 @@ def _hourly_values(event: UsageEvent) -> dict[str, Any]:
         "output_tokens": event.output_tokens or 0,
         "reasoning_tokens": event.reasoning_tokens or 0,
         "cached_tokens": event.cached_tokens or 0,
+        "cache_creation_tokens": event.cache_creation_tokens or 0,
         "cached_known": 1 if cached_known else 0,
         "cached_input_tokens": (event.input_tokens or 0) if cached_known else 0,
         "credit_sum": event.credit or 0.0,
@@ -402,7 +414,7 @@ def _hourly_values(event: UsageEvent) -> dict[str, Any]:
 
 class StatsCollector:
     def __init__(self, db, *,
-                 prices: Callable[[], Mapping[str, tuple[float, float, float]]] | None = None,
+                 prices: Callable[[], Mapping[str, tuple[float, ...]]] | None = None,
                  usd_cny_rate: Callable[[], float] | None = None,
                  on_record: Callable[[dict[str, Any]], None] | None = None,
                  on_write: Callable[[], None] | None = None) -> None:
@@ -449,7 +461,9 @@ class StatsCollector:
 
     def _cost(self, model: str, *, input_tokens: int | None,
               output_tokens: int | None,
-              cached_tokens: int | None) -> tuple[float | None, float | None]:
+              cached_tokens: int | None,
+              cache_creation_tokens: int | None = None
+              ) -> tuple[float | None, float | None]:
         """按写入时的价表与汇率估算 (cost_usd, cost_cny)；无法定价则 (None, None)。
 
         估算异常绝不能影响聊天统计：取值器/换算任何抛出都降级为无成本。
@@ -460,7 +474,8 @@ class StatsCollector:
             table: PriceTable = dict(self._prices())
             usd = estimate_cost_usd(
                 table, model, input_tokens=input_tokens,
-                output_tokens=output_tokens, cached_tokens=cached_tokens)
+                output_tokens=output_tokens, cached_tokens=cached_tokens,
+                cache_creation_tokens=cache_creation_tokens)
             if usd is None:
                 return None, None
             return usd, to_cny(usd, self._usd_cny_rate())
@@ -481,6 +496,7 @@ class StatsCollector:
         output_tokens: int | None = None,
         reasoning_tokens: int | None = None,
         cached_tokens: int | None = None,
+        cache_creation_tokens: int | None = None,
         cached_tokens_effective: int | None = None,
         credit: float | None = None,
         credit_estimated: bool = False,
@@ -503,6 +519,7 @@ class StatsCollector:
             credential_id=credential_id, error_type=error_type,
             input_tokens=input_tokens, output_tokens=output_tokens,
             reasoning_tokens=reasoning_tokens, cached_tokens=cached_tokens,
+            cache_creation_tokens=cache_creation_tokens,
             cached_tokens_effective=cached_tokens_effective,
             credit=credit, credit_estimated=credit_estimated,
             latency_ms=latency_ms, ttfb_ms=ttfb_ms, cache_hit=cache_hit, now=now,
@@ -525,6 +542,7 @@ class StatsCollector:
         output_tokens: int | None = None,
         reasoning_tokens: int | None = None,
         cached_tokens: int | None = None,
+        cache_creation_tokens: int | None = None,
         cached_tokens_effective: int | None = None,
         credit: float | None = None,
         credit_estimated: bool = False,
@@ -541,7 +559,8 @@ class StatsCollector:
             # 定价可用 provider 推算的有效命中数；落库仍是上游真值
             cached_tokens=_int_or_none(cached_tokens_effective)
             if cached_tokens_effective is not None
-            else _int_or_none(cached_tokens))
+            else _int_or_none(cached_tokens),
+            cache_creation_tokens=_int_or_none(cache_creation_tokens))
         return UsageEvent(
             id=f"evt_{uuid.uuid4().hex[:16]}",
             ts=int(now if now is not None else time.time()),
@@ -555,6 +574,7 @@ class StatsCollector:
             output_tokens=_int_or_none(output_tokens),
             reasoning_tokens=_int_or_none(reasoning_tokens),
             cached_tokens=_int_or_none(cached_tokens),
+            cache_creation_tokens=_int_or_none(cache_creation_tokens),
             credit=_float_or_none(credit),
             # 只有确实记下 credit 时才可能标推算：credit 为 None 的推算标记无意义
             credit_estimated=bool(credit_estimated) and _float_or_none(credit) is not None,
@@ -637,12 +657,14 @@ class StatsCollector:
                 cursor = conn.execute(
                     "INSERT INTO usage_events (id, ts, username, provider, credential_id, model, "
                     "ok, error_type, input_tokens, output_tokens, reasoning_tokens, cached_tokens, "
+                    "cache_creation_tokens, "
                     "credit, credit_estimated, cost_usd, cost_cny, latency_ms, ttfb_ms, "
                     "request_id, api_key_id, cache_hit) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (event.id, event.ts, event.username, event.provider, event.credential_id,
                      event.model, int(event.ok), event.error_type, event.input_tokens,
                      event.output_tokens, event.reasoning_tokens, event.cached_tokens,
+                     event.cache_creation_tokens,
                      event.credit, int(event.credit_estimated), event.cost_usd, event.cost_cny,
                      event.latency_ms, event.ttfb_ms, event.request_id, event.api_key_id,
                      int(event.cache_hit)),
@@ -721,6 +743,7 @@ class StatsCollector:
             "output_tokens": event.output_tokens,
             "reasoning_tokens": event.reasoning_tokens,
             "cached_tokens": event.cached_tokens,
+            "cache_creation_tokens": event.cache_creation_tokens,
             "credit": event.credit,
             "credit_estimated": int(event.credit_estimated),
             "cost_usd": event.cost_usd,
@@ -869,11 +892,18 @@ class StatsCollector:
             cursor = conn.execute("DELETE FROM usage_events WHERE ts < ?", (cutoff,))
         return cursor.rowcount
 
-    def rollup_hourly(self, since: int | None = None) -> int:
+    def rollup_hourly(self, since: int | None = None,
+                      until: int | None = None) -> int:
         """把明细汇总进小时表（幂等 upsert）。
 
         默认汇总全部明细：小时汇总要永久保留，不能因为「只看最近 N 小时」
         而丢掉历史数据。需要增量时由调用方显式传 since。
+
+        `until`（时间戳上界，左闭右开）把重算范围收窄成有限区间，**区间外的
+        汇总行一行都不动**：明细已被保留期裁剪、或旧版秒级切点删残的小时，
+        整行 REPLACE 会把它们覆盖成残缺值，收窄范围是唯一不依赖「先重算再
+        还原」的保护方式（运维脚本 `purge_failure_stats` 用它把重算集合压成
+        「本次删除覆盖的小时」，见 `scripts/_common.sync_hourly`）。
 
         整行 REPLACE 语义要求「有明细的小时保有全部明细」——
         `purge_expired` 按整小时删除来保这个前提（见其 docstring）。
@@ -882,11 +912,11 @@ class StatsCollector:
         `_HOURLY_ROLLUP_EXPRESSIONS`，本方法不再逐列枚举。
         """
         with self._db.transaction() as conn:
-            cursor = _hourly_upsert_rollup(conn, "usage_hourly", since)
+            cursor = _hourly_upsert_rollup(conn, "usage_hourly", since, until)
             # 全维度表同样重算。两张表的聚合值必须一致（同一条明细、同一套
             # SUM 口径），所以放在同一事务里，避免中途失败留下「一张新一张旧」；
             # 列清单与聚合表达式同样只在模块常量里定义一次。
-            _hourly_upsert_rollup(conn, "usage_hourly_dim", since)
+            _hourly_upsert_rollup(conn, "usage_hourly_dim", since, until)
         return cursor.rowcount
 
 

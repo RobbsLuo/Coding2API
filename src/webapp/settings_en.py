@@ -30,11 +30,15 @@ EN_LABELS: dict[str, str] = {
     "model_tier_rules": "Pick model by request tier",
     "model_chat_min_intervals": "Per-model minimum interval (s)",
     "stream_first_event_timeout_seconds": "Stream first-event timeout (s)",
+    "stream_usage_include": "Inject stream usage",
     "stream_idle_timeout_seconds": "Stream idle timeout (s)",
     "short_cooldown_wait_seconds": "Short cooldown wait limit (s)",
     "nonstream_keepalive_seconds": "Non-streaming keepalive (s)",
     "quota_expiry_window_seconds": "Credit expiry primary window (s)",
     "quota_expiry_secondary_window_seconds": "Credit expiry secondary window (s)",
+    "latency_routing_enabled": "Latency-first routing",
+    "latency_window_seconds": "Latency aggregation window (s)",
+    "latency_min_samples": "Latency sample threshold",
     "conversation_sticky_seconds": "Conversation stickiness TTL (s)",
     "max_inflight_per_credential": "In-flight limit per account",
     "growth_irreversible_actions": "Growth center irreversible actions",
@@ -193,6 +197,13 @@ EN_DESCRIPTIONS: dict[str, str] = {
                                           "timer. 0 = off; slow contexts can take 40-71s to "
                                           "first token, so the built-in default stays off. Set "
                                           "per deployment (60 recommended).",
+    "stream_usage_include": "Adds `stream_options.include_usage=true` to streaming requests "
+                            "for OpenAI-compatible channels, so upstream reliably reports usage "
+                            "in the final frame. Without it most channels report nothing and the "
+                            "cost column plus per-key daily quota checks stay NULL. An explicit "
+                            "value from the client is respected; Anthropic / Gemini shaped "
+                            "outbound bodies are not touched. Turn off if an upstream rejects "
+                            "unknown fields.",
     "stream_idle_timeout_seconds": "After frames were sent, cut the stream and end with an "
                                    "error frame when upstream stops sending: partial output "
                                    "cannot be rolled back, rotating would splice two accounts "
@@ -214,6 +225,19 @@ EN_DESCRIPTIONS: dict[str, str] = {
     "quota_expiry_secondary_window_seconds": "Only compared when the primary window ties "
                                              "(including both zero); disabled when the primary "
                                              "window is <=0.",
+    "latency_routing_enabled": "When enabled, credentials in the same health tier with equal "
+                               "scores are ordered by p50 latency of successful requests in "
+                               "the recent window (fastest first); credentials without enough "
+                               "samples sort after those with data and credential_id remains "
+                               "the final tiebreak. Off by default: the sort key is "
+                               "byte-identical to before. Reads the existing "
+                               "usage_events.latency_ms column only.",
+    "latency_window_seconds": "Latency routing only looks at successful requests within this many "
+                              "seconds; <=0 means an empty window (no latency data, original sort "
+                              "order). Default 1800 (30 minutes).",
+    "latency_min_samples": "A credential with fewer successful samples than this in the window is "
+                           "treated as having no data and sorts after credentials with data. "
+                           "Default 5.",
     "conversation_sticky_seconds": "Turns of the same conversation stick to one credential; "
                                    "<=0 disables stickiness.",
     "max_inflight_per_credential": "Stop picking a credential once it has this many concurrent "

@@ -62,24 +62,36 @@ def _ids(client, app) -> dict[str, dict]:
 
 def test_cost_listed_and_single_lookup_are_identical(tmp_path):
     app = _app(tmp_path)
-    app.state.price_table["glm-5.3"] = (3.0, 15.0, 0.3)
+    app.state.price_table["glm-5.3"] = (3.0, 15.0, 0.3, 3.75)
     with TestClient(app) as client:
         item = _ids(client, app)["glm-5.3"]
         single = client.get("/v1/models/glm-5.3", headers=_key(app)).json()
-    assert item["cost"] == {"input": 3.0, "output": 15.0, "cache_read": 0.3}
+    assert item["cost"] == {"input": 3.0, "output": 15.0, "cache_read": 0.3,
+                            "cache_write": 3.75}
     assert single["cost"] == item["cost"]
-    # 我们只有三项价：上游的 cache_write 本服务不采集，不编
-    assert set(item["cost"]) == {"input", "output", "cache_read"}
+    # 四项价：缓存写入按 cache_write 单价单独计价（不再缺项）
+    assert set(item["cost"]) == {"input", "output", "cache_read", "cache_write"}
 
 
 def test_cost_matches_by_display_name(tmp_path):
     """价表键与对外 id 对不上时按展示名兜底（与能力分同一口径）。"""
     app = _app(tmp_path)
     # 价表键是展示名清洗后的形态，条目对外 id 是另一个写法
-    app.state.price_table["glm-5-3"] = (1.0, 2.0, 0.1)
+    app.state.price_table["glm-5-3"] = (1.0, 2.0, 0.1, 1.25)
     with TestClient(app) as client:
         item = _ids(client, app)["glm-5.3"]
-    assert item["cost"] == {"input": 1.0, "output": 2.0, "cache_read": 0.1}
+    assert item["cost"] == {"input": 1.0, "output": 2.0, "cache_read": 0.1,
+                            "cache_write": 1.25}
+
+
+def test_cost_falls_back_to_input_price_for_legacy_triple(tmp_path):
+    """老三元组价记录（快照未升级 / 上游没声明 cache_write）回落 input 单价。"""
+    app = _app(tmp_path)
+    app.state.price_table["glm-5.3"] = (1.0, 2.0, 0.1)  # type: ignore[assignment]
+    with TestClient(app) as client:
+        item = _ids(client, app)["glm-5.3"]
+    assert item["cost"]["cache_write"] == 1.0
+    assert item["cost"]["input"] == 1.0 and item["cost"]["cache_read"] == 0.1
 
 
 def test_no_cost_field_without_price(tmp_path):

@@ -37,6 +37,18 @@ def test_prepare_body_forces_stream_and_deepcopies_messages():
     body["messages"][0]["content"] = "changed"
     assert messages[0]["content"] == "hi"
 
+def test_prepare_body_keeps_engine_injected_include_usage():
+    """引擎出口补的 `stream_options.include_usage` 不被请求体构造吞掉。
+
+    回归护栏：本渠道是 OpenAI 原生形状，若 `prepare_body` 白名单化 payload
+    或重建 stream_options，注入就在最后一跳丢失，上游照样不回 usage。
+    """
+    body = prepare_body({"messages": [{"role": "user", "content": "hi"}],
+                         "stream_options": {"include_usage": True}},
+                        "stealth/space-bunny-alpha")
+    assert body["stream_options"] == {"include_usage": True}
+
+
 def test_request_headers_are_anonymous():
     headers = request_headers()
     assert headers["Accept"] == "text/event-stream"

@@ -439,7 +439,8 @@ class _FakeCredentials:
 
 
 class _Scheduler:
-    def select(self, candidates, tried, now):
+    def select(self, candidates, tried, now, *, latency_ranks=None):
+        # latency_ranks：executor 的延迟档注入位，本用例不比较延迟。
         for candidate in candidates:
             if candidate.credential_id not in tried:
                 return candidate.credential_id

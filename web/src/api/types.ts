@@ -186,6 +186,8 @@ export interface StatsOverview {
   reasoning_tokens: number;
   /** 输入中命中缓存的 token；null = 上游未上报（**不是** 0 命中，展示必须给 —） */
   cached_tokens: number | null;
+  /** 输入中**写入**缓存的 token（Anthropic 口径）；未上报的明细按 0 累加 */
+  cache_creation_tokens?: number;
   /** 命中率分母：**上报过缓存字段**的请求的输入 token 之和；null = 无上报。
    *  与 input_tokens 不同——部分渠道不上报缓存时它更小，命中率只能按它算。 */
   cached_input_tokens: number | null;
@@ -231,6 +233,8 @@ export interface GroupStats {
   output_tokens: number;
   /** 输入中命中缓存的 token；null = 上游未上报（**不是** 0 命中，展示给 —） */
   cached_tokens: number | null;
+  /** 输入中**写入**缓存的 token（Anthropic 口径）；未上报的明细按 0 累加 */
+  cache_creation_tokens?: number;
   /** 命中率分母：该维度内**上报过缓存字段**的请求的输入 token 之和；null = 无上报 */
   cached_input_tokens: number | null;
   /**
@@ -361,6 +365,8 @@ export interface UsageEventRow {
   input_tokens: number | null;
   output_tokens: number | null;
   cached_tokens: number | null;
+  /** 输入中写入缓存的 token（Anthropic 口径）；null = 上游未上报 */
+  cache_creation_tokens?: number | null;
   /**
    * 上游不上报缓存时的假定命中率（TRAE 校准值，展示加 ≈）。
    * 已上报或没有校准值的渠道为 null。
@@ -553,6 +559,7 @@ export interface BillingRow {
   input_tokens: number;
   output_tokens: number;
   cached_tokens: number | null;
+  cache_creation_tokens?: number;
   credit: number | null;
   cost_usd: number | null;
   cost_cny: number | null;

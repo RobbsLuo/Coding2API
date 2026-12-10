@@ -60,7 +60,9 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 
 ### 3.3 调度与冷却
 
-选号顺序：**手动 pin**（绝对过滤，不是同档提权）→ **免费优先**（`credit_rate == 0`，`None` 不算免费；x0 会被实测扣费校准）→ **在途最少**（并发拆分，静态指标会全压同一个号）→ **到期额度两级**（36h 主窗口，7 天次窗口）→ **健康度三态**（`known > unknown > exhausted`，探测失败算 0 分会让其永远轮不到）→ `credential_id` 稳定。
+选号顺序：**手动 pin**（绝对过滤，不是同档提权）→ **免费优先**（`credit_rate == 0`，`None` 不算免费；x0 会被实测扣费校准）→ **在途最少**（并发拆分，静态指标会全压同一个号）→ **到期额度两级**（36h 主窗口，7 天次窗口）→ **健康度三态**（`known > unknown > exhausted`，探测失败算 0 分会让其永远轮不到）→ **延迟档（可选，默认关）** → 剩余积分 → `credential_id` 稳定。
+
+**延迟档**（`LATENCY_ROUTING_ENABLED`，默认 false）：同健康档同分内按最近窗口内 **p50 延迟升序**，只读 `usage_events` 已有的 `latency_ms`（仅 `ok=1` 成功行），按模型 + 凭证聚合（`src/engine/latency.py`），窗口 `LATENCY_WINDOW_SECONDS`（默认 1800）与样本阈值 `LATENCY_MIN_SAMPLES`（默认 5）可热更；样本不足视为无数据、排在有样本之后，`credential_id` 仍为最终兜底；聚合结果 30s 进程内缓存。关闭时排序键逐字节不变。cost-based 路由留作后续。
 
 **冷却必须分两层**：`429 + 6004` 是「此模型在当前账号用超」，`400/404 + 11102` 是「当前账号没此模型」；一律记账号级 → 一次模型级限流踢掉整号。故账号级写 `cooling_until`（带来源 `cooling_kind`，`revive` 默认保留上游点名的限流 / 额度类），模型级另建 `credential_model_cooldowns`；账号级冷却出现时清该凭证模型级条目，防「切模型」绕过。
 
@@ -108,6 +110,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 | 统计以 `usage_hourly` 为准 | 全部读明细 | 小时汇总永久、明细 45 天（`RETENTION_DAYS`）；代价是最近 ≤5 分钟未汇总不计入 |
 | 模型可用性视图读明细、口径单一真源 | 每处各写一份 `error_type` 列表 | 视图要 `error_type`（小时汇总没有），口诀径只存在 `stats.query.FAILURE_ERROR_TYPES`，SQL 按它拼 `IN (?,…)`、接口从同一常量下发，改一处两处同步；`invalid_request` 单出算「请求被拒」（客户端参数错也能刷出来），不算疑似下线 |
 | 成本估算为下限 | 拿 0 冒充免费 / 猜价 | 匹配不到价表或未上报输入 token 就不计，`null` 显示 `—` |
+| 缓存写入（Anthropic `cache_creation_input_tokens`）单列并单独计价 | 并入全价 input / 用 1.25 倍系数硬编码 | 内部 `Usage.cache_creation_tokens` 与落库列同名，成本按价表 `cache_write` 单价算；价表缺该项时回落该模型 `input` 单价（不编系数）。上游不报就记 NULL / 0，不按 cached 比例推算；历史明细不回溯重算 |
 | TRAE 不报缓存时用可校准假定命中率（默认 0.95）估算积分，报表仍记 NULL | 把未上报当 0 / 直接标 0 命中 | 上游 2026-10 起 `cache_read_input_tokens` 恒 0 但缓存折扣仍生效；当 0 会把成本高估约一倍。比例由后台任务用 `credit_events` 余额差对 token 反解回写，既有实测依据又能随上游调价自愈 |
 | 批量审计只记一条汇总 | 逐条审计 | 50 个号是一次操作、一个意图 |
 | 窄屏表格卡片化改样式不改 DOM | 按视口渲染两套 JSX | 页面测试按 testid 断言，DOM 一变换语义就没了 |

@@ -26,9 +26,11 @@ stderr 打印警示行；显式指定时还额外要求 `--yes`，未给则退�
 这正是 `StatsCollector.purge_expired` 把切点向上对齐到整点要规避的问题，本脚本
 与之同口径（`aligned_cutoff`）。代价：明细最多多留 1 小时。
 
-汇总同步：`usage_hourly` 与 `usage_hourly_dim` 都由明细全量重算
-（`StatsCollector.rollup_hourly` 幂等），删除后再清掉**本次删除覆盖的小时**里
-不再有明细对应的孤儿行（两张表同口径），保证明细与汇总严格一致。
+汇总同步：`usage_hourly` 与 `usage_hourly_dim` 都由明细重算
+（`StatsCollector.rollup_hourly` 幂等），**重算范围只限本次删除覆盖的小时**
+（`rollup_hourly(since=hours[0], until=hours[1] + 3600)`，见
+`scripts/_common.sync_hourly`），区间外的汇总行一行都不碰。删除后再清掉这些
+小时里不再有明细对应的孤儿行（两张表同口径），保证明细与汇总严格一致。
 重算前的兜底校验（`sync_hourly_guarded`）：区间内「仍有明细、但条数少于现有
 汇总 requests」的小时视为明细已被部分删除（历史保留期裁剪或旧版秒级切点
 留下的偏差），该小时**跳过 REPLACE** 并打印 warning，保留原汇总而不是写入
@@ -179,8 +181,9 @@ def partial_hours(conn, hours: tuple[int, int] | None,
 
     逐组比对（与 `rollup_hourly` 同源同口径：`requests` 扣掉内容拒绝、按
     小时 + 冲突键分组）：`现存明细 + 本次删除 < 汇总行里的 requests` → 该组
-    还有明细在本脚本之外消失了（保留期裁剪、或旧版秒级切点的部分删除），
-    全量重算会用剩下的一半 REPLACE 出残缺值，该小时必须跳过。
+    还有明细在本脚本之外消失了（保留期裁剪、或旧版秒级切点的部分删除）。
+    rollup 的整行 REPLACE（即便已收窄到删除区间）会用剩下的一半写出残缺值，
+    该小时必须跳过。
 
     无明细的组不算：rollup 不产出它，由孤儿清理/重算前后的一致性兜底处理。
     """
@@ -239,13 +242,16 @@ def _restore_hours(conn, saved: dict[str, tuple[tuple[str, ...], list]]) -> None
 
 def sync_hourly_guarded(conn, hours: tuple[int, int] | None,
                         doomed: dict[str, dict[tuple, int]] | None = None) -> list[int]:
-    """全量重算小时汇总（含孤儿清理），再还原「明细不完整」的小时；返回被跳过的小时。
+    """重算 `hours` 区间的小时汇总（含孤儿清理），再还原「明细不完整」的小时；
+    返回被跳过的小时。
 
-    `rollup_hourly` 是全量整行 REPLACE，**没有按小时跳过的开关**：只把安全
-    小时递给自己并不能保护不安全的小时（全量重算照样会覆盖它们）。所以这里
-    先对 `partial_hours` 判出的不安全小时做整行快照，跑完全量重算 + 区间孤儿
-    清理后把这些行原样放回——不安全小时的汇总保持执行前的数值，不写入残缺值，
-    同时其余小时照常重算/清孤儿（本次删空的组不会留残行）。
+    重算范围与保护范围**必须是同一集合**：`sync_hourly` 把 rollup 收窄到
+    `hours`（`since=hours[0], until=hours[1] + 3600`），所以区间外的小时
+    （明细已被保留期裁剪或旧版秒级切点删残的那些）根本不在 REPLACE 的目标里，
+    不需要也不应该靠「全表重算后还原」来保护。
+
+    区间内 `partial_hours` 判出的不安全小时仍做整行快照，重算 + 孤儿清理后
+    原样放回——它们在同一区间里，会被收窄后的 rollup 覆盖。
 
     已删掉的明细无法还原，既有偏差不回填；被跳过的小时列表会打印出来便于核对。
     """

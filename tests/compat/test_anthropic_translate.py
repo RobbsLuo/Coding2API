@@ -123,6 +123,26 @@ def test_usage_payload_splits_cache_read_from_input():
         Usage(input_tokens=10, output_tokens=2, cached_tokens=6)) == {
             "input_tokens": 4, "output_tokens": 2, "cache_read_input_tokens": 6}
 
+def test_usage_payload_splits_cache_creation_from_input():
+    """缓存写入与命中互斥，同样从 input_tokens 扣除并单列。"""
+    from src.compat.anthropic.response import _usage_payload
+
+    assert _usage_payload(
+        Usage(input_tokens=10, output_tokens=2,
+              cache_creation_tokens=4)) == {
+            "input_tokens": 6, "output_tokens": 2,
+            "cache_creation_input_tokens": 4}
+    # 命中与写入同时上报：两笔都从输入里扣，不重复计费
+    assert _usage_payload(
+        Usage(input_tokens=10, output_tokens=1, cached_tokens=3,
+              cache_creation_tokens=4)) == {
+            "input_tokens": 3, "output_tokens": 1,
+            "cache_read_input_tokens": 3, "cache_creation_input_tokens": 4}
+    # 上游没报写入就不补 0 占位
+    assert "cache_creation_input_tokens" not in _usage_payload(
+        Usage(input_tokens=10, output_tokens=1))
+
+
 def test_usage_payload_cache_edge_cases():
     from src.compat.anthropic.response import _usage_payload
 
@@ -194,6 +214,16 @@ def test_completion_to_message_tolerates_missing_fields():
     payload = completion_to_message({"choices": [{"message": {}}]})
     assert payload["content"] == []
     assert payload["usage"] == {"input_tokens": 0, "output_tokens": 0}
+
+def test_completion_to_message_maps_cache_creation():
+    payload = completion_to_message({
+        "choices": [{"message": {}}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 2,
+                  "prompt_tokens_details": {"cached_tokens": 0,
+                                            "cache_creation_tokens": 4}}})
+    assert payload["usage"] == {"input_tokens": 6, "output_tokens": 2,
+                                "cache_creation_input_tokens": 4}
+
 
 def test_completion_to_message_maps_cache_read():
     payload = completion_to_message({

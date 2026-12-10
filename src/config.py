@@ -323,6 +323,14 @@ class Settings(BaseSettings):
     # 次要到期排序窗口：主窗口打平（含都为 0）时才比较，7 天覆盖一个完整的小包
     # 到期周期，避免只看 36h 而漏掉一周内仍会过期的积分；≤0 关闭该级
     quota_expiry_secondary_window_seconds: int = 7 * 86400
+    # 延迟档（默认关闭）：开启后在同一健康档同分凭证之间按最近窗口内的 p50
+    # 延迟升序选号（数据源是 usage_events 已有的 latency_ms）。关闭时排序键
+    # 逐字节不变——样本不足的凭证排在有样本的之后，credential_id 仍为兜底。
+    latency_routing_enabled: bool = False
+    # 延迟聚合窗口（秒）：只统计该时间窗内的成功请求；≤0 视为空窗口（无数据）
+    latency_window_seconds: int = 30 * 60
+    # 样本阈值：窗口内成功样本少于该值的凭证视为无数据（不参与延迟比较）
+    latency_min_samples: int = 5
     # 会话粘性 TTL（秒）：同一对话（消息前缀延续）的多轮请求固定用同一凭证，
     # 对话进行中不换号（避免上游风控与丢失上游提示词缓存）；凭证出错仍会
     # 正常轮换，成功后重新粘定。≤0 关闭粘性
@@ -610,6 +618,12 @@ class Settings(BaseSettings):
     # （半截输出不可回滚，换号会把两个账号的内容拼给客户端）。默认 0 = 关闭，
     # 推荐 300。可热更。
     stream_idle_timeout_seconds: float = 0
+    # 流式 usage 注入：对 OpenAI 兼容渠道在出站前补
+    # `stream_options.include_usage=true`。上游只在该字段存在时才在末帧回
+    # usage（raccoon 实测：没有就完全没有），缺失会让成本/配额统计整列 NULL。
+    # 客户端显式传了 `include_usage` 就尊重它（setdefault 语义）；非 OpenAI
+    # 形状的出口不注入。个别上游对未知字段报错时可在管理台关掉。可热更。
+    stream_usage_include: bool = True
     # 短冷却「等待续上」（秒）：全池都在短冷却、没有立即可用候选时，若最短的
     # 剩余冷却不超过该值，则等待后重取一次（而不是直接 503）。等待期间不占
     # 在途租约，避免把并发请求堆成连接洪峰。默认 60：coding agent 收到 503

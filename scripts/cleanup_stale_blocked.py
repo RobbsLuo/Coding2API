@@ -141,7 +141,8 @@ def main(argv: list[str] | None = None) -> int:
               "无判据，不删任何行")
         return 0
 
-    database = Database(db_path)
+    # 预览走 SQLite mode=ro：不建库、不改权限/mtime、不落备份（COD-169）。
+    database = Database(db_path, read_only=not args.apply)
     conn = database.connect()
     stale = stale_rows(conn, tables, include_known=args.all)
     if not stale:

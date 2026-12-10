@@ -14,7 +14,7 @@ import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 
@@ -745,6 +745,11 @@ class RaccoonProvider:
         default_factory=dict, init=False, repr=False)
 
     id: str = "raccoon"
+    #: 出口是原生 OpenAI `chat/completions`：引擎据此在流式请求出站前补
+    #: `stream_options.include_usage=true`（上游只在该字段存在时才回 usage，
+    #: 见 `raccoon/events.py` 模块注释）。声明见
+    #: `base.carries_openai_stream_options`。
+    openai_stream_body: ClassVar[bool] = True
     # 最近一次目录里的模型（小写）；用于发请求前的廉价校验。空集表示还没拉过
     # 目录，放行（真实保护靠上游回显的 `model`）。`init=False` 让它不参与构造。
     known_models: set[str] = field(default_factory=set, init=False)

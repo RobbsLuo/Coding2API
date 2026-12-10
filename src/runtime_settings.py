@@ -160,6 +160,12 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
                "（此时切换安全）。注释帧/心跳不重置计时。0 = 关闭；实测慢上下文"
                "首字可达 40–71s，内置默认必须保持关闭，用时按部署实际填（推荐 60）。",
                minimum=0.0, group="stream_thinking"),
+    HotSetting("stream_usage_include", bool, "流式 usage 注入",
+               "对 OpenAI 兼容渠道在出站前补 `stream_options.include_usage=true`，"
+               "让上游在流式末帧稳定回 usage（缺了它多数渠道完全不上报，成本列与"
+               "Key 日额度判定全为 NULL）。客户端显式传了就尊重客户端；Anthropic / "
+               "Gemini 等非 OpenAI 形状的出口不注入。个别上游对未知字段报错时关掉。",
+               group="gateway_control"),
     HotSetting("stream_idle_timeout_seconds", float, "流式空闲超时（秒）",
                "**已出帧**后上游长时间不再吐数据时断流并以错误帧收尾——半截输出"
                "不可回滚，换号会把两个账号的内容拼给客户端。0 = 关闭（推荐 300）。",
@@ -184,6 +190,18 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
     HotSetting("quota_expiry_secondary_window_seconds", int, "到期积分次窗口（秒）",
                "主窗口打平（含都为 0）时才参与比较；主窗口 ≤0 时本项自动失效。",
                minimum=0, group="affinity"),
+    HotSetting("latency_routing_enabled", bool, "延迟优先选号",
+               "开启后在同一健康档同分凭证之间按最近窗口内的 p50 延迟升序选号"
+               "（快者优先，样本不足的排在有样本之后，credential_id 仍为兜底）；"
+               "默认关闭 = 排序键与改动前逐字节一致。数据源是 usage_events 已有的"
+               " latency_ms（只算成功请求），不加表不加列。", group="affinity"),
+    HotSetting("latency_window_seconds", int, "延迟聚合窗口（秒）",
+               "延迟档只看该时间窗内的成功请求；≤0 = 空窗口（视为无延迟数据，"
+               "排序回落到原链）。默认 1800（30 分钟）。", minimum=0,
+               group="affinity"),
+    HotSetting("latency_min_samples", int, "延迟样本阈值",
+               "窗口内成功样本少于该值的凭证视为无数据，排在有样本的之后；"
+               "默认 5。", minimum=1, group="affinity"),
     HotSetting("conversation_sticky_seconds", int, "会话粘性 TTL（秒）",
                "同一对话的多轮请求固定用同一凭证；≤0 关闭粘性。",
                group="affinity"),
@@ -937,6 +955,10 @@ class RuntimeSettings:
         return float(self.get("stream_first_event_timeout_seconds"))
 
     @property
+    def stream_usage_include(self) -> bool:
+        return bool(self.get("stream_usage_include"))
+
+    @property
     def stream_idle_timeout_seconds(self) -> float:
         return float(self.get("stream_idle_timeout_seconds"))
 
@@ -964,6 +986,18 @@ class RuntimeSettings:
     @property
     def quota_expiry_secondary_window_seconds(self) -> int:
         return int(self.get("quota_expiry_secondary_window_seconds"))
+
+    @property
+    def latency_routing_enabled(self) -> bool:
+        return bool(self.get("latency_routing_enabled"))
+
+    @property
+    def latency_window_seconds(self) -> int:
+        return int(self.get("latency_window_seconds"))
+
+    @property
+    def latency_min_samples(self) -> int:
+        return int(self.get("latency_min_samples"))
 
     @property
     def context_compress_enabled(self) -> bool:

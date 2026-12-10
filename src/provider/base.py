@@ -21,6 +21,19 @@ from enum import StrEnum
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
 
+def carries_openai_stream_options(provider: object) -> bool:
+    """渠道出口是否为原生 OpenAI `chat/completions` 形状（缺省 **False**）。
+
+    只有声明了 `openai_stream_body = True` 的渠道，引擎才会在出口补
+    `stream_options.include_usage`（见 `engine/executor._with_stream_usage`）：
+    Anthropic / Gemini / 各渠道私有信封会静默丢掉不认识的字段，往里塞
+    `stream_options` 拿不到 usage，只是给上游多一个未知字段。
+    同理**已自行注入的渠道**（codebuddy）不声明：它的 `prepare_body` 有自己的
+    口径，引擎层再补一次属于重复改写。
+    """
+    return getattr(provider, "openai_stream_body", False) is True
+
+
 def supports_embeddings(provider: object) -> bool:
     """渠道是否声明了向量能力（`Provider.supports_embeddings`，缺省 **False**）。
 
@@ -898,6 +911,9 @@ class Usage:
     output_tokens: int | None = None
     reasoning_tokens: int | None = None
     cached_tokens: int | None = None   # 输入中命中缓存的 token（上游可选，缺省 None）
+    # 输入中**写入**缓存的 token（Anthropic 口径 `cache_creation_input_tokens`）。
+    # 上游按更高单价（通常 1.25x input）计费，缺省 None = 未上报，**不推算**。
+    cache_creation_tokens: int | None = None
     # 供**积分/成本估算**使用的有效命中数：上游不报缓存时由 provider 按假定
     # 比例推算（如 TRAE）。只影响定价，不落 `usage_events.cached_tokens`
     # ——报表仍显示上游真值/未上报。None = 用 cached_tokens。

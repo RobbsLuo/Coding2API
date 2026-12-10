@@ -300,3 +300,83 @@ def test_collector_rollup_preserves_cost(collector_query):
     assert row["cost_cny_sum"] == pytest.approx(6.7)
     assert row["cost_known"] == 1
 
+
+
+# ------------------------------------------------- 缓存写入（cache_creation）
+
+
+def test_estimate_cost_usd_prices_cache_creation_separately():
+    """缓存写入按 cache_write 单价单独计价，且不重复计入全价 input。"""
+    table = {"m": (1.0, 2.0, 0.1, 1.25)}   # USD / 百万 token
+    cost = estimate_cost_usd(
+        table, "m", input_tokens=1_000_000, output_tokens=0,
+        cached_tokens=0, cache_creation_tokens=400_000)
+    # 写入 40 万 * 1.25 + 未命中 60 万 * 1 = 0.5 + 0.6
+    assert cost == pytest.approx(1.1)
+
+
+def test_estimate_cost_usd_cache_creation_falls_back_to_input_price():
+    """老三元组（无 cache_write 价）回落 input 单价，不编 1.25 倍系数。"""
+    table = {"m": (1.0, 0.0, 0.1)}
+    cost = estimate_cost_usd(
+        table, "m", input_tokens=1_000_000, output_tokens=0,
+        cached_tokens=0, cache_creation_tokens=400_000)
+    assert cost == pytest.approx(1.0)   # 40 万 * 1 + 60 万 * 1
+
+
+def test_estimate_cost_usd_clamps_cache_creation_to_remaining_input():
+    """写入与命中夹到剩余输入：不出现负的未命中，也不重复计费同一批 token。"""
+    table = {"m": (1.0, 0.0, 0.0, 2.0)}
+    cost = estimate_cost_usd(
+        table, "m", input_tokens=100_000, output_tokens=0,
+        cached_tokens=80_000, cache_creation_tokens=50_000)
+    # 命中 8 万 * 0 + 写入夹到剩余 2 万 * 2 = 0.04
+    assert cost == pytest.approx(0.04)
+    # cache_creation 为 None 与显式 0 同价（上游未上报 = 不额外计费）
+    base = estimate_cost_usd(table, "m", input_tokens=100_000, output_tokens=0,
+                             cached_tokens=None)
+    assert estimate_cost_usd(table, "m", input_tokens=100_000, output_tokens=0,
+                             cached_tokens=None, cache_creation_tokens=0) == base
+    assert base == pytest.approx(0.1)
+
+
+def test_collector_records_cache_creation_and_prices_it(tmp_path):
+    """上游报缓存写入时：明细落库真值，成本按 cache_write 单价计。"""
+    db = Database(tmp_path / "cc.sqlite3")
+    apply_schema(db.connect())
+    prices = {"glm-5.2": (1.0, 0.0, 0.1, 1.25)}
+    collector = StatsCollector(db, prices=lambda: prices, usd_cny_rate=lambda: 1.0)
+    collector.record(username="u", provider="claude", model="glm-5.2", ok=True,
+                     input_tokens=1_000_000, output_tokens=0, cached_tokens=0,
+                     cache_creation_tokens=400_000)
+    row = db.connect().execute(
+        "SELECT cache_creation_tokens, cost_usd FROM usage_events").fetchone()
+    assert row["cache_creation_tokens"] == 400_000
+    # 写入 40 万 * 1.25 + 未命中 60 万 * 1 = 1.1
+    assert row["cost_usd"] == pytest.approx(1.1)
+    # 小时汇总与查询侧同口径
+    collector.rollup_hourly()
+    query = StatsQuery(db)
+    assert query.overview(username="u")["cache_creation_tokens"] == 400_000
+    assert query.by_provider(username="u")[0]["cache_creation_tokens"] == 400_000
+    db.close()
+
+
+def test_collector_cache_creation_defaults_to_zero_when_upstream_silent(tmp_path):
+    """上游不报缓存写入 → 列落 NULL、小时汇总累加 0，prompt/cached 不受影响。"""
+    db = Database(tmp_path / "cc0.sqlite3")
+    apply_schema(db.connect())
+    collector = StatsCollector(db, prices=lambda: {"m": (1.0, 0.0, 0.5, 2.0)},
+                               usd_cny_rate=lambda: 1.0)
+    collector.record(username="u", provider="openai", model="m", ok=True,
+                     input_tokens=1_000_000, output_tokens=0, cached_tokens=200_000)
+    row = db.connect().execute(
+        "SELECT input_tokens, cached_tokens, cache_creation_tokens, cost_usd"
+        " FROM usage_events").fetchone()
+    assert (row["input_tokens"], row["cached_tokens"]) == (1_000_000, 200_000)
+    assert row["cache_creation_tokens"] is None       # 未上报 ≠ 0
+    assert row["cost_usd"] == pytest.approx(0.9)      # 命中 20 万*0.5 + 未命中 80 万*1
+    collector.rollup_hourly()
+    query = StatsQuery(db)
+    assert query.overview(username="u")["cache_creation_tokens"] == 0
+    db.close()

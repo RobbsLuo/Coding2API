@@ -114,6 +114,17 @@ def test_prepare_body_deep_copies_and_forces_stream():
     assert body["messages"] is not payload["messages"]
 
 
+def test_prepare_body_keeps_engine_injected_include_usage():
+    """引擎出口补的 `stream_options.include_usage` 不被请求体构造吞掉。
+
+    回归护栏：本渠道是 OpenAI 原生形状，若 `prepare_body` 白名单化 payload
+    或重建 stream_options，注入就在最后一跳丢失，上游照样不回 usage。
+    """
+    body = prepare_body({"messages": [{"role": "user", "content": "hi"}],
+                         "stream_options": {"include_usage": True}}, "gpt-6.2")
+    assert body["stream_options"] == {"include_usage": True}
+
+
 def test_headers_include_bearer_and_user_agent():
     client = GenericClient(endpoint="https://x/v1", api_key="sk-a", user_agent="ua/1")
     headers = client.headers()

@@ -356,6 +356,28 @@ def test_stream_text_and_usage():
     assert events[3].finish_reason == "length"
 
 
+def test_stream_reads_cache_creation_input_tokens():
+    """`cache_creation_input_tokens` → `Usage.cache_creation_tokens`（缺失记 None）。"""
+    events = _events(
+        '{"type":"message_start","message":{"usage":{"input_tokens":11,'
+        '"cache_read_input_tokens":0,"cache_creation_input_tokens":9}}}',
+        '{"type":"message_stop"}')
+    usage = events[0].usage
+    assert (usage.input_tokens, usage.cached_tokens,
+            usage.cache_creation_tokens) == (11, 0, 9)
+    # 上游没报该字段 → None（未上报，不推算）
+    events = _events(
+        '{"type":"message_start","message":{"usage":{"input_tokens":5}}}',
+        '{"type":"message_stop"}')
+    assert events[0].usage.cache_creation_tokens is None
+    # 非整数值同样当未知
+    events = _events(
+        '{"type":"message_start","message":{"usage":'
+        '{"input_tokens":5,"cache_creation_input_tokens":"x"}}}',
+        '{"type":"message_stop"}')
+    assert events[0].usage.cache_creation_tokens is None
+
+
 @pytest.mark.parametrize(("reason", "expected"), [
     ("end_turn", "stop"),
     ("stop_sequence", "stop"),

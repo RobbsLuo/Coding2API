@@ -9,11 +9,15 @@ import { acceptLanguageHeader, tr } from "../i18n";
  * 新增模型面字段时先在这里落地，等接口稳定后再并入（届时只需搬移，不必重写）。
  */
 
-/** `/v1/models` 条目的刊例价（USD / 百万 token）。只有三项：上游的 cache_write 我们不采集。 */
+/**
+ * `/v1/models` 条目的刊例价（USD / 百万 token）。四项：`cache_write` 是缓存
+ * 写入价，老后端不带该字段（一律可选，缺失按 input 价理解，不编比例系数）。
+ */
 export interface ModelCost {
   input: number;
   output: number;
   cache_read: number;
+  cache_write?: number;
 }
 
 /** 后端在 `ModelInfo` 上追加的模型面字段（旧后端不带，全部可选）。 */
