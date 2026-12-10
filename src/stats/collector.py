@@ -19,6 +19,7 @@ import weakref
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 from ..pricing import PriceTable, estimate_cost_usd, to_cny
@@ -232,6 +233,38 @@ _HOURLY_ROLLUP_EXPRESSIONS = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class HourlyRollupSpec:
+    """小时汇总表的公开 rollup 描述（`hourly_rollup_spec` 的返回值）。
+
+    `scripts/` 侧的运维脚本（删失败明细后重算汇总）必须与本模块的 rollup 同源
+    同口径，此前直接 import 下划线常量和按位置解包，collector 内部改名或调序
+    会在真跑时炸。这里用具名不可变结构对外，字段只能按名取，杜绝位置解包：
+    `columns` 是整行列清单、`conflict_key` 是 upsert/分组用的主键列、
+    `expressions` 是「明细 → 汇总列」的逐列取值表达式。
+    """
+
+    table: str
+    columns: tuple[str, ...]
+    conflict_key: tuple[str, ...]
+    expressions: Mapping[str, str]
+
+
+def hourly_rollup_spec(table: str) -> HourlyRollupSpec:
+    """公开取 `table` 的 rollup 描述；未知表名抛 `ValueError` 并列出支持的表。
+
+    SQL 文本与口径与内部实现完全一致（同一份常量），脚本侧只依赖本函数。
+    """
+    raw = _HOURLY_TABLES.get(table)
+    if raw is None:
+        raise ValueError(
+            f"未知的小时汇总表: {table!r}；支持 {sorted(_HOURLY_TABLES)}")
+    columns, conflict = raw
+    return HourlyRollupSpec(table=table, columns=columns,
+                            conflict_key=conflict,
+                            expressions=MappingProxyType(dict(_HOURLY_ROLLUP_EXPRESSIONS)))
+
+
 def _hourly_columns(table: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """取 `table` 的 (列清单, 冲突键)；表名只认常量白名单，其它一律抛 `ValueError`。"""
     spec = _HOURLY_TABLES.get(table)
@@ -271,7 +304,8 @@ def _hourly_upsert(conn: sqlite3.Connection, table: str, body: str,
                    params: tuple[Any, ...], set_clause: str) -> sqlite3.Cursor:
     """按常量里的列清单拼 `INSERT ... ON CONFLICT` 并执行。
 
-    表名、列名、冲突键全部来自 `_HOURLY_TABLES`（内部字面量），取值一律走
+    表名、列名、冲突键全部来自由 `_HOURLY_TABLES` 给出的内部字面量（公开形态见
+    `hourly_rollup_spec`），取值一律走
     `params`，所以这里的 SQL 拼接没有外部输入面。
     """
     columns, conflict = _hourly_columns(table)

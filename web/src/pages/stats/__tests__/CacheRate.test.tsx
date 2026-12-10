@@ -36,6 +36,7 @@ const BASE_OVERVIEW: StatsOverview = {
   credit_estimated: false,
   cost_usd: 1.84,
   cost_cny: 12.34,
+  unpriced_requests: 0,
   avg_latency_ms: 850,
   avg_ttfb_ms: 220,
   tps: 94.1,

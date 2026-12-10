@@ -775,6 +775,12 @@ class StatsQuery:
         tps, tps_visible, tps_estimated = _speed_value(
             speed["speed_tokens"], speed["speed_visible_tokens"], speed["speed_gen_ms"],
             speed["est_tokens"], speed["est_visible_tokens"], speed["est_ms"])
+        # 无价请求数单独读 `usage_hourly_dim`：`cost_unknown` 只在那张表里
+        # （见 `stats.collector._HOURLY_DIM_ONLY_COLUMNS`）。WHERE / 时间窗直接复用
+        # 上面那份 `where` / `params`，所以它与成本同窗、同作用域、同排除探测行。
+        unpriced = self._db.connect().execute(
+            f"SELECT COALESCE(SUM(cost_unknown), 0) AS cost_unknown "
+            f"FROM usage_hourly_dim {where}", params).fetchone()["cost_unknown"]
         requests = row["requests"] or 0
         ok_count = row["ok_count"] or 0
         # 命中率分母：上报过缓存的输入量（未上报的不进分母，见 _cache_denominator）
@@ -803,6 +809,9 @@ class StatsQuery:
             # 成本：只统计匹配到定价的明细（cost_known 条数>0 才可信）
             "cost_usd": row["cost_usd_sum"] if row["cost_known"] else None,
             "cost_cny": row["cost_cny_sum"] if row["cost_known"] else None,
+            # 拿到 token 却定不了价的请求数：成本只是**下限**的证据。配额靠它
+            # fail closed（`key_quota`），面板靠它区分「真免费」与「没定价」。
+            "unpriced_requests": int(unpriced or 0),
             "avg_latency_ms": round(row["latency_sum"] / ok_count) if ok_count else None,
             "avg_ttfb_ms": round(row["ttfb_sum"] / ok_count) if ok_count else None,
             "tps": tps,
