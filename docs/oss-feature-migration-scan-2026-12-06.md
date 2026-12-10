@@ -23,7 +23,7 @@
 
 > P1-5 订正：11-30 文档把它记成「只有渠道级 `*_chat_min_interval`」，实际同一批 P1 落地（`41a97ab`，2026-11-30）就把桶键扩到了 `(渠道, 模型)`。`per_model_tokens`（`src/engine/limits.py:48`）是**另一层**——日额度熔断，不是节流桶；两者并存，不互相替代。故本轮**无未落地 P1**。
 >
-> **COD-113 复核**：工单描述称「P1-5 仍只有 `per_model_tokens` 日额度，没有事前节流桶」——按 HEAD `45067c7` 复查**不成立**：`src/engine/model_rate.py:98` `ModelRateLimiter` 存在，配置项 `src/runtime_settings.py:152` `model_chat_min_intervals`，装配 `src/main.py:937`，调用在 `src/engine/executor.py:1460` / `:2389`（`_wait_model_rate`，在 `_lease` 之前）。**事前节流桶已落地**，故不把它写成未落地项；未落地只余 P2-8 / P2-12 / P2-13（见 §2）。
+> **COD-113 复核**：工单描述称「P1-5 仍只有 `per_model_tokens` 日额度，没有事前节流桶」——按 HEAD `45067c7` 复查**不成立**：`src/engine/model_rate.py:98` `ModelRateLimiter` 存在，配置项 `src/runtime_settings.py:152` `model_chat_min_intervals`，装配 `src/main.py:937`，调用在 `src/engine/executor.py:1460` / `:2389`（`_wait_model_rate`，在 `_lease` 之前）。**事前节流桶已落地**，故不把它写成未落地项；未落地只余 P2-8；P2-12 / P2-13 已于 2026-12-10 定论不做（见下表与 §2）。
 
 ### P2
 
@@ -34,8 +34,8 @@
 | P2-9 不可续期标注 | ✅ 已落地 | `src/db/schema.sql:78` `refreshable`（第 42 版补列）；派生 `src/db/repo.py:135` `_refreshable_flag` | NULL=未知/可续期，1=结构性不可续期；只由写入口派生，读路径不猜 |
 | P2-10 日志截断按 rune | ⚪ 无需修 | `src/webapp/log_buffer.py:285` `truncate_line(message)`（定义 `:49`，阈值 `:46` `MAX_LINE_CHARS = 4000`） | Python `str` 按码位切片，汉字不会被劈开；仅 ZWJ/组合字符簇可被切，与 11-30 的「劈开汉字」判断不符，不再排期 |
 | P2-11 `generic` 多渠道 | ✅ 已落地 | `GENERIC_CHANNELS` + `src/engine/model_resolver.py`、`src/main.py::_generic_channel_endpoints` | 11-30 已标，沿用 |
-| P2-12 图像生成出口 | ❌ 未落地 | `grep -rn "images/generations" src/` 零命中 | 未做，仍需真号确认免费号放行 + `data[]` 形状 |
-| P2-13 视频生成（异步任务） | ❌ 未落地 | `grep -rn "videos/generations" src/` 零命中 | 未做，本仓只有同步请求模型 |
+| P2-12 图像生成出口 | ⚪ 已定论：不做 | `grep -rn "images/generations" src/ web/src` 有意保持零命中；证据 `scripts/probe_image_video_export.py --real-upstream` | 2026-12-10 免费档实测 `POST /zen/v1/images/generations` → HTTP 404（空回包、无 `data[]`），路由不存在，纯透传无对象，故不做 |
+| P2-13 视频生成（异步任务） | ⚪ 已定论：不做 | `grep -rn "videos/generations" src/ web/src` 有意保持零命中；证据同 P2-12 脚本 `--kind videos` | 2026-12-10 实测 `POST /zen/v1/videos/generations` → HTTP 404；异步任务还需任务状态存储，本轮不做 |
 | P2-14 `embeddings` 出口 | ✅ 已落地 | `src/api/embeddings.py:32` `POST /v1/embeddings`；挂载 `src/main.py:1359` | 复用白名单与配额准入，超限 429 不消耗上游额度 |
 
 ---
@@ -45,8 +45,8 @@
 | 项 | 状态 | 备注 |
 |---|---|---|
 | P2-8 协议样本补到 8 家 | 5/13 | 需真号抓包，成本 M |
-| P2-12 图像生成出口 | 未做 | 先验免费号放行，成本 M |
-| P2-13 视频生成（异步任务） | 未做 | 需任务轮询模型，成本 L |
+
+> P2-12（图像）/ P2-13（视频）已于 2026-12-10 定论**不做**（免费档实测 404，证据见上表与 `scripts/probe_image_video_export.py`），不再进入下一轮评估。
 
 渠道侧结论沿用 11-30（唯一 P0 = OpenCode Go，本轮不复核）。
 
