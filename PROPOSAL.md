@@ -15,7 +15,7 @@
 - 不做**上游积分 → 货币**换算——各渠道积分互不通用，分开记流水；成本只按刊例价估算，USD 落库并按可配汇率另记 CNY 展示值。
 - 不做数据迁移、自更新、mTLS；不做管理台与端口的 IP 限制（交给反向代理）；不做全量请求审计。
 - 不做**「多 IP 同 Key」告警**——本仓请求面不落库客户端 IP（隐私取向，越权定位与跨会话关联都从「不采集」处断掉），因此该告警规则缺少数据源，不补采集、不实现。将来若要做，须另开 issue 单独立项评估 IP 采集的合规成本。
-- 不做 **images / audio / rerank / video / realtime** 出口——本轮只补 `/v1/embeddings`（RAG / 知识库客户端的第一个必需端点），其余模态的模型即使在上游清单里也不注册、不展示，留给后续 issue。
+- 不做 **images / audio / rerank / video / realtime** 出口——本轮只补 `/v1/embeddings`（RAG / 知识库客户端的第一个必需端点），其余模态的模型即使在上游清单里也不注册、不展示，留给后续 issue。**（2026-12-10 已定论：images / video 不做。免费档实测 `POST /zen/v1/images/generations` 与 `/zen/v1/videos/generations` 均 HTTP 404（无该路由、回包无 `data[]`），证据见 `scripts/probe_image_video_export.py --real-upstream` 与扫描文档 P2-12 / P2-13。）**
 
 ## 2. 上游事实与协议要点
 

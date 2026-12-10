@@ -160,7 +160,7 @@ def test_error_trend_groups_by_error_type_without_rescued(admin_client):
         {"error_type": "rate_limit", "failures": 3, "non_upstream": False},
         {"error_type": "upstream_error", "failures": 1, "non_upstream": False}]
     assert set(body) == {"points", "error_types", "failures", "client_disconnect",
-                         "since", "until", "truncated"}
+                         "content_rejected", "since", "until", "truncated"}
     assert all("rescued" not in item for point in body["points"]
                for item in point["error_types"])
     # 可选下钻：按渠道 / 模型
