@@ -604,7 +604,8 @@ def test_pick_aux_breaks_when_scheduler_selects_nothing(tmp_path):
     credentials.add(provider="trae", credential_data={"accessToken": "a"})
 
     class NoPick:
-        def select(self, candidates, tried, now):
+        def select(self, candidates, tried, now, *, latency_ranks=None):
+            # latency_ranks：executor 的延迟档注入位，本用例不比较延迟。
             return None
 
     executor = Executor(ExecutorDeps(providers={}, credentials=credentials,
