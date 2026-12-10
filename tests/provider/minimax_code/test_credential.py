@@ -89,12 +89,15 @@ def test_identity_prefers_account_id_then_account_then_hash():
 
 def test_sanitized_strips_header_unsafe_bytes():
     dirty = MiniMaxCodeCredential(access_token="a\nb", refresh_token="r\tt",
-                                  account="x\x00y", account_id="u\r1")
+                                  account="x\x00y", account_id="u\r1",
+                                  expires_at=123, issued_at=45)
     clean = dirty.sanitized()
     assert clean.access_token == "ab"
     assert clean.refresh_token == "rt"
     assert clean.account == "xy"
     assert clean.account_id == "u1"
+    # 时间戳原样透传（sanitize 只清头不安全字节，不该丢寿命信息）
+    assert (clean.expires_at, clean.issued_at) == (123, 45)
 
 
 def test_credential_from_token_computes_expiry_and_keeps_old():
@@ -119,3 +122,25 @@ def test_credential_from_token_computes_expiry_and_keeps_old():
     assert fresh.account == "z@q"
     assert fresh.region == "cn"
     assert fresh.expires_at == 0                  # 没有 expires_in 就不猜
+    assert fresh.issued_at == 0                   # 寿命未知时不留假签发时刻
+
+
+def test_credential_from_token_records_issued_at_from_ttl():
+    """`issued_at = expires_at - expires_in`：让到期告警能算出真实寿命。
+
+    MiniMax 的 access/refresh token 都不是 JWT，取不到 iat；不落显式签发时刻
+    的话 `expiring_tokens` 算不出寿命，「寿命短于预警窗口则静音」失效 → 12h
+    的 token 在 24h 窗口里每轮必报。
+    """
+    issued = credential_from_token(
+        {"access_token": "at", "expires_in": 43_200}, "at")
+    assert issued.expires_at > 0
+    # 寿命正好等于上游给的 expires_in（12h），不被本地时钟抖动放大
+    assert issued.expires_at - issued.issued_at == 43_200
+    # 落库/回读可逆
+    back = MiniMaxCodeCredential.from_dict(issued.to_dict())
+    assert back.issued_at == issued.issued_at
+    assert back.expires_at == issued.expires_at
+    # 没有 expires_in → 签发时刻 0
+    assert credential_from_token({"access_token": "at"}, "at").issued_at == 0
+

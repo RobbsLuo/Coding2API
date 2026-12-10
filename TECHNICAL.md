@@ -327,9 +327,9 @@ class Provider(Protocol):
 
 - **未知模型防护**：发请求前按最近目录校验，流首帧再比对上游回显 `model`，不一致即失败（上游会静默回落默认模型并回 200）。额度 `available_points` 即积分，`Quota.total = remaining`；`billing_effective_multiplier` 当 `credit_rate`；按请求计费（`points=-1`）。
 - 分类：401 / `user identity could not be verified` → DEAD；账号级风控 `200108` / `200109` → RESTRICTED（整号冷却、跳过渠道；`200108` 12h 起、`200109` 3h 起，翻倍封顶 24h，冷却期内的重复命中不升级；同渠道 10min 内**全部**凭证都中招才整渠道暂停，raccoon 停 1h、其余 24h）；积分耗尽 → CREDIT；`429 user_model_rate_limited` → CONCURRENCY（首枪 60s、同链翻倍、封顶 30min）；其余 429 → SOFT；400/404/422 → INVALID。并发 `RACCOON_MAX_CONCURRENCY`（默认 2）+ 独立 pacer。聊天请求带 `x-client-device-id` / `x-client-platform` / `X-Raccoon-Language` / Origin / Referer 与 Cookie，与心跳、页面启动同一套值；绑定体 `client_device_id_source="web"`、`push_permission="denied"`（发错时绑定静默 400，会话永远停在未绑定态，正是风控主因）。
-- 签到（2026-12 上游改版）：`setting_info.daily_point_claim` 是唯一状态源（`claimable` / `claimed`）。`claimable` → `POST .../daily-claim/prepare` 取 `claim_token` → `POST .../daily-claim`（`{claim_token, captcha_param}`，15s）。
-- `captcha_param` 只能带**非空占位值**（后端拿不到滑块；空串/null 会判 `400 100000`）。验证码类 `1000201`/`1000202` → `ok=False` + 「需网页端手动领取」、次日 00:10 重试；`1000204 alreadyClaimed` 按已签收；`503 1000208 busy` 不算成功、半小时后重试；`1000203/5/6/7` 短退避。
-- 可选侧车 `RACCOON_CAPTCHA_URL`（`bridge/raccoon_captcha`，宿主机原生运行）：遇 `1000201` 先请它用 Playwright 过「拖到最右」滑块，失败/未配置一律回落手动。实现细节见该目录 README。
+- 签到（2026-12 上游改版）：`setting_info.daily_point_claim` 是唯一状态源（`claimable` / `claimed`）。`claimable` 不再由主服务发 `daily-claim`（带占位值也必回 `1000201`），只交给可选侧车；未配侧车 / 缺登录凭据直接报「需网页端手动领取」并推次日。
+- 侧车失败按 `kind` 分流：`login_rejected` 当天停手并提示重登；`1000201/1000202` 验证码次日；`1000204 alreadyClaimed` 按已签收；`503 1000208 busy` 半小时后重试；`1000203/5/6/7` 短退避；`unavailable/internal/unreachable/timeout` 交给签到任务的本地指数退避（10m 起、封顶 1h）。同一天最多 3 次侧车尝试，防密码登录轰炸。
+- 可选侧车 `RACCOON_CAPTCHA_URL`（`bridge/raccoon_captcha`，宿主机原生运行）：凭证存了手机号/密码时由它**登录官方网页点真实「领取积分」按钮**完成领取（`POST /claim`）。2026-12-10 实测：自己注入 SDK 取参数再另处领取必然 `400 1000201`——官方回调里直接调 `claimDailyPoints`，验证与领取不可拆；只注入 cookie 也进不了已登录态。侧车需有头 + 真实 GPU，容器 SwiftShader 会被静默拒绝。实现细节见该目录 README。
 - 未灰度账号回落旧流水：`daily_grant` + 页面启动 + `checkin_result()`，只认流水。
 - 活跃上报：`GET /api/web/auth/v1/user_info` → `POST /api/web/auth/v1/devices_current_heartbeat`，头族 `x-client-device-id` 等；心跳不补积分。
 
@@ -534,7 +534,7 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 - 失败归因：`failures` 是尝试口径，`rescued` 为同用户同 `request_id` 另有成功行，`failures − rescued` 为未救回次数。`client_disconnect`（客户端自己关页面/断连）**是非上游故障**：与 `window_error_rate` 告警共用 `query.NON_UPSTREAM_ERROR_TYPES` / `not_non_upstream_sql()`，从 `failures` 与错误率分子中排除（NULL / 空串仍算失败，不丢历史行），原 `/api/stats/errors` 响应另以 `client_disconnect` 字段单列计数下发；失败趋势 `/api/stats/error-trend` **不过滤**这类历史小时行（汇总永久保留，过滤=永久删数），而是在 `failures`（全量）之外附加同一窗口的 `client_disconnect` 合计、并给 `error_types[]` 每项标注 `non_upstream`，使两端口径差可对账（默认窗口仍是 7 天 vs 24 小时，差值需先对齐时间窗），面板显示为「非上游故障（客户端断连）」、不参与「谁最该修」排序；分母仍是全部请求。`BLOCKED` → `model_not_found`；`CONTEXT` → `context_overflow`；`CAPABILITY` → `model_capability`；`NETWORK` → `network_error`；`SOFT` → `rate_limit`。
 - **失败明细可被运维脚本删除（不可逆）**：失败归因直接聚合明细里 `ok=0` 的行，没有独立表可清——所以「失败面板为什么是空的」「历史成功率为什么变过」，先查是不是有人跑过删明细脚本，而不是统计口径变了。三个脚本都**真删** `usage_events` 的 `ok=0` 行（成功行不动），并在同一事务里重算 `usage_hourly` / `usage_hourly_dim`、清掉本次删除覆盖的小时里已无明细对应的孤儿行（`scripts/_common.sync_hourly`）：
   - `scripts/cleanup_invalid_stats.py`：保守判定，只删「本上游对该模型从无成功、另一上游有成功」的 `invalid_request` 组；确认参数 `--apply`。
-  - `scripts/purge_failure_stats.py`：按 `--provider` / `--error-type` / `--days` 显式条件删；`--all` 无条件删全部失败明细，最危险，必须 `--apply --yes` 同时确认。
+  - `scripts/purge_failure_stats.py`：按 `--provider` / `--error-type` / `--days` 显式条件删；`--all` 无条件删全部失败明细，最危险，必须 `--apply --yes` 同时确认。`--days` 切点整点向上对齐；明细已不全的小时跳过重算、汇总保持原值并打 warning 说明跳过原因。
   - `scripts/cleanup_orphan_dim.py`：只清 `usage_hourly_dim` 里的孤儿失败分组，不动明细；**一次性历史修复工具**——`scripts/_common.sync_hourly` 已在每次删明细时清同一区间的孤儿，日常无需运行。确认参数 `--apply`。
   - 三个脚本默认**只预览、不写库**，确认后再加 `--apply`（写库前备份，`--all` 另需 `--yes`）。删除不可逆：救援数（`failures − rescued`）随之丢失，该小时 `requests` 下降、成功率变「好」——删除会**永久改写小时汇总与成功率历史**（`purge_expired` 按 `RETENTION_DAYS` 自动裁剪属同一后果），无告警无告知，回滚只能靠 `scripts/backup_db.py` 的备份。
 - 时序指标在聚合后相除，无样本给 `null`；时间轴补小时（上限 `MAX_DENSE_HOURS` 92 天）。实时流 `GET /api/stats/events/stream`：进程内广播，订阅者有界 200、上限 8，超出 429 + `Retry-After: 10`。列表排序 `sort` 白名单 + `order`，未知键回落默认；分页 `limit` + `offset` + `total`。

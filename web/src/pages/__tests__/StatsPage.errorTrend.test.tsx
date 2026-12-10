@@ -21,17 +21,18 @@ const HOUR = 3600;
 const TREND = {
   points: [
     { hour: BASE_TS, failures: 9, error_types: [
-      { error_type: "rate_limit", failures: 6 },
-      { error_type: "upstream_error", failures: 3 }] },
+      { error_type: "rate_limit", failures: 6, non_upstream: false },
+      { error_type: "upstream_error", failures: 3, non_upstream: false }] },
     { hour: BASE_TS + HOUR, failures: 3, error_types: [
-      { error_type: "rate_limit", failures: 3 }] },
+      { error_type: "rate_limit", failures: 3, non_upstream: false }] },
   ],
   error_types: [
-    { error_type: "rate_limit", failures: 9 },
-    { error_type: "upstream_error", failures: 3 },
+    { error_type: "rate_limit", failures: 9, non_upstream: false },
+    { error_type: "upstream_error", failures: 3, non_upstream: false },
   ],
   failures: 12,
   client_disconnect: 2,
+  content_rejected: 4,
   since: BASE_TS,
   until: BASE_TS + 2 * HOUR,
   truncated: false,
@@ -88,9 +89,11 @@ describe("StatsPage 失败趋势", () => {
       .toHaveTextContent("额度耗尽");
     expect(within(panel).getByTestId("error-trend-legend-rate_limit"))
       .toHaveTextContent("9");
-    // 与失败归因排行对账：趋势是全量（含断连），排行剔除并单列
+    // 与失败归因排行对账：趋势只算上游失败，断连 / 内容拒绝各自单列
     expect(within(panel).getByTestId("error-trend-disconnect"))
       .toHaveTextContent("其中客户端断连 2（非上游，排行已剔除）");
+    expect(within(panel).getByTestId("error-trend-content-rejected"))
+      .toHaveTextContent("内容拒绝 4（不计入趋势失败数，排行仍单列");
     expect(within(panel).getByTestId("error-trend-legend-upstream_error"))
       .toHaveTextContent("3");
     expect(within(panel).getByTestId("error-trend-legend"))

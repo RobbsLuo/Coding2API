@@ -17,6 +17,7 @@ from src.stats.query import StatsQuery
 from tests.helpers.paths import load_script
 
 PURGE = load_script("purge_failure_stats")
+COMMON = load_script("_common")
 
 
 @pytest.fixture()
@@ -574,10 +575,42 @@ def test_rollup_spec_reads_fields_not_positions(monkeypatch):
 
     import src.stats.collector as collector_mod
 
-    real = collector_mod.hourly_rollup_spec
-    spec = real("usage_hourly_dim")
-    flipped = dc_replace(spec, columns=tuple(reversed(spec.columns)))
+    spec = collector_mod.hourly_rollup_spec("usage_hourly_dim")
+    # 列顺序翻转 + 表达式改写 + 冲突键缩短：脚本生成的 SQL 必须逐字节跟着变，
+    # 若哪一侧按位置解包（旧 `(columns, conflict)` 元组）就会读到错的东西。
+    flipped = dc_replace(spec, columns=tuple(reversed(spec.columns)),
+                         conflict_key=spec.conflict_key[:2],
+                         expressions={**spec.expressions, "requests": "SUM(ok)"})
     monkeypatch.setattr(collector_mod, "hourly_rollup_spec",
                         lambda table: flipped)
-    assert PURGE._rollup_spec("usage_hourly_dim").columns == flipped.columns
-    assert PURGE._rollup_spec("usage_hourly_dim").conflict_key == spec.conflict_key
+    assert COMMON.hourly_columns("usage_hourly_dim") == flipped.columns
+    assert COMMON.hourly_conflict_keys("usage_hourly_dim") == spec.conflict_key[:2]
+    keys = ", ".join(flipped.expressions[c] for c in spec.conflict_key[:2])
+    assert PURGE.events_hourly_sql("usage_hourly_dim", "ok = 0") == (
+        f"SELECT {keys}, SUM(ok) AS requests FROM usage_events "
+        f"WHERE ok = 0 GROUP BY {keys}")
+
+
+@pytest.mark.parametrize("table", ["usage_hourly", "usage_hourly_dim"])
+def test_doomed_groups_empty_table_returns_nothing(db, table):
+    """口径 helper 的空表情形：没有命中行就是空 dict（不是 None / 报错）。"""
+    database, _collector = db
+    assert PURGE.doomed_groups(database.connect(), "ok = 0", [], table) == {}
+
+
+def test_hour_groups_single_group_multiple_rows(db):
+    """口径 helper 的单组多行情形：明细按小时+冲突键聚成一组，requests 求和不重复。"""
+    database, collector = db
+    conn = database.connect()
+    hour = (int(time.time()) // 3600) * 3600
+    for i in range(3):
+        collector.record(username="u", provider="qoder", model="m", ok=False,
+                         error_type="invalid_request", now=hour + i)
+    collector.rollup_hourly()
+    recorded = PURGE._hour_groups(conn, (hour, hour), "usage_hourly",
+                                  from_events=False)
+    live = PURGE._hour_groups(conn, (hour, hour), "usage_hourly", from_events=True)
+    assert recorded == live                      # 汇总行与明细聚合同值
+    assert list(recorded.values()) == [3]        # 3 行明细 → 一组、requests=3
+    # 键元组长度就是 collector 的冲突键个数（口径不在这里重推）
+    assert len(next(iter(recorded))) == len(COMMON.hourly_conflict_keys("usage_hourly"))

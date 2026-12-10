@@ -155,3 +155,39 @@ def test_backup_removes_half_written_file_when_verify_fails(tmp_path, monkeypatc
     with pytest.raises(RuntimeError, match="integrity_check"):
         COMMON.backup(db_path)
     assert not list(tmp_path.glob("coding2api-*.sqlite3"))
+
+def test_hourly_helpers_come_from_public_rollup_spec():
+    """rollup 同源口径只在 `_common` 里推导一次，两个脚本共用。
+
+    `purge_failure_stats` 孤儿清理的分组键、`requests` 表达式、明细侧键表达式
+    都必须取自 `src.stats.collector` 的**公开** `hourly_rollup_spec(table)`
+    （COD-164：此前直接 import 下划线常量并按位置解包，collector 改名或调序
+    会让运维脚本在真跑时炸）。改一处另一处静默分叉同样由本用例兜住
+    （`requests` 从 `COUNT(*)` 变成扣掉内容拒绝后就对不上）。
+    """
+    from src.stats.collector import hourly_rollup_spec
+
+    for table in ("usage_hourly", "usage_hourly_dim"):
+        spec = hourly_rollup_spec(table)
+        assert COMMON.hourly_columns(table) == spec.columns
+        assert COMMON.hourly_conflict_keys(table) == spec.conflict_key
+        assert COMMON.hourly_key_sql(table) == ", ".join(
+            spec.expressions[column] for column in spec.conflict_key)
+        assert COMMON.requests_expr(table) == spec.expressions["requests"]
+    assert COMMON.requests_expr() == hourly_rollup_spec(
+        "usage_hourly").expressions["requests"]
+    assert COMMON.requests_expr() != "COUNT(*)"
+
+
+def test_hourly_helpers_reject_unknown_table():
+    """未知表名不静默返回空清单：公开接口的 ValueError 直接冒到脚本侧。"""
+    with pytest.raises(ValueError, match="usage_bogus"):
+        COMMON.hourly_columns("usage_bogus")
+
+
+def test_purge_reuses_common_hourly_helpers():
+    """purge 脚本不再自己推口径：入口都用 `_common` 的 helper。"""
+    purge = load_script("purge_failure_stats")
+    for table in ("usage_hourly", "usage_hourly_dim"):
+        assert COMMON.hourly_key_sql(table) in purge.events_hourly_sql(table, "ok = 0")
+        assert COMMON.requests_expr() in purge.events_hourly_sql(table, "ok = 0")

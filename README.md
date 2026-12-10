@@ -255,7 +255,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 - **未知模型静默回落默认模型**（实测）→ 两层拦截：发请求前按目录校验，回包首帧比对 `model` 回显，不一致直接失败。
 - **额度＝积分**：每笔请求扣 1 分（与 token 无关），每日 00:00 发 300 分（7 天有效）。`billing_effective_multiplier` 当倍率，**0 = 限免**（如 `sn-sensenova-6-8-flash`），调度优先选。
 - **额度明细**：上游分四个池（每日 / 奖励 / 月度 / 充值），套餐明细按发放流水逐笔展开（`type=income` 的 `daily_grant` / `reward_grant`）。上游不给逐笔剩余 → 每日积分按「到期早的先消耗」分摊（推断）；奖励积分实测「每日额度用光后才扣」，按发放额列。流水拿不到才退回四池。到期阶梯与明细同源，参与「快过期先用」排序。
-- **每日签到**：上游 2026-12 起改为网页端领每日积分。状态读 `setting_info.daily_point_claim`；`claimable` 时自动 `daily-claim/prepare` → `daily-claim`。领取需要阿里云滑块 `captcha_param`，纯后端只能带非空占位值，验证码失败即提示「需在网页端手动领取」并推到次日；`alreadyClaimed` 按已签收口，`503 claim_busy` 不算成功、半小时后重试。可选侧车 [bridge/raccoon_captcha](bridge/raccoon_captcha/README.md)：配 `RACCOON_CAPTCHA_URL` 后自动过滑块，失败仍回退手动提示。未灰度账号回落旧流水 `daily_grant` 判定。
+- **每日签到**：上游 2026-12 起改为网页端领每日积分。状态读 `setting_info.daily_point_claim`；`claimable` 时由可选侧车 [bridge/raccoon_captcha](bridge/raccoon_captcha/README.md) 登录官方网页点真实「领取积分」完成（滑块验证与领取写死在官方同一回调里，自己拼参数必然 `1000201`）。**主服务不再裸领**：未配侧车 / 凭证没存手机号密码 → 直接提示「需在网页端手动领取」并推到次日；侧车登录被拒 → 当天停手提示重登；验证码失败推次日，`503 claim_busy` 半小时后重试，其它临时失败走本地指数退避（同一天最多 3 次侧车尝试）。`alreadyClaimed` 按已签收口。未灰度账号回落旧流水 `daily_grant` 判定。
 - **会话需重登 vs 只差绑定**（`GET /api/web/auth/v1/user_info` 的 `trusted_device`）：`device_bind_state=suspicious`（`reason=device_session_mismatch`）/ `needs_relogin=true` → 会话已绑在别的设备，心跳恒回 `400 200811 device_bind_required`、当天无 `daily_grant`，且**无自愈通道**（`devices_current_bind` 同样 400；`refresh` 只换回同一张 token），签到与活跃上报直接写「需在网页端重新登录后重新导入凭据」。而 `device_bind_state=unbound`（`session_without_bound_device`，此时 `trusted` 必为 `false`）**只差一次绑定**：签到会调 `devices_current_bind` 绑一次，绑完即 `trusted=true`、当天积分随之到账——**这两种状态不能合并判定**，否则新导入账号的 bind 入口被挡死，永远报「需重登」。**重复 bind 会永久锁死账号**：上游首次绑定自行分配 device_id，之后若再拿派生值去 bind 会被判 `device_session_mismatch`（此后 bind/心跳恒 400），故已绑会话一律沿用 `user_info` 里那台设备、不再 bind。
 - **按需登录（可选，默认关）**：凭证行「更多操作 → 账号密码」填手机号与密码（也可在导入 JSON 带 `phone`/`password` / `phone_number`），打开 `RACCOON_AUTO_LOGIN` 后，签到发现「今天没发」就调 `POST /api/web/auth/v1/login_with_password` 换新会话并重核。实测口径：`phone`/`password` 走 **AES-CFB（key `senseraccoon2023`、16 字节随机 IV 前置、Base64）**，密码 ≥8 位，**不需要验证码**。限制：每天每凭证最多一次；上游拒绝（`200004 phone_or_password_verify_error`）→ 标「需重新登录」并停手；`password_status=unset` 的账号填了也登不进。接口 `PUT /api/credentials/{id}/login-secret`（都留空 = 清除），密码加密落库、**不回显**、导出不含。登录成功后调 `devices_current_bind` 绑新会话（不绑则 `trusted=false`、心跳恒 400）；绑定失败不判登录失败。`derive_device_id` ≤64 字符（上游对超长回 `500 value too long for character varying(64)`）。
 - **活跃上报**：`POST /api/web/auth/v1/devices_current_heartbeat`，补 `x-client-*` 头族即 200、幂等。默认关，与 CodeBuddy 共用 `ACTIVITY_REPORT_ENABLED` / `ACTIVITY_REPORT_HOUR`。
@@ -617,7 +617,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 - **压缩收益面板**：触发次数（tool 输出 / 上下文体裁剪）、省下的字符与 token（下界估算）、同期前缀缓存命中率、两个压缩开关状态，同屏展示。省 token 必须与缓存代价一起看，否则无法判断「该开还是该关」；`GET /api/stats/compression?since=&until=`（operator+，按小时桶汇总，与总览同时间窗；不传两端为终身累计）。小时桶与终身累计落盘到 `DATA_DIR/compress_buckets.json`（60s 节流、退出补写），重启续接、保留 45 天。
 - **失败明细可被运维脚本删除（不可逆）**：失败归因直接聚合明细里 `ok=0` 的行，没有独立表可清——所以「失败面板为什么是空的」「历史成功率为什么变过」，先查是不是有人跑过删明细脚本，而不是统计口径变了。三个脚本都**真删** `usage_events` 的 `ok=0` 行（成功行不动），并在同一事务里重算 `usage_hourly` / `usage_hourly_dim`、清掉本次删除覆盖的小时里已无明细对应的孤儿行：
   - `scripts/cleanup_invalid_stats.py`：保守判定，只删「本上游对该模型从无成功、另一上游有成功」的 `invalid_request` 组；确认参数 `--apply`。
-  - `scripts/purge_failure_stats.py`：按 `--provider` / `--error-type` / `--days` 显式条件删；`--all` 无条件删全部失败明细，最危险，必须 `--apply --yes` 同时确认。
+  - `scripts/purge_failure_stats.py`：按 `--provider` / `--error-type` / `--days` 显式条件删；`--all` 无条件删全部失败明细，最危险，必须 `--apply --yes` 同时确认。`--days` 切点整点向上对齐；明细已不全的小时跳过重算、汇总保持原值并打 warning 说明跳过原因。
   - `scripts/cleanup_orphan_dim.py`：只清 `usage_hourly_dim` 里的孤儿失败分组，不动明细；**一次性历史修复工具**——`scripts/_common.sync_hourly` 已在每次删明细时清同一区间的孤儿，日常无需运行。确认参数 `--apply`。
   - 三个脚本默认**只预览、不写库**，确认后再加 `--apply`（写库前备份，`--all` 另需 `--yes`）。删除不可逆：失败明细没了，救援数（`failures − rescued`）一并丢失，该小时的 `requests` 会下降、成功率会「变好」——这是删数据的必然结果，**删除会永久改写小时汇总与成功率历史**，且无告警、无告知，回滚只能靠备份（`scripts/backup_db.py`）。
 
@@ -637,7 +637,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 - **延迟**：只统计成功请求。平均 = `latency_sum ÷ 成功数`；分位从明细算（仅保留期）。`ttfb_ms` 为 `NULL` 的两列各自独立排名。
 - **失败归因**（`GET /api/stats/errors`，operator+，明细可被运维脚本永久删除，见「口径」）：按 `(渠道, 模型, 错误类型)` 聚合 `ok=0`，返回失败次数 / **未救回数** / 最近失败时刻（`limit` ≤5000）。**落行口径**：硬失败（`credential_unavailable` / `account_restricted` / `invalid_request` / `model_capability`）每次尝试各一行；其余分类每次请求只落收尾一行。同用户同 `request_id` 另有成功行 = 已救回。特殊判据：凭证 401 落 `credential_unavailable`，**额度耗尽证据成立时**（officeace `401 APIG.1009`）改判 `CREDIT`（冷却到次日 04:00、不硬禁用）；`11140` → `account_restricted`（2h 账号级冷却；同渠道 10 分钟内**全部**凭证都中招才整渠道退避）；`11102` / `11158` → `model_not_found`（负缓存，不冷却账号）；`11115` → `context_overflow`、`001001020` → `model_capability`（不惩罚凭证）；`001001044` → `invalid_request`。一次凭证都没选中时明细落**候选渠道**。完整分类与冷却时长见 TECHNICAL.md §3.2。
 - **失败趋势**（`GET /api/stats/error-trend`，viewer+，删明细会连带改写这里的失败数，见「口径」）：读 `usage_hourly_dim`（小时汇总，**永久保留**）按小时桶 × `error_type` 聚合失败行数（`requests - ok_count`），可选 `provider` / `model` 下钻。**不含逐行救援判定**（小时桶没有 `request_id`，无法关联成功行），故没有「未救回」——长窗口的失败走向看这里，救援口径看上面的失败归因。窗口缺省最近 7 天，桶数上限 5000（约 208 天），超出从下界截断并在 `truncated` + 实际 `since` / `until` 里标注。
-  - **与失败归因的口径差（可解释的差值）**：趋势的 `failures` 是**全量**，含 `client_disconnect`（客户端断连）——小时汇总是永久数据，过滤等于永久删数，故历史行一行不动；排行则把断连剔除并单列。趋势响应因此附加 `client_disconnect`（窗口内断连合计）与 `error_types[].non_upstream` 布尔标记，便于对账：`failures − client_disconnect` 才对应排行口径。注意两者**默认窗口不同**（趋势 7 天、排行 24 小时），按趋势数核排行前先把时间窗对齐，否则差值大部分来自窗口而非漏算。
+  - **与失败归因的口径差（可解释的差值）**：趋势的 `failures` 是**上游失败**。两类非上游失败各自单列，不混进主序列：`client_disconnect`（客户端断连）在小时汇总里仍有行（小时汇总是永久数据，过滤等于永久删数），故已计入 `failures`，另以 `client_disconnect` 合计与 `error_types[].non_upstream` 标记下发，排行剔除它；`content_rejected`（内容拒绝，COD-144）在汇总里 `requests` 记 0、`requests > ok_count` 直接过滤，主序列数不回来，故以 `content_rejected` 合计单列下发（从明细取，只覆盖明细保留期），排行仍把它作为独立类型展示。对账式：`排行合计 − content_rejected + client_disconnect = 趋势 failures`（窗口一致时）。注意两者**默认窗口不同**（趋势 7 天、排行 24 小时），按趋势数核排行前先把时间窗对齐，否则差值大部分来自窗口而非漏算。
 - **钻取**：点分组表任一行 → 明细按该行过滤，条件可叠加；`GET /api/stats/events` 接受 `provider` / `model` / `credential_id`（AND）+ `ok=0`。
 - **列合并**：Token、延迟、速度、渠道 / 凭证各并一列，悬停展开；合并列头可下拉选子列排序（`sort=cache_rate` / `tps_visible` / `tps` / `provider` / `credential`）。
 - **导出 CSV**：`GET /api/stats/events?format=csv`，UTF-8 BOM、`\r\n`、ISO 8601 UTC；`= + - @` 开头加前导单引号防公式注入。单次 ≤10000 行，超出截断 + `X-Export-Truncated: 1`。
@@ -667,7 +667,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 |---|---|
 | `pool_empty` | 可用数少于 `ALERT_POOL_READY_MIN` |
 | `task_failed` | 某任务连续失败达到 `ALERT_TASK_FAILURES` 次 |
-| `token_expiring` | token 剩余寿命落在 `ALERT_TOKEN_EXPIRY_HOURS` 内 |
+| `token_expiring` | token 剩余寿命落在 `ALERT_TOKEN_EXPIRY_HOURS` 内（**寿命 ≤ 该窗口**的渠道自动静音，避免恒真告警；如 CodeArts 2h STS、MiniMax Code 约 12h） |
 | `error_rate` | 统计窗内失败占比达到阈值且样本足够 |
 | `key_burst` | 单 Key 窗口内 token 用量达到阈值（滥用 / 泄露信号） |
 | `off_hours` | 工作时间之外请求数达到阈值 |
@@ -837,7 +837,7 @@ uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqli
 | `RACCOON_ALLOWED_ENDPOINTS` | `https://xiaohuanxiong.com` | 小浣熊白名单 |
 | `RACCOON_CHAT_MIN_INTERVAL` | `0` | 小浣熊聊天最小间隔；可热更 |
 | `RACCOON_MAX_CONCURRENCY` | `2` | 小浣熊每账号在途并发上限；`0` 关闭；可热更 |
-| `RACCOON_CAPTCHA_URL` | 空 | 可选领取验证码侧车地址（如 `http://host.docker.internal:8791`）；空=不启用 |
+| `RACCOON_CAPTCHA_URL` | 空 | 可选领取侧车地址（如 `http://host.docker.internal:8791`）；空=不启用，签到只提示网页端手动领取。启用需凭证同时存了手机号与密码，由侧车登录官方网页完成领取 |
 | `RACCOON_AUTO_LOGIN` | `false` | 按需登录：当天没拿到每日积分时用凭证里的 `phone`/`password` 登录一次。每天每凭证最多一次，被拒即停手。可热更；开启等于把账号密码纳入 `APP_SECRET` 信任面 |
 | `LINGXI_API_ENDPOINT` | `https://lingxi.wps.cn` | 灵犀上游地址 |
 | `LINGXI_ALLOWED_ENDPOINTS` | `https://lingxi.wps.cn,https://lingxi.kdocs.cn` | 灵犀白名单（对话面按两域顺序回落） |
