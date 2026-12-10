@@ -113,6 +113,7 @@ from .engine.affinity import ConversationAffinity
 from .engine.executor import Executor, ExecutorDeps
 from .engine.half_open import HalfOpenGuard
 from .engine.inflight import InflightGuard
+from .engine.latency import LatencyRanking, latency_rows
 from .engine.limits import LimitGuard
 from .engine.model_rate import ModelRateLimiter
 from .engine.model_resolver import (
@@ -909,6 +910,13 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     model_probes = ModelProbeRepository(db)
     limit_guard = LimitGuard(limits_repo,
                              lambda since: day_usage(db, since=since))
+    # 延迟档（默认关闭）：聚合最近窗口内 usage_events 已有列的 p50 延迟，
+    # 供调度器在同一健康档同分凭证之间做「快者优先」。窗口/阈值/开关全部
+    # 现读运行态覆盖层，管理台改完下一请求即生效；带 30s 短 TTL 缓存。
+    latency_ranking = LatencyRanking(
+        lambda since, model: latency_rows(db, since, model),
+        window=lambda: runtime.latency_window_seconds,
+        min_samples=lambda: runtime.latency_min_samples)
     # Key 级配额：当日用量按 api_key_id 聚合（明细表），RPM/TPM/并发走进程内
     # 滑动窗口——不落库、重启清零，单进程部署下即精确。
     key_usage = KeyUsageRepository(db)
@@ -996,6 +1004,11 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                                      limits=limit_guard,
                                      inflight=inflight_guard,
                                      half_open=half_open_guard,
+                                     # 延迟档：None（默认关闭）= 排序键不变；
+                                     # 开关现读，无需重启
+                                     latency=(latency_ranking
+                                              if runtime.latency_routing_enabled
+                                              else None),
                                      # 内容拒绝归因：按 (发起者, 渠道) 计数；
                                      # 阈值 0（默认）只记录不拦截
                                      access_freezes=access_freezes,
