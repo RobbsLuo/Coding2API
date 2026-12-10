@@ -201,6 +201,8 @@ export interface StatsOverview {
   cost_usd: number | null;
   /** 成本估算（CNY，按当时汇率折算）；与 cost_usd 同生同灭 */
   cost_cny: number | null;
+  /** 拿到 token 却定不了价的请求数（成本只是下限）：>0 时成本为 0 不代表真免费 */
+  unpriced_requests: number;
   /** 平均端到端耗时（排队 + 首字 + 生成），非网络延迟 */
   avg_latency_ms: number | null;
   /** 平均首字延迟（TTFB）：请求开始到首个内容帧，接近真实体感延迟 */

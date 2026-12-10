@@ -79,7 +79,7 @@ class BackgroundFailureLedger:
         entry = self._entries.get(key)
         # 窗口外的旧计数不再累加：否则「一天前失败两次 + 今天一次」会被误判
         # 成「连续三次」直接升级告警。
-        if entry is None or now - entry["last_ts"] > self._window:
+        if entry is None or not self._in_window(entry, now):
             entry = {"task": task, "credential": credential, "kind": kind,
                      "count": 0, "first_ts": now, "last_ts": now,
                      "hint": hint, "alerting": False}
@@ -88,8 +88,11 @@ class BackgroundFailureLedger:
         entry["last_ts"] = now
         if hint:
             entry["hint"] = hint
-        spread = len({k[1] for k in self._entries
-                      if k[0] == task and k[2] == kind})
+        # 波及数只数**仍在窗口内**的兄弟条目：窗口外的旧条目既不该被累加，
+        # 也不该被当成「多凭证波及」，否则一小时前的 A + 现在的 B 会误升级。
+        spread = len({k[1] for k, other in self._entries.items()
+                      if k[0] == task and k[2] == kind
+                      and self._in_window(other, now)})
         if entry["count"] < self._escalate_after and spread < self._escalate_credentials:
             return
         # 已达阈值：`alerting` 先置真（摘要要说「在告警中」），落库本身受
@@ -119,9 +122,22 @@ class BackgroundFailureLedger:
                 ensure_ascii=False),
             now=now)
 
+    def _in_window(self, entry: dict[str, Any], now: int) -> bool:
+        """窗口判定（整秒）：重置计数与 spread 统计共用这一个条件。"""
+        return now - entry["last_ts"] <= self._window
+
     def entries(self) -> list[dict[str, Any]]:
-        """当前窗口内的聚合记录（供 `/api/tasks` 健康摘要），稳定排序。"""
-        return [dict(entry) for _, entry in sorted(self._entries.items())]
+        """当前窗口内的聚合记录（供 `/api/tasks` 健康摘要），稳定排序。
+
+        窗口外（`now - last_ts > window`，条件与 `record` 的累加判定完全
+        一致）的条目直接隐藏：`record` / `clear` 只在任务再次失败或成功时
+        才动记录，一次失败后再没跑过的任务会永久滞留，健康摘要就会长期
+        显示早已不成立的失败（COD-165）。只过滤读取结果，不物理淘汰内部
+        存储，`clear` 语义不变。
+        """
+        now = int(self._now())
+        return [dict(entry) for _, entry in sorted(self._entries.items())
+                if self._in_window(entry, now)]
 
     def clear(self, *, task: str, keep_since: float | None = None) -> int:
         """某任务跑成功一轮 → 丢掉它的**过期**聚合记录，返回清除条数。

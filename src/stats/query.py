@@ -374,6 +374,17 @@ def non_upstream_sql(alias: str = "") -> str:
     return f"COALESCE({alias}error_type, '') IN ({_non_upstream_types_sql()})"
 
 
+def content_rejected_sql(alias: str = "") -> str:
+    """SQL 谓词：只取内容拒绝的行（`CONTENT_REJECTED_ERROR_TYPE`，单列合计用）。
+
+    单独一个谓词而不是复用 `non_upstream_sql()`：内容拒绝**不是**「非上游噪音」
+    （它确实是一类失败，只是不是上游的错），且它在失败归因排行里仍作为独立类型
+    出现，只有趋势主序列容不下它（见 `CONTENT_REJECTED_ERROR_TYPE` 的说明）。
+    用 `COALESCE` 与另两个谓词保持同一写法，NULL / 空串落到反面。
+    """
+    return f"COALESCE({alias}error_type, '') = '{CONTENT_REJECTED_ERROR_TYPE}'"
+
+
 def _trend_bucket(error_type: str | None, failures: int) -> dict[str, Any]:
     """失败趋势的一组（小时桶内 / 全窗口图例）：计数 + `non_upstream` 标记。
 
@@ -764,6 +775,12 @@ class StatsQuery:
         tps, tps_visible, tps_estimated = _speed_value(
             speed["speed_tokens"], speed["speed_visible_tokens"], speed["speed_gen_ms"],
             speed["est_tokens"], speed["est_visible_tokens"], speed["est_ms"])
+        # 无价请求数单独读 `usage_hourly_dim`：`cost_unknown` 只在那张表里
+        # （见 `stats.collector._HOURLY_DIM_ONLY_COLUMNS`）。WHERE / 时间窗直接复用
+        # 上面那份 `where` / `params`，所以它与成本同窗、同作用域、同排除探测行。
+        unpriced = self._db.connect().execute(
+            f"SELECT COALESCE(SUM(cost_unknown), 0) AS cost_unknown "
+            f"FROM usage_hourly_dim {where}", params).fetchone()["cost_unknown"]
         requests = row["requests"] or 0
         ok_count = row["ok_count"] or 0
         # 命中率分母：上报过缓存的输入量（未上报的不进分母，见 _cache_denominator）
@@ -792,6 +809,9 @@ class StatsQuery:
             # 成本：只统计匹配到定价的明细（cost_known 条数>0 才可信）
             "cost_usd": row["cost_usd_sum"] if row["cost_known"] else None,
             "cost_cny": row["cost_cny_sum"] if row["cost_known"] else None,
+            # 拿到 token 却定不了价的请求数：成本只是**下限**的证据。配额靠它
+            # fail closed（`key_quota`），面板靠它区分「真免费」与「没定价」。
+            "unpriced_requests": int(unpriced or 0),
             "avg_latency_ms": round(row["latency_sum"] / ok_count) if ok_count else None,
             "avg_ttfb_ms": round(row["ttfb_sum"] / ok_count) if ok_count else None,
             "tps": tps,
@@ -1390,6 +1410,12 @@ class StatsQuery:
         `NON_UPSTREAM_ERROR_TYPES`）；它的计数由 `client_disconnect_count()` 单列
         下发，前端显示为「非上游故障」。
 
+        `content_rejected`（内容安全拒绝，COD-144）**仍在排行里**，作为独立类型
+        展示（`CONTENT_REJECTED_ERROR_TYPE`）：它确实是一类失败，只是不是上游的
+        错。它与趋势的差异在于：趋势读小时汇总，该类在汇总里 `requests` 记 0，
+        数不回来，故趋势主序列不含它、另以 `content_rejected` 字段单列（见
+        `error_trend()`）。对账时排行合计里要扣掉这一项才对得上趋势 `failures`。
+
         **`rescued`（换号救回数）**：同一用户同一 `request_id` 另有成功行的
         失败**行**数。换号重试是常态——`invalid_request` 在每次上游拒绝时都落
         一行，即使随后换了另一个渠道成功（实测 2026-10-23：qoder 53 次失败里
@@ -1453,6 +1479,29 @@ class StatsQuery:
                  "rescued": int(row["rescued"]),
                  "last_ts": int(row["last_ts"])} for row in rows]
 
+    def _detail_failure_count(self, predicate: str, *, username: str | None,
+                              provider: str | None = None,
+                              model: str | None = None,
+                              since: int | None, until: int | None,
+                              now: int | None) -> int:
+        """明细表里满足 `predicate` 的失败**行**数（`errors()` 的同一窗口 / 同一过滤）。
+
+        两个「单列类」（`client_disconnect` / `content_rejected`）共用：窗口缺省、
+        时间列、`ok=0` 全部与 `errors()` 一致，只有那个额外谓词不同——这样
+        「排行合计 + 单列合计」才能在窗口对齐时逐条对上。`provider` / `model`
+        只给趋势的下钻用（排行本身不按下钻过滤）。
+        """
+        if since is None:
+            since = (now if now is not None else int(time.time())) - ERROR_WINDOW_SECONDS
+        where, params = self._where(username=username, provider=provider, model=model,
+                                    since=since, since_col="ts",
+                                    until=until, until_col="ts", ok=0, alias="e.")
+        where = f"{where} AND {predicate}" if where else f"WHERE {predicate}"
+        row = self._db.connect().execute(
+            f"SELECT COUNT(*) AS failures FROM usage_events e {where}",
+            params).fetchone()
+        return int(row["failures"] or 0)
+
     def client_disconnect_count(self, *, username: str | None = None,
                                 since: int | None = None,
                                 until: int | None = None,
@@ -1464,16 +1513,29 @@ class StatsQuery:
         总量上核对口径没漏。`NON_UPSTREAM_ERROR_TYPES` 只含一个取值，故这里直接
         按集合取 `IN`；将来扩表时两处仍跟着同一常量走。
         """
-        if since is None:
-            since = (now if now is not None else int(time.time())) - ERROR_WINDOW_SECONDS
-        where, params = self._where(username=username, since=since, since_col="ts",
-                                    until=until, until_col="ts", ok=0, alias="e.")
-        predicate = non_upstream_sql("e.")
-        where = f"{where} AND {predicate}" if where else f"WHERE {predicate}"
-        row = self._db.connect().execute(
-            f"SELECT COUNT(*) AS failures FROM usage_events e {where}",
-            params).fetchone()
-        return int(row["failures"] or 0)
+        return self._detail_failure_count(non_upstream_sql("e."), username=username,
+                                          since=since, until=until, now=now)
+
+    def content_rejected_count(self, *, username: str | None = None,
+                               provider: str | None = None,
+                               model: str | None = None,
+                               since: int | None = None,
+                               until: int | None = None,
+                               now: int | None = None) -> int:
+        """窗口内内容拒绝的失败**行**数（趋势单列合计，与 `errors()` 对账用）。
+
+        为什么必须读明细而不是小时汇总：内容拒绝在汇总里的 `requests` 记 0（不占
+        成功率分母，见 `CONTENT_REJECTED_ERROR_TYPE`），`requests - ok_count` 也是
+        0，且同一小时内多条内容拒绝会并进同一行——汇总层面这条信息已经不存在，
+        数不回来。故这里与 `errors()` 同源（明细），窗口 / `ok=0` / 谓词同口径，
+        两者在同一窗口下的数值**必然相等**。
+
+        代价：只覆盖明细保留期（默认 45 天），超出后返回 0（趋势主序列仍可回看）。
+        """
+        return self._detail_failure_count(content_rejected_sql("e."),
+                                          username=username, provider=provider,
+                                          model=model, since=since,
+                                          until=until, now=now)
 
     def error_trend(self, *, username: str | None = None,
                     provider: str | None = None, model: str | None = None,
@@ -1496,12 +1558,20 @@ class StatsQuery:
 
         `points` 只给**有失败**的小时（稀疏）：前端按时间戳定位，空档不插点。
 
-        **与失败归因排行的口径差**（COD-146）：`failures` 这里是**全量**失败数，
-        含 `client_disconnect`——小时汇总行永久保留，过滤等于永久删数。排行
-        （`errors()`）则剔除它并单列。故响应附加 `client_disconnect` 合计与
-        `error_types[].non_upstream` 标记，让两块数据能显式对账：
-        `failures - client_disconnect` 才对应排行口径（窗口一致时）；默认窗口
-        也不同（这里 7 天、排行 24 小时），差值大多来自窗口而非漏算。
+        **两类非上游失败的统计口径**（COD-146 / COD-158）：
+
+        - `client_disconnect`（客户端断连）：小时汇总行永久保留，过滤等于永久删数，
+          故 `failures` **含**它，另以 `client_disconnect` 单列合计、
+          `error_types[].non_upstream` 标记；排行（`errors()`）剔除它。
+        - `content_rejected`（内容拒绝）：汇总里 `requests` 记 0（不占成功率分母，
+          见 `CONTENT_REJECTED_ERROR_TYPE`），被 `requests > ok_count` 直接过滤，
+          且同一小时多条会并进同一行——**趋势主序列里数不回来**。故它不进
+          `failures` / `error_types`，改由 `content_rejected_count()` 从明细取，
+          以 `content_rejected` 单列合计下发（受明细保留期限制，宁缺不算错）。
+
+        对账（窗口对齐时）：`failures = 排行合计 - content_rejected + client_disconnect`；
+        等价地 `failures - client_disconnect + content_rejected = 排行合计`。默认
+        窗口也不同（这里 7 天、排行 24 小时），差值大多来自窗口而非漏算。
         """
         current = int(now if now is not None else time.time())
         coverage_until = until if until is not None else current
@@ -1554,6 +1624,11 @@ class StatsQuery:
                                                      key=lambda kv: (-kv[1], kv[0] or ""))],
             "failures": failures_total,
             "client_disconnect": non_upstream_total,
+            # 内容拒绝：明细口径（汇总里 requests 记 0，主序列容不下），窗口按下面
+            # 的小时桶边界传下去，与同窗口的 `errors()` 计数一致
+            "content_rejected": self.content_rejected_count(
+                username=username, provider=provider, model=model,
+                since=since_hour, until=until_hour, now=current),
             "since": since_hour,
             "until": until_hour,
             "truncated": truncated,
