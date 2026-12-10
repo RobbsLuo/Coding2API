@@ -138,7 +138,7 @@ export function ErrorTrendPanel({ username }: ErrorTrendPanelProps) {
           retentionDays,
           "数据源是小时汇总，永久保留，故可回看超过明细保留期的失败趋势；")}
         {tr("小时桶没有 request_id，无法判定换号是否救回，因此这里只有失败行数。")}
-        {tr("本图是**全量**失败（含客户端断连）；失败归因排行会剔除断连并单列，且默认窗口是最近 24 小时（这里是 7 天）——两块数字不等是可解释的，先对齐时间窗再比对。")}
+        {tr("本图统计的是全量失败（含客户端断连）；失败归因排行会剔除断连并单列，且默认窗口是最近 24 小时（这里是 7 天）——两块数字不等是可解释的，先对齐时间窗再比对。")}
         {data?.truncated
           ? tr("时间窗超出汇总上限，已截断到 {0} 至 {1}。",
                [formatTime(data.since), formatTime(data.until)])
