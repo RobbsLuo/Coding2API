@@ -14,10 +14,15 @@
 
 ### Changed
 
+- 口径变化：内容拒绝独立成 `content_rejected` 一类（受控白名单），不再记成 `invalid_request`；此类失败只留明细、不计入成功率分母，失败归因排行里可与真正的参数错误分开看。清理脚本 `scripts/cleanup_invalid_stats.py` 同步只清理 `invalid_request`，不再连带删掉内容拒绝明细（COD-144）。
+- 口径变化：失败趋势与失败归因排行的默认窗口收敛——趋势图默认 24h、排行默认 7d 的差异写进面板说明，趋势响应附窗口内 `client_disconnect` 合计与 `error_types[].non_upstream` 标记（见上方 Fixed 同名条目）（COD-146）。
+- 预览只读：`scripts/cleanup_invalid_stats.py` 不带 `--apply` 时以 SQLite `mode=ro` 打开，不再改库文件权限 / mtime、不建 WAL、不落备份；清理失败明细改两段式「取快照 → 只读预览（分组 / 行数 / 最早最晚时间）→ 人工确认 → 在快照副本上 `--apply`」，禁止直连生产库预览或删除（COD-148、COD-151）。
+- 后台失败可见：额度探测 / token 预刷新 / 模型探活 / 凭证解密这类后台任务失败，按 `(task, 脱敏凭证标识, 错误类别)` 三元组聚合落 `task_failed` 告警记录（凭证只留 id 前 12 位，不落明文异常），`/api/tasks` 健康摘要与告警面板可见；同一三元组累计 2 次以上、或同类波及多个凭证才升级成告警。此前这些失败只落一条 `logger.error`，面板里一条都没有。**不写 `usage_events`、不进 `window_error_rate`**，请求侧失败率口径不变（COD-145）。
 - 小浣熊签到改为上游现行的「网页端领取每日积分」：状态源 `setting_info.daily_point_claim`；**主服务不再裸领**（`captcha_param` 带占位值也必回 `1000201`），`claimable` 时只交给可选侧车 `bridge/raccoon_captcha`（Playwright，宿主机原生运行）——配 `RACCOON_CAPTCHA_URL` 且凭证存了手机号/密码时，由侧车登录官方网页点真实「领取积分」按钮完成。未配侧车/缺登录凭据直接提示「需在网页端手动领取」并推次日；侧车登录被拒当天停手提示重登，`alreadyClaimed` 按已签收、`503 claim_busy` 半小时后重试，其它瞬时失败走本地指数退避（同一天最多 3 次侧车尝试）。未灰度账号回落 `daily_grant` 流水。
 
 ### Fixed
 
+- 整点对齐：`scripts/purge_failure_stats.py --days N` 的切点由秒级改为按整点向上对齐（与 `StatsCollector.purge_expired` 同口径，代价是最多多留 1 小时明细）；重算前对「仍有明细但条数少于现有汇总 `requests`」的残缺小时跳过 REPLACE 并打 warning，保留原汇总而不是写入被截断的值（COD-153）。
 - `minimax_code` 的「token 即将到期」告警每轮必报且永不恢复：该渠道 access token 寿命约 12h，而到期预警窗口默认 24h，凭证一签发就落在窗口内；上游 token 响应只给相对 `expires_in`、token 非 JWT，`token_issued_at` 恒为 0，`expiring_tokens` 的「寿命 ≤ 窗口则静音」（CodeArts 2h 凭证已用同一机制）因算不出寿命而失效，于是三份凭证每 30 分钟刷一条 warning。现在 `credential_from_token` 用 `expires_at - expires_in` 反推并落库 `issued_at`，`token_expiry.credential_token_times` 在该渠道没有 JWT `iat` 时回落读取显式 `issued_at`——寿命 12h ≤ 24h 窗口即静音；上游真正续期失败时仍走「需重新登录」→ 停用/池空告警，不会漏报。
 - `minimax_code` 的模型对外 id 与其余渠道收敛：桌面端目录只给短名（`M3.1-Flash` / `M3` / `M4`），此前会多出一条 `m3.1-flash`，与 trae / qoder / codebuddy / raccoon 的 `minimax-m3.1-flash` 是同一模型却分成两条条目；现在 `MODEL_SYNONYMS` 把它们并成 `minimax-m3.1-flash`（`m3` / `m4` 同理），旧 id 仍登记为别名可直连。
 - `minimax_code` 的 402 不再无条件锁整个账号：账号仍有积分（`quota_remaining > 0`）时只对触发模型做负缓存（`BLOCKED`）——免费号请求 M4 会回 402 `insufficient_balance_error`，而同一时刻 M3.1-Flash 正常，此前按 `CREDIT` 把整条凭证锁到次日 04:00（实测 12:17 一次 M4 请求让 799 积分的号全天不可用）。账号确实为 0 积分时仍按原口径冷却到次日。
