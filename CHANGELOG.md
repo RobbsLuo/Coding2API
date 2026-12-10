@@ -26,6 +26,7 @@
 - `scripts/cleanup_invalid_stats.py` 的内容拒绝兜底改下推查询：冻结判定从「整张 `access_freezes` 读进内存 + 逐组线性扫描」改为随组执行的 `EXISTS (provider, frozen_at BETWEEN ? AND ?)` 点查，并补 `idx_access_freezes_provider_frozen_at`（`SCHEMA_VERSION` 48，经 `migrate.py` 幂等补建）；冻结行只增不删，旧实现会随表增长越来越慢。判定口径、时间窗与删除结果不变（COD-162）。
 ### Fixed
 
+- 后台任务失败账本的 `entries()` 不再返回窗口外（`now - last_ts > window`，与累加/spread 同一条件）的过期条目：此前只有同 key 再次失败或任务跑成功才移除，一次失败后再没跑过的任务会永久留在 `/api/tasks` 的 `background_failures` 与健康摘要里，看起来像仍在失败。仅过滤读取结果，`record` / `clear` 与内部存储语义不变（COD-165）。
 - 整点对齐：`scripts/purge_failure_stats.py --days N` 的切点由秒级改为按整点向上对齐（与 `StatsCollector.purge_expired` 同口径，代价是最多多留 1 小时明细）；重算前对「仍有明细但条数少于现有汇总 `requests`」的残缺小时跳过 REPLACE 并打 warning，保留原汇总而不是写入被截断的值（COD-153）。
 - `minimax_code` 的「token 即将到期」告警每轮必报且永不恢复：该渠道 access token 寿命约 12h，而到期预警窗口默认 24h，凭证一签发就落在窗口内；上游 token 响应只给相对 `expires_in`、token 非 JWT，`token_issued_at` 恒为 0，`expiring_tokens` 的「寿命 ≤ 窗口则静音」（CodeArts 2h 凭证已用同一机制）因算不出寿命而失效，于是三份凭证每 30 分钟刷一条 warning。现在 `credential_from_token` 用 `expires_at - expires_in` 反推并落库 `issued_at`，`token_expiry.credential_token_times` 在该渠道没有 JWT `iat` 时回落读取显式 `issued_at`——寿命 12h ≤ 24h 窗口即静音；上游真正续期失败时仍走「需重新登录」→ 停用/池空告警，不会漏报。
 - `minimax_code` 的模型对外 id 与其余渠道收敛：桌面端目录只给短名（`M3.1-Flash` / `M3` / `M4`），此前会多出一条 `m3.1-flash`，与 trae / qoder / codebuddy / raccoon 的 `minimax-m3.1-flash` 是同一模型却分成两条条目；现在 `MODEL_SYNONYMS` 把它们并成 `minimax-m3.1-flash`（`m3` / `m4` 同理），旧 id 仍登记为别名可直连。
