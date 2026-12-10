@@ -589,7 +589,7 @@ Nine rules feed `alert_events` (`/alerts`, admin only):
 |---|---|
 | `pool_empty` | ready count below `ALERT_POOL_READY_MIN` |
 | `task_failed` | a task failed `ALERT_TASK_FAILURES` times in a row |
-| `token_expiring` | token lifetime within `ALERT_TOKEN_EXPIRY_HOURS` |
+| `token_expiring` | token lifetime within `ALERT_TOKEN_EXPIRY_HOURS` (**silenced when a channel's lifetime is ≤ that window**, so the condition isn't permanently true — e.g. CodeArts 2h STS, MiniMax Code ~12h) |
 | `error_rate` | failure ratio in the window reaches the threshold with enough samples |
 | `key_burst` | one key's token usage in the window reaches the threshold (abuse / leak signal) |
 | `off_hours` | requests outside working hours reach the threshold |

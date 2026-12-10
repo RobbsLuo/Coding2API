@@ -667,7 +667,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 |---|---|
 | `pool_empty` | 可用数少于 `ALERT_POOL_READY_MIN` |
 | `task_failed` | 某任务连续失败达到 `ALERT_TASK_FAILURES` 次 |
-| `token_expiring` | token 剩余寿命落在 `ALERT_TOKEN_EXPIRY_HOURS` 内 |
+| `token_expiring` | token 剩余寿命落在 `ALERT_TOKEN_EXPIRY_HOURS` 内（**寿命 ≤ 该窗口**的渠道自动静音，避免恒真告警；如 CodeArts 2h STS、MiniMax Code 约 12h） |
 | `error_rate` | 统计窗内失败占比达到阈值且样本足够 |
 | `key_burst` | 单 Key 窗口内 token 用量达到阈值（滥用 / 泄露信号） |
 | `off_hours` | 工作时间之外请求数达到阈值 |
