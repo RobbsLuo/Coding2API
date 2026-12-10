@@ -36,7 +36,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts._common import backup, sync_hourly  # noqa: E402
+from scripts._common import backup, insert_audit_event, sync_hourly  # noqa: E402
+from src.audit.actions import ACTION_STATS_CLEANUP_ORPHAN_DIM  # noqa: E402
 from src.db.conn import Database  # noqa: E402
 
 #: 孤儿分组：`(hour_utc, username, provider, model, error_type, 失败数)`。
@@ -164,10 +165,21 @@ def main(argv: list[str] | None = None) -> int:
     target = backup(db_path)
     hours = (groups[0][0], groups[-1][0])
     deleted = delete_dim_groups(conn, groups)
+    # 先审计后重算：`sync_hourly` 的 rollup 会在退出时 commit，审计写在它之后
+    # 就落在删除事务之外，写审计失败时删除已无法回滚。
+    insert_audit_event(
+        conn, script="cleanup_orphan_dim", action=ACTION_STATS_CLEANUP_ORPHAN_DIM,
+        detail={
+            "filter": {"oldest_hour": oldest, "hours": list(hours),
+                       "groups": [[hour, username, provider, model, error_type]
+                                  for hour, username, provider, model,
+                                  error_type, _failures in groups]},
+            "deleted": deleted, "now": int(time.time()), "backup": str(target),
+        })
     sync_hourly(conn, hours)
     conn.commit()
     dim_total, event_total = failure_totals(conn, oldest=oldest)
-    print(f"已删除 {deleted} 条汇总行并按明细重算（备份: {target}）")
+    print(f"已删除 {deleted} 条汇总行并按明细重算（备份: {target}；审计已写入）")
     print(f"清理后：汇总失败合计 {dim_total}，明细 ok=0 合计 {event_total}，"
           f"差 {dim_total - event_total}")
     return 0

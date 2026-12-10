@@ -619,7 +619,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
   - `scripts/cleanup_invalid_stats.py`：保守判定，只删「本上游对该模型从无成功、另一上游有成功」的 `invalid_request` 组；确认参数 `--apply`。
   - `scripts/purge_failure_stats.py`：按 `--provider` / `--error-type` / `--days` 显式条件删；`--all` 无条件删全部失败明细，最危险，必须 `--apply --yes` 同时确认。
   - `scripts/cleanup_orphan_dim.py`：只清 `usage_hourly_dim` 里的孤儿失败分组，不动明细；**一次性历史修复工具**——`scripts/_common.sync_hourly` 已在每次删明细时清同一区间的孤儿，日常无需运行。确认参数 `--apply`。
-  - 三个脚本默认**只预览、不写库**，确认后再加 `--apply`（写库前备份，`--all` 另需 `--yes`）。删除不可逆：失败明细没了，救援数（`failures − rescued`）一并丢失，该小时的 `requests` 会下降、成功率会「变好」——这是删数据的必然结果，**删除会永久改写小时汇总与成功率历史**，且无告警、无告知，回滚只能靠备份（`scripts/backup_db.py`）。
+  - 三个脚本默认**只预览、不写库**，确认后再加 `--apply`（写库前备份，`--all` 另需 `--yes`）。删除不可逆：失败明细没了，救援数（`failures − rescued`）一并丢失，该小时的 `requests` 会下降、成功率会「变好」——这是删数据的必然结果，**删除会永久改写小时汇总与成功率历史**。`--apply` 会与删除同事务写一条审计（动作 `stats.purge_failure` / `stats.cleanup_invalid` / `stats.cleanup_orphan_dim`，`actor` 记 `system:script:<脚本名>`，`detail` 含 `filter` / `deleted` / `now` / `backup` 四键）——「删了什么、按什么条件、备份是哪份」直接查 `audit_events` 即可回答，回滚仍靠那条备份（文件名就在 `detail.backup` 里）。
 
 ### 积分与签到记录
 

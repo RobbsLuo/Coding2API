@@ -536,7 +536,7 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
   - `scripts/cleanup_invalid_stats.py`：保守判定，只删「本上游对该模型从无成功、另一上游有成功」的 `invalid_request` 组；确认参数 `--apply`。
   - `scripts/purge_failure_stats.py`：按 `--provider` / `--error-type` / `--days` 显式条件删；`--all` 无条件删全部失败明细，最危险，必须 `--apply --yes` 同时确认。
   - `scripts/cleanup_orphan_dim.py`：只清 `usage_hourly_dim` 里的孤儿失败分组，不动明细；**一次性历史修复工具**——`scripts/_common.sync_hourly` 已在每次删明细时清同一区间的孤儿，日常无需运行。确认参数 `--apply`。
-  - 三个脚本默认**只预览、不写库**，确认后再加 `--apply`（写库前备份，`--all` 另需 `--yes`）。删除不可逆：救援数（`failures − rescued`）随之丢失，该小时 `requests` 下降、成功率变「好」——删除会**永久改写小时汇总与成功率历史**（`purge_expired` 按 `RETENTION_DAYS` 自动裁剪属同一后果），无告警无告知，回滚只能靠 `scripts/backup_db.py` 的备份。
+  - 三个脚本默认**只预览、不写库**，确认后再加 `--apply`（写库前备份，`--all` 另需 `--yes`）。删除不可逆：救援数（`failures − rescued`）随之丢失，该小时 `requests` 下降、成功率变「好」——删除会**永久改写小时汇总与成功率历史**（`purge_expired` 按 `RETENTION_DAYS` 自动裁剪属同一后果）。`--apply` 在删除的同一事务里写一条 `audit_events`（`scripts/_common.insert_audit_event`）：动作 `stats.purge_failure` / `stats.cleanup_invalid` / `stats.cleanup_orphan_dim`，`actor = system:script:<脚本名>`（脚本无登录用户，不伪造身份），`target` / `ip` 留空，`detail` 统一为 `{filter, deleted, now, backup}` 四键；`--dry-run` 与不带 `--apply` 的预览路径不写。回滚仍靠 `detail.backup` 指向的那份 `scripts/backup_db.py` 备份。
 - 时序指标在聚合后相除，无样本给 `null`；时间轴补小时（上限 `MAX_DENSE_HOURS` 92 天）。实时流 `GET /api/stats/events/stream`：进程内广播，订阅者有界 200、上限 8，超出 429 + `Retry-After: 10`。列表排序 `sort` 白名单 + `order`，未知键回落默认；分页 `limit` + `offset` + `total`。
 
 ## 10. 后台任务

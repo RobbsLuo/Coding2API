@@ -75,6 +75,9 @@ const AUDIT_ACTION_MSGID: Record<string, string> = {
   "settings.update": "修改运行时配置",
   "access_freeze.unfreeze": "解冻访问",
   "stats.hourly_backfill": "重算小时汇总",
+  "stats.purge_failure": "删除失败明细",
+  "stats.cleanup_invalid": "清理白打明细",
+  "stats.cleanup_orphan_dim": "清理孤儿失败汇总",
 };
 
 export function auditActionMsgid(code: string): string | undefined {

@@ -11,9 +11,15 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
+import time
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
+
+#: 脚本没有登录用户，审计的 actor 用固定前缀 + 脚本名，不伪造身份。
+SCRIPT_ACTOR_PREFIX = "system:script:"
 
 
 def backup(db_path: Path, *, keep: int = 5) -> Path:
@@ -92,6 +98,30 @@ class DbAdapter:
             self._depth = depth
         if depth == 0:
             self._conn.commit()
+
+
+def insert_audit_event(conn: sqlite3.Connection, *, script: str, action: str,
+                       detail: dict[str, object],
+                       now: int | None = None) -> str:
+    """在**调用方的事务**里插一条 `audit_events`，返回事件 id。
+
+    与解冻 `access_freezes` / 复活凭证同口径：动作名、被动方、操作者、时间都留痕。
+    但脚本没有登录用户，所以 `actor` 固定为 `system:script:<脚本名>`，`ip` 留空。
+
+    **不自己开事务、不自己 commit**：三个清理脚本的删除与这里必须原子——
+    `conn` 是脚本已持有的同一连接，`commit()` 由调用方在删完、汇总重算完后统一做，
+    任一步抛异常都不留半条审计（脚本进程以非 0 退出）。id 形状与
+    `src.db.repo._new_id("audit")` 一致，避免两套生成器。
+    """
+    event_id = f"audit_{uuid.uuid4().hex[:16]}"
+    conn.execute(
+        "INSERT INTO audit_events (id, ts, actor, action, target, detail, ip, ok) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (event_id, int(now if now is not None else time.time()),
+         f"{SCRIPT_ACTOR_PREFIX}{script}", action, None,
+         json.dumps(detail, ensure_ascii=False), None, 1),
+    )
+    return event_id
 
 
 def hour_range(conn, where: str, params: list[object]) -> tuple[int, int] | None:

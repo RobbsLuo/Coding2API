@@ -561,3 +561,57 @@ def test_hour_groups_single_group_multiple_rows(db):
     # 键元组长度就是 collector 的冲突键个数（口径不在这里重推）
     assert len(next(iter(recorded))) == len(COMMON.hourly_conflict_keys("usage_hourly"))
 
+
+
+def _audit_rows(db_path) -> list[tuple]:
+    return [tuple(row) for row in sqlite3.connect(str(db_path)).execute(
+        "SELECT actor, action, target, detail, ip, ok FROM audit_events")]
+
+
+def test_apply_writes_one_audit_event_and_preview_does_not(db, capsys):
+    """--apply 留一条可查的审计（过滤参数 / 删除条数 / now / 备份文件名）。"""
+    import json
+
+    database, collector = db
+    _seed(collector)
+    db_path = Path(database.path)
+    database.close()
+
+    assert PURGE.main(["--db", str(db_path), "--provider", "qoder"]) == 0
+    capsys.readouterr()
+    assert _audit_rows(db_path) == []                 # 预览不写库
+
+    assert PURGE.main(["--db", str(db_path), "--provider", "qoder", "--apply"]) == 0
+    out = capsys.readouterr().out
+    rows = _audit_rows(db_path)
+    assert len(rows) == 1
+    actor, action, target, detail, ip, ok = rows[0]
+    assert (actor, action, target, ip, ok) == (
+        "system:script:purge_failure_stats", "stats.purge_failure", None, None, 1)
+    payload = json.loads(detail)
+    assert set(payload) == {"filter", "deleted", "now", "backup"}
+    assert payload["deleted"] == 2
+    assert payload["filter"] == {"all": False, "provider": "qoder",
+                                 "error_type": None, "days": None}
+    assert f"时间基准 now={payload['now']}" in out
+    assert Path(payload["backup"]).is_file()          # 备份文件名对得上磁盘
+    assert "已删除 2 条明细" in out and "已写入" in out
+
+
+def test_apply_rolls_back_audit_and_delete_together(db, monkeypatch, capsys):
+    """审计写入失败 → 删除与审计同事务回滚，库里不留半条，进程以非 0 退出。"""
+    database, collector = db
+    _seed(collector)
+    db_path = Path(database.path)
+    database.close()
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("audit insert failed")
+
+    monkeypatch.setattr(PURGE, "insert_audit_event", boom)
+    with pytest.raises(RuntimeError, match="audit insert failed"):
+        PURGE.main(["--db", str(db_path), "--provider", "qoder", "--apply"])
+    conn = sqlite3.connect(str(db_path))
+    assert conn.execute(
+        "SELECT COUNT(*) FROM usage_events WHERE ok = 0").fetchone()[0] == 3
+    assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0

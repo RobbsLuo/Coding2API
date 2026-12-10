@@ -338,3 +338,54 @@ def test_stale_groups_matches_legacy_scan(tmp_path):
     # 无同 provider 冻结 → 仍算白打（未命中路径）。
     assert [group[1] for group in CLEANUP.stale_groups(conn)] == ["pro"]
     database.close()
+
+
+def test_apply_writes_one_audit_event_and_preview_does_not(db, capsys):
+    """--apply 留一条审计；预览（不带 --apply）不产生库内痕迹。"""
+    import json
+
+    database, collector = db
+    collector.record(username="u", provider="trae", model="solo", ok=False,
+                     error_type="invalid_request")
+    collector.record(username="u", provider="codebuddy", model="solo", ok=True)
+    db_path = Path(database.path)
+    database.close()
+
+    assert CLEANUP.main(["--db", str(db_path)]) == 0
+    capsys.readouterr()
+    assert sqlite3.connect(str(db_path)).execute(
+        "SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
+
+    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 0
+    capsys.readouterr()
+    rows = [tuple(row) for row in sqlite3.connect(str(db_path)).execute(
+        "SELECT actor, action, detail FROM audit_events")]
+    assert len(rows) == 1
+    actor, action, detail = rows[0]
+    assert (actor, action) == (
+        "system:script:cleanup_invalid_stats", "stats.cleanup_invalid")
+    payload = json.loads(detail)
+    assert set(payload) == {"filter", "deleted", "now", "backup"}
+    assert payload["deleted"] == 1
+    assert payload["filter"]["groups"] == [["trae", "solo"]]
+    assert Path(payload["backup"]).is_file()
+
+
+def test_apply_rolls_back_audit_and_delete_together(db, monkeypatch):
+    """审计写入失败 → 删除整体回滚（同连接同事务），不留改过的库。"""
+    database, collector = db
+    collector.record(username="u", provider="trae", model="solo", ok=False,
+                     error_type="invalid_request")
+    collector.record(username="u", provider="codebuddy", model="solo", ok=True)
+    db_path = Path(database.path)
+    database.close()
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("audit insert failed")
+
+    monkeypatch.setattr(CLEANUP, "insert_audit_event", boom)
+    with pytest.raises(RuntimeError, match="audit insert failed"):
+        CLEANUP.main(["--db", str(db_path), "--apply"])
+    conn = sqlite3.connect(str(db_path))
+    assert conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0

@@ -67,9 +67,11 @@ from scripts._common import (  # noqa: E402
     hourly_columns,
     hourly_conflict_keys,
     hourly_key_sql,
+    insert_audit_event,
     requests_expr,
     sync_hourly,
 )
+from src.audit.actions import ACTION_STATS_PURGE_FAILURE  # noqa: E402
 from src.db.conn import Database  # noqa: E402
 
 # 汇总表：孤儿清理与残缺校验都要两张表同口径（dim 表是失败趋势的唯一数据源）。
@@ -313,11 +315,22 @@ def main(argv: list[str] | None = None) -> int:
               for table in _HOUR_TABLES}
     deleted = delete_groups(conn, provider=args.provider,
                             error_type=args.error_type, days=args.days, now=now)
+    # 先写审计再重算汇总：`sync_hourly` 内部 rollup 走 `DbAdapter.transaction`，
+    # 退出时 commit——审计放在它后面就落在删除事务之外，写审计失败时删除已提交。
+    # 与删除同事务：删除或审计任一失败都整体回滚，库里不留半条痕迹。
+    insert_audit_event(
+        conn, script="purge_failure_stats", action=ACTION_STATS_PURGE_FAILURE,
+        now=now,
+        detail={
+            "filter": {"all": args.all, "provider": args.provider,
+                       "error_type": args.error_type, "days": args.days},
+            "deleted": deleted, "now": now, "backup": str(target),
+        })
     sync_hourly_guarded(conn, hours, doomed)
     conn.commit()
     # 打印同一个 now：人可直接把这两个数与预览的「共 N 条」对齐核对。
     print(f"已删除 {deleted} 条明细（时间基准 now={now}，预览命中 {total} 条），"
-          f"小时汇总已同步（备份: {target}）")
+          f"小时汇总已同步（备份: {target}；审计已写入）")
     return 0
 
 
