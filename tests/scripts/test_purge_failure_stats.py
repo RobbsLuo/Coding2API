@@ -413,9 +413,9 @@ def test_partial_delete_keeps_hourly_exact_and_warns(db, capsys):
     """同一小时内部分明细被删后：汇总不得被 REPLACE 成残缺值。
 
     构造「该小时汇总记了 4 条、明细只剩 3 条（别处删的）」的半删状态——旧版
-    秒级切点或保留期裁剪都会留下这种偏差。`sync_hourly_guarded` 跑的是**全量**
-    rollup（整行 REPLACE，没有按小时跳过的开关），所以它必须把不安全小时的
-    汇总行原样放回，而不是把它覆盖成 3。
+    秒级切点或保留期裁剪都会留下这种偏差。`sync_hourly_guarded` 的 rollup 虽然是
+    收窄到删除区间的（不是全表），但整行 REPLACE 没有按小时跳过的开关，所以它必须
+    把不安全小时的汇总行原样放回，而不是把它覆盖成 3。
     """
     database, collector = db
     conn = database.connect()
@@ -449,8 +449,8 @@ def test_partial_delete_keeps_hourly_exact_and_warns(db, capsys):
 def test_guarded_rollup_covers_all_hours_next_to_unsafe_one(db, capsys):
     """兜底必须是「跳过不安全小时」而非「只重算安全小时」。
 
-    安全小时若在删完后仍有明细行，全量重算会把它更新成新值；不安全（半删）
-    小时保持原值。反例：把 safe 的区间当参数传给全量 rollup 时，不安全小时
+    安全小时若在删完后仍有明细行，收窄后的重算会把它更新成新值；不安全（半删）
+    小时保持原值。反例：把 safe 的区间当参数传给 rollup 时，不安全小时
     照样被整行 REPLACE 成残缺值（本轮评审打回的那个 bug）。
     """
     database, collector = db
@@ -537,6 +537,138 @@ def test_sync_hourly_guarded_noop_without_hours(db, capsys):
     assert "warning:" not in capsys.readouterr().out
 
 
+_HOUR = 3600
+
+
+def _all_columns(conn, table: str, hour: int) -> list[tuple]:
+    """回读某小时的所有汇总行（整行原值），用于「逐字段不变」断言。"""
+    return [tuple(row) for row in conn.execute(
+        f"SELECT * FROM {table} WHERE hour_utc = ? ORDER BY rowid", (hour,))]
+
+
+def test_rollup_scope_excludes_hours_outside_deleted_range(db, capsys):
+    """删除区间外、明细已被裁剪的小时：汇总整行逐字段不变。
+
+    旧实现调用 `rollup_hourly()`（since=None）做全表重算，把这些小时的汇总
+    整行 REPLACE 成残缺值（明细早就被保留期删了，重算只会交出空结果/残值）。
+    现在重算范围收窄到本次删除区间，区间外一行都不碰。
+    """
+    database, collector = db
+    conn = database.connect()
+    base = (int(time.time()) // _HOUR) * _HOUR
+    stale, doomed_hour = base - 2 * _HOUR, base
+    # 区间外：明细稍后被保留期裁掉，汇总行保留（永久汇总）
+    for i in range(3):
+        collector.record(username="u", provider="qoder", model="m", ok=False,
+                         error_type="invalid_request", now=stale + i)
+    # 区间内：本次要删的一条失败明细
+    collector.record(username="u", provider="qoder", model="m", ok=False,
+                     error_type="invalid_request", now=doomed_hour)
+    collector.rollup_hourly()
+    # 模拟保留期裁剪：只删 stale 那小时的明细，汇总行永久保留
+    conn.execute("DELETE FROM usage_events WHERE ts < ?", (doomed_hour,))
+    conn.commit()
+    before = {table: _all_columns(conn, table, stale) for table in PURGE._HOUR_TABLES}
+    assert before["usage_hourly"] and before["usage_hourly_dim"]
+    assert conn.execute("SELECT COUNT(*) FROM usage_events WHERE ts < ?",
+                        (doomed_hour,)).fetchone()[0] == 0
+
+    where, params = "ok = 0 AND ts >= ?", [doomed_hour]
+    hours = PURGE.hour_range(conn, where, params)
+    assert hours == (doomed_hour, doomed_hour)
+    doomed = {table: PURGE.doomed_groups(conn, where, params, table)
+              for table in PURGE._HOUR_TABLES}
+    PURGE.delete_groups(conn, now=0)
+    conn.commit()
+    assert PURGE.sync_hourly_guarded(conn, hours, doomed) == []
+    conn.commit()
+    for table in PURGE._HOUR_TABLES:
+        assert _all_columns(conn, table, stale) == before[table], table
+    assert "warning:" not in capsys.readouterr().out
+
+
+def test_rollup_scope_is_subset_of_partial_hours_range(db, monkeypatch):
+    """不变量：rollup 的重算范围 ⊆ partial_hours 的扫描范围（不再有 since=None）。"""
+    database, collector = db
+    conn = database.connect()
+    base = (int(time.time()) // _HOUR) * _HOUR
+    for i in range(2):
+        collector.record(username="u", provider="qoder", model="m", ok=False,
+                         error_type="invalid_request", now=base + i)
+    collector.rollup_hourly()
+
+    calls: list[dict[str, object]] = []
+    original = StatsCollector.rollup_hourly
+
+    def spy(self, since=None, until=None):
+        calls.append({"since": since, "until": until})
+        return original(self, since=since, until=until)
+
+    monkeypatch.setattr(StatsCollector, "rollup_hourly", spy)
+    hours = PURGE.hour_range(conn, "ok = 0", [])
+    PURGE.sync_hourly_guarded(conn, hours, {})
+    conn.commit()
+
+    assert calls == [{"since": hours[0], "until": hours[1] + _HOUR}]
+    assert calls[0]["since"] is not None, "不允许再出现 since=None 的全表重算"
+
+
+def test_rollup_scope_keeps_unsafe_hour_inside_range(db, capsys):
+    """区间内被判不安全的小时仍走快照-还原：收窄范围后这条路径照旧生效。"""
+    database, collector = db
+    conn = database.connect()
+    base = (int(time.time()) // _HOUR) * _HOUR
+    unsafe, doomed_hour = base, base + _HOUR
+    for i in range(3):
+        collector.record(username="u", provider="qoder", model="m", ok=False,
+                         error_type="invalid_request", now=unsafe + i)
+    collector.record(username="u", provider="zen", model="m", ok=False,
+                     error_type="upstream_error", now=doomed_hour)
+    collector.rollup_hourly()
+    conn.execute("DELETE FROM usage_events WHERE ts = ?", (unsafe,))  # 别处删的
+    conn.commit()
+    before = _all_columns(conn, "usage_hourly_dim", unsafe)
+
+    where, params = "ok = 0 AND ts >= ?", [doomed_hour]
+    hours = (unsafe, doomed_hour)
+    doomed = {table: PURGE.doomed_groups(conn, where, params, table)
+              for table in PURGE._HOUR_TABLES}
+    assert PURGE.delete_groups(conn, provider="zen", now=0) == 1
+    conn.commit()
+    skipped = PURGE.sync_hourly_guarded(conn, hours, doomed)
+    conn.commit()
+    assert skipped == [unsafe]
+    assert _all_columns(conn, "usage_hourly_dim", unsafe) == before
+    assert "跳过的 1 个小时" in capsys.readouterr().out
+
+
+def test_rollup_scope_recomputes_complete_hour_inside_range(db):
+    """区间内明细完整的小时照常重算：失败计数按删除行数下降。"""
+    database, collector = db
+    conn = database.connect()
+    base = (int(time.time()) // _HOUR) * _HOUR
+    for i in range(4):
+        collector.record(username="u", provider="qoder", model="m", ok=False,
+                         error_type="invalid_request", now=base + i)
+    collector.record(username="u", provider="zen", model="m", ok=True, now=base + 10)
+    collector.rollup_hourly()
+    assert conn.execute("SELECT SUM(requests) FROM usage_hourly WHERE hour_utc = ?",
+                        (base,)).fetchone()[0] == 5
+
+    where, params = "ok = 0", []
+    hours = PURGE.hour_range(conn, where, params)
+    doomed = {table: PURGE.doomed_groups(conn, where, params, table)
+              for table in PURGE._HOUR_TABLES}
+    assert PURGE.delete_groups(conn, provider="qoder", now=0) == 4
+    conn.commit()
+    assert PURGE.sync_hourly_guarded(conn, hours, doomed) == []
+    conn.commit()
+    assert conn.execute("SELECT SUM(requests), SUM(ok_count) FROM usage_hourly"
+                        " WHERE hour_utc = ?", (base,)).fetchone()[0:2] == (1, 1)
+    assert conn.execute("SELECT COUNT(*) FROM usage_hourly_dim"
+                        " WHERE provider = 'qoder'").fetchone()[0] == 0
+
+
 # --- 公开契约钉死（COD-164）：脚本只用 collector.hourly_rollup_spec ---------
 
 def test_purge_does_not_import_collector_private_constants():
@@ -591,6 +723,7 @@ def test_rollup_spec_reads_fields_not_positions(monkeypatch):
         f"WHERE ok = 0 GROUP BY {keys}")
 
 
+
 @pytest.mark.parametrize("table", ["usage_hourly", "usage_hourly_dim"])
 def test_doomed_groups_empty_table_returns_nothing(db, table):
     """口径 helper 的空表情形：没有命中行就是空 dict（不是 None / 报错）。"""
@@ -614,3 +747,4 @@ def test_hour_groups_single_group_multiple_rows(db):
     assert list(recorded.values()) == [3]        # 3 行明细 → 一组、requests=3
     # 键元组长度就是 collector 的冲突键个数（口径不在这里重推）
     assert len(next(iter(recorded))) == len(COMMON.hourly_conflict_keys("usage_hourly"))
+
