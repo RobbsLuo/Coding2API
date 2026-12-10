@@ -127,8 +127,17 @@ class BackgroundFailureLedger:
         return now - entry["last_ts"] <= self._window
 
     def entries(self) -> list[dict[str, Any]]:
-        """当前窗口内的聚合记录（供 `/api/tasks` 健康摘要），稳定排序。"""
-        return [dict(entry) for _, entry in sorted(self._entries.items())]
+        """当前窗口内的聚合记录（供 `/api/tasks` 健康摘要），稳定排序。
+
+        窗口外（`now - last_ts > window`，条件与 `record` 的累加判定完全
+        一致）的条目直接隐藏：`record` / `clear` 只在任务再次失败或成功时
+        才动记录，一次失败后再没跑过的任务会永久滞留，健康摘要就会长期
+        显示早已不成立的失败（COD-165）。只过滤读取结果，不物理淘汰内部
+        存储，`clear` 语义不变。
+        """
+        now = int(self._now())
+        return [dict(entry) for _, entry in sorted(self._entries.items())
+                if self._in_window(entry, now)]
 
     def clear(self, *, task: str, keep_since: float | None = None) -> int:
         """某任务跑成功一轮 → 丢掉它的**过期**聚合记录，返回清除条数。

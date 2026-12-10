@@ -179,6 +179,9 @@ describe("StatsPage", () => {
     const card = screen.getByText("成本（估算）").closest("[data-slot=card]")!;
     expect(card).toHaveTextContent("≈¥12.34");
     expect(card).toHaveTextContent("美元 ≈$1.84");
+    // 未定价请求数在成本卡 hint 里曝光：成本为 0 不等于真免费
+    expect(card).toHaveTextContent("未定价 0 次");
+    expect(card).toHaveTextContent("成本为 0 可能是没定价而非免费");
     // 按渠道表带成本列，人民币口径
     const table = screen.getByTestId("group-table");
     const traeRow = within(table).getAllByText("TRAE")[0].closest("tr")!;
@@ -187,7 +190,7 @@ describe("StatsPage", () => {
 
   it("成本缺失（无可定价模型）显示占位符而非 ¥0", async () => {
     mockFetch({
-      "/api/stats/overview": { ...OVERVIEW, cost_usd: null, cost_cny: null },
+      "/api/stats/overview": { ...OVERVIEW, cost_usd: null, cost_cny: null, unpriced_requests: 3 },
       "/api/stats/by-provider": { providers: [
         { provider: "trae", requests: 70, ok_count: 68, input_tokens: 600, output_tokens: 1200,
           credit: 5.25, credit_estimated: true, cost_usd: null, cost_cny: null },
@@ -202,6 +205,9 @@ describe("StatsPage", () => {
     await settle();
 
     expect(screen.getByText("成本（估算）").closest("[data-slot=card]")).toHaveTextContent("—");
+    // 成本取不到数时未定价计数照常可见（这正是「为什么是 —」的解释）
+    expect(screen.getByText("成本（估算）").closest("[data-slot=card]"))
+      .toHaveTextContent("未定价 3 次");
     const table = screen.getByTestId("group-table");
     const row = within(table).getAllByText("TRAE")[0].closest("tr")!;
     expect(row).toHaveTextContent("—");

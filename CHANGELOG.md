@@ -10,6 +10,8 @@
 
 ### Added
 
+- 统计面板暴露「未定价请求」：`/api/stats/overview` 在成本口径旁新增 `unpriced_requests`（同时间窗、同作用域复用 `usage_hourly_dim.cost_unknown`，即拿到 token 但刊例价表无该模型的行；零 token 的失败行不算），前端成本卡按 `cache_hit` 同范式在提示行展示计数与「成本为 0 可能是没定价而非免费」说明，中英文案齐备。此前该计数只被 `key_quota` 用来让成本配额 fail closed，面板看不到，运营无法区分「真免费」与「没定价」；配额判定与预算告警逻辑不变（COD-176）。
+
 - 新增第 14 个内置渠道 `minimax_code`（MiniMax Code 桌面端 OAuth 档）：设备码 + PKCE 登录轨，聊天走 `{region}/mavis/api/v1/llm/v1/messages`（标准 Anthropic Messages，载荷翻译与 SSE 解析复用 `provider/generic/protocol.py`），额度四级兜底（`token_plan/remains` → 旧 `coding_plan/remains` → 积分账本 `credit/details` → 会员汇总，见下方 Fixed），模型优先读上游公开目录，另有每日签到（`signin/status|claim`）。**与「M Plan 订阅 Key」是两条通道**：付费订阅 Key 走官方公开端点，配 `GENERIC_CHANNELS=名字=https://api.minimax.cn/anthropic#anthropic` 即可；本渠道花的是官方限「仅 MiniMax Code 使用」的签到积分。拿不到 `account_id` / `groupId` 时额度判「未知」而非「耗尽」；签到响应缺 `data` 判协议违规而非「已签到」（否则任务按成功封账到当天）。新增 `MINIMAX_CODE_*` 六个配置项，`MINIMAX_CODE_REGION` 写错装配期即报错。ToS 记 `gray`。
 
 ### Changed
@@ -19,10 +21,12 @@
 - 预览只读：`scripts/cleanup_invalid_stats.py` 不带 `--apply` 时以 SQLite `mode=ro` 打开，不再改库文件权限 / mtime、不建 WAL、不落备份；清理失败明细改两段式「取快照 → 只读预览（分组 / 行数 / 最早最晚时间）→ 人工确认 → 在快照副本上 `--apply`」，禁止直连生产库预览或删除（COD-148、COD-151）。
 - 后台失败可见：额度探测 / token 预刷新 / 模型探活 / 凭证解密这类后台任务失败，按 `(task, 脱敏凭证标识, 错误类别)` 三元组聚合落 `task_failed` 告警记录（凭证只留 id 前 12 位，不落明文异常），`/api/tasks` 健康摘要与告警面板可见；同一三元组累计 2 次以上、或同类波及多个凭证才升级成告警。此前这些失败只落一条 `logger.error`，面板里一条都没有。**不写 `usage_events`、不进 `window_error_rate`**，请求侧失败率口径不变（COD-145）。
 - 小浣熊签到改为上游现行的「网页端领取每日积分」：状态源 `setting_info.daily_point_claim`；**主服务不再裸领**（`captcha_param` 带占位值也必回 `1000201`），`claimable` 时只交给可选侧车 `bridge/raccoon_captcha`（Playwright，宿主机原生运行）——配 `RACCOON_CAPTCHA_URL` 且凭证存了手机号/密码时，由侧车登录官方网页点真实「领取积分」按钮完成。未配侧车/缺登录凭据直接提示「需在网页端手动领取」并推次日；侧车登录被拒当天停手提示重登，`alreadyClaimed` 按已签收、`503 claim_busy` 半小时后重试，其它瞬时失败走本地指数退避（同一天最多 3 次侧车尝试）。未灰度账号回落 `daily_grant` 流水。
+- 运维脚本不再依赖 collector 的私有常量：`src/stats/collector.py` 新增公开的 `hourly_rollup_spec(table)`（返回不可变 `HourlyRollupSpec`，字段 `table` / `columns` / `conflict_key` / `expressions`；未知表名抛 `ValueError` 并列出支持的表名），`scripts/purge_failure_stats.py` 与 `scripts/_common.py` 改为按字段名取值，不再 import `_HOURLY_TABLES` / `_HOURLY_ROLLUP_EXPRESSIONS`、也不按位置解包；SQL 文本与统计口径逐字节不变（COD-164）。
 
 - `scripts/cleanup_invalid_stats.py` 的内容拒绝兜底改下推查询：冻结判定从「整张 `access_freezes` 读进内存 + 逐组线性扫描」改为随组执行的 `EXISTS (provider, frozen_at BETWEEN ? AND ?)` 点查，并补 `idx_access_freezes_provider_frozen_at`（`SCHEMA_VERSION` 48，经 `migrate.py` 幂等补建）；冻结行只增不删，旧实现会随表增长越来越慢。判定口径、时间窗与删除结果不变（COD-162）。
 ### Fixed
 
+- 后台任务失败账本的 `entries()` 不再返回窗口外（`now - last_ts > window`，与累加/spread 同一条件）的过期条目：此前只有同 key 再次失败或任务跑成功才移除，一次失败后再没跑过的任务会永久留在 `/api/tasks` 的 `background_failures` 与健康摘要里，看起来像仍在失败。仅过滤读取结果，`record` / `clear` 与内部存储语义不变（COD-165）。
 - 整点对齐：`scripts/purge_failure_stats.py --days N` 的切点由秒级改为按整点向上对齐（与 `StatsCollector.purge_expired` 同口径，代价是最多多留 1 小时明细）；重算前对「仍有明细但条数少于现有汇总 `requests`」的残缺小时跳过 REPLACE 并打 warning，保留原汇总而不是写入被截断的值（COD-153）。
 - `minimax_code` 的「token 即将到期」告警每轮必报且永不恢复：该渠道 access token 寿命约 12h，而到期预警窗口默认 24h，凭证一签发就落在窗口内；上游 token 响应只给相对 `expires_in`、token 非 JWT，`token_issued_at` 恒为 0，`expiring_tokens` 的「寿命 ≤ 窗口则静音」（CodeArts 2h 凭证已用同一机制）因算不出寿命而失效，于是三份凭证每 30 分钟刷一条 warning。现在 `credential_from_token` 用 `expires_at - expires_in` 反推并落库 `issued_at`，`token_expiry.credential_token_times` 在该渠道没有 JWT `iat` 时回落读取显式 `issued_at`——寿命 12h ≤ 24h 窗口即静音；上游真正续期失败时仍走「需重新登录」→ 停用/池空告警，不会漏报。
 - `minimax_code` 的模型对外 id 与其余渠道收敛：桌面端目录只给短名（`M3.1-Flash` / `M3` / `M4`），此前会多出一条 `m3.1-flash`，与 trae / qoder / codebuddy / raccoon 的 `minimax-m3.1-flash` 是同一模型却分成两条条目；现在 `MODEL_SYNONYMS` 把它们并成 `minimax-m3.1-flash`（`m3` / `m4` 同理），旧 id 仍登记为别名可直连。

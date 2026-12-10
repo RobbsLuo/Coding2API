@@ -179,6 +179,34 @@ def test_query_overview_and_provider_cost(collector_query):
     assert rows["trae"]["cost_usd"] == pytest.approx(1.0)
 
 
+def test_overview_unpriced_requests_exposes_cost_unknown(collector_query):
+    """总览的 `unpriced_requests` = 同窗口 `usage_hourly_dim.cost_unknown` 的聚合值。
+
+    这是「成本为 0」与「真免费」的唯一区分点：拿 token 但价表无该模型的行算
+    未定价，零 token 的失败行（成本按构造为 0）不算。
+    """
+    collector, query, _db = collector_query
+    # 未定价且拿到 token → 计入
+    collector.record(username="u", provider="trae", model="unpriced", ok=True,
+                     input_tokens=10, output_tokens=5)
+    # 可定价 → 不计入
+    collector.record(username="u", provider="trae", model="glm-5.2", ok=True,
+                     input_tokens=10, output_tokens=5)
+    # 零 token 的失败行 → 成本按构造为 0，不算未定价
+    collector.record(username="u", provider="trae", model="unpriced", ok=False,
+                     error_type="upstream_blocked")
+    expected = _db.connect().execute(
+        "SELECT COALESCE(SUM(cost_unknown), 0) AS unknown "
+        "FROM usage_hourly_dim WHERE username = 'u'").fetchone()["unknown"]
+    assert expected == 1
+    assert query.overview(username="u")["unpriced_requests"] == expected
+    # 无未定价请求 → 0（不是 None：0 是「都定了价」这个事实）
+    assert query.overview(username="nobody")["unpriced_requests"] == 0
+    # 时间窗与成本同源：窗口内无未定价行即 0
+    now = int(time.time())
+    assert query.overview(username="u", since=now + 3600)["unpriced_requests"] == 0
+
+
 def test_query_cost_none_when_nothing_priced(collector_query):
     collector, query, _db = collector_query
     collector.record(username="u", provider="trae", model="unpriced", ok=True,
