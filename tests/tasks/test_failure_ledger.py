@@ -138,10 +138,14 @@ def test_expired_entry_not_counted_in_spread(tmp_path):
     ledger.record(task="quota_probe", credential_id="cred_bbbbbbbbbbbb",
                   kind=KIND_CREDENTIAL_DECRYPT)
     # 过期条目留在 _entries 里（不清理），但不参与 spread、也不影响同 key 重置。
-    decrypts = [e for e in ledger.entries() if e["kind"] == KIND_CREDENTIAL_DECRYPT]
-    assert [e["count"] for e in decrypts] == [1, 1]
-    assert all(entry["alerting"] is False for entry in decrypts)
+    stored = [e for e in ledger._entries.values()
+              if e["kind"] == KIND_CREDENTIAL_DECRYPT]
+    assert [e["count"] for e in stored] == [1, 1]
+    assert all(entry["alerting"] is False for entry in stored)
     assert alerts.count_all() == 0
+    # 但对外 `entries()` 只暴露窗口内那一条（COD-165：过期条目隐藏）。
+    visible = [e for e in ledger.entries() if e["kind"] == KIND_CREDENTIAL_DECRYPT]
+    assert [e["count"] for e in visible] == [1]
 
 
 def test_window_expiry_resets_count(tmp_path):
