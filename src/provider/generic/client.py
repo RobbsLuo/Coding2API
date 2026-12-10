@@ -330,6 +330,13 @@ class GenericProvider:
     # 必须是构造参数——写死成类属性会让多个实例在报表里合并成一格。
     id: str = "generic"
 
+    #: 引擎据此在流式请求出站前补 `stream_options.include_usage=true`。
+    #: `#anthropic` 协议实例的出口是 Messages 形状（不认该字段），故按实例
+    #: 的 `client.protocol` 判定——见 `base.carries_openai_stream_options`。
+    @property
+    def openai_stream_body(self) -> bool:
+        return self.client.protocol == "openai"
+
     # 可选能力标记：标准 OpenAI 端点自带 `/embeddings`，`create_embeddings`
     # 直接透传（含多实例）。路由只看这个标记（见 `base.supports_embeddings`）。
     # `#anthropic` 实例没有向量端点，由 `create_embeddings` 显式报协议违规

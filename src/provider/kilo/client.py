@@ -24,7 +24,7 @@ import copy
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 
@@ -193,6 +193,11 @@ class KiloProvider:
     pacer: Any | None = None
 
     id: str = "kilo"
+
+    #: 出口是原生 OpenAI `chat/completions`：引擎据此在流式请求出站前补
+    #: `stream_options.include_usage=true`（否则上游不回 usage，成本/配额全空）。
+    #: 见 `provider.base.carries_openai_stream_options`。
+    openai_stream_body: ClassVar[bool] = True
 
     def import_credential(self, raw: dict) -> dict:
         """无凭证渠道：忽略入参，落库空对象（凭证行只是调度占位）。"""

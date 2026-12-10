@@ -610,6 +610,12 @@ class Settings(BaseSettings):
     # （半截输出不可回滚，换号会把两个账号的内容拼给客户端）。默认 0 = 关闭，
     # 推荐 300。可热更。
     stream_idle_timeout_seconds: float = 0
+    # 流式 usage 注入：对 OpenAI 兼容渠道在出站前补
+    # `stream_options.include_usage=true`。上游只在该字段存在时才在末帧回
+    # usage（raccoon 实测：没有就完全没有），缺失会让成本/配额统计整列 NULL。
+    # 客户端显式传了 `include_usage` 就尊重它（setdefault 语义）；非 OpenAI
+    # 形状的出口不注入。个别上游对未知字段报错时可在管理台关掉。可热更。
+    stream_usage_include: bool = True
     # 短冷却「等待续上」（秒）：全池都在短冷却、没有立即可用候选时，若最短的
     # 剩余冷却不超过该值，则等待后重取一次（而不是直接 503）。等待期间不占
     # 在途租约，避免把并发请求堆成连接洪峰。默认 60：coding agent 收到 503

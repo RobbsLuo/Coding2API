@@ -30,6 +30,7 @@ EN_LABELS: dict[str, str] = {
     "model_tier_rules": "Pick model by request tier",
     "model_chat_min_intervals": "Per-model minimum interval (s)",
     "stream_first_event_timeout_seconds": "Stream first-event timeout (s)",
+    "stream_usage_include": "Inject stream usage",
     "stream_idle_timeout_seconds": "Stream idle timeout (s)",
     "short_cooldown_wait_seconds": "Short cooldown wait limit (s)",
     "nonstream_keepalive_seconds": "Non-streaming keepalive (s)",
@@ -193,6 +194,13 @@ EN_DESCRIPTIONS: dict[str, str] = {
                                           "timer. 0 = off; slow contexts can take 40-71s to "
                                           "first token, so the built-in default stays off. Set "
                                           "per deployment (60 recommended).",
+    "stream_usage_include": "Adds `stream_options.include_usage=true` to streaming requests "
+                            "for OpenAI-compatible channels, so upstream reliably reports usage "
+                            "in the final frame. Without it most channels report nothing and the "
+                            "cost column plus per-key daily quota checks stay NULL. An explicit "
+                            "value from the client is respected; Anthropic / Gemini shaped "
+                            "outbound bodies are not touched. Turn off if an upstream rejects "
+                            "unknown fields.",
     "stream_idle_timeout_seconds": "After frames were sent, cut the stream and end with an "
                                    "error frame when upstream stops sending: partial output "
                                    "cannot be rolled back, rotating would splice two accounts "

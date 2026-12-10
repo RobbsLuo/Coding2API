@@ -304,6 +304,10 @@ services:
       UPSTREAM_COMPLETE_TIMEOUT_SECONDS: ${UPSTREAM_COMPLETE_TIMEOUT_SECONDS:-600}
       # 流式首事件超时（秒）：出帧前长时间无数据帧就换号重试；0 关闭（推荐 60）
       STREAM_FIRST_EVENT_TIMEOUT_SECONDS: ${STREAM_FIRST_EVENT_TIMEOUT_SECONDS:-0}
+      # 流式 usage 注入：给 OpenAI 兼容渠道的流式请求补
+      # stream_options.include_usage=true（客户端显式传了就不动）；关掉可规避
+      # 个别上游对未知字段报错
+      STREAM_USAGE_INCLUDE: ${STREAM_USAGE_INCLUDE:-true}
       # 流式空闲超时（秒）：已出帧后长时间无数据只能以错误帧收尾；0 关闭（推荐 300）
       STREAM_IDLE_TIMEOUT_SECONDS: ${STREAM_IDLE_TIMEOUT_SECONDS:-0}
       # 短冷却「等待续上」（秒）：全池都在短冷却时最多等这么久再取一次；0 关闭
