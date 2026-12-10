@@ -636,3 +636,49 @@ def test_content_rejected_stays_out_of_success_rate(stats):
     rebuilt = query.overview(username="u")
     assert rebuilt["requests"] == 2 and rebuilt["success_rate"] == 0.5
     assert query.timeline(username="u", metric="success_rate")[-1]["trae"] == 0.5
+
+
+# --- 公开 rollup 契约（COD-164）：ops 脚本只依赖 hourly_rollup_spec ---------
+
+def test_hourly_rollup_spec_exposes_named_fields_for_known_tables():
+    """每张已知表都给出具名结构：表名、整行列、冲突键、逐列表达式齐备。"""
+    from src.stats.collector import (
+        _HOURLY_ROLLUP_EXPRESSIONS,
+        _HOURLY_TABLES,
+        hourly_rollup_spec,
+    )
+
+    for table, (columns, conflict) in _HOURLY_TABLES.items():
+        spec = hourly_rollup_spec(table)
+        assert spec.table == table
+        assert spec.columns == columns
+        assert spec.conflict_key == conflict
+        # 表达式与内部常量同源；业务上每列都必须有取值表达式
+        assert dict(spec.expressions) == _HOURLY_ROLLUP_EXPRESSIONS
+        assert set(columns) <= set(spec.expressions)
+
+
+def test_hourly_rollup_spec_is_immutable_and_cannot_be_positionally_unpacked():
+    """不可变 + 不可迭代：调用方只能按字段取值，杜绝按位置解包。"""
+    from dataclasses import FrozenInstanceError
+
+    from src.stats.collector import hourly_rollup_spec
+
+    spec = hourly_rollup_spec("usage_hourly")
+    with pytest.raises(FrozenInstanceError):
+        spec.columns = ()  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        spec.expressions["arm"] = "1"  # type: ignore[index]
+    with pytest.raises(TypeError):
+        iter(spec)  # type: ignore[call-overload]
+
+
+def test_hourly_rollup_spec_unknown_table_lists_supported():
+    """未知表名抛 ValueError，消息里列出支持的表名（脚本侧不吞异常）。"""
+    from src.stats.collector import hourly_rollup_spec
+
+    with pytest.raises(ValueError) as exc:
+        hourly_rollup_spec("usage_bogus")
+    message = str(exc.value)
+    assert "usage_bogus" in message
+    assert "usage_hourly" in message and "usage_hourly_dim" in message

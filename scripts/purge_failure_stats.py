@@ -124,24 +124,16 @@ def delete_groups(conn, *, provider: str | None = None,
     return conn.execute(f"DELETE FROM usage_events WHERE {where}", params).rowcount
 
 
-def _expressions() -> dict[str, str]:
-    """`collector` 的逐列 rollup 表达式（本脚本只读它，不改 collector 语义）。"""
-    from src.stats.collector import _HOURLY_ROLLUP_EXPRESSIONS
-
-    return _HOURLY_ROLLUP_EXPRESSIONS
-
-
-def _rollup_spec(table: str) -> tuple[tuple[str, ...], tuple[str, ...], str]:
-    """`(列清单, 冲突键清单, requests 聚合表达式)`，全部取自 `collector` 的常量。
+def _rollup_spec(table: str):
+    """`collector.hourly_rollup_spec(table)` 的薄封装（公开接口，不碰下划线常量）。
 
     校验必须与 rollup **同源同口径**：`requests` 不是 `COUNT(*)`（内容拒绝的
     明细只留明细、不进成功率分母），拿 COUNT(*) 去比 SUM(requests) 会在内容
-    拒绝存在时误判/漏判。
+    拒绝存在时误判/漏判。返回值是具名结构，调用方一律按字段取值，不按位置解包。
     """
-    from src.stats.collector import _HOURLY_TABLES
+    from src.stats.collector import hourly_rollup_spec
 
-    columns, conflict = _HOURLY_TABLES[table]
-    return (columns, conflict, _expressions()["requests"])
+    return hourly_rollup_spec(table)
 
 
 def _grouped_by_hour(conn, sql: str,
@@ -157,25 +149,25 @@ def doomed_groups(conn, where: str, params: list[object],
     `sync_hourly_guarded` 用它把「本脚本删掉的」与「别处早就删掉的」分开：
     只有 `现存明细 + 本次删除 == 汇总里的 requests` 时，缺额才有解释。
     """
-    _columns, conflict, requests = _rollup_spec(table)
-    keys = ", ".join(_expressions()[column] for column in conflict)
+    spec = _rollup_spec(table)
+    keys = ", ".join(spec.expressions[column] for column in spec.conflict_key)
     return _grouped_by_hour(
-        conn, f"SELECT {keys}, {requests} AS requests FROM usage_events "
-              f"WHERE {where} GROUP BY {keys}", params)
+        conn, f"SELECT {keys}, {spec.expressions['requests']} AS requests "
+              f"FROM usage_events WHERE {where} GROUP BY {keys}", params)
 
 
 def _hour_groups(conn, hours: tuple[int, int], table: str, *,
                  from_events: bool) -> dict[tuple, int]:
     """`hours` 区间内（明细 / 汇总行）按 rollup 的冲突键分组的 requests。"""
-    _columns, conflict, requests = _rollup_spec(table)
-    keys = ", ".join(_expressions()[column] for column in conflict)
+    spec = _rollup_spec(table)
+    keys = ", ".join(spec.expressions[column] for column in spec.conflict_key)
     if from_events:
         return _grouped_by_hour(
-            conn, f"SELECT {keys}, {requests} AS requests FROM usage_events "
-                  f"WHERE ts >= ? AND ts < ? GROUP BY {keys}",
+            conn, f"SELECT {keys}, {spec.expressions['requests']} AS requests "
+                  f"FROM usage_events WHERE ts >= ? AND ts < ? GROUP BY {keys}",
             (hours[0], hours[1] + 3600))
     return _grouped_by_hour(
-        conn, f"SELECT {', '.join(conflict)}, requests FROM {table} "
+        conn, f"SELECT {', '.join(spec.conflict_key)}, requests FROM {table} "
               f"WHERE hour_utc BETWEEN ? AND ?", hours)
 
 
@@ -210,7 +202,7 @@ def _save_hours(conn, hours: list[int]) -> dict[str, tuple[tuple[str, ...], list
     marks = ", ".join("?" * len(hours))
     saved = {}
     for table in _HOUR_TABLES:
-        columns = _rollup_spec(table)[0]
+        columns = _rollup_spec(table).columns
         saved[table] = (columns, conn.execute(
             f"SELECT {', '.join(columns)} FROM {table} "
             f"WHERE hour_utc IN ({marks})", hours).fetchall())

@@ -111,16 +111,16 @@ def hour_range(conn, where: str, params: list[object]) -> tuple[int, int] | None
 def _hourly_orphan_sql(table: str) -> str:
     """`table` 的孤儿行清理 SQL（`hours` 两个参数占位）。
 
-    分组键与明细侧的取值表达式都取自 `src.stats.collector` 里 rollup 用的
-    **同一份常量**（`_HOURLY_TABLES` 的冲突键 + `_HOURLY_ROLLUP_EXPRESSIONS`）：
+    分组键与明细侧的取值表达式都取自 `src.stats.collector` 的公开
+    `hourly_rollup_spec(table)`（rollup 用的同一份常量）：
     「重算时按什么分组」与「判定谁成了孤儿」必须同源，否则两套口径会静默分叉
     （`usage_hourly_dim` 就因为少这一步，删完明细后旧行永远留着重算前的数值）。
     """
-    from src.stats.collector import _HOURLY_ROLLUP_EXPRESSIONS, _HOURLY_TABLES
+    from src.stats.collector import hourly_rollup_spec
 
-    keys = _HOURLY_TABLES[table][1]
+    spec = hourly_rollup_spec(table)
     matches = "\n    AND ".join(
-        f"{_HOURLY_ROLLUP_EXPRESSIONS[column]} = {table}.{column}" for column in keys)
+        f"{spec.expressions[column]} = {table}.{column}" for column in spec.conflict_key)
     return (f"DELETE FROM {table} WHERE hour_utc BETWEEN ? AND ? AND NOT EXISTS ("
             f"\n  SELECT 1 FROM usage_events\n  WHERE {matches})")
 

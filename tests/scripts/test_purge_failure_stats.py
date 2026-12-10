@@ -534,3 +534,50 @@ def test_sync_hourly_guarded_noop_without_hours(db, capsys):
     assert PURGE.partial_hours(conn, None) == []
     assert PURGE.sync_hourly_guarded(conn, None) == []
     assert "warning:" not in capsys.readouterr().out
+
+
+# --- 公开契约钉死（COD-164）：脚本只用 collector.hourly_rollup_spec ---------
+
+def test_purge_does_not_import_collector_private_constants():
+    """脚本源码不再出现 collector 的私有常量名（契约守门）。"""
+    for name in ("_HOURLY_ROLLUP_EXPRESSIONS", "_HOURLY_TABLES"):
+        assert name not in Path(PURGE.__file__).read_text(encoding="utf-8")
+        assert name not in Path(load_script("_common").__file__).read_text(
+            encoding="utf-8")
+
+
+def test_generated_sql_bytes_match_public_spec(db):
+    """脚本生成的 SQL 与改动前逐字节一致（列/键/表达式组合钉死）。"""
+    from src.stats.collector import hourly_rollup_spec
+
+    conn = db[0].connect()
+    spec = hourly_rollup_spec("usage_hourly_dim")
+    keys = ", ".join(spec.expressions[c] for c in spec.conflict_key)
+    requests = spec.expressions["requests"]
+    expected_events = (
+        f"SELECT {keys}, {requests} AS requests FROM usage_events "
+        f"WHERE ok = 0 GROUP BY {keys}")
+    captured: list[str] = []
+    conn.set_trace_callback(captured.append)
+    PURGE.doomed_groups(conn, "ok = 0", [], "usage_hourly_dim")
+    conn.set_trace_callback(None)
+    assert captured[0] == expected_events
+    # usage_hourly 与 dim 只差冲突键/表达式，同一份模板逐字节可复现
+    assert keys != ", ".join(
+        hourly_rollup_spec("usage_hourly").expressions[c]
+        for c in hourly_rollup_spec("usage_hourly").conflict_key)
+
+
+def test_rollup_spec_reads_fields_not_positions(monkeypatch):
+    """collector 调整列顺序/冲突键后脚本跟着变：证明按字段取值、无位置耦合。"""
+    from dataclasses import replace as dc_replace
+
+    import src.stats.collector as collector_mod
+
+    real = collector_mod.hourly_rollup_spec
+    spec = real("usage_hourly_dim")
+    flipped = dc_replace(spec, columns=tuple(reversed(spec.columns)))
+    monkeypatch.setattr(collector_mod, "hourly_rollup_spec",
+                        lambda table: flipped)
+    assert PURGE._rollup_spec("usage_hourly_dim").columns == flipped.columns
+    assert PURGE._rollup_spec("usage_hourly_dim").conflict_key == spec.conflict_key

@@ -15,6 +15,7 @@
 ### Changed
 
 - 小浣熊签到改为上游现行的「网页端领取每日积分」：状态源 `setting_info.daily_point_claim`，`claimable` 时自动 `daily-claim/prepare` → `daily-claim`；`captcha_param` 只能带非空占位值（空串判 `400 100000`），验证码失败提示「需在网页端手动领取」并推次日，`alreadyClaimed` 按已签收、`503 claim_busy` 半小时后重试；未灰度账号回落 `daily_grant` 流水。新增可选侧车 `bridge/raccoon_captcha`（Playwright，宿主机原生运行）：配 `RACCOON_CAPTCHA_URL` 后遇 `1000201` 自动过滑块，失败仍回退手动。
+- 运维脚本不再依赖 collector 的私有常量：`src/stats/collector.py` 新增公开的 `hourly_rollup_spec(table)`（返回不可变 `HourlyRollupSpec`，字段 `table` / `columns` / `conflict_key` / `expressions`；未知表名抛 `ValueError` 并列出支持的表名），`scripts/purge_failure_stats.py` 与 `scripts/_common.py` 改为按字段名取值，不再 import `_HOURLY_TABLES` / `_HOURLY_ROLLUP_EXPRESSIONS`、也不按位置解包；SQL 文本与统计口径逐字节不变（COD-164）。
 
 ### Fixed
 
