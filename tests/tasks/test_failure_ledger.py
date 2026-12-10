@@ -387,3 +387,59 @@ async def test_runner_keeps_escalating_across_successful_rounds(repo):
     # 只诊断不处置：凭证条数与字段值不变
     assert db.connect().execute(
         "SELECT COUNT(*) AS n FROM credentials").fetchone()["n"] == before
+
+
+# ------------------- entries() 不淘汰过期条目（COD-165）：窗口外隐藏
+
+
+def test_entries_hides_expired_failures(tmp_path):
+    """窗口外条目不再出现在 `entries()`：任务没再跑过也不能一直红着。"""
+    clock = _Clock()
+    ledger, _alerts, _db = _ledger(tmp_path, now=clock, window_seconds=600)
+    ledger.record(task="quota_probe", credential_id="cred_1",
+                  kind=KIND_CREDENTIAL_DECRYPT, hint=DECRYPT_HINT)
+    assert len(ledger.entries()) == 1           # 窗口内保留
+    clock.now += 600
+    assert len(ledger.entries()) == 1           # 边界：恰等于窗口仍保留
+    clock.now += 1
+    assert ledger.entries() == []               # 严格大于窗口 → 隐藏
+
+
+def test_entries_shows_failure_again_after_window_record(tmp_path):
+    """窗口外被隐藏后再次 record 会重新可见（count 从 1 重来，语义不变）。"""
+    clock = _Clock()
+    ledger, _alerts, _db = _ledger(tmp_path, now=clock, window_seconds=600)
+    ledger.record(task="refresh", credential_id="cred_1",
+                  kind=KIND_CREDENTIAL_DECRYPT, hint=DECRYPT_HINT)
+    clock.now += 601
+    assert ledger.entries() == []
+    # 过滤只发生在读取：内部记录仍在，clear 照旧能清掉它
+    ledger.record(task="refresh", credential_id="cred_1",
+                  kind=KIND_CREDENTIAL_DECRYPT, hint=DECRYPT_HINT)
+    entry = ledger.entries()[0]
+    assert entry["count"] == 1 and entry["last_ts"] == int(clock.now)
+
+
+def test_entries_filter_does_not_change_clear_semantics(tmp_path):
+    """`entries()` 过滤不物理淘汰：窗口外条目仍由 `clear` 按原口径清除。"""
+    clock = _Clock()
+    ledger, _alerts, _db = _ledger(tmp_path, now=clock, window_seconds=600)
+    ledger.record(task="quota_probe", credential_id="cred_1",
+                  kind=KIND_CREDENTIAL_DECRYPT, hint=DECRYPT_HINT)
+    clock.now += 601
+    assert ledger.entries() == []
+    assert ledger.clear(task="quota_probe", keep_since=clock.now) == 1
+    assert ledger.entries() == []
+
+
+def test_spread_ignores_credentials_expired_outside_window(tmp_path):
+    """spread 与 entries 同一窗口条件：窗口外的兄弟凭证不再推动升级。"""
+    clock = _Clock()
+    ledger, alerts, _db = _ledger(tmp_path, now=clock, window_seconds=600)
+    ledger.record(task="quota_probe", credential_id="cred_aaa",
+                  kind=KIND_CREDENTIAL_DECRYPT)
+    clock.now += 601
+    ledger.record(task="quota_probe", credential_id="cred_bbb",
+                  kind=KIND_CREDENTIAL_DECRYPT)
+    assert alerts.count_all() == 0      # 只剩 1 个凭证在窗口内，不够波及 2 个
+    assert len(ledger.entries()) == 1
