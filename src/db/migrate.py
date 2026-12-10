@@ -149,7 +149,10 @@ SCHEMA_NAME = "schema.sql"
 # 生效），无需迁移动作；老库升级后该特性从空缓存开始，未命中仍是 400。
 # 48：access_freezes 补 (provider, frozen_at) 索引，供清理脚本的白打兜底按
 # 「渠道 + 时间窗」点查（旧索引最左列是 subject，吃不到）。只加索引，不改语义。
-SCHEMA_VERSION = 48
+# 49：usage_events / usage_hourly / usage_hourly_dim 新增 cache_creation_tokens
+# （Anthropic 口径的缓存写入 token，成本按 cache_write 单价单独估算）。老库补
+# 列后历史行为 NULL / 0 =「未采集」，不回溯重算（历史成本数值保持不变）。
+SCHEMA_VERSION = 49
 
 # (表, 列定义)：历史库升级时逐条补列
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -168,6 +171,11 @@ _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     # 「未采集」，查询侧对 cached_known>0 的行回退用 input_tokens（见 query.py）；
     # 不回填历史数据，下次 rollup 自然按明细重算。
     ("usage_hourly", "cached_input_tokens INTEGER NOT NULL DEFAULT 0"),
+    # 缓存写入 token（Anthropic 口径）：明细可空（NULL=上游未上报），小时汇总
+    # 补 0 参与累加。不回填历史，下次 rollup 按明细自然重算。
+    ("usage_events", "cache_creation_tokens INTEGER"),
+    ("usage_hourly", "cache_creation_tokens INTEGER NOT NULL DEFAULT 0"),
+    ("usage_hourly_dim", "cache_creation_tokens INTEGER NOT NULL DEFAULT 0"),
     # 成长中心最近一次运行结果（列表页直接显示，不必再查 events 表）
     ("credentials", "growth_last_run_at INTEGER"),
     ("credentials", "growth_last_result TEXT"),

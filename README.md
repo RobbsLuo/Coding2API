@@ -155,7 +155,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 2. **归一键**：剥免费档标记（`-free` / `free` 路径段）与命名空间前缀（含小浣熊 `sn-`）→ slug 化。列表按它判同模型、合并；聚合身份键再**删掉多余的分隔符**（`-` / `_` / `.` / 空白）比较（`hy4flash` = `hy4-flash`、`kimi-k3-1-pro` = `kimi-k3.1-pro`），对外 id 仍保留原写法。
 3. **展示名**：可读文本（`LongCat 2.5 Preview`）；上游给就用，否则从原代号派生，品牌写法从官方。
 
-`GET /v1/models` 的 `id` 全是归一键；转发自动换回原代号，`by_provider.{渠道}.raw_id` 可见。**三种写法都能请求**（少写 / 多写 / 换分隔符也行，`hy4flash` ↔ `hy4-flash`、`kimi-k3-1-pro` ↔ `kimi-k3.1-pro`）；同渠道内归一键重复 → 退回原代号。上游按快照日挂 id 的渠道（CodeArts 的 `deepseek-v4.1-flash-1017`）在发现阶段就把展示名收敛到通用名，列表里只有 `deepseek-v4.1-flash` 一条，转发仍发上游那条 id。embedding 条目额外带 `type: "embedding"`（chat 条目不发该字段，历史形状逐字节不变），RAG 客户端可据此筛出向量模型。条目可选带 `cost {input, output, cache_read}`（USD / 百万 token）与 `reasoning_efforts`。上下文 / 输出上限同值双发：本仓字段 `max_input_tokens` / `max_output_tokens` + OpenRouter 风格别名 `context_length` / `max_completion_tokens`（源字段缺省时不发别名）。
+`GET /v1/models` 的 `id` 全是归一键；转发自动换回原代号，`by_provider.{渠道}.raw_id` 可见。**三种写法都能请求**（少写 / 多写 / 换分隔符也行，`hy4flash` ↔ `hy4-flash`、`kimi-k3-1-pro` ↔ `kimi-k3.1-pro`）；同渠道内归一键重复 → 退回原代号。上游按快照日挂 id 的渠道（CodeArts 的 `deepseek-v4.1-flash-1017`）在发现阶段就把展示名收敛到通用名，列表里只有 `deepseek-v4.1-flash` 一条，转发仍发上游那条 id。embedding 条目额外带 `type: "embedding"`（chat 条目不发该字段，历史形状逐字节不变），RAG 客户端可据此筛出向量模型。条目可选带 `cost {input, output, cache_read, cache_write}`（USD / 百万 token；缓存两项在上游未声明价时回落 `input` 单价，成本估算同此口径）与 `reasoning_efforts`。上下文 / 输出上限同值双发：本仓字段 `max_input_tokens` / `max_output_tokens` + OpenRouter 风格别名 `context_length` / `max_completion_tokens`（源字段缺省时不发别名）。
 
 - **自定义别名**（`MODEL_ALIASES`，可热更）：`对外名=模型@渠道;对外名2=模型`，`@渠道` 可省。列表与请求解析共用一份，条目带 `custom_alias: true`；撞名 / 目标不存在 / 渠道不持有 → 该段 ERROR 跳过。无别名链。
 - **按请求特征分档选模型**（`MODEL_TIER_RULES`，可热更）：`档位[:参数]=模型;…`，档位 `background:512`（`max_tokens` ≤ 512 的标题 / 摘要类请求）、`think`（客户端显式要求思考）、`long_context:64000`（估算 prompt token 达阈值）。命中即把该请求解析到档位指定的模型（可带 `@渠道`），再照常走原选号流程——一次会话里的小请求不再与主推理吃同一档额度。目标模型在本部署无**可选**凭证（硬禁用 / 暂停 / 账号级模型白名单排除，与选号同口径）时回落原模型并记 warning；留空 = 不分档，行为与改动前逐请求一致。
@@ -444,7 +444,7 @@ claude
 - **鉴权**：`x-api-key` 与 `Authorization: Bearer` 都接受（`/v1/models` 同）。
 - **模型名**：`GET /anthropic/v1/models` 返回 `anthropic/<渠道>/<模型>` 合成 id 列表（Anthropic 形状，`limit` 默认全量；被 `limit` 截断时 `has_more` 转 `true` 表示还有下一页；`after_id` / `before_id` 仍忽略，不做游标分页）——base 指 `.../anthropic` 时 Claude Code 直接列出合成 id，无需手填 `ANTHROPIC_MODEL`；要强制指定渠道再手填 `ANTHROPIC_MODEL=anthropic/<渠道>/<模型>`（base 指根路径时 `/v1/models` 仍是扁平名，也没有合成 id）；`<渠道>` 即 `模型@渠道` 里的渠道 key（`codebuddy` / `trae` / `kilo` / `generic`，或 `GENERIC_CHANNELS` 里配的实例名），id 原样提交给 `/v1/messages` 就会钉死该渠道。
 - **流式**：`message_start` → `content_block_*` → `message_delta` → `message_stop`，无 `[DONE]`；thinking 块在 `content_block_stop` 前补 `signature_delta`。
-- **缓存命中**：usage 拆两笔——`input_tokens` 只计未命中，命中另记 `cache_read_input_tokens`。
+- **缓存命中**：usage 拆两笔——`input_tokens` 只计未命中，命中另记 `cache_read_input_tokens`；上游报 `cache_creation_input_tokens` 时同样从 `input_tokens` 扣除并单列（未报则不补 0 占位）。
 - **`count_tokens`**：本地估算，不转发。**图片**：`image` 块归一为 chat `image_url`。
 - **不支持 → 400**：`document` 块、`source.type=file`、Anthropic 服务端工具。
 - **`cache_control` 透传**（默认开）：落点同 Anthropic（`system`、内容块、`tool_result` / `tool_calls` 顶层、`tools` 顶层），只校验结构。实测 codebuddy / codebuddy_intl / trae / qoder / codearts / kilo 接受；zen 因上游 `403 FreeTierError`、officeace / 小浣熊 / 灵犀因探针环境无凭证，均记为**无法验证**（三态口径与逐家依据见 `PROPOSAL.md` §7.1）。脚本 `scripts/probe_cache_control.py`（默认干跑，真实出站需 `--real-upstream`）。

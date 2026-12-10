@@ -102,19 +102,20 @@ def test_build_table_first_wins():
 # ------------------------------------------------------------ 价表构建
 
 def test_build_price_table_converts_per_token_to_per_million():
-    """上游按 USD/token 给字符串小数 → 转 USD/百万 token。cache_read 缺失按
-    input 原价（不打折也不免费）；completion 缺失按 0。"""
+    """上游按 USD/token 给字符串小数 → 转 USD/百万 token。cache_read / cache_write
+    缺失按 input 原价（不打折也不免费）；completion 缺失按 0。"""
     raw = {"data": [
         {"id": "z-ai/glm-5.3", "name": "Z.ai: GLM 5.3",
          "pricing": {"prompt": "0.000000039", "completion": "0.0000048",
-                     "input_cache_read": "0.000000038"}},
+                     "input_cache_read": "0.000000038",
+                     "input_cache_write": "0.0000000488"}},
         {"id": "ok/no-cache", "name": "No Cache",
          "pricing": {"prompt": "0.000001"}},
     ]}
     table = build_price_table(raw)
-    assert table["glm-5.3"] == pytest.approx((0.039, 4.8, 0.038))
-    # 展示名一路也能查；无缓存价 → 按 input 原价（1.0），无输出价 → 0
-    assert table["no-cache"] == pytest.approx((1.0, 0.0, 1.0))
+    assert table["glm-5.3"] == pytest.approx((0.039, 4.8, 0.038, 0.0488))
+    # 展示名一路也能查；无缓存读/写价 → 均按 input 原价（1.0），无输出价 → 0
+    assert table["no-cache"] == pytest.approx((1.0, 0.0, 1.0, 1.0))
 
 @pytest.mark.parametrize("raw", [None, [], "x", 5, {}, {"data": "not-a-list"}])
 def test_build_price_table_non_dict_or_bad_data_is_empty(raw):
@@ -140,4 +141,4 @@ def test_build_price_table_skips_bad_entries():
     # 数值 prompt = 1（USD/token）→ 1e6 USD/百万 token
     table = build_price_table(raw)
     assert set(table) == {"good"}
-    assert table["good"] == pytest.approx((1e6, 2e6, 1e6))
+    assert table["good"] == pytest.approx((1e6, 2e6, 1e6, 1e6))

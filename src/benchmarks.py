@@ -184,11 +184,12 @@ def _select_entries(raw: Any) -> list[Mapping[str, Any]]:
 
 
 def _price_of(item: Mapping[str, Any]) -> PriceRecord | None:
-    """`pricing` block → `(input, output, cache_read)`；无输入价时 None。
+    """`pricing` block → `(input, output, cache_read, cache_write)`；无输入价时 None。
 
     上游按 **USD / token** 给字符串小数（`"0.000000039"`），这里乘 1e6 转成
     与 models.dev 一致的「USD / 百万 token」。cache_read 缺失按 input 原价
-    （与成本估算公式同口径）。
+    （与成本估算公式同口径）；cache_write 缺失同样回落 input 原价——上游按
+    1.25x 计费的写入 token 按原价估，宁可高估也不丢成免费。
     """
     pricing = item.get("pricing")
     if not isinstance(pricing, dict):
@@ -199,11 +200,14 @@ def _price_of(item: Mapping[str, Any]) -> PriceRecord | None:
     price_out = _as_number(pricing.get("completion")) or 0.0
     cache_read = _as_number(pricing.get("input_cache_read"))
     cached_price = price_in if cache_read is None else cache_read
-    return (price_in * 1e6, price_out * 1e6, cached_price * 1e6)
+    cache_write = _as_number(pricing.get("input_cache_write"))
+    written_price = price_in if cache_write is None else cache_write
+    return (price_in * 1e6, price_out * 1e6, cached_price * 1e6,
+            written_price * 1e6)
 
 
 def build_price_table(raw: Any) -> PriceTable:
-    """OpenRouter 原始 JSON → `{候选键: (input, output, cache_read)}`。
+    """OpenRouter 原始 JSON → `{候选键: (input, output, cache_read, cache_write)}`。
 
     与能力表同一批候选键：价格与分数挂在同一模型的不同字段上，键口径必须一致
     才能「同一次匹配同时拿到价格与分数」。
@@ -336,10 +340,12 @@ def build_model_catalog(raw: Any) -> ModelCatalog:
         input_modalities = _as_str_list(architecture.get("input_modalities"))
         parameters = set(_as_str_list(item.get("supported_parameters")))
         cutoff = _as_date(item.get("knowledge_cutoff"))
-        price_in, price_out, cache_read = price
-        raw_cache_write = (
-            _as_number(item.get("pricing").get("input_cache_write"))
-            if isinstance(item.get("pricing"), dict) else None)
+        price_in, price_out, cache_read, _cache_write = price
+        pricing = item.get("pricing")
+        # 目录里保留「上游没声明」= null（页面显示 —）：价表那条回落 input 的
+        # 兜底只用于成本估算，不在展示层冒充真实刊例价。
+        raw_cache_write = (_as_number(pricing.get("input_cache_write"))
+                           if isinstance(pricing, dict) else None)
         catalog[names[0]] = {
             "id": names[0],
             "name": _as_str(item.get("name")),
@@ -421,7 +427,8 @@ def _valid_prices(raw: Any) -> PriceTable:
     for model, price in raw.items():
         if not isinstance(model, str) or not model:
             continue
-        if not isinstance(price, (list, tuple)) or len(price) != 3:
+        # 三元组（老快照）与四元组都接受：缺 cache_write 的项在定价时回落 input
+        if not isinstance(price, (list, tuple)) or len(price) not in (3, 4):
             continue
         numbers = tuple(_as_number(value) for value in price)
         if any(value is None for value in numbers):

@@ -911,6 +911,9 @@ class Usage:
     output_tokens: int | None = None
     reasoning_tokens: int | None = None
     cached_tokens: int | None = None   # 输入中命中缓存的 token（上游可选，缺省 None）
+    # 输入中**写入**缓存的 token（Anthropic 口径 `cache_creation_input_tokens`）。
+    # 上游按更高单价（通常 1.25x input）计费，缺省 None = 未上报，**不推算**。
+    cache_creation_tokens: int | None = None
     # 供**积分/成本估算**使用的有效命中数：上游不报缓存时由 provider 按假定
     # 比例推算（如 TRAE）。只影响定价，不落 `usage_events.cached_tokens`
     # ——报表仍显示上游真值/未上报。None = 用 cached_tokens。
