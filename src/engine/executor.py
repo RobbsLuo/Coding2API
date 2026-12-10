@@ -425,6 +425,14 @@ class ExecutorDeps:
     # 到期的凭证先只放 1 个在途请求，成功后再全量回池；None 表示不启用
     # （向后兼容，届时到期即全量回池）。
     half_open: Any | None = None
+    # 延迟档（src/engine/latency.py 的 LatencyRanking）：选号前按**当前模型**
+    # 聚合最近窗口内的 p50 延迟（数据源是 usage_events 已有列），注入
+    # `Candidate` 之后的排序键。None = 未装配（此时恒关闭）。**开关与聚合层
+    # 分开传**：零参 callable 时每次选号现读（热更），所以生产装配传
+    # `latency_enabled=lambda: runtime.latency_routing_enabled`，管理台改完
+    # 下一个请求即生效；标量 True/False 用于测试与向后兼容。
+    latency: Any | None = None
+    latency_enabled: Any = False
     # 出站剥离思考内容：真值 → 丢掉 `EventKind.REASONING` 事件（三个出口
     # 一致生效，流式/非流式都覆盖）。**只过滤响应、不改请求体**：上游仍照常
     # 思考（reasoning_effort 原样透传），只是不交给客户端。零参 callable 时
@@ -3209,7 +3217,9 @@ class Executor:
         guard = self._deps.half_open
         while usable:
             credential_id = (self._sticky(usable, tried, affinity_id)
-                             or self._deps.scheduler.select(usable, tried, now))
+                             or self._deps.scheduler.select(
+                                 usable, tried, now,
+                                 latency_ranks=self._latency_ranks(target.model)))
             if credential_id is None:
                 return None
             if guard is None:
@@ -3226,6 +3236,19 @@ class Executor:
             usable = [c for c in usable
                       if c.credential_id != credential_id]
         return None
+
+    def _latency_ranks(self, model: str) -> dict[str, float] | None:
+        """当前模型的延迟档：`{credential_id: p50 毫秒}`；关闭/未装配则 None。
+
+        归一模型名与成功统计行写入的 `model` 列同口径，聚合才能对上同一批样本。
+        聚合层自带短 TTL 缓存，这里只负责一次字典查询，选号热路径零额外开销。
+        开关每次现读（`live`），管理台热更后下一个请求即生效；关闭时直接返回
+        None，连聚合层都不查——排序退回到原链，与改动前逐字节一致。
+        """
+        source = self._deps.latency
+        if source is None or not live(self._deps.latency_enabled)():
+            return None
+        return source.p50_for(model)
 
     def _half_open_key(self, candidate, target: ModelTarget,
                        now: int) -> tuple[str, str] | None:

@@ -13,7 +13,7 @@
 ## 特性
 
 - **多协议出口**：`/v1/chat/completions`（流式 / 非流式）、`/v1/completions`、`/v1/responses`（Codex CLI）、`/v1/messages`（Claude Code）、`/v1beta/models/{m}:{generateContent,streamGenerateContent}`（Gemini SDK）、`/v1beta/openai/models`（Gemini SDK 走 OpenAI 兼容 base_url 时列模型）、`/v1/embeddings`、`/v1/models`、`/v1/user/balance`、内置检索 `/v1/tools/search` + `/v1/fetch`（另有 Codex CLI 形状的 `/v1/alpha/search`）。
-- **统一调度**：扁平名按健康度选号，`模型@渠道` 强制。顺序：免费渠道 → 在途最少 → 到期额度（36h 主窗口，打平比 7 天）→ 健康度 / 分级冷却 → 同分按 id。凭证**权重**（`-1000..1000`）只在同一健康档内重排；目录里的 x0 按最近 24h 实测扣费校准。模型级限流只避让该模型；多轮对话粘同一凭证。
+- **统一调度**：扁平名按健康度选号，`模型@渠道` 强制。顺序：免费渠道 → 在途最少 → 到期额度（36h 主窗口，打平比 7 天）→ 健康度 / 分级冷却 → **同分内延迟档（默认关）** → 剩余积分 → 同分按 id。凭证**权重**（`-1000..1000`）只在同一健康档内重排；目录里的 x0 按最近 24h 实测扣费校准。模型级限流只避让该模型；多轮对话粘同一凭证。
 - **凭证池与角色**：admin 维护、全员共享、`APP_SECRET` 加密入库；设备码 / OAuth 登录、多账号切换、额度探测、签到、token 预刷新。三角色 `admin` / `operator` / `viewer`，一次性激活、首登改密、改角色 / 停用即时吊销会话，登录与写操作留审计。
 - **模型列表按凭证加载**：只列有可用凭证的渠道，无幽灵模型；目录落盘，重启即用。
 - **脱敏统计**：不存对话；明细 45 天、小时汇总永久；按人 / 渠道 / 模型 / 凭证可视化；成本按 OpenRouter 刊例价估算；明细走 SSE。月度账单（`operator` 起）按月按人 / 按 Key 汇总，CSV / JSONL 导出并写审计。
@@ -551,6 +551,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 - **凭证批量导出** `POST /api/credentials/export`（`{ids: [...]}`，≤200 条）：输出 `{credentials: [...], failed: [...]}`，条目与「批量导入」同形，可原样回灌；逐条隔离（解密失败 / 不存在只进 `failed`，带受控原因），与单条 `/export` 同一脱敏（去 `web_cookie` / `password`）、同一 `credential.export` 审计、`no-store`。
 - **并发编辑冲突**：编辑端点带 `expected_updated_at`（列表每行已返回），不匹配回 `409 credential_conflict` 并附当前行快照；管理台提示「已被他人修改，请刷新」。版本号只在**人工编辑**时推进，后台轮询/冷却写入不推进，所以打开着的编辑页不会被自己刷成过期。
 - **在途上限** `MAX_INFLIGHT_PER_CREDENTIAL`（默认 0 = 不限，可热更）：同一凭证并发达到该值后不再参与选号；计数进程内，租约在请求结束时释放，另有 600s TTL 兜底。**兼作负载键**：插在「免费优先」之后、到期额度之前 → 并发自动摊到空闲号。
+- **延迟档** `LATENCY_ROUTING_ENABLED`（默认 **false** = 关闭，可热更）：开启后在同一健康档、同分凭证之间按**最近窗口内 p50 延迟升序**（快者优先）选号，插在剩余积分之后、`credential_id` 之前——即延迟仍压不过免费优先 / 在途 / 到期额度 / 健康度，`credential_id` 仍是最终兜底。口径：只读 `usage_events` 已有的 `latency_ms`（**只算 `ok=1` 的成功请求**，失败耗时是超时路径不代表正常速度），按**模型 + 凭证**聚合（跨模型比延迟无意义），用中位数而非均值（一两条超时不会拉偏）；窗口 `LATENCY_WINDOW_SECONDS`（默认 1800s，≤0 = 无数据）、样本阈值 `LATENCY_MIN_SAMPLES`（默认 5，不足视为无数据并排在有样本之后）。聚合结果按模型做 30s 进程内缓存，不加表、不加列、不改 schema。关闭时排序键逐字节不变。cost-based 路由（价表已在 `src/pricing.py` / `src/benchmarks.py`）留作后续。
 - **耗尽语义**：候选全因限额 / 在途跳过 → `no_healthy_credential` 503；模型级冷却 → `model_unavailable`；上游限流 / 额度类冷却统计记 `rate_limit`（对外码仍是 `no_healthy_credential`）。
 
 ### 凭证池界面

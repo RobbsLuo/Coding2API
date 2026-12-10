@@ -844,3 +844,46 @@ def test_credit_with_balance_left_is_account_level_for_other_providers():
     out = Scheduler().note_error(cand(provider="trae", quota_remaining=10),
                                  ErrKind.CREDIT, NOW, model="m")
     assert out.cooling_until == next_credit_reset(NOW)
+
+
+# ------------------------------------------------------------------ 延迟档
+
+
+def test_select_latency_ranks_reorder_within_same_score():
+    """延迟档：同健康档同分内按 p50 升序（快者优先），credential_id 仍是兜底。"""
+    pool = [cand("slow", health=90), cand("fast", health=90)]
+    # 无延迟数据（None / 空表）：退回 credential_id 兜底，顺序与关闭时一致
+    assert Scheduler().select(pool, set(), NOW) == "fast"
+    assert Scheduler().select(pool, set(), NOW, latency_ranks={}) == "fast"
+    # 有数据：p50 小者优先，压过 id 字典序
+    assert Scheduler().select(pool, set(), NOW,
+                              latency_ranks={"slow": 900.0, "fast": 120.0}) == "fast"
+    assert Scheduler().select(pool, set(), NOW,
+                              latency_ranks={"slow": 90.0, "fast": 800.0}) == "slow"
+
+
+def test_select_latency_without_samples_sorts_after_sampled():
+    """样本不足（聚合层不返回该键）排在有样本的之后，即使它 id 更靠前。"""
+    pool = [cand("aaa", health=90), cand("zzz", health=90)]
+    assert Scheduler().select(pool, set(), NOW,
+                              latency_ranks={"zzz": 500.0}) == "zzz"
+
+
+def test_select_latency_never_crosses_health_tier_or_expiry():
+    """延迟是偏好不是准入：健康度更差、到期积分更多的号不能靠延迟越过。"""
+    pool = [cand("known", health=90), cand("unknown", health=None)]
+    assert Scheduler().select(pool, set(), NOW,
+                              latency_ranks={"known": 5000.0, "unknown": 1.0}) == "known"
+    expiring = [cand("steady", health=90),
+                cand("burn", health=90, expiry_ladder=[(NOW + 600, 100.0)])]
+    assert Scheduler().select(expiring, set(), NOW,
+                              latency_ranks={"steady": 1.0, "burn": 900.0}) == "burn"
+
+
+def test_select_latency_default_off_is_byte_identical():
+    """开关关闭（latency_ranks=None）时排序键与改动前逐字节一致。"""
+    pool = [cand("b", health=90, quota_remaining=5.0),
+            cand("a", health=90, quota_remaining=5.0),
+            cand("c", health=90, quota_remaining=9.0)]
+    assert Scheduler().select(pool, set(), NOW) == "c"
+    assert Scheduler().select(pool, set(), NOW, latency_ranks=None) == "c"

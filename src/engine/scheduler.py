@@ -397,7 +397,8 @@ class Scheduler:
     # ---------------------------------------------------------------- 选号
 
     def select(self, candidates: Iterable[Candidate], tried: set[str],
-               now: int) -> str | None:
+               now: int, *,
+               latency_ranks: Mapping[str, float] | None = None) -> str | None:
         """返回应使用的 credential_id；无可用的返回 None。
 
         排序规则：**免费优先**（候选中存在 x0 免费渠道时，免费渠道整体排前；
@@ -432,6 +433,12 @@ class Scheduler:
         稳定重排（权重高者优先），再接回其余档。因此高权重能压过免费优先 /
         在途分摊 / 到期额度，但永远不能让 exhausted 或 unknown 的号越过 known
         档——权重是偏好，不是准入条件。全 0（默认）时排序与无该字段时一致。
+
+        **延迟档**（`latency_ranks`，默认 None = 关闭）：`{credential_id: p50 毫秒}`，
+        由调用方按**当前模型**聚合后注入（数据源见 `engine/latency.py`）。插在
+        剩余积分之后、credential_id 之前——即同健康档同分内先比延迟，样本不足/
+        无数据的凭证排在有样本的之后，credential_id 仍是最终兜底。None 或空表
+        时该键恒为同一值，排序与关闭时逐字节一致。
         """
         pool = [
             c for c in candidates
@@ -450,7 +457,9 @@ class Scheduler:
                            -c.expiry_credits(now, primary),
                            -c.expiry_credits(now, secondary),
                            _rank(c.health), -(_health_value(c.health)),
-                           -_remaining_value(c.quota_remaining), c.credential_id),
+                           -_remaining_value(c.quota_remaining),
+                           _latency_rank(c.credential_id, latency_ranks),
+                           c.credential_id),
         )
         # 管理员权重只调整**同一健康分档内**的次序：先把该档按权重稳定重排，
         # 再接回其余档。这样默认（全 0）时排序与补该列前逐字节一致，也永远
@@ -711,6 +720,21 @@ def _remaining_value(remaining: float | None) -> float:
     （见 `expiring_credits`），此处沿用同一口径。
     """
     return remaining if remaining is not None else 0.0
+
+
+def _latency_rank(credential_id: str,
+                  ranks: Mapping[str, float] | None) -> tuple[int, float]:
+    """延迟档排序键：(无样本=1, 0.0) 恒排在有样本的 (0, p50) 之后。
+
+    `ranks` 为 None（未装配 / 开关关闭）时全部返回同一值——排序退回到
+    `credential_id` 兜底，与加延迟档之前逐字节一致。p50 升序即快者优先。
+    """
+    if not ranks:
+        return (1, 0.0)
+    value = ranks.get(credential_id)
+    if value is None:
+        return (1, 0.0)
+    return (0, float(value))
 
 
 def _weight_value(weight: int | None) -> int:

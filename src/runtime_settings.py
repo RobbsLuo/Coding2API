@@ -184,6 +184,18 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
     HotSetting("quota_expiry_secondary_window_seconds", int, "到期积分次窗口（秒）",
                "主窗口打平（含都为 0）时才参与比较；主窗口 ≤0 时本项自动失效。",
                minimum=0, group="affinity"),
+    HotSetting("latency_routing_enabled", bool, "延迟优先选号",
+               "开启后在同一健康档同分凭证之间按最近窗口内的 p50 延迟升序选号"
+               "（快者优先，样本不足的排在有样本之后，credential_id 仍为兜底）；"
+               "默认关闭 = 排序键与改动前逐字节一致。数据源是 usage_events 已有的"
+               " latency_ms（只算成功请求），不加表不加列。", group="affinity"),
+    HotSetting("latency_window_seconds", int, "延迟聚合窗口（秒）",
+               "延迟档只看该时间窗内的成功请求；≤0 = 空窗口（视为无延迟数据，"
+               "排序回落到原链）。默认 1800（30 分钟）。", minimum=0,
+               group="affinity"),
+    HotSetting("latency_min_samples", int, "延迟样本阈值",
+               "窗口内成功样本少于该值的凭证视为无数据，排在有样本的之后；"
+               "默认 5。", minimum=1, group="affinity"),
     HotSetting("conversation_sticky_seconds", int, "会话粘性 TTL（秒）",
                "同一对话的多轮请求固定用同一凭证；≤0 关闭粘性。",
                group="affinity"),
@@ -964,6 +976,18 @@ class RuntimeSettings:
     @property
     def quota_expiry_secondary_window_seconds(self) -> int:
         return int(self.get("quota_expiry_secondary_window_seconds"))
+
+    @property
+    def latency_routing_enabled(self) -> bool:
+        return bool(self.get("latency_routing_enabled"))
+
+    @property
+    def latency_window_seconds(self) -> int:
+        return int(self.get("latency_window_seconds"))
+
+    @property
+    def latency_min_samples(self) -> int:
+        return int(self.get("latency_min_samples"))
 
     @property
     def context_compress_enabled(self) -> bool:
