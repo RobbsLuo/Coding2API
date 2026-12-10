@@ -490,6 +490,79 @@ describe("SettingsPage", () => {
     });
   });
 
+  it("后台失败聚合：按次数降序渲染 name/label 与次数", async () => {
+    mockAll();
+    renderPage(<SettingsPage />);
+    await settle();
+
+    const block = screen.getByTestId("background-failures");
+    // 总数摘要：2 项 / 3 次（count 1 + 2）
+    expect(block).toHaveTextContent("2 项 / 3 次");
+    const rows = within(block).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    // count 2 的排在前，count 1 的在后
+    expect(rows[0]).toHaveTextContent("每日签到");
+    expect(rows[0]).toHaveTextContent("凭证池");
+    expect(rows[0]).toHaveTextContent("失败 2 次");
+    expect(rows[1]).toHaveTextContent("额度探测");
+    expect(rows[1]).toHaveTextContent("凭证 cred_aaa111");
+    expect(rows[1]).toHaveTextContent("credential_decrypt");
+    expect(rows[1]).toHaveTextContent("失败 1 次");
+    // 未达阈值的条目不算「告警中」
+    expect(within(block).queryByText("告警中")).not.toBeInTheDocument();
+    // 后端下发的 hint 直接展示（诊断提示）
+    expect(rows[1]).toHaveTextContent("解密失败：密钥可能已更换");
+  });
+
+  it("后台失败聚合：字段缺失或空数组时整块隐藏，其余区块照常", async () => {
+    const tasks = tasksBody();
+    delete tasks.background_failures;
+    mockFetch({
+      "/api/settings": () => jsonResponse(body()),
+      "/api/tasks": () => jsonResponse(tasks),
+    });
+    renderPage(<SettingsPage />);
+    await settle();
+    expect(screen.queryByTestId("background-failures")).not.toBeInTheDocument();
+    // 任务卡与配置项仍在
+    expect(screen.getByTestId("task-quota_probe")).toBeInTheDocument();
+    expect(screen.getByTestId("setting-quota_probe_minutes")).toBeInTheDocument();
+  });
+
+  it("后台失败聚合：空数组同样隐藏", async () => {
+    const tasks = { ...tasksBody(), background_failures: [] };
+    mockFetch({
+      "/api/settings": () => jsonResponse(body()),
+      "/api/tasks": () => jsonResponse(tasks),
+    });
+    renderPage(<SettingsPage />);
+    await settle();
+    expect(screen.queryByTestId("background-failures")).not.toBeInTheDocument();
+  });
+
+  it("后台失败聚合：超过 10 条只列前 10 条并提示「另有 N 项」", async () => {
+    const many = Array.from({ length: 12 }, (_, index) => ({
+      task: `t${index}`,
+      credential: "",
+      kind: "quota_probe",
+      count: 12 - index,
+      first_ts: SERVER_TIME,
+      last_ts: SERVER_TIME,
+      hint: "",
+      alerting: index === 0,
+    }));
+    mockFetch({
+      "/api/settings": () => jsonResponse(body()),
+      "/api/tasks": () => jsonResponse({ ...tasksBody(), background_failures: many }),
+    });
+    renderPage(<SettingsPage />);
+    await settle();
+    const block = screen.getByTestId("background-failures");
+    expect(within(block).getAllByRole("listitem")).toHaveLength(10);
+    expect(screen.getByTestId("background-failures-more")).toHaveTextContent("另有 2 项");
+    expect(within(block).getByText("告警中")).toBeInTheDocument();
+  });
+
   it("管理员可见导航入口，非管理员不可见", async () => {
     mockAll();
     const view = renderPage(<SettingsPage />);

@@ -113,6 +113,29 @@ export const TASKS = {
     },
   ],
   groups: TASK_GROUPS,
+  // 后台失败聚合（COD-145）：默认带两条，count 1 和 2，用来验排序与渲染。
+  background_failures: [
+    {
+      task: "quota_probe",
+      credential: "cred_aaa111",
+      kind: "credential_decrypt",
+      count: 1,
+      first_ts: SERVER_TIME - 600,
+      last_ts: SERVER_TIME - 300,
+      hint: "解密失败：密钥可能已更换",
+      alerting: false,
+    },
+    {
+      task: "checkin",
+      credential: "",
+      kind: "quota_probe",
+      count: 2,
+      first_ts: SERVER_TIME - 900,
+      last_ts: SERVER_TIME - 120,
+      hint: "",
+      alerting: false,
+    },
+  ],
   server_time: SERVER_TIME,
 };
 
