@@ -96,9 +96,11 @@ export function useStatsErrors(
  * 保留期（默认 45 天，可热更）的失败趋势；代价是**不含逐行救援判定**（小时桶没有
  * request_id，无法关联成功行），故响应里没有 `rescued`。
  *
- * 口径差（COD-146）：趋势的 `failures` 是**全量**失败（含 `client_disconnect`），
- * 而行数汇总无法也不应剔除历史行；失败归因排行则剔除它并单列。响应因此附加
- * `client_disconnect` 合计与每项的 `non_upstream` 标记，供页面显式对账。
+ * 口径差（COD-146 / COD-158）：趋势的 `failures` 只算**上游失败**，两类非上游
+ * 失败各以独立字段单列供对账：`client_disconnect` 在汇总里仍计入失败（历史行不
+ * 删），`content_rejected` 在汇总里 `requests` 记 0、主序列数不回来（改从明细
+ * 取，受明细保留期限制）。行数汇总无法也不应剔除历史行；失败归因排行则剔除
+ * `client_disconnect`、保留 `content_rejected` 作为独立类型。
  */
 export interface StatsErrorTrendBucket {
   /** 错误类型；null = 未上报（前端显示「失败」） */
@@ -127,6 +129,9 @@ export interface StatsErrorTrendResponse {
   failures: number;
   /** 窗口中 `client_disconnect` 合计（排行已剔除并单列的那部分） */
   client_disconnect?: number;
+  /** 窗口中内容拒绝合计（COD-158）：趋势主序列不含它（汇总里 `requests` 记 0），
+   *  这里改从明细取，故只覆盖明细保留期；同窗口下等于排行的 `content_rejected` 计数 */
+  content_rejected?: number;
   /** 实际覆盖区间（已对齐到整点；超上限时从下界截断） */
   since: number;
   until: number;

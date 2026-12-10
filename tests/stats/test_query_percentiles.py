@@ -542,6 +542,69 @@ def test_error_trend_keeps_client_disconnect_and_lists_it(
         since=window["since"], until=window["until"], now=now) == trend["failures"]
 
 
+def test_error_trend_and_ranking_agree_on_content_rejected(stats):
+    """COD-158：内容拒绝在趋势里单列合计，数值与排行同一实测相等，且不入主序列。
+
+    内容拒绝在小时汇总里 `requests` 记 0（不占成功率分母，COD-144），`requests >
+    ok_count` 直接把它过滤——趋势主序列永远数不到它，而排行仍作为独立类型展示。
+    故趋势附加 `content_rejected` 单列合计（从明细取），对账式：
+    `排行合计 - content_rejected + client_disconnect == 趋势 failures`。
+    计数为 0 / 非 0 两种数据都要成立。
+    """
+    collector, query = stats
+    now = 1_700_000_000
+    _seed_hourly_failures(collector, now=now)
+    window = {"since": now - 60, "until": now + 7200, "now": now}
+
+    def rejected_total() -> int:
+        return sum(row["failures"] for row in query.errors(**window)
+                   if row["error_type"] == "content_rejected")
+
+    # 无内容拒绝：字段为 0（不是缺字段），主序列与排行口径一致
+    empty = query.error_trend(**window)
+    assert rejected_total() == 0
+    assert empty["content_rejected"] == 0
+    assert all(item["error_type"] != "content_rejected"
+               for point in empty["points"] for item in point["error_types"])
+    assert empty["failures"] == 5
+
+    for index in range(3):
+        collector.record(username="u", provider="trae", model="glm", ok=False,
+                         error_type="content_rejected", now=now + index)
+
+    trend = query.error_trend(**window)
+    assert rejected_total() == 3
+    assert trend["content_rejected"] == 3
+    # 主序列（上游失败）不含该项：失败数与无内容拒绝时一致
+    assert trend["failures"] == empty["failures"] == 5
+    assert "content_rejected" not in {item["error_type"]
+                                      for item in trend["error_types"]}
+    # 三方对账：排行（含内容拒绝）+ 断连单列 - 内容拒绝 == 趋势上游失败
+    ranked = sum(row["failures"] for row in query.errors(**window))
+    assert ranked == 8
+    assert (ranked - trend["content_rejected"] + trend["client_disconnect"]
+            == trend["failures"])
+
+
+def test_content_rejected_count_scope_and_window(stats):
+    """单列合计与排行同源（明细）：下钻 / 窗口 / 缺省窗口都与 `errors()` 一致。"""
+    collector, query = stats
+    now = 1_700_000_000
+    for index in range(2):
+        collector.record(username="u", provider="trae", model="glm", ok=False,
+                         error_type="content_rejected", now=now - 10 + index)
+    collector.record(username="v", provider="codebuddy", model="kimi", ok=False,
+                     error_type="content_rejected", now=now - 5)
+    # 非内容拒绝的失败不计入
+    collector.record(username="u", provider="trae", model="glm", ok=False,
+                     error_type="rate_limit", now=now - 3)
+    assert query.content_rejected_count(since=now - 60, now=now) == 3
+    assert query.content_rejected_count(username="u", since=now - 60, now=now) == 2
+    assert query.content_rejected_count(until=now - 6, now=now) == 2   # 半开区间
+    assert query.content_rejected_count(now=now) == 3                  # 缺省 24h
+    assert query.content_rejected_count(provider="nope", now=now) == 0
+
+
 def test_errors_excludes_client_disconnect_from_ranking(stats):
     """客户端断连不进失败归因排行（COD-102）：与 `window_error_rate` 同口径。
 
