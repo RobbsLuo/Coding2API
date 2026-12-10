@@ -15,6 +15,11 @@
                      且不能再叠加 `--provider` / `--error-type` / `--days`）
 成功行（`ok=1`）一律不动。
 
+`content_rejected` 例外保护（COD-168）：这批行是内容拒绝的**逐行申诉凭证**
+（真实归因在 `access_freezes`，明细行是取证依据，见 README「内容拒绝冻结」）。
+凡本次删除覆盖到它（显式 `--error-type content_rejected` 或 `--all`），都会在
+stderr 打印警示行；显式指定时还额外要求 `--yes`，未给则退出码 2、0 删除。
+
 `--days` 的切点为什么按整点：`rollup_hourly` 对小时行是整行 REPLACE，只有
 保证「仍有明细的小时保有全部明细」重算才精确。秒级切点会在一小时内只删掉
 后半段明细，随后重算把该小时汇总写成「剩下的那一半」，被删部分永久丢失——
@@ -75,6 +80,7 @@ from scripts._common import (  # noqa: E402
 )
 from src.audit.actions import ACTION_STATS_PURGE_FAILURE  # noqa: E402
 from src.db.conn import Database  # noqa: E402
+from src.stats.query import CONTENT_REJECTED_ERROR_TYPE  # noqa: E402
 
 # 汇总表：孤儿清理与残缺校验都要两张表同口径（dim 表是失败趋势的唯一数据源）。
 _HOUR_TABLES = ("usage_hourly", "usage_hourly_dim")
@@ -198,6 +204,21 @@ def partial_hours(conn, hours: tuple[int, int] | None,
     return sorted(unsafe)
 
 
+def hits_content_rejected(*, error_type: str | None, all_failures: bool) -> bool:
+    """本次删除是否会覆盖 `content_rejected` 明细（显式指定或 `--all` 兜全）。"""
+    return all_failures or error_type == CONTENT_REJECTED_ERROR_TYPE
+
+
+def warn_content_rejected() -> None:
+    """删除前警示：这批明细是申诉凭证、删了不可恢复，但计数侧仍在。
+
+    走 stderr，不污染 stdout 的「共 N 条失败明细」计数输出（便于管道/日志分离）。
+    """
+    print("warning: 本次删除覆盖 content_rejected 明细——它们是内容拒绝的逐行申诉"
+          "凭证（真实归因记在 access_freezes），明细一旦删除不可恢复；"
+          "access_freezes 计数仍保留，不受本次删除影响。", file=sys.stderr)
+
+
 def _save_hours(conn, hours: list[int]) -> dict[str, tuple[tuple[str, ...], list]]:
     """快照这些小时的汇总行（整行原值），供重算后原样放回。"""
     marks = ", ".join("?" * len(hours))
@@ -262,7 +283,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--all", action="store_true",
                         help="删除全部失败明细（必须再叠加 --yes）")
     parser.add_argument("--yes", action="store_true",
-                        help="确认执行 --all（没有它只预览/拒绝）")
+                        help="二次确认：--all 执行删除，或 --error-type "
+                             "content_rejected（申诉凭证，没有它退出码 2）")
     parser.add_argument("--apply", action="store_true", help="实际删除（默认只预览）")
     args = parser.parse_args(argv)
 
@@ -275,6 +297,16 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--all 不能与 --provider / --error-type / --days 叠加")
     if args.all and args.apply and not args.yes:
         parser.error("--all --apply 需要 --yes 二次确认")
+
+    # content_rejected 是申诉凭证：先警示（stderr），显式指定时再要求 --yes。
+    # 判定放在打开数据库之前——没有二次确认就一个字节都不写。
+    content_rejected = hits_content_rejected(error_type=args.error_type,
+                                            all_failures=args.all)
+    if content_rejected:
+        warn_content_rejected()
+        if args.error_type == CONTENT_REJECTED_ERROR_TYPE and not args.yes:
+            parser.error("--error-type content_rejected 需要 --yes 二次确认"
+                         "（这批明细是内容拒绝的申诉凭证）")
 
     # 时间基准只取一次：预览与 --apply 之间不再重复采样，秒级漂移会改变命中的行。
     now = int(time.time())
@@ -337,6 +369,9 @@ def main(argv: list[str] | None = None) -> int:
     # 打印同一个 now：人可直接把这两个数与预览的「共 N 条」对齐核对。
     print(f"已删除 {deleted} 条明细（时间基准 now={now}，预览命中 {total} 条），"
           f"小时汇总已同步（备份: {target}；审计已写入）")
+    if content_rejected:
+        print("注意：content_rejected 明细已删除且不可恢复（申诉只能靠上面的备份）；"
+              "access_freezes 计数仍保留，未被本次删除清除")
     return 0
 
 

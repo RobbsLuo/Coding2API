@@ -799,3 +799,114 @@ def test_apply_rolls_back_audit_and_delete_together(db, monkeypatch, capsys):
     assert conn.execute(
         "SELECT COUNT(*) FROM usage_events WHERE ok = 0").fetchone()[0] == 3
     assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
+
+
+def _seed_content_rejected(collector: StatsCollector) -> None:
+    """一条 content_rejected（申诉凭证）+ 一条普通失败，用于验证保护级别。"""
+    collector.record(username="u", provider="qoder", model="m", ok=False,
+                     error_type="content_rejected")
+    collector.record(username="u", provider="qoder", model="m", ok=False,
+                     error_type="invalid_request")
+
+
+def _failed_rows(db_path: Path) -> int:
+    return sqlite3.connect(str(db_path)).execute(
+        "SELECT COUNT(*) FROM usage_events WHERE ok = 0").fetchone()[0]
+
+
+def _assert_warning_has_three_elements(text: str) -> None:
+    """警示行三要素缺一不可：content_rejected / 明细不可恢复 / access_freezes 保留。"""
+    assert "content_rejected" in text
+    assert "不可恢复" in text
+    assert "access_freezes" in text
+    assert "保留" in text
+
+
+def test_content_rejected_requires_yes_and_deletes_nothing(db, capsys):
+    """显式 `--error-type content_rejected` 缺 `--yes`：退出码 2、0 删除、先警示。"""
+    database, collector = db
+    _seed_content_rejected(collector)
+    db_path = Path(database.path)
+    database.close()
+    before = _failed_rows(db_path)
+
+    with pytest.raises(SystemExit) as excinfo:
+        PURGE.main(["--db", str(db_path), "--error-type", "content_rejected",
+                    "--apply"])
+    assert excinfo.value.code == 2
+    captured = capsys.readouterr()
+    _assert_warning_has_three_elements(captured.err)
+    assert _failed_rows(db_path) == before, "没有二次确认就一条都不能删"
+    assert not list(db_path.parent.glob(f"{db_path.stem}-*.sqlite3")), \
+        "拒绝执行前不得产生备份稿"
+
+
+def test_content_rejected_with_yes_purges_and_reports_freezes_kept(db, capsys):
+    """带 `--yes` 才删：删除后仍打印警示，并说明 access_freezes 计数未被清除。"""
+    database, collector = db
+    _seed_content_rejected(collector)
+    db_path = Path(database.path)
+    database.close()
+
+    assert PURGE.main(["--db", str(db_path), "--error-type", "content_rejected",
+                       "--apply", "--yes"]) == 0
+    captured = capsys.readouterr()
+    _assert_warning_has_three_elements(captured.err)
+    assert "已删除 1 条明细" in captured.out
+    assert "access_freezes 计数仍保留" in captured.out
+    assert _failed_rows(db_path) == 1                    # 只剩 invalid_request
+
+
+def test_content_rejected_preview_with_yes_warns(db, capsys):
+    """预览不写库：带 `--yes` 才放行，且仍先告知这批是申诉凭证。"""
+    database, collector = db
+    _seed_content_rejected(collector)
+    db_path = Path(database.path)
+    database.close()
+
+    assert PURGE.main(["--db", str(db_path), "--error-type", "content_rejected",
+                       "--yes"]) == 0
+    captured = capsys.readouterr()
+    _assert_warning_has_three_elements(captured.err)
+    assert "预览模式" in captured.out
+    assert _failed_rows(db_path) == 2
+
+
+def test_main_all_warns_about_content_rejected(db, capsys):
+    """`--all --yes` 覆盖到 content_rejected：stdout 出现专项警示行。"""
+    database, collector = db
+    _seed_content_rejected(collector)
+    db_path = Path(database.path)
+    database.close()
+
+    assert PURGE.main(["--db", str(db_path), "--all", "--apply", "--yes"]) == 0
+    captured = capsys.readouterr()
+    _assert_warning_has_three_elements(captured.err)
+    assert "content_rejected 明细已删除且不可恢复" in captured.out
+    assert _failed_rows(db_path) == 0
+
+
+def test_other_error_type_has_no_content_rejected_warning(db, capsys):
+    """其他 error_type 行为与输出不变：不警示、不要求 `--yes`、无专项结尾行。"""
+    database, collector = db
+    _seed_content_rejected(collector)
+    db_path = Path(database.path)
+    database.close()
+
+    assert PURGE.main(["--db", str(db_path), "--error-type", "invalid_request",
+                       "--apply"]) == 0
+    captured = capsys.readouterr()
+    assert "content_rejected" not in captured.err
+    assert "content_rejected" not in captured.out
+    assert "access_freezes" not in captured.out
+    assert _failed_rows(db_path) == 1                    # content_rejected 留着
+
+
+def test_hits_content_rejected_covers_explicit_and_all():
+    """保护判定：显式 content_rejected 或 `--all` 才算命中，其他条件不命中。"""
+    assert PURGE.hits_content_rejected(error_type="content_rejected",
+                                       all_failures=False) is True
+    assert PURGE.hits_content_rejected(error_type=None, all_failures=True) is True
+    assert PURGE.hits_content_rejected(error_type="invalid_request",
+                                       all_failures=False) is False
+    assert PURGE.hits_content_rejected(error_type=None, all_failures=False) is False
