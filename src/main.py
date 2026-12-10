@@ -1004,11 +1004,12 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                                      limits=limit_guard,
                                      inflight=inflight_guard,
                                      half_open=half_open_guard,
-                                     # 延迟档：None（默认关闭）= 排序键不变；
-                                     # 开关现读，无需重启
-                                     latency=(latency_ranking
-                                              if runtime.latency_routing_enabled
-                                              else None),
+                                     # 延迟档：聚合层常驻注入，开关每次选号现读
+                                     # （管理台热更后下一个请求即生效）；关闭时
+                                     # 排序键不变
+                                     latency=latency_ranking,
+                                     latency_enabled=lambda: (
+                                         runtime.latency_routing_enabled),
                                      # 内容拒绝归因：按 (发起者, 渠道) 计数；
                                      # 阈值 0（默认）只记录不拦截
                                      access_freezes=access_freezes,

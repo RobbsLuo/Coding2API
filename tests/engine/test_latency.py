@@ -159,13 +159,13 @@ class _FakeLatency:
         return self.ranks
 
 
-def _executor(latency):
+def _executor(latency, enabled=True):
     from src.engine.executor import Executor, ExecutorDeps
     from src.engine.scheduler import Scheduler
 
     return Executor(ExecutorDeps(
         providers={}, credentials=object(), scheduler=Scheduler(),
-        default_model="m", latency=latency))
+        default_model="m", latency=latency, latency_enabled=enabled))
 
 
 def test_executor_latency_ranks_none_when_unassembled():
@@ -175,4 +175,23 @@ def test_executor_latency_ranks_none_when_unassembled():
 def test_executor_latency_ranks_delegates_with_normalized_model():
     fake = _FakeLatency({"m": 120.0})
     assert _executor(fake)._latency_ranks("m") == {"m": 120.0}
+    assert fake.asked == ["m"]
+
+
+def test_executor_latency_ranks_disabled_skips_aggregation():
+    """开关关闭时连聚合层都不查（选号热路径零额外开销）。"""
+    fake = _FakeLatency({"m": 120.0})
+    assert _executor(fake, enabled=False)._latency_ranks("m") is None
+    assert fake.asked == []
+
+
+def test_executor_latency_switch_hot_reloads():
+    """开关走零参 callable：翻转后下一个请求即生效（无需重启）。"""
+    fake = _FakeLatency({"m": 120.0})
+    state = {"on": False}
+    executor = _executor(fake, enabled=lambda: state["on"])
+    assert executor._latency_ranks("m") is None
+    assert fake.asked == []
+    state["on"] = True
+    assert executor._latency_ranks("m") == {"m": 120.0}
     assert fake.asked == ["m"]
