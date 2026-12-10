@@ -16,6 +16,7 @@
 
 - 小浣熊签到改为上游现行的「网页端领取每日积分」：状态源 `setting_info.daily_point_claim`；**主服务不再裸领**（`captcha_param` 带占位值也必回 `1000201`），`claimable` 时只交给可选侧车 `bridge/raccoon_captcha`（Playwright，宿主机原生运行）——配 `RACCOON_CAPTCHA_URL` 且凭证存了手机号/密码时，由侧车登录官方网页点真实「领取积分」按钮完成。未配侧车/缺登录凭据直接提示「需在网页端手动领取」并推次日；侧车登录被拒当天停手提示重登，`alreadyClaimed` 按已签收、`503 claim_busy` 半小时后重试，其它瞬时失败走本地指数退避（同一天最多 3 次侧车尝试）。未灰度账号回落 `daily_grant` 流水。
 
+- `scripts/cleanup_invalid_stats.py` 的内容拒绝兜底改下推查询：冻结判定从「整张 `access_freezes` 读进内存 + 逐组线性扫描」改为随组执行的 `EXISTS (provider, frozen_at BETWEEN ? AND ?)` 点查，并补 `idx_access_freezes_provider_frozen_at`（`SCHEMA_VERSION` 48，经 `migrate.py` 幂等补建）；冻结行只增不删，旧实现会随表增长越来越慢。判定口径、时间窗与删除结果不变（COD-162）。
 ### Fixed
 
 - `minimax_code` 的「token 即将到期」告警每轮必报且永不恢复：该渠道 access token 寿命约 12h，而到期预警窗口默认 24h，凭证一签发就落在窗口内；上游 token 响应只给相对 `expires_in`、token 非 JWT，`token_issued_at` 恒为 0，`expiring_tokens` 的「寿命 ≤ 窗口则静音」（CodeArts 2h 凭证已用同一机制）因算不出寿命而失效，于是三份凭证每 30 分钟刷一条 warning。现在 `credential_from_token` 用 `expires_at - expires_in` 反推并落库 `issued_at`，`token_expiry.credential_token_times` 在该渠道没有 JWT `iat` 时回落读取显式 `issued_at`——寿命 12h ≤ 24h 窗口即静音；上游真正续期失败时仍走「需重新登录」→ 停用/池空告警，不会漏报。
