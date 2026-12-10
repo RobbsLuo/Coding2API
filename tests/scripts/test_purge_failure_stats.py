@@ -413,9 +413,9 @@ def test_partial_delete_keeps_hourly_exact_and_warns(db, capsys):
     """同一小时内部分明细被删后：汇总不得被 REPLACE 成残缺值。
 
     构造「该小时汇总记了 4 条、明细只剩 3 条（别处删的）」的半删状态——旧版
-    秒级切点或保留期裁剪都会留下这种偏差。`sync_hourly_guarded` 跑的是**全量**
-    rollup（整行 REPLACE，没有按小时跳过的开关），所以它必须把不安全小时的
-    汇总行原样放回，而不是把它覆盖成 3。
+    秒级切点或保留期裁剪都会留下这种偏差。`sync_hourly_guarded` 的 rollup 虽然是
+    收窄到删除区间的（不是全表），但整行 REPLACE 没有按小时跳过的开关，所以它必须
+    把不安全小时的汇总行原样放回，而不是把它覆盖成 3。
     """
     database, collector = db
     conn = database.connect()
@@ -449,8 +449,8 @@ def test_partial_delete_keeps_hourly_exact_and_warns(db, capsys):
 def test_guarded_rollup_covers_all_hours_next_to_unsafe_one(db, capsys):
     """兜底必须是「跳过不安全小时」而非「只重算安全小时」。
 
-    安全小时若在删完后仍有明细行，全量重算会把它更新成新值；不安全（半删）
-    小时保持原值。反例：把 safe 的区间当参数传给全量 rollup 时，不安全小时
+    安全小时若在删完后仍有明细行，收窄后的重算会把它更新成新值；不安全（半删）
+    小时保持原值。反例：把 safe 的区间当参数传给 rollup 时，不安全小时
     照样被整行 REPLACE 成残缺值（本轮评审打回的那个 bug）。
     """
     database, collector = db
