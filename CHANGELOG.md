@@ -21,6 +21,7 @@
 - 预览只读：`scripts/cleanup_invalid_stats.py` 不带 `--apply` 时以 SQLite `mode=ro` 打开，不再改库文件权限 / mtime、不建 WAL、不落备份；清理失败明细改两段式「取快照 → 只读预览（分组 / 行数 / 最早最晚时间）→ 人工确认 → 在快照副本上 `--apply`」，禁止直连生产库预览或删除（COD-148、COD-151）。
 - 后台失败可见：额度探测 / token 预刷新 / 模型探活 / 凭证解密这类后台任务失败，按 `(task, 脱敏凭证标识, 错误类别)` 三元组聚合落 `task_failed` 告警记录（凭证只留 id 前 12 位，不落明文异常），`/api/tasks` 健康摘要与告警面板可见；同一三元组累计 2 次以上、或同类波及多个凭证才升级成告警。此前这些失败只落一条 `logger.error`，面板里一条都没有。**不写 `usage_events`、不进 `window_error_rate`**，请求侧失败率口径不变（COD-145）。
 - 小浣熊签到改为上游现行的「网页端领取每日积分」：状态源 `setting_info.daily_point_claim`；**主服务不再裸领**（`captcha_param` 带占位值也必回 `1000201`），`claimable` 时只交给可选侧车 `bridge/raccoon_captcha`（Playwright，宿主机原生运行）——配 `RACCOON_CAPTCHA_URL` 且凭证存了手机号/密码时，由侧车登录官方网页点真实「领取积分」按钮完成。未配侧车/缺登录凭据直接提示「需在网页端手动领取」并推次日；侧车登录被拒当天停手提示重登，`alreadyClaimed` 按已签收、`503 claim_busy` 半小时后重试，其它瞬时失败走本地指数退避（同一天最多 3 次侧车尝试）。未灰度账号回落 `daily_grant` 流水。
+- 运维脚本不再依赖 collector 的私有常量：`src/stats/collector.py` 新增公开的 `hourly_rollup_spec(table)`（返回不可变 `HourlyRollupSpec`，字段 `table` / `columns` / `conflict_key` / `expressions`；未知表名抛 `ValueError` 并列出支持的表名），`scripts/purge_failure_stats.py` 与 `scripts/_common.py` 改为按字段名取值，不再 import `_HOURLY_TABLES` / `_HOURLY_ROLLUP_EXPRESSIONS`、也不按位置解包；SQL 文本与统计口径逐字节不变（COD-164）。
 
 - `scripts/cleanup_invalid_stats.py` 的内容拒绝兜底改下推查询：冻结判定从「整张 `access_freezes` 读进内存 + 逐组线性扫描」改为随组执行的 `EXISTS (provider, frozen_at BETWEEN ? AND ?)` 点查，并补 `idx_access_freezes_provider_frozen_at`（`SCHEMA_VERSION` 48，经 `migrate.py` 幂等补建）；冻结行只增不删，旧实现会随表增长越来越慢。判定口径、时间窗与删除结果不变（COD-162）。
 ### Fixed
