@@ -28,6 +28,10 @@ from ..credential_fields import sanitize_header_value, text_field
 ACCESS_TOKEN_KEY = "access_token"
 REFRESH_TOKEN_KEY = "refresh_token"
 EXPIRES_AT_KEY = "expires_at"
+#: 签发时刻：token 响应只给相对 `expires_in`，这里用 `expires_at - expires_in`
+#: 反推落库，供 `token_expiry.credential_token_times` 算出真实寿命（≈ 12h）。
+#: 否则该渠道寿命永远未知，`token_expiring`（默认 24h 窗）会每轮必报且不恢复。
+ISSUED_AT_KEY = "issued_at"
 ACCOUNT_KEY = "account"
 ACCOUNT_ID_KEY = "account_id"
 #: 签到网关要的 `realUserID`（数字），与矩阵族的短 `account_id` 不是同一个值。
@@ -50,6 +54,8 @@ class MiniMaxCodeCredential:
     access_token: str
     refresh_token: str = ""
     expires_at: int = 0
+    #: 签发时刻（秒）：`expires_at - expires_in` 反推，供到期告警算寿命。
+    issued_at: int = 0
     account: str = ""
     account_id: str = ""
     #: 签到网关要求的数字 `realUserID`；矩阵族（额度/会员）用短 `account_id`。
@@ -64,11 +70,15 @@ class MiniMaxCodeCredential:
         expires = raw.get(EXPIRES_AT_KEY)
         expires_at = (expires if isinstance(expires, int) and not isinstance(expires, bool)
                       else 0)
+        issued = raw.get(ISSUED_AT_KEY)
+        issued_at = (issued if isinstance(issued, int) and not isinstance(issued, bool)
+                     else 0)
         region = text_field(raw, REGION_KEY).lower()
         return cls(
             access_token=text_field(raw, ACCESS_TOKEN_KEY, "token", "bearer_token"),
             refresh_token=text_field(raw, REFRESH_TOKEN_KEY),
             expires_at=expires_at,
+            issued_at=issued_at,
             account=text_field(raw, ACCOUNT_KEY, "email", "username", "nickname"),
             account_id=text_field(raw, ACCOUNT_ID_KEY, "userId"),
             real_user_id=text_field(raw, REAL_USER_ID_KEY),
@@ -103,6 +113,8 @@ class MiniMaxCodeCredential:
             out[REFRESH_TOKEN_KEY] = self.refresh_token
         if self.expires_at:
             out[EXPIRES_AT_KEY] = self.expires_at
+        if self.issued_at:
+            out[ISSUED_AT_KEY] = self.issued_at
         if self.account:
             out[ACCOUNT_KEY] = self.account
         if self.account_id:
@@ -142,6 +154,7 @@ class MiniMaxCodeCredential:
             access_token=sanitize_header_value(self.access_token),
             refresh_token=sanitize_header_value(self.refresh_token),
             expires_at=self.expires_at,
+            issued_at=self.issued_at,
             account=sanitize_header_value(self.account),
             account_id=sanitize_header_value(self.account_id),
             real_user_id=sanitize_header_value(self.real_user_id),
@@ -153,21 +166,25 @@ def credential_from_token(body: dict[str, Any], access_token: str,
                           old: MiniMaxCodeCredential | None = None) -> MiniMaxCodeCredential:
     """token 响应 → 凭证（登录与刷新共用的唯一字段映射）。
 
-    `expires_in` 现算 `expires_at`（不猜 TTL）；`refresh_token` / `account_id`
-    / `region` 缺省时回落 `old`（刷新要沿用旧值），登录传 `None` 即不继承。
+    `expires_in` 现算 `expires_at`（不猜 TTL），并反推 `issued_at`；`refresh_token`
+    / `account_id` / `region` 缺省时回落 `old`（刷新要沿用旧值），登录传 `None`
+    即不继承。
     """
     import time
 
     expires_in = body.get("expires_in")
-    expires_at = (int(time.time()) + expires_in
-                  if isinstance(expires_in, int) and not isinstance(expires_in, bool)
-                  and expires_in > 0 else 0)
+    has_ttl = (isinstance(expires_in, int) and not isinstance(expires_in, bool)
+               and expires_in > 0)
+    issued_at = int(time.time()) if has_ttl else 0
+    expires_at = issued_at + expires_in if has_ttl else 0
     region = text_field(body, REGION_KEY).lower()
     return MiniMaxCodeCredential(
         access_token=access_token,
         refresh_token=text_field(body, REFRESH_TOKEN_KEY) or (
             old.refresh_token if old is not None else ""),
         expires_at=expires_at,
+        # 签发时刻 = 到期 - 相对寿命；上游没给 expires_in 时留 0（寿命未知）。
+        issued_at=issued_at,
         account=text_field(body, ACCOUNT_KEY, "email", "username") or (
             old.account if old is not None else ""),
         account_id=text_field(body, ACCOUNT_ID_KEY, "userId") or (
@@ -185,6 +202,7 @@ __all__ = [
     "ACCOUNT_KEY",
     "DEFAULT_REGION",
     "EXPIRES_AT_KEY",
+    "ISSUED_AT_KEY",
     "MiniMaxCodeCredential",
     "REGIONS",
     "REFRESH_SKEW_SECONDS",

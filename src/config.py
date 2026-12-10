@@ -197,9 +197,9 @@ class Settings(BaseSettings):
     # `xhx_token`）。白名单只为防误配，避免把用户的会话 JWT 发往未授权主机。
     raccoon_api_endpoint: str = "https://xiaohuanxiong.com"
     raccoon_allowed_endpoints: str = "https://xiaohuanxiong.com"
-    # 小浣熊每日积分领取的**可选**验证码侧车（`bridge/raccoon_captcha`）。
-    # 空 = 不启用：签到自动试领失败即提示「需网页端手动领取」。指向侧车后，
-    # 遇 `1000201 captcha_invalid` 会请它开浏览器过一次阿里云滑块。
+    # 小浣熊每日积分领取的**可选**领取侧车（`bridge/raccoon_captcha`）。
+    # 空 = 不启用：签到发现可领取时直接提示「需网页端手动领取」，不再发必败的
+    # `daily-claim`。指向侧车后，由它登录官方网页真实领取（含阿里云滑块）。
     raccoon_captcha_url: str = ""
     # WPS 灵犀：桌面端 agent-runtime 通路（三条请求一次对话），鉴权是 WPS 账号
     # cookie `wps_sid`。白名单同时收主域与 kdocs 回落域——对话面按这两个域

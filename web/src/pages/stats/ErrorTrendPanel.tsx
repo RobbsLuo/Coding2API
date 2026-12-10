@@ -88,7 +88,7 @@ export function ErrorTrendPanel({ username }: ErrorTrendPanelProps) {
             {tr("失败趋势加载失败，请刷新重试；若刚升级服务，请确认后端已重启加载新端点。")}
           </Notice>
         </div>
-      ) : status === "empty" ? (
+      ) : status === "empty" || data === undefined ? (
         <div data-testid="error-trend-empty" className="mt-2 text-sm text-muted-foreground">
           {tr("该时间窗内没有失败请求")}
         </div>
@@ -118,14 +118,14 @@ export function ErrorTrendPanel({ username }: ErrorTrendPanelProps) {
               </span>
             ))}
             <span className="tabular-nums text-muted-foreground">
-              {tr("失败合计 {0}", [formatNumber(data?.failures ?? 0)])}
+              {tr("失败合计 {0}", [formatNumber(data.failures)])}
             </span>
             {/* 与失败归因排行对账：趋势只算上游失败，两类非上游失败各自单列。
                 同时提醒默认窗口不同（这里 7 天、排行 24 小时），差值多来自窗口。 */}
             <span data-testid="error-trend-disconnect"
                   className="tabular-nums text-muted-foreground">
               {tr("其中客户端断连 {0}（非上游，排行已剔除）",
-                   [formatNumber(data?.client_disconnect ?? 0)])}
+                   [formatNumber(data.client_disconnect)])}
             </span>
             <span data-testid="error-trend-content-rejected"
                   className="tabular-nums text-muted-foreground">

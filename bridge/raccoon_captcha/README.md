@@ -1,8 +1,27 @@
-# 小浣熊领取验证码侧车（宿主机原生运行）
+# 小浣熊每日积分领取侧车（宿主机原生运行）
 
-Playwright 需要一个**真实的浏览器渲染栈**：阿里云设备指纹对软件渲染
-（容器里 Chromium 的 SwiftShader）会静默拒绝，滑块回调根本不触发，
-表现为 `captcha callback did not arrive`。所以这个侧车**跑在宿主机上**，
+上游 2026-12 起把每日积分改成「网页端手动领取」，并且把**阿里云滑块验证与领取
+写死在官方前端的同一个回调里**。主服务只有 token，走不通这条路；这个侧车用
+手机号 + 密码登录官方网页、点真实的「领取积分」按钮、必要时拖滑块，把上游的
+领取结果交回主服务。
+
+## 为什么不能自己注入 SDK
+
+2026-12-10 真号实测（`045920` / `055920` / `6203`，各 +300）：侧车自己注入
+`initAliyunCaptcha` 取参数、再让主服务拿参数去 `daily-claim`，**永远回
+`400 1000201 captcha_invalid`**。原因是官方回调内部直接调
+`claimDailyPoints({claim_token, captcha_param})`——验证与领取必须同一次回调里完成。
+把两者拆开后，阿里云在本地就判轨迹不合格（只发 `Log3` 设备日志，**根本不发
+验证请求**）。
+
+同样无效的还有「只注入 cookie 进页面」：`xhx_token` / `raccoon_token` /
+`user_id` 都补齐了，页面依然显示「注册/登录」，拿不到领取卡片。**必须真登录**。
+
+## 必须跑在有真实 GPU 的宿主机
+
+容器里 Chromium 走 SwiftShader 软件渲染（`ANGLE ... SwiftShader driver`），
+阿里云设备指纹会静默拒绝。侧车因此默认**有头**运行
+（`RACCOON_CAPTCHA_HEADLESS=1` 可切无头，但实测有头 + 浏览器自带 UA 才稳定过），
 容器里的主服务通过 `host.docker.internal` 调它。
 
 ## 安装
@@ -31,7 +50,9 @@ uv pip install --python .venv/bin/python -r requirements.txt
 RACCOON_CAPTCHA_URL=http://host.docker.internal:8791
 ```
 
-未配置 = 行为不变（自动试领失败即提示网页端手动领取）。
+未配置 = 不再自动试领：签到发现可领取时直接提示「需在网页端手动领取」并推
+次日，不会向 `daily-claim` 发必败的裸领。侧车只在凭证**存了手机号与密码**
+（管理台 `PUT /api/credentials/{id}/login-secret`）时才会被调用。
 
 ## 开机自启（macOS launchd，可选）
 
@@ -62,11 +83,18 @@ RACCOON_CAPTCHA_URL=http://host.docker.internal:8791
 ## 接口
 
 - `GET /healthz` → `ok`（未装 Playwright 时 503）
-- `POST /solve` `{access_token, claim_token, timeout?}`
-  → 200 `{captcha_param}` / 400 入参缺失 / 502 求解失败 / 504 超时
+- `POST /claim` `{phone, password, timeout?}`
+  → 200 `{ok:true, status:"claimed", already, granted_points, available_points, expire_at}`
+  / 400 入参缺失 / 502 领取失败 / 504 超时
+  失败体统一为 `{ok:false, kind, code, error}`：`kind=login_rejected` 主服务当天
+  停手，`busy` / `captcha_failed` / `expired` 走上游业务码退避，`unavailable` /
+  `internal` / `timeout` 走本地指数退避。
 
 ## 已知限制
 
-- 通过率取决于上游反爬强度，不保证每次都过；失败时主服务回落手动提示。
-- 单次求解约 10–25 秒（开浏览器 + 拖滑块）。
-- 阿里云会对同一账号的异常验证频率做限制，不建议高频重试。
+- 通过率取决于上游反爬强度，不保证每次都过；验证码失败时主服务提示手动领取
+  并推到次日，浏览器/网络临时失败走 10m 起的指数退避（同一天最多 3 次尝试）。
+- 单次约 30–60 秒（登录 + 加载首页 + 点按钮 + 拖滑块）。
+- 阿里云会按账号对异常验证频率做限制，签到失败后走指数退避，不建议高频重试。
+- 侧车需要明文手机号与密码（与主服务按需登录同一份凭据）；`/claim` 无鉴权，
+  默认只监听回环，不要直接暴露到公网。

@@ -21,14 +21,14 @@ const HOUR = 3600;
 const TREND = {
   points: [
     { hour: BASE_TS, failures: 9, error_types: [
-      { error_type: "rate_limit", failures: 6 },
-      { error_type: "upstream_error", failures: 3 }] },
+      { error_type: "rate_limit", failures: 6, non_upstream: false },
+      { error_type: "upstream_error", failures: 3, non_upstream: false }] },
     { hour: BASE_TS + HOUR, failures: 3, error_types: [
-      { error_type: "rate_limit", failures: 3 }] },
+      { error_type: "rate_limit", failures: 3, non_upstream: false }] },
   ],
   error_types: [
-    { error_type: "rate_limit", failures: 9 },
-    { error_type: "upstream_error", failures: 3 },
+    { error_type: "rate_limit", failures: 9, non_upstream: false },
+    { error_type: "upstream_error", failures: 3, non_upstream: false },
   ],
   failures: 12,
   client_disconnect: 2,

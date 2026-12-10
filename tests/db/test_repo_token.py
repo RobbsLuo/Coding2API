@@ -138,6 +138,34 @@ def test_credential_token_times_pairs_issued_with_expiry():
     assert credential_token_times(
         {"bearer_token": _jwt(0), "access_token": token}) == (1793189367, 1794389367)
 
+
+def test_credential_token_times_reads_explicit_issued_at():
+    """非 JWT 渠道可用显式 issued_at（`expires_at - expires_in` 反推）补寿命。
+
+    MiniMax Code 的 access/refresh token 都是 opaque，JWT 拿不到 iat；上游只给
+    相对 `expires_in`，不补显式签发时刻的话寿命永远未知，24h 预警窗口对 12h
+    的 token 恒真 → 每轮必报且不恢复。
+    """
+    from src.provider.token_expiry import credential_token_times
+
+    # JWT iat 优先于显式 issued_at（两者都可信时仍以 token 自身为准）
+    token = _jwt(1794389367, iat=1793189367)
+    assert credential_token_times(
+        {"bearer_token": token, "issued_at": 1793000000}) == (1793189367, 1794389367)
+    # 无 JWT 信息时回落显式 issued_at
+    assert credential_token_times(
+        {"access_token": "opaque", "expires_at": 1794389367,
+         "issued_at": 1794348000}) == (1794348000, 1794389367)
+    # 毫秒级 issued_at 归一到秒
+    assert credential_token_times(
+        {"access_token": "opaque", "expires_at": 1794389367,
+         "issued_at": 1794348000_000}) == (1794348000, 1794389367)
+    # 非法/非正的显式值当没有
+    assert credential_token_times(
+        {"expires_at": 7, "issued_at": 0}) == (0, 7)
+    assert credential_token_times(
+        {"expires_at": 7, "issued_at": True}) == (0, 7)   # type: ignore[dict-item]
+
 def test_codebuddy_token_expiry_falls_back_to_jwt():
     """实测 CB 的 token 响应不带到期字段：必须回落到 JWT exp，否则预刷新永不触发。"""
     token = _jwt(int(time.time()) + 50 * 86400)
@@ -208,6 +236,46 @@ def test_repo_persists_token_times_on_add_and_save(tmp_path):
         "SELECT token_expires_at, token_issued_at FROM credentials WHERE id = ?",
         (unknown,)).fetchone()) == (0, 0)
     db.close()
+
+def test_short_lived_opaque_token_is_silenced_from_expiring_alerts(tmp_path):
+    """寿命短于预警窗口的 opaque token 不进到期告警（MiniMax Code 实测 12h）。
+
+    上游只给相对 `expires_in`、token 非 JWT。不落显式 `issued_at` 时寿命算不出，
+    `expiring_tokens` 的「寿命≤窗口则静音」失效 → 12h 的 token 在默认 24h 窗口里
+    每 30 分钟报一次且永不恢复。这里走 `save_credential_data` 的真实落库路径，
+    断言反推出的签发时刻让告警静音。
+    """
+    from src.provider.minimax_code.credential import (
+        ISSUED_AT_KEY,
+        credential_from_token,
+    )
+
+    db = Database(tmp_path / "t.sqlite3")
+    apply_schema(db.connect())
+    credentials = CredentialRepository(db, CredentialCipher(SECRET))
+    now = int(time.time())
+    # 12h 寿命：expires_in=43200，反推 issued_at = expires_at - 43200
+    fresh = credential_from_token({"access_token": "opaque-at", "expires_in": 43_200}, "opaque-at")
+    fresh.expires_at = now + 43_200
+    fresh.issued_at = fresh.expires_at - 43_200
+    data = fresh.to_dict()
+    assert data[ISSUED_AT_KEY] == now
+    cid = credentials.add(provider="minimax_code", credential_data=data, now=now)
+    stored = db.connect().execute(
+        "SELECT token_expires_at, token_issued_at FROM credentials WHERE id = ?",
+        (cid,)).fetchone()
+    assert tuple(stored) == (now + 43_200, now)
+    # 12h 寿命 ≤ 24h 窗口 → 静音，不再每轮必报
+    assert credentials.expiring_tokens(within_seconds=24 * 3600, now=now) == []
+    # 窗口收到 13h 也静音：只要落进窗口，寿命必然 ≤ 窗口（这正是恒真告警的成因）
+    assert credentials.expiring_tokens(within_seconds=13 * 3600, now=now) == []
+    # 对照：同一份 token 抹掉签发时刻（修复前的状态）→ 寿命算不出 → 立刻误报
+    db.connect().execute(
+        "UPDATE credentials SET token_issued_at = 0 WHERE id = ?", (cid,))
+    assert [hit["id"] for hit in credentials.expiring_tokens(
+        within_seconds=24 * 3600, now=now)] == [cid]
+    db.close()
+
 
 def test_list_all_derives_token_times_from_legacy_rows(tmp_path):
     """老库升级后两列为 NULL：列表读到时按需从密文派生。"""

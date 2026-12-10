@@ -37,6 +37,12 @@ _EXPIRY_KEYS: tuple[str, ...] = ("expires_at", "expiresAt", "expiration")
 # 权威签发时间，不是本地回填时刻，因此可用于进度条满量程与「寿命是否短于预警
 # 窗口」的判定（见 db/repo.py 的 expiring_tokens）。
 _ISSUED_ONLY_KEYS: tuple[str, ...] = ("refresh_token",)
+# 凭证 JSON 里可能显式记录的签发时刻（秒）。渠道的 token 响应只给相对的
+# `expires_in`（不给绝对签发时间）时，落库方据此把「签发时刻」一起存下
+# （`issued_at = expires_at - expires_in`）——这不是本地回填时刻，而是上游
+# TTL 反推的权威签发时间，可用来判断「token 寿命是否短于预警窗口」
+# （见 db/repo.py 的 expiring_tokens）。
+_ISSUED_KEYS: tuple[str, ...] = ("issued_at", "issuedAt")
 
 # 上游可能返回毫秒时间戳；超过该阈值（≈ 公元 33658 年）视为毫秒。
 _MILLISECOND_THRESHOLD = 1_000_000_000_000
@@ -111,13 +117,26 @@ def credential_expiry(data: dict[str, Any]) -> int:
     return 0
 
 
+def _explicit_issued_at(data: dict[str, Any]) -> int:
+    """凭证里显式记录的签发时刻（秒）；缺失/非法/非正返回 0。"""
+    for key in _ISSUED_KEYS:
+        raw = data.get(key)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            continue
+        value = normalize_epoch(int(raw))
+        if value > 0:
+            return value
+    return 0
+
+
 def credential_token_times(data: dict[str, Any]) -> tuple[int, int]:
     """凭证的 `(签发, 到期)` epoch（秒），各自不可得时为 0。
 
-    到期优先显式字段、回落 JWT（同 `credential_expiry`）；签发时间只有 JWT
-    的 `iat` 能给（上游不会单独回传），所以显式 `expires_at` 的渠道拿不到
-    `iat` 时签发时间为 0——此时进度条按「未知寿命」处理，而不是拿回填时刻
-    冒充（回填时刻是「我们什么时候写这条记录」，不是「上游什么时候签发的」）。
+    到期优先显式字段、回落 JWT（同 `credential_expiry`）；签发时间优先取 JWT
+    的 `iat`，拿不到时回落到凭证自带、由相对 `expires_in` 反推的显式
+    `issued_at`（见 `_ISSUED_KEYS`）。两者都没有时签发时间为 0——此时进度条按
+    「未知寿命」处理，而不是拿回填时刻冒充（回填时刻是「我们什么时候写这条
+    记录」，不是「上游什么时候签发的」）。
     唯一的例外是 `_ISSUED_ONLY_KEYS`：那里的 JWT 不是 access token，只是**和**
     access token 同时签发，故 `iat` 可用而 `exp` 不可用。
 
@@ -143,4 +162,4 @@ def credential_token_times(data: dict[str, Any]) -> tuple[int, int]:
             issued_at, _jwt_exp = jwt_times(token)
             if issued_at:
                 return issued_at, expires_at
-    return 0, expires_at
+    return _explicit_issued_at(data), expires_at

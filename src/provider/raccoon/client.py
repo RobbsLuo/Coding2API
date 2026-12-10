@@ -37,11 +37,15 @@ EP_CHAT = "/api/web/llm/v2/chat/completions"
 EP_MODELS = "/api/web/llm/v2/model_catalog"
 EP_BALANCE = "/api/web/points/v1/balance"
 EP_BILLS = "/api/web/points/v2/bills"
-#: 每日积分领取（2026-12 起上游现行签到方式）：先 prepare 拿 `claim_token`，
-#: 再用 `{claim_token, captcha_param}` 领。`captcha_param` 来自阿里云滑块，
-#: 纯后端拿不到；裸领失败时由 provider 提示「网页端手动领取」。
+#: 每日积分领取（2026-12 起上游现行签到方式）：官方前端先 prepare 拿
+#: `claim_token`，再用 `{claim_token, captcha_param}` 领；`captcha_param` 来自
+#: 阿里云滑块。主服务签到不再调用这两个端点（纯后端必回 1000201），只保留低层
+#: client 方法，实际领取由 `bridge/raccoon_captcha` 走官方网页完成。
 EP_DAILY_CLAIM_PREPARE = "/api/web/points/v2/daily-claim/prepare"
 EP_DAILY_CLAIM = "/api/web/points/v2/daily-claim"
+#: 侧车每日最多尝试次数：每次都要用手机号 + 密码新登录，登录被拒会单独停手；
+#: 其它瞬时失败（浏览器崩溃 / 滑块刷新）留 2 次重试，避免一天反复登录放大风控。
+_BRIDGE_MAX_ATTEMPTS_PER_DAY = 3
 #: 流水过滤口径：`all` 混消费；`income` 只留发放（签到/到期阶梯用后者）
 BILL_TYPE_ALL = "all"
 BILL_TYPE_INCOME = "income"
@@ -224,11 +228,6 @@ def _nonzero_code(data: Any) -> int | None:
 def _is_number(value: Any) -> bool:
     """积分字段：接受 int/float，排除 bool（`True` 会被当成 1）。"""
     return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
-def _codes_from_body(body: bytes) -> frozenset[int]:
-    """HTTP 错误正文里的业务码；脏 body 匹配不到就是空集。"""
-    return base.business_codes(base.body_text(body))
 
 
 # 设备绑定互斥（issue #57）：签到与活跃上报是两个并发循环（`tasks/runner.py`），
@@ -736,9 +735,14 @@ class RaccoonProvider:
 
     client: RaccoonClient = field(default_factory=RaccoonClient)
     pacer: Any | None = None
-    #: 可选验证码侧车基址（`bridge/raccoon_captcha`）。空 = 不启用，签到撞到
-    #: 验证码就直接报「需网页端手动领取」。
+    #: 可选验证码侧车基址（`bridge/raccoon_captcha`）。空 = 不启用；签到发现
+    #: 可领取时只提示「需网页端手动领取」，不再向 `daily-claim` 发必败的裸领。
     captcha_bridge_url: str = ""
+    #: 侧车每日尝试记录：uid/phone → (日期, 次数)。登录被拒单独记在下面。
+    _bridge_attempts: dict[str, tuple[str, int]] = field(
+        default_factory=dict, init=False, repr=False)
+    _bridge_login_rejected: dict[str, str] = field(
+        default_factory=dict, init=False, repr=False)
 
     id: str = "raccoon"
     # 最近一次目录里的模型（小写）；用于发请求前的廉价校验。空集表示还没拉过
@@ -805,12 +809,13 @@ class RaccoonProvider:
     # ---------------------------------------------------------- 签到 / 活跃
 
     async def checkin(self, credential_data: dict) -> CheckinResult:
-        """「签到」= 读 `daily_point_claim` → （可领时）prepare + 裸领一次。
+        """「签到」= 读 `daily_point_claim` → 可领时交给侧车真实领取。
 
         2026-12 起上游改成网页端手动领取（见 `activity.py` 模块文档）：先读
-        `setting_info.daily_point_claim`；`claimable` 就 prepare + claim。
-        `captcha_param` 来自阿里云滑块，纯后端拿不到——上游若回验证码错误，
-        本方法明确报「需在网页端手动领取」并把重试推到次日，不每轮空锤。
+        `setting_info.daily_point_claim`；`claimable` 时不再由主服务发
+        `daily-claim`（带占位值也必回 1000201），只交给可选侧车登录官方网页
+        点按钮完成。没有侧车 / 缺登录凭据就明确报「需在网页端手动领取」并推
+        次日，不每轮空锤。
 
         注意**不能**回成功：只有 `status=claimed` / `alreadyClaimed` 才算签过。
         上游 `503 1000208 claim_busy` 是常态，按失败 + 半小时重试收口。
@@ -823,7 +828,7 @@ class RaccoonProvider:
             return CheckinResult(ok=False, message="凭证缺少 token")
         state = await self._daily_claim_state(credential.access_token)
         if state is not None:
-            return await self._checkin_daily_claim(credential.access_token, state)
+            return await self._checkin_daily_claim(state, credential)
         return await self._legacy_checkin(credential)
 
     async def _daily_claim_state(self, token: str) -> dict[str, Any] | None:
@@ -838,53 +843,91 @@ class RaccoonProvider:
             return None
         return state
 
-    async def _checkin_daily_claim(self, token: str,
-                                   state: dict[str, Any]) -> CheckinResult:
-        """按 `daily_point_claim` 领一次；验证码失败转「需网页端手动领取」。"""
+    async def _checkin_daily_claim(self, state: dict[str, Any],
+                                   credential: RaccoonCredential) -> CheckinResult:
+        """按 `daily_point_claim` 领一次；没有可用侧车就只提示手动领取。
+
+        2026-12 起滑块验证与领取写死在官方前端的同一个回调里（见
+        `activity.py`），主服务自己发 `daily-claim` 必然 `1000201`，且每天一次
+        必败请求正是上游风控最容易识别的形态。故这里**不再裸领**：
+
+        * 配置了侧车且凭证带手机号/密码 → 交给侧车登录网页真实领取；
+        * 没有侧车 / 缺登录凭据 → 直接报「需网页端手动领取」，推到次日窗口；
+        * 侧车登录被拒 → 当天停手，提示重新登录。
+        """
         early = raccoon_activity.daily_claim_state_result(state)
         if early is not None:
             return early
         now = raccoon_activity.now_cst()
-        try:
-            prepared = await self.client.prepare_daily_claim(token)
-        except DailyClaimRejected as error:
-            return raccoon_activity.daily_claim_failure(
-                frozenset({error.code}), now=now)
-        except UpstreamHTTPError as error:
-            return raccoon_activity.daily_claim_failure(
-                _codes_from_body(error.body), now=now,
-                detail=f"HTTP {error.status}")
-        except UpstreamProtocolViolation:
-            return CheckinResult(ok=False, message="领取准备响应格式异常，稍后重试")
-        # 有验证码侧车就先让它解一次；拿到真参数直接领，成功就返回。
-        if self.captcha_bridge_url:
-            solved = await raccoon_captcha_bridge.solve_captcha(
-                self.captcha_bridge_url, token, prepared["claim_token"])
-            if solved:
-                outcome = await self._claim_once(
-                    token, prepared["claim_token"], solved, now)
-                if outcome.ok:
-                    return outcome
-        # 没有侧车 / 侧车没解出来 / 解出来仍被拒：按原流程裸领一次。
-        return await self._claim_once(token, prepared["claim_token"], "", now)
+        outcome = await self._claim_via_bridge(credential, now)
+        if outcome is not None:
+            return outcome
+        return CheckinResult(
+            ok=False, retry_at=raccoon_activity.next_claim_window(now),
+            message="需在网页端手动领取每日积分"
+                    "（未配置自动领取侧车或凭证未存手机号/密码）")
 
-    async def _claim_once(self, token: str, claim_token: str,
-                          captcha_param: str, now: datetime) -> CheckinResult:
-        """用给定 `captcha_param` 领一次，把各类失败统一翻成签到结论。"""
-        try:
-            claimed = await self.client.claim_daily_points(
-                token, claim_token, captcha_param=captcha_param)
-        except DailyClaimRejected as error:
-            return raccoon_activity.daily_claim_failure(
-                frozenset({error.code}), now=now)
-        except UpstreamHTTPError as error:
-            return raccoon_activity.daily_claim_failure(
-                _codes_from_body(error.body), now=now,
-                detail=f"HTTP {error.status}")
-        except UpstreamProtocolViolation:
-            return CheckinResult(ok=False, message="领取响应格式异常，稍后重试")
-        credit = float(claimed["granted_points"])
-        expire = raccoon_activity.parse_iso(claimed.get("expire_at"))
+    async def _claim_via_bridge(self, credential: RaccoonCredential,
+                                now: datetime) -> CheckinResult | None:
+        """让侧车完整领一次；不适用（未配置 / 无登录凭据）时返回 None。
+
+        侧车自己发 prepare 与 claim，故这里不走 `claim_token` 那条路：官方前端
+        也是自己 prepare 完立刻领，中间不留空档给别的调用方抢名额。
+        """
+        if not self.captcha_bridge_url:
+            return None
+        if not credential.phone or not credential.password:
+            return None
+        key = credential.uid or credential.phone
+        day = now.astimezone(raccoon_activity.CST).date().isoformat()
+        if self._bridge_login_rejected.get(key) == day:
+            return CheckinResult(
+                ok=False, retry_at=raccoon_activity.next_claim_window(now),
+                message="侧车登录被上游拒绝，今日不再自动尝试；"
+                        "请在网页端重新登录后再试")
+        stored_day, attempts = self._bridge_attempts.get(key, ("", 0))
+        if stored_day != day:
+            attempts = 0
+        if attempts >= _BRIDGE_MAX_ATTEMPTS_PER_DAY:
+            return CheckinResult(
+                ok=False, retry_at=raccoon_activity.next_claim_window(now),
+                message="今日自动领取尝试次数已用完，需在网页端手动领取")
+        self._bridge_attempts[key] = (day, attempts + 1)
+
+        claim = await raccoon_captcha_bridge.claim_via_bridge(
+            self.captcha_bridge_url, credential.phone, credential.password)
+        if claim.ok:
+            self._bridge_attempts.pop(key, None)
+            self._bridge_login_rejected.pop(key, None)
+            return self._bridge_success(claim)
+        if claim.kind == "login_rejected":
+            self._bridge_login_rejected[key] = day
+            return CheckinResult(
+                ok=False, retry_at=raccoon_activity.next_claim_window(now),
+                message="侧车登录被上游拒绝，需在网页端重新登录后再试")
+        # 上游业务码明确的失败：沿用签到原有的退避表（busy 30m / 验证码次日 /
+        # 过期 10m / 已知错误 10m；1000204 已领会直接收口成功）。
+        if claim.kind in {"busy", "captcha_failed", "expired", "rejected"}:
+            code = claim.code or {
+                "busy": 1000208,
+                "captcha_failed": 1000201,
+                "expired": 1000207,
+            }.get(claim.kind)
+            if code is not None:
+                return raccoon_activity.daily_claim_failure(
+                    frozenset({code}), now=now)
+        detail = claim.message or claim.kind or "未知原因"
+        return CheckinResult(
+            ok=False, message=f"领取侧车失败（{detail}），稍后重试")
+
+    @staticmethod
+    def _bridge_success(claim: raccoon_captcha_bridge.BridgeClaim) -> CheckinResult:
+        """侧车领取成功 → 签到结论；缺点数时按「已领」保守收口。"""
+        if claim.already or claim.granted_points is None:
+            return CheckinResult(ok=True, already_checked_in=True,
+                                 message="今日已签到（每日积分已领取）")
+        credit = float(claim.granted_points)
+        expire = raccoon_activity.parse_iso(claim.expire_at)
         suffix = ""
         if expire is not None:
             suffix = f"（{expire.astimezone(raccoon_activity.CST):%Y-%m-%d} 到期）"

@@ -7,7 +7,7 @@ import { errorText } from "../lib/errors";
 import { cn } from "@/lib/utils";
 import { useQueryClient, useRunTask, useSettings, useTasks } from "../api/hooks";
 import { useSessionContext } from "../Layout";
-import type { RuntimeSetting, TaskRunResult, TaskStatus } from "../api/types";
+import type { RuntimeSetting, TaskBackgroundFailure, TaskRunResult, TaskStatus } from "../api/types";
 import { PageHeader } from "../components/PageHeader";
 import { PageSkeleton } from "../components/PageSkeleton";
 import { Badge, Button, Card, EmptyState, Field, Input, Notice, Panel, QueryErrorState, Select, Tabs } from "../ui";
@@ -244,6 +244,73 @@ function TaskCard({
   );
 }
 
+/** 聚合区块一次最多列几条：再长就淹没运行态，剩下的用「另有 N 项」兜住。 */
+const FAILURE_ROW_LIMIT = 10;
+
+/**
+ * 失败条目的一行文案：任务名 · 凭证前缀 · 错误类别。
+ *
+ * 聚合条目只带任务 **key**（后端下发的 `name` 在告警 detail 里，不在 entries()），
+ * 所以任务名按同响应的 `tasks[].name` 反查——那份文案后端已按语言本地化，
+ * 反查不到（任务已卸载）时回落到 key，宁可露出内部键也不显示空白。
+ */
+function failureLabel(row: TaskBackgroundFailure, names: Record<string, string>): string {
+  const who = row.credential ? tr("凭证 {0}", [row.credential]) : tr("凭证池");
+  return `${names[row.task] ?? row.task} · ${who} · ${row.kind}`;
+}
+
+/**
+ * 后台失败聚合（COD-145 下发字段的前端消费点）。
+ *
+ * 运行态只说「哪一轮挂了」，这块说「哪个任务 / 哪个凭证 / 哪类错误失败了几次」——
+ * 阈值以下（count 1~2、还没升级成 alert_events 告警）只有这里看得见。
+ * 按 count 降序、同 count 按文案字典序；空数组或字段缺失时整块不渲染。
+ */
+function BackgroundFailures({ rows, names }: {
+  rows: TaskBackgroundFailure[];
+  names: Record<string, string>;
+}) {
+  const sorted = useMemo(
+    () => [...rows].sort((a, b) =>
+      b.count - a.count || failureLabel(a, names).localeCompare(failureLabel(b, names))),
+    [rows, names],
+  );
+  if (sorted.length === 0) return null;
+  const visible = sorted.slice(0, FAILURE_ROW_LIMIT);
+  const hidden = sorted.length - visible.length;
+  const total = sorted.reduce((sum, row) => sum + row.count, 0);
+  return (
+    <Card className="mb-3 gap-0 p-4" data-testid="background-failures">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm font-medium">{tr("后台失败聚合")}</span>
+        <Badge tone="danger">{tr("{0} 项 / {1} 次", [sorted.length, total])}</Badge>
+      </div>
+      <p className="mt-1 text-xs text-muted-foreground">
+        {tr("窗口内按「任务 / 凭证 / 错误类别」聚合；已达阈值的会升级为告警。")}
+      </p>
+      <ul className="mt-2 space-y-1">
+        {visible.map((row) => (
+          <li
+            key={`${row.task}|${row.credential}|${row.kind}`}
+            className="flex flex-wrap items-baseline gap-2 text-xs"
+            data-testid={`background-failure-${row.task}-${row.kind}`}
+          >
+            <span className="text-foreground">{failureLabel(row, names)}</span>
+            <span className="text-destructive">{tr("失败 {0} 次", [row.count])}</span>
+            {row.alerting && <Badge tone="warn">{tr("告警中")}</Badge>}
+            {row.hint && <span className="text-muted-foreground">{row.hint}</span>}
+          </li>
+        ))}
+      </ul>
+      {hidden > 0 && (
+        <p className="mt-1 text-xs text-muted-foreground" data-testid="background-failures-more">
+          {tr("另有 {0} 项", [hidden])}
+        </p>
+      )}
+    </Card>
+  );
+}
+
 /** 二级切换：下划线 tab。容器只有底部一条线，与一级分段胶囊、三级小 chip 拉开层级。 */
 function GroupTabs({
   value,
@@ -360,6 +427,16 @@ export function SettingsPage() {
 
   const settings = useMemo(() => data?.settings ?? [], [data]);
   const tasks = useMemo(() => tasksQuery.data?.tasks ?? [], [tasksQuery.data]);
+  // 旧后端可能不下发该字段：缺省成空数组，整块隐藏而不是渲染空面板。
+  const backgroundFailures = useMemo(
+    () => tasksQuery.data?.background_failures ?? [],
+    [tasksQuery.data],
+  );
+  // 聚合条目只给任务 key：名称按同响应的 tasks[].name 反查（后端已本地化）。
+  const taskNames = useMemo(
+    () => Object.fromEntries(tasks.map((task) => [task.key, task.name])),
+    [tasks],
+  );
   const serverTime = tasksQuery.data?.server_time ?? Date.now() / 1000;
 
   // 服务端刷新后，未保存的草稿要保留；已被保存的项则回到服务端值。
@@ -670,6 +747,12 @@ export function SettingsPage() {
                         )}
                       </div>
                     </div>
+                    {/* 聚合放在任务卡片之后：先看「哪个任务在跑」，再看「哪里在坏」。
+                        位置在两级 tab 之外——它不是某个任务的属性。 */}
+                    <BackgroundFailures
+                      rows={backgroundFailures}
+                      names={taskNames}
+                    />
                   </>
                 ) : (
                   <>
