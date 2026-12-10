@@ -41,7 +41,8 @@ def _row_cost(table: PriceTable, rate: float, row: Any,
         cached = min(int(row["input_tokens"] * trae_cache_ratio), row["input_tokens"])
     usd = estimate_cost_usd(
         table, row["model"], input_tokens=row["input_tokens"],
-        output_tokens=row["output_tokens"], cached_tokens=cached)
+        output_tokens=row["output_tokens"], cached_tokens=cached,
+        cache_creation_tokens=row["cache_creation_tokens"])
     if usd is None:
         return None, None
     return usd, to_cny(usd, rate)
@@ -57,7 +58,7 @@ def _changes(conn, table: PriceTable, rate: float,
     只想修正某一个渠道（如 TRAE 缓存不再上报）时不该波及其他渠道。
     """
     sql = ("SELECT rowid, provider, model, input_tokens, output_tokens, cached_tokens, "
-           "cost_usd, cost_cny FROM usage_events")
+           "cache_creation_tokens, cost_usd, cost_cny FROM usage_events")
     params: tuple[Any, ...] = ()
     if provider is not None:
         sql += " WHERE provider = ?"

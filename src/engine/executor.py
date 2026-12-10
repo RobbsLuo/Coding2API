@@ -2717,6 +2717,8 @@ class Executor:
                         .get("reasoning_tokens"),
                         cached_tokens=(usage.get("prompt_tokens_details") or {})
                         .get("cached_tokens"),
+                        cache_creation_tokens=(usage_event.cache_creation_tokens
+                                               if usage_event else None),
                         cached_tokens_effective=(usage_event.cached_tokens_effective
                                                  if usage_event else None),
                         credit=(usage_event.credit if usage_event else None),
@@ -3992,6 +3994,7 @@ def _usage_fields(usage: object) -> dict[str, Any]:
         "output_tokens": _usage_field(usage, "output_tokens"),
         "reasoning_tokens": _usage_field(usage, "reasoning_tokens"),
         "cached_tokens": _usage_field(usage, "cached_tokens"),
+        "cache_creation_tokens": _usage_field(usage, "cache_creation_tokens"),
         "cached_tokens_effective": _usage_field(usage, "cached_tokens_effective"),
         "credit": _usage_field(usage, "credit"),
         "credit_estimated": bool(_usage_field(usage, "credit_estimated")),

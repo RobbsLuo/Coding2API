@@ -280,6 +280,7 @@ class AnthropicStreamParser:
         self._input_tokens: int | None = None
         self._output_tokens: int | None = None
         self._cached_tokens: int | None = None
+        self._cache_creation_tokens: int | None = None
         # 按 Anthropic 的 content block index 分槽：并行工具调用会交错下发
         # `start`/`delta`/`stop`，单槽会在后一块 start 时吞掉前一块。
         self._tools: dict[int | None, dict[str, Any]] = {}
@@ -298,12 +299,15 @@ class AnthropicStreamParser:
         input_tokens = _int_or_none(usage.get("input_tokens"))
         output_tokens = _int_or_none(usage.get("output_tokens"))
         cached = _int_or_none(usage.get("cache_read_input_tokens"))
+        created = _int_or_none(usage.get("cache_creation_input_tokens"))
         if input_tokens is not None:
             self._input_tokens = input_tokens
         if output_tokens is not None:
             self._output_tokens = output_tokens
         if cached is not None:
             self._cached_tokens = cached
+        if created is not None:
+            self._cache_creation_tokens = created
 
     def parse(self, frame: SSEFrame) -> list[Event]:
         """一帧 → 0..N 个事件（坏帧显式抛 `UpstreamProtocolViolation`）。"""
@@ -341,7 +345,8 @@ class AnthropicStreamParser:
         if kind == "message_stop":
             usage = Usage(input_tokens=self._input_tokens,
                           output_tokens=self._output_tokens,
-                          cached_tokens=self._cached_tokens)
+                          cached_tokens=self._cached_tokens,
+                          cache_creation_tokens=self._cache_creation_tokens)
             return [Event(kind=EventKind.USAGE, usage=usage),
                     Event(kind=EventKind.FINISH,
                           finish_reason=self._finish if self._finish else "stop")]
