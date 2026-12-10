@@ -34,11 +34,11 @@
 `usage_hourly_dim` 是失败趋势 `/api/stats/error-trend` 的唯一数据源，漏清会让
 已删的失败数永久留着。只清这些小时是关键：小时汇总永久保留，而超出保留期的
 明细已被 `purge_expired` 删掉，无条件清孤儿会把历史汇总一起删掉。
-注意副作用：失败明细
-删掉后，该小时的 `requests` 会下降、成功率会「变好」——这是删数据的必然结果，
-不是统计口径变了。
+注意副作用：失败明细删掉后，该小时的 `requests` 会下降、成功率会「变好」——这是
+删数据的必然结果，不是统计口径变了。
 
-执行顺序（禁止直连生产库预览/删除）：    1. 取生产一致性快照：`python3 scripts/backup_db.py`
+执行顺序（禁止直连生产库预览/删除）：
+    1. 取生产一致性快照：`python3 scripts/backup_db.py`
     2. 对快照只读预览（按渠道/模型/错误分类给出组、行数与时间范围）：
        `python3 scripts/purge_failure_stats.py --db <快照> --provider qoder`
     3. 人工确认预览结论后，才在快照副本上加 `--apply` 执行
@@ -63,7 +63,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts._common import backup, hour_range, sync_hourly  # noqa: E402
+from scripts._common import (  # noqa: E402
+    backup,
+    hour_range,
+    hourly_columns,
+    hourly_conflict_keys,
+    hourly_key_sql,
+    requests_expr,
+    sync_hourly,
+)
 from src.db.conn import Database  # noqa: E402
 
 # 汇总表：孤儿清理与残缺校验都要两张表同口径（dim 表是失败趋势的唯一数据源）。
@@ -126,30 +134,17 @@ def delete_groups(conn, *, provider: str | None = None,
     return conn.execute(f"DELETE FROM usage_events WHERE {where}", params).rowcount
 
 
-def _expressions() -> dict[str, str]:
-    """`collector` 的逐列 rollup 表达式（本脚本只读它，不改 collector 语义）。"""
-    from src.stats.collector import _HOURLY_ROLLUP_EXPRESSIONS
-
-    return _HOURLY_ROLLUP_EXPRESSIONS
-
-
-def _rollup_spec(table: str) -> tuple[tuple[str, ...], tuple[str, ...], str]:
-    """`(列清单, 冲突键清单, requests 聚合表达式)`，全部取自 `collector` 的常量。
-
-    校验必须与 rollup **同源同口径**：`requests` 不是 `COUNT(*)`（内容拒绝的
-    明细只留明细、不进成功率分母），拿 COUNT(*) 去比 SUM(requests) 会在内容
-    拒绝存在时误判/漏判。
-    """
-    from src.stats.collector import _HOURLY_TABLES
-
-    columns, conflict = _HOURLY_TABLES[table]
-    return (columns, conflict, _expressions()["requests"])
-
-
 def _grouped_by_hour(conn, sql: str,
                      params: list[object] | tuple[object, ...]) -> dict[tuple, int]:
     """`sql` 每行是「冲突键 + requests」，返回 `{(键元组...): requests}`。"""
     return {tuple(row[:-1]): int(row[-1]) for row in conn.execute(sql, params)}
+
+
+def events_hourly_sql(table: str, where: str) -> str:
+    """明细侧按 rollup 的「小时 + 冲突键」分组统计 requests 的 SQL。"""
+    keys = hourly_key_sql(table)
+    return (f"SELECT {keys}, {requests_expr()} AS requests FROM usage_events "
+            f"WHERE {where} GROUP BY {keys}")
 
 
 def doomed_groups(conn, where: str, params: list[object],
@@ -159,26 +154,19 @@ def doomed_groups(conn, where: str, params: list[object],
     `sync_hourly_guarded` 用它把「本脚本删掉的」与「别处早就删掉的」分开：
     只有 `现存明细 + 本次删除 == 汇总里的 requests` 时，缺额才有解释。
     """
-    _columns, conflict, requests = _rollup_spec(table)
-    keys = ", ".join(_expressions()[column] for column in conflict)
-    return _grouped_by_hour(
-        conn, f"SELECT {keys}, {requests} AS requests FROM usage_events "
-              f"WHERE {where} GROUP BY {keys}", params)
+    return _grouped_by_hour(conn, events_hourly_sql(table, where), params)
 
 
 def _hour_groups(conn, hours: tuple[int, int], table: str, *,
                  from_events: bool) -> dict[tuple, int]:
     """`hours` 区间内（明细 / 汇总行）按 rollup 的冲突键分组的 requests。"""
-    _columns, conflict, requests = _rollup_spec(table)
-    keys = ", ".join(_expressions()[column] for column in conflict)
     if from_events:
         return _grouped_by_hour(
-            conn, f"SELECT {keys}, {requests} AS requests FROM usage_events "
-                  f"WHERE ts >= ? AND ts < ? GROUP BY {keys}",
+            conn, events_hourly_sql(table, "ts >= ? AND ts < ?"),
             (hours[0], hours[1] + 3600))
     return _grouped_by_hour(
-        conn, f"SELECT {', '.join(conflict)}, requests FROM {table} "
-              f"WHERE hour_utc BETWEEN ? AND ?", hours)
+        conn, f"SELECT {', '.join(hourly_conflict_keys(table))}, requests "
+              f"FROM {table} WHERE hour_utc BETWEEN ? AND ?", hours)
 
 
 def partial_hours(conn, hours: tuple[int, int] | None,
@@ -212,7 +200,7 @@ def _save_hours(conn, hours: list[int]) -> dict[str, tuple[tuple[str, ...], list
     marks = ", ".join("?" * len(hours))
     saved = {}
     for table in _HOUR_TABLES:
-        columns = _rollup_spec(table)[0]
+        columns = hourly_columns(table)
         saved[table] = (columns, conn.execute(
             f"SELECT {', '.join(columns)} FROM {table} "
             f"WHERE hour_utc IN ({marks})", hours).fetchall())

@@ -17,6 +17,7 @@ from src.stats.query import StatsQuery
 from tests.helpers.paths import load_script
 
 PURGE = load_script("purge_failure_stats")
+COMMON = load_script("_common")
 
 
 @pytest.fixture()
@@ -666,3 +667,27 @@ def test_rollup_scope_recomputes_complete_hour_inside_range(db):
                         " WHERE hour_utc = ?", (base,)).fetchone()[0:2] == (1, 1)
     assert conn.execute("SELECT COUNT(*) FROM usage_hourly_dim"
                         " WHERE provider = 'qoder'").fetchone()[0] == 0
+@pytest.mark.parametrize("table", ["usage_hourly", "usage_hourly_dim"])
+def test_doomed_groups_empty_table_returns_nothing(db, table):
+    """口径 helper 的空表情形：没有命中行就是空 dict（不是 None / 报错）。"""
+    database, _collector = db
+    assert PURGE.doomed_groups(database.connect(), "ok = 0", [], table) == {}
+
+
+def test_hour_groups_single_group_multiple_rows(db):
+    """口径 helper 的单组多行情形：明细按小时+冲突键聚成一组，requests 求和不重复。"""
+    database, collector = db
+    conn = database.connect()
+    hour = (int(time.time()) // 3600) * 3600
+    for i in range(3):
+        collector.record(username="u", provider="qoder", model="m", ok=False,
+                         error_type="invalid_request", now=hour + i)
+    collector.rollup_hourly()
+    recorded = PURGE._hour_groups(conn, (hour, hour), "usage_hourly",
+                                  from_events=False)
+    live = PURGE._hour_groups(conn, (hour, hour), "usage_hourly", from_events=True)
+    assert recorded == live                      # 汇总行与明细聚合同值
+    assert list(recorded.values()) == [3]        # 3 行明细 → 一组、requests=3
+    # 键元组长度就是 collector 的冲突键个数（口径不在这里重推）
+    assert len(next(iter(recorded))) == len(COMMON.hourly_conflict_keys("usage_hourly"))
+

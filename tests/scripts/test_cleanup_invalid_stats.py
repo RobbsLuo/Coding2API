@@ -257,3 +257,84 @@ def test_content_rejected_rows_are_never_cleanup_targets(db):
     assert CLEANUP.stale_groups(conn) == []
     assert conn.execute("SELECT COUNT(*) FROM usage_events WHERE error_type ="
                         " 'content_rejected'").fetchone()[0] == 1
+
+
+def test_freeze_protection_is_prefiltered_point_query(db):
+    """冻结点查下推：同 provider 窗口内命中即保护，且查询计划吃到 provider 索引。
+
+    COD-162：脚本此前把整张 `access_freezes` 读进内存再逐组线性扫描，冻结行
+    只增不删会让一次性清理越来越慢；现在随组走 EXISTS 点查。
+    """
+    database, collector = db
+    now = 1_700_000_000
+    collector.record(username="u", provider="trae", model="solo", ok=False,
+                     error_type="invalid_request", now=now)
+    collector.record(username="u", provider="codebuddy", model="solo", ok=True, now=now)
+    conn = database.connect()
+    window = CLEANUP.FREEZE_WINDOW_SECONDS
+    assert CLEANUP._freeze_protected(conn, "trae", now, now) is False
+
+    # 边界：窗口两端各差 1 秒 → 不保护；恰好落在窗口边界 → 保护。
+    conn.execute("INSERT INTO access_freezes (subject, provider, reason, frozen_at, frozen_by)"
+                 " VALUES ('u', 'trae', 'code=11128', ?, 'auto')", (now + window + 1,))
+    conn.commit()
+    assert CLEANUP._freeze_protected(conn, "trae", now, now) is False
+
+    conn.execute("UPDATE access_freezes SET frozen_at = ?", (now + window,))
+    conn.commit()
+    assert CLEANUP._freeze_protected(conn, "trae", now, now) is True
+
+    # 计划里出现 provider 索引：证明点查不再全表扫（不是靠内存过滤）。
+    plan = " ".join(row[3] for row in conn.execute(
+        "EXPLAIN QUERY PLAN SELECT EXISTS (SELECT 1 FROM access_freezes"
+        " WHERE provider = ? AND frozen_at BETWEEN ? AND ?)",
+        ("trae", now - window, now + window)))
+    assert "idx_access_freezes_provider_frozen_at" in plan
+
+
+def test_stale_groups_matches_legacy_scan(tmp_path):
+    """改造前后逐组判定一致：EXISTS 版与旧内存扫描在同一份数据上结果相同。"""
+    database = Database(tmp_path / "legacy_compare.sqlite3")
+    apply_schema(database.connect())
+    collector = StatsCollector(database)
+    conn = database.connect()
+    now = 1_700_000_000
+    window = CLEANUP.FREEZE_WINDOW_SECONDS
+    for provider, model, ok, error_type, at in (
+            ("trae", "solo", False, "invalid_request", now),
+            ("codebuddy", "solo", True, None, now),
+            ("trae", "flash", False, "invalid_request", now),
+            ("codebuddy", "flash", True, None, now),
+            ("qoder", "pro", False, "invalid_request", now),
+            ("codebuddy", "pro", True, None, now)):
+        collector.record(username="u", provider=provider, model=model, ok=ok,
+                         error_type=error_type, now=at)
+    conn.execute("INSERT INTO access_freezes (subject, provider, reason, frozen_at, frozen_by)"
+                 " VALUES ('u', 'trae', 'code=11128', ?, 'auto')", (now + window,))
+    conn.commit()
+
+    def legacy_stale() -> list[tuple[str, str, int, int, int]]:
+        """改造前的实现原样保留：全表载入 + 逐组线性扫描。"""
+        success = {(pid, model): count for pid, model, count in conn.execute(
+            "SELECT provider, LOWER(model), COUNT(*) FROM usage_events"
+            " WHERE ok = 1 GROUP BY provider, LOWER(model)")}
+        hits = [(row[0], int(row[1])) for row in conn.execute(
+            "SELECT provider, frozen_at FROM access_freezes")]
+        stale = []
+        for provider, model, count, low, high in conn.execute(
+                "SELECT provider, model, COUNT(*), MIN(ts), MAX(ts) FROM usage_events"
+                " WHERE ok = 0 AND error_type = 'invalid_request' GROUP BY provider, model"):
+            protected = any(pid == provider and low - window <= at <= high + window
+                            for pid, at in hits)
+            if success.get((provider, model.lower()), 0) == 0 and any(
+                    c for (pid, lower), c in success.items()
+                    if pid != provider and lower == model.lower()) and not protected:
+                stale.append((provider, model, count, low, high))
+        return stale
+
+    assert CLEANUP.stale_groups(conn) == legacy_stale()
+    # 样本确实同时覆盖了「命中冻结被保留」与「未命中被删」两条路径。
+    # trae 那两组都落在同 provider 的冻结窗口内 → 保留（命中路径）；qoder/pro
+    # 无同 provider 冻结 → 仍算白打（未命中路径）。
+    assert [group[1] for group in CLEANUP.stale_groups(conn)] == ["pro"]
+    database.close()

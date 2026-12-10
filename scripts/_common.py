@@ -108,6 +108,39 @@ def hour_range(conn, where: str, params: list[object]) -> tuple[int, int] | None
     return (int(row[0]) // 3600) * 3600, (int(row[1]) // 3600) * 3600
 
 
+def hourly_columns(table: str) -> tuple[str, ...]:
+    """`table` 的列清单（取自 `collector` 的 `_HOURLY_TABLES`，不硬编码）。"""
+    from src.stats.collector import _HOURLY_TABLES
+
+    return _HOURLY_TABLES[table][0]
+
+
+def hourly_conflict_keys(table: str) -> tuple[str, ...]:
+    """`table` 的冲突键清单（rollup 的 GROUP BY / 孤儿判定共用同一份）。"""
+    from src.stats.collector import _HOURLY_TABLES
+
+    return _HOURLY_TABLES[table][1]
+
+
+def hourly_key_sql(table: str) -> str:
+    """冲突键在**明细侧**的取值表达式（逗号分隔），用作 rollup 的分组键。
+
+    键列在两张表里的取值口径不同（`usage_events` 存裸值、汇总表用哨兵 `''`），
+    所以明细侧必须走 `_HOURLY_ROLLUP_EXPRESSIONS` 的表达式，不能直接写列名。
+    """
+    from src.stats.collector import _HOURLY_ROLLUP_EXPRESSIONS
+
+    return ", ".join(
+        _HOURLY_ROLLUP_EXPRESSIONS[column] for column in hourly_conflict_keys(table))
+
+
+def requests_expr() -> str:
+    """`requests` 的逐组聚合表达式（不是 `COUNT(*)`：内容拒绝不进成功率分母）。"""
+    from src.stats.collector import _HOURLY_ROLLUP_EXPRESSIONS
+
+    return _HOURLY_ROLLUP_EXPRESSIONS["requests"]
+
+
 def _hourly_orphan_sql(table: str) -> str:
     """`table` 的孤儿行清理 SQL（`hours` 两个参数占位）。
 
@@ -116,9 +149,9 @@ def _hourly_orphan_sql(table: str) -> str:
     「重算时按什么分组」与「判定谁成了孤儿」必须同源，否则两套口径会静默分叉
     （`usage_hourly_dim` 就因为少这一步，删完明细后旧行永远留着重算前的数值）。
     """
-    from src.stats.collector import _HOURLY_ROLLUP_EXPRESSIONS, _HOURLY_TABLES
+    from src.stats.collector import _HOURLY_ROLLUP_EXPRESSIONS
 
-    keys = _HOURLY_TABLES[table][1]
+    keys = hourly_conflict_keys(table)
     matches = "\n    AND ".join(
         f"{_HOURLY_ROLLUP_EXPRESSIONS[column]} = {table}.{column}" for column in keys)
     return (f"DELETE FROM {table} WHERE hour_utc BETWEEN ? AND ? AND NOT EXISTS ("

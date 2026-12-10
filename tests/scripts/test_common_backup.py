@@ -155,3 +155,29 @@ def test_backup_removes_half_written_file_when_verify_fails(tmp_path, monkeypatc
     with pytest.raises(RuntimeError, match="integrity_check"):
         COMMON.backup(db_path)
     assert not list(tmp_path.glob("coding2api-*.sqlite3"))
+
+def test_hourly_helpers_come_from_collector_constants():
+    """rollup 同源口径只在 `_common` 里推导一次，两个脚本共用。
+
+    `purge_failure_stats` 孤儿清理的分组键、`requests` 表达式、明细侧键表达式
+    都必须取自 `src.stats.collector` 的 `_HOURLY_TABLES` /
+    `_HOURLY_ROLLUP_EXPRESSIONS`。此前 purge 脚本自己另写了一份推导，改一处
+    另一处静默分叉（`requests` 从 `COUNT(*)` 变成扣掉内容拒绝后就对不上）。
+    """
+    from src.stats.collector import _HOURLY_ROLLUP_EXPRESSIONS, _HOURLY_TABLES
+
+    for table, (columns, conflict) in _HOURLY_TABLES.items():
+        assert COMMON.hourly_columns(table) == columns
+        assert COMMON.hourly_conflict_keys(table) == conflict
+        assert COMMON.hourly_key_sql(table) == ", ".join(
+            _HOURLY_ROLLUP_EXPRESSIONS[column] for column in conflict)
+    assert COMMON.requests_expr() == _HOURLY_ROLLUP_EXPRESSIONS["requests"]
+    assert COMMON.requests_expr() != "COUNT(*)"
+
+
+def test_purge_reuses_common_hourly_helpers():
+    """purge 脚本不再自己推口径：入口都用 `_common` 的 helper。"""
+    purge = load_script("purge_failure_stats")
+    for table in ("usage_hourly", "usage_hourly_dim"):
+        assert COMMON.hourly_key_sql(table) in purge.events_hourly_sql(table, "ok = 0")
+        assert COMMON.requests_expr() in purge.events_hourly_sql(table, "ok = 0")
