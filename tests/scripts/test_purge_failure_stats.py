@@ -537,6 +537,60 @@ def test_sync_hourly_guarded_noop_without_hours(db, capsys):
     assert "warning:" not in capsys.readouterr().out
 
 
+# --- 公开契约钉死（COD-164）：脚本只用 collector.hourly_rollup_spec ---------
+
+def test_purge_does_not_import_collector_private_constants():
+    """脚本源码不再出现 collector 的私有常量名（契约守门）。"""
+    for name in ("_HOURLY_ROLLUP_EXPRESSIONS", "_HOURLY_TABLES"):
+        assert name not in Path(PURGE.__file__).read_text(encoding="utf-8")
+        assert name not in Path(load_script("_common").__file__).read_text(
+            encoding="utf-8")
+
+
+def test_generated_sql_bytes_match_public_spec(db):
+    """脚本生成的 SQL 与改动前逐字节一致（列/键/表达式组合钉死）。"""
+    from src.stats.collector import hourly_rollup_spec
+
+    conn = db[0].connect()
+    spec = hourly_rollup_spec("usage_hourly_dim")
+    keys = ", ".join(spec.expressions[c] for c in spec.conflict_key)
+    requests = spec.expressions["requests"]
+    expected_events = (
+        f"SELECT {keys}, {requests} AS requests FROM usage_events "
+        f"WHERE ok = 0 GROUP BY {keys}")
+    captured: list[str] = []
+    conn.set_trace_callback(captured.append)
+    PURGE.doomed_groups(conn, "ok = 0", [], "usage_hourly_dim")
+    conn.set_trace_callback(None)
+    assert captured[0] == expected_events
+    # usage_hourly 与 dim 只差冲突键/表达式，同一份模板逐字节可复现
+    assert keys != ", ".join(
+        hourly_rollup_spec("usage_hourly").expressions[c]
+        for c in hourly_rollup_spec("usage_hourly").conflict_key)
+
+
+def test_rollup_spec_reads_fields_not_positions(monkeypatch):
+    """collector 调整列顺序/冲突键后脚本跟着变：证明按字段取值、无位置耦合。"""
+    from dataclasses import replace as dc_replace
+
+    import src.stats.collector as collector_mod
+
+    spec = collector_mod.hourly_rollup_spec("usage_hourly_dim")
+    # 列顺序翻转 + 表达式改写 + 冲突键缩短：脚本生成的 SQL 必须逐字节跟着变，
+    # 若哪一侧按位置解包（旧 `(columns, conflict)` 元组）就会读到错的东西。
+    flipped = dc_replace(spec, columns=tuple(reversed(spec.columns)),
+                         conflict_key=spec.conflict_key[:2],
+                         expressions={**spec.expressions, "requests": "SUM(ok)"})
+    monkeypatch.setattr(collector_mod, "hourly_rollup_spec",
+                        lambda table: flipped)
+    assert COMMON.hourly_columns("usage_hourly_dim") == flipped.columns
+    assert COMMON.hourly_conflict_keys("usage_hourly_dim") == spec.conflict_key[:2]
+    keys = ", ".join(flipped.expressions[c] for c in spec.conflict_key[:2])
+    assert PURGE.events_hourly_sql("usage_hourly_dim", "ok = 0") == (
+        f"SELECT {keys}, SUM(ok) AS requests FROM usage_events "
+        f"WHERE ok = 0 GROUP BY {keys}")
+
+
 @pytest.mark.parametrize("table", ["usage_hourly", "usage_hourly_dim"])
 def test_doomed_groups_empty_table_returns_nothing(db, table):
     """口径 helper 的空表情形：没有命中行就是空 dict（不是 None / 报错）。"""
@@ -560,4 +614,3 @@ def test_hour_groups_single_group_multiple_rows(db):
     assert list(recorded.values()) == [3]        # 3 行明细 → 一组、requests=3
     # 键元组长度就是 collector 的冲突键个数（口径不在这里重推）
     assert len(next(iter(recorded))) == len(COMMON.hourly_conflict_keys("usage_hourly"))
-

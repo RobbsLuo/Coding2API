@@ -108,52 +108,55 @@ def hour_range(conn, where: str, params: list[object]) -> tuple[int, int] | None
     return (int(row[0]) // 3600) * 3600, (int(row[1]) // 3600) * 3600
 
 
-def hourly_columns(table: str) -> tuple[str, ...]:
-    """`table` 的列清单（取自 `collector` 的 `_HOURLY_TABLES`，不硬编码）。"""
-    from src.stats.collector import _HOURLY_TABLES
+def _rollup_spec(table: str):
+    """`collector.hourly_rollup_spec(table)` 的薄封装（公开接口，不碰下划线常量）。
 
-    return _HOURLY_TABLES[table][0]
+    脚本侧一律按字段名取值，不按位置解包：collector 内部改常量名/调元组顺序
+    不会静默传到运维脚本。
+    """
+    from src.stats.collector import hourly_rollup_spec
+
+    return hourly_rollup_spec(table)
+
+
+def hourly_columns(table: str) -> tuple[str, ...]:
+    """`table` 的列清单（取自 collector 的公开 rollup 描述，不硬编码）。"""
+    return _rollup_spec(table).columns
 
 
 def hourly_conflict_keys(table: str) -> tuple[str, ...]:
     """`table` 的冲突键清单（rollup 的 GROUP BY / 孤儿判定共用同一份）。"""
-    from src.stats.collector import _HOURLY_TABLES
-
-    return _HOURLY_TABLES[table][1]
+    return _rollup_spec(table).conflict_key
 
 
 def hourly_key_sql(table: str) -> str:
     """冲突键在**明细侧**的取值表达式（逗号分隔），用作 rollup 的分组键。
 
     键列在两张表里的取值口径不同（`usage_events` 存裸值、汇总表用哨兵 `''`），
-    所以明细侧必须走 `_HOURLY_ROLLUP_EXPRESSIONS` 的表达式，不能直接写列名。
+    所以明细侧必须走 rollup 的逐列表达式，不能直接写列名。
     """
-    from src.stats.collector import _HOURLY_ROLLUP_EXPRESSIONS
-
-    return ", ".join(
-        _HOURLY_ROLLUP_EXPRESSIONS[column] for column in hourly_conflict_keys(table))
+    spec = _rollup_spec(table)
+    return ", ".join(spec.expressions[column] for column in spec.conflict_key)
 
 
-def requests_expr() -> str:
+def requests_expr(table: str = "usage_hourly") -> str:
     """`requests` 的逐组聚合表达式（不是 `COUNT(*)`：内容拒绝不进成功率分母）。"""
-    from src.stats.collector import _HOURLY_ROLLUP_EXPRESSIONS
-
-    return _HOURLY_ROLLUP_EXPRESSIONS["requests"]
+    return _rollup_spec(table).expressions["requests"]
 
 
 def _hourly_orphan_sql(table: str) -> str:
     """`table` 的孤儿行清理 SQL（`hours` 两个参数占位）。
 
-    分组键与明细侧的取值表达式都取自 `src.stats.collector` 里 rollup 用的
-    **同一份常量**（`_HOURLY_TABLES` 的冲突键 + `_HOURLY_ROLLUP_EXPRESSIONS`）：
+    分组键与明细侧的取值表达式都取自 `src.stats.collector` 的公开
+    `hourly_rollup_spec(table)`（rollup 用的同一份常量）：
     「重算时按什么分组」与「判定谁成了孤儿」必须同源，否则两套口径会静默分叉
     （`usage_hourly_dim` 就因为少这一步，删完明细后旧行永远留着重算前的数值）。
     """
-    from src.stats.collector import _HOURLY_ROLLUP_EXPRESSIONS
+    from src.stats.collector import hourly_rollup_spec
 
-    keys = hourly_conflict_keys(table)
+    spec = hourly_rollup_spec(table)
     matches = "\n    AND ".join(
-        f"{_HOURLY_ROLLUP_EXPRESSIONS[column]} = {table}.{column}" for column in keys)
+        f"{spec.expressions[column]} = {table}.{column}" for column in spec.conflict_key)
     return (f"DELETE FROM {table} WHERE hour_utc BETWEEN ? AND ? AND NOT EXISTS ("
             f"\n  SELECT 1 FROM usage_events\n  WHERE {matches})")
 
