@@ -40,7 +40,7 @@ describe("StatsPage", () => {
     expect(screen.getByTestId("stats-page")).toHaveTextContent("120");
     // 成功率并入请求数卡片 hint；Token 三项并入 Token 消耗卡片
     expect(screen.getByText("成功 114 · 成功率 95.0%")).toBeInTheDocument();
-    expect(screen.getByText(/输入 1000（命中 400 · 未命中 600） · 输出 2000 · 推理 300 · 缓存命中率 40.0%/))
+    expect(screen.getByText(/输入 1000（命中 400 · 未命中 600） · 写入 120 · 输出 2000 · 推理 300 · 缓存命中率 40.0%/))
       .toBeInTheDocument();
     expect(screen.getByText(/首字延迟 220 ms/)).toBeInTheDocument();
     // 输出速度：正文 token ÷ 生成时间总和（非逐条平均），总产出在副行里
@@ -112,7 +112,8 @@ describe("StatsPage", () => {
 
     // 总消耗 8013579 → 801.4万；分项 123456 → 12.3万、7890123 → 789万
     expect(screen.getByText("801.4万")).toBeInTheDocument();
-    expect(screen.getByText(/输入 12.3万（命中 — · 未命中 —） · 输出 789万 · 推理 300 · 缓存命中率 —/))
+    // 未上报缓存时命中三项都是 —（不是 0）
+    expect(screen.getByText(/输入 12.3万（命中 — · 未命中 —） · 写入 120 · 输出 789万 · 推理 300 · 缓存命中率 —/))
       .toBeInTheDocument();
   });
 
@@ -486,6 +487,10 @@ describe("StatsPage", () => {
     // 成功行：输入 120 / 输出 480 · 命中率 75.0%（命中 90 ÷ 输入 120）
     const okRow = within(table).getByText("glm-5.2").closest("tr")!;
     expect(okRow).toHaveTextContent("120 / 480 · 75.0%");
+    // 列头下拉可选「写入」子列排序（TOKEN_COLUMNS）
+    await userEvent.click(screen.getByTestId("event-sort-token"));
+    expect(await screen.findByTestId("event-sort-token-cache_creation_tokens"))
+      .toHaveTextContent("写入");
     // 失败行未上报缓存/输入 → 三项占位符
     const failedRow = within(table).getByText("额度耗尽").closest("tr")!;
     expect(failedRow).toHaveTextContent("— / — · —");

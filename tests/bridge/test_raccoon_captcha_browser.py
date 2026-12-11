@@ -141,3 +141,127 @@ async def test_claim_watcher_reset_drops_early_failure():
     watcher.result = {"status": 400, "body": {"code": 1000201}}
     watcher.reset()
     assert watcher.result is None and watcher._task is None
+
+
+class _RunClaimPage:
+    """`_run_claim` 替身页面：状态接口 claimable、点击成功、弹窗可控。"""
+
+    def __init__(self, popup: bool) -> None:
+        self.popup = popup
+        self.button = _Locator(1)
+        self.text = _Locator(1)
+
+    def get_by_role(self, role, name=None, exact=False):  # noqa: ANN001 - 替身
+        return self.button
+
+    def get_by_text(self, text, exact=False):  # noqa: ANN001 - 替身
+        return self.text
+
+    def on(self, *a) -> None:  # 由 _ClaimWatcher.__init__ 调用
+        pass
+
+    async def evaluate(self, script, *arg):  # noqa: ANN001 - 替身
+        if "aliyunCaptcha-window-popup" in script:
+            return self.popup
+        return None
+
+
+def _patch_run_claim(monkeypatch, early, popup):
+    async def _state(page, token):
+        return "claimable"
+
+    async def _popup(page, timeout):
+        return popup
+
+    async def _noop(*a, **kw):
+        return None
+
+    async def _wait(self, timeout):
+        return early
+
+    async def _click(page, text, timeout_ms=6000):
+        return True
+
+    monkeypatch.setattr(browser, "_claim_state", _state)
+    monkeypatch.setattr(browser, "_wait_popup", _popup)
+    monkeypatch.setattr(browser, "_warm_mouse", _noop)
+    monkeypatch.setattr(browser, "_human_drag", _noop)
+    monkeypatch.setattr(browser, "_click_text", _click)
+    monkeypatch.setattr(browser._ClaimWatcher, "wait", _wait)
+    return _RunClaimPage(popup)
+
+
+@pytest.mark.asyncio
+async def test_run_claim_captcha_failed_without_popup(monkeypatch):
+    """1000201 且没弹滑块：必须按失败抛出，不能把中间态当最终结果返回。"""
+    early = {"status": 400,
+             "body": {"code": 1000201,
+                      "biz_code": "POINTS_DAILY_CLAIM_CAPTCHA_INVALID"}}
+    page = _patch_run_claim(monkeypatch, early, popup=False)
+    with pytest.raises(browser.ClaimRejected) as info:
+        await browser._run_claim(page, "token")
+    assert info.value.kind == "captcha_failed"
+    assert info.value.code == 1000201
+    assert "验证码未通过" in str(info.value)
+    assert info.value.args[0] != early
+
+
+@pytest.mark.asyncio
+async def test_run_claim_other_early_failure_without_popup(monkeypatch):
+    """其它 early 失败码同样不得原样透传，按拒绝抛出且文案非空。"""
+    early = {"status": 400, "body": {"code": 1000206}}
+    page = _patch_run_claim(monkeypatch, early, popup=False)
+    with pytest.raises(browser.ClaimRejected) as info:
+        await browser._run_claim(page, "token")
+    assert info.value.kind == "rejected" and info.value.code == 1000206
+    assert str(info.value)
+
+
+@pytest.mark.asyncio
+async def test_run_claim_captcha_failed_with_popup_drags(monkeypatch):
+    """弹窗出现时仍走滑块流程，early 失败被丢弃。"""
+    early = {"status": 400, "body": {"code": 1000201}}
+    page = _patch_run_claim(monkeypatch, early, popup=True)
+    result = await browser._run_claim(page, "token")
+    assert result is early  # 替身 wait 恒返回 early（代表拖动后的响应）
+
+
+def test_normalize_captcha_invalid_is_failure():
+    """_normalize 对 1000201 必然 ok=False（抛 ClaimRejected）+ 非空文案。"""
+    with pytest.raises(browser.ClaimRejected) as info:
+        browser._normalize({"status": 400, "body": {
+            "code": 1000201, "biz_code": "POINTS_DAILY_CLAIM_CAPTCHA_INVALID"}})
+    assert info.value.kind == "captcha_failed"
+    assert info.value.code == 1000201
+    assert str(info.value)
+    assert not browser._is_claimed({"status": 400, "body": {"code": 1000201}})
+
+
+@pytest.mark.parametrize(("code", "kind"), [
+    (1000201, "captcha_failed"), (1000202, "captcha_failed"),
+    (1000208, "busy"), (1000203, "expired"), (1000207, "expired"),
+    (1000206, "rejected"),
+])
+def test_early_failure_classification(code, kind):
+    """无滑块 early 失败 → 结构化失败，不同业务码分类不同、文案非空。"""
+    error = browser._early_failure({"status": 400, "body": {"code": code}})
+    assert error.kind == kind and error.code == code
+    assert str(error)
+
+
+@pytest.mark.parametrize("raw", [
+    {"status": 200, "body": {"code": 0, "data": {"status": "pending"}}},
+    {"status": 200, "body": None},
+    {"status": "weird", "body": {"code": 0}},
+])
+def test_early_failure_without_code_is_rejected(raw):
+    """没有明确业务码却无成功体：按拒绝处理，不猜成后续码、不漏网成成功。"""
+    error = browser._early_failure(raw)
+    assert error.kind == "rejected"
+    assert str(error)
+
+
+def test_claim_failure_text_covers_all_kinds():
+    for kind in ("captcha_failed", "busy", "expired", "unavailable", "rejected"):
+        assert browser._claim_failure_text(kind)
+    assert "上游" in browser._claim_failure_text("unavailable")

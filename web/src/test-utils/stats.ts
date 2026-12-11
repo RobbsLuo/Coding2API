@@ -10,6 +10,8 @@ export const OVERVIEW = {
   output_tokens: 2000,
   reasoning_tokens: 300,
   cached_tokens: 400,
+  // 输入中写入缓存的 token（Anthropic 口径）：不进命中率，但计入成本
+  cache_creation_tokens: 120,
   // 命中率分母只含上报过缓存的请求；这里全部上报，故等于 input_tokens
   cached_input_tokens: 1000,
   cache_rate: 0.4,
@@ -90,6 +92,7 @@ export const EVENTS_PAGE1 = {
     { rowid: 3, ts: BASE_TS + 200, username: "root", provider: "codebuddy", model: "glm-5.2",
       credential_id: "cred_abc123", credential_name: "主账号",
       ok: 1, error_type: null, input_tokens: 120, output_tokens: 480, cached_tokens: 90,
+      cache_creation_tokens: 30,
       credit: 0.35, credit_estimated: 0, cost_usd: 0.0012, cost_cny: 0.008,
       latency_ms: 8200, ttfb_ms: 2400, request_id: "req_page1",
       // 后端算好的逐请求速度：正文 51.2 / 总产出 82.8 tok/s（同一生成窗口）

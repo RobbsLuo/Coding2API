@@ -11,6 +11,7 @@
 ### Added
 
 - 出口补 `x-ratelimit-limit-requests` / `x-ratelimit-remaining-requests` / `x-ratelimit-reset-requests`：带 API Key 且该 Key 配额里配了请求数上限时，成功响应（含流式）按 `key_quota` 现读口径给出本窗口上限、剩余与距重置时长（`45s` / `1m30s`，OpenAI 口径）。此前只有 `Retry-After`，OpenAI 生态客户端（`max_retries` 退避、IDE 插件剩余额度展示）只能盲退避。无 Key 的 Playground、配额全关或只配 token/成本/并发的 Key 不发；失败响应不发（`Retry-After` 语义不变）；上游回传的同名头一律剥离（COD-195）。
+- 缓存写入（cache_creation_tokens）不再只落在库里：统计明细的 Token 合并列新增「写入」子列（悬停明细与列头排序都能看到，未上报显示 `—`），总览 Token 卡的提示行在命中之后追加「写入 N」，明细导出 `GET /api/stats/export` 与账单 CSV/JSONL 均在「命中缓存」紧后追加「写入缓存」列（既有列位置不动）。此前该 token 已按 cache_write 单价计入成本，面板与导出却看不到来源，缓存写入抬高账单时无从解释（COD-193）。
 
 ## [0.17.0] - 2026-12-11
 

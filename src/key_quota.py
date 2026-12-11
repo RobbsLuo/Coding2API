@@ -156,7 +156,6 @@ class QuotaExceeded(Exception):
         self.retry_after = max(1, int(retry_after))
 
 
-@dataclass
 @dataclass(frozen=True)
 class RateLimitWindow:
     """对外 `x-ratelimit-*` 三件套的口径：本 Key 当前窗口的上限/剩余/距重置。"""

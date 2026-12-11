@@ -32,6 +32,7 @@ def test_event_cells_aligns_with_headers():
         "credential_id": "cred_1234567890", "credential_name": "主号",
         "model": "glm-5.2", "ok": 1, "error_type": None,
         "input_tokens": 100, "output_tokens": 50, "cached_tokens": None,
+        "cache_creation_tokens": 12,
         "reasoning_tokens": 7, "credit": 1.5, "credit_estimated": 0,
         "cost_usd": 0.001, "cost_cny": 0.0067, "ttfb_ms": 120, "latency_ms": 800,
         "request_id": "req-1",
@@ -41,28 +42,28 @@ def test_event_cells_aligns_with_headers():
     assert cells[0].startswith("2023-11-14T")     # ISO 8601 UTC
     assert cells[1:5] == ["alice", "trae", "主号", "glm-5.2"]
     assert cells[5] == "成功"
-    assert cells[7:11] == ["100", "50", "", "7"]  # 缺失缓存留空
-    assert cells[11] == "1.5" and cells[12] == ""  # 非推算
-    assert cells[19] == "req-1"
+    assert cells[7:12] == ["100", "50", "", "12", "7"]  # 缺失命中留空、写入原值
+    assert cells[12] == "1.5" and cells[13] == ""  # 非推算
+    assert cells[20] == "req-1"
 
 
 def test_event_cells_include_per_request_speed():
     """速度两列与页面明细表同口径：有值按数值渲染，不可测留空（不是 0）。"""
     cells = event_cells({"ok": 1, "tps_visible": 51.2, "tps": 82.8})
-    assert cells[17:19] == ["51.2", "82.8"]
+    assert cells[18:20] == ["51.2", "82.8"]
     # 整段输出都是思考 → 正文列空、总产出有值
     cells = event_cells({"ok": 1, "tps_visible": None, "tps": 200.0})
-    assert cells[17:19] == ["", "200.0"]
+    assert cells[18:20] == ["", "200.0"]
     # 失败 / 无生成窗口 → 两列都空
     cells = event_cells({"ok": 0})
-    assert cells[17:19] == ["", ""]
+    assert cells[18:20] == ["", ""]
 
 
 def test_event_cells_falls_back_to_credential_id_and_marks_failure():
     cells = event_cells({"ok": 0, "credential_id": "cred_x", "credit_estimated": 1})
     assert cells[3] == "cred_x"                   # 无昵称 → 回落 ID
     assert cells[5] == "失败"
-    assert cells[12] == "是"                      # credit 为推算
+    assert cells[13] == "是"                      # credit 为推算
 
 
 def test_event_cells_credential_blank_when_absent():

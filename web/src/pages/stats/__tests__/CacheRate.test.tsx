@@ -218,6 +218,8 @@ describe("分组行 / 明细行缓存口径", () => {
     expect(cell).not.toHaveTextContent("0.0%");
     await userEvent.hover(cell);
     expect(await screen.findByRole("tooltip")).toHaveTextContent("上游未上报缓存字段");
+    // 写入缓存未上报时同样是 —，与命中列口径一致
+    expect(screen.getByRole("tooltip")).toHaveTextContent("写入 —");
   });
 });
 
