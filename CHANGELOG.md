@@ -16,6 +16,7 @@
 ### Changed
 
 - 内部重构（无行为变化）：`RESTRICTED` / `ENDPOINT` 的「跳过整个渠道」处置收敛到 `engine/executor.py` 模块级 `_route_kind`，流式/非流式 × 流内事件/HTTP 异常四个调用点不再各抄一份；新增参数化用例钉死四处一致，改处置口径只改一处、漏改即红灯（COD-191）。
+- 内部重构（无行为变化）：出口 `x-ratelimit-*` 快照的写入收敛到 `key_quota.attach_rate_limit_snapshot`，聊天骨架（`api/endpoints`）与检索/抓取出口（`api/tools`）不再各抄一份「取窗口 → 非 None 才写 `request.scope`」；响应头集合、取值、失败响应不发头、无 Key 不发头、上游同名头剥离等语义全部不变，补分支单测钉死（COD-207）。
 
 ## [0.17.0] - 2026-12-11
 
