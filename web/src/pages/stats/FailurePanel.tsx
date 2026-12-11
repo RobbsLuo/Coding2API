@@ -137,6 +137,14 @@ export function FailurePanel(props: FailurePanelProps) {
               </span>
             </div>
           )}
+          {/* 来源标注（COD-186）：探测行不被过滤，一次管理台「单测」失败会进本排行。
+              常显而非折进 Footnote：口径误读直接导致排障时把单测失败当渠道故障。 */}
+          {!isError && (
+            <div data-testid="error-probe-source"
+                 className="mt-2 text-xs text-muted-foreground">
+              {tr("含账号单测失败行（来源标记 system:account_probe）：管理台「单测」按钮的结果也计入本排行，且没有探针维度可拆，排障时不要把一次单测失败当成渠道故障。")}
+            </div>
+          )}
           <Footnote summary={tr("口径说明（失败数按尝试计）")} testId="error-footnote">
             {tr("窗口缺省为最近 24 小时（与上方时间范围一致时按所选范围统计）；")}
             {tr("未上报错误类型的历史行显示为「失败」。失败数是")}<strong>{tr("尝试")}</strong>{tr("口径：")}

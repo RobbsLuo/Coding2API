@@ -79,6 +79,9 @@ describe("StatsPage 失败归因", () => {
       .getByRole("button"));
     expect(screen.getByTestId("error-footnote"))
       .toHaveTextContent("客户端断连已从失败归因中排除");
+    // COD-186：探测行（system:account_probe）照旧进排行，卡片须常显来源标注
+    expect(screen.getByTestId("error-probe-source"))
+      .toHaveTextContent("含账号单测失败行（来源标记 system:account_probe）");
   });
 
   it("没有真实上游失败、只有客户端断连时，卡片仍显示该条计数", async () => {
