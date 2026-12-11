@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 内部重构（无行为变化）：`RESTRICTED` / `ENDPOINT` 的「跳过整个渠道」处置收敛到 `engine/executor.py` 模块级 `_route_kind`，流式/非流式 × 流内事件/HTTP 异常四个调用点不再各抄一份；新增参数化用例钉死四处一致，改处置口径只改一处、漏改即红灯（COD-191）。
+
 ## [0.17.0] - 2026-12-11
 
 ### Added

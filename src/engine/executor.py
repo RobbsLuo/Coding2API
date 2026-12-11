@@ -287,6 +287,52 @@ class _QueueRestart:
     pinned: tuple[str, dict[str, Any]]
 
 
+@dataclass(slots=True)
+class _KindRouting:
+    """`_route_kind` 的处置结果：调用方要接住的**全部**副作用。
+
+    `_route_kind` 只做两件事面：调用 `_handle_restricted` / `_handle_endpoint`
+    并产出新的 `last_error`/`last_kind`/`attributed`；改哪个变量由调用方拿结果
+    自己赋值（`last_error, last_kind = ...` 或 `last_kind = ...` 两种结算形态）。
+    """
+    last_error: Exception
+    last_kind: ErrKind
+    attributed: bool
+
+
+def _route_kind(kind: ErrKind, *, executor: Executor, provider_id: str,
+                credential_id: str, model: str, error: Exception,
+                username: str, started: float, attributed: bool,
+                tried: set[str]) -> _KindRouting | None:
+    """RESTRICTED / ENDPOINT 这两类「跳过整个渠道」的处置**唯一实现**。
+
+    四个调用点（流式 HTTP / 流式信封 / 非流式 HTTP / 非流式聚合）共用：这段
+    逻辑曾经逐字抄了四份，改端点限流的处置口径（例如要求落 usage_events 或
+    改跳过粒度）时很容易只改一处，剩下的三处静默沿用旧口径。收敛成一个入口
+    后，`tests/engine/test_executor_stats.py` 的参数化用例钉死四处一致。
+
+    返回 None = 该 kind 不归这里管（调用方继续走 REJECT / 普通错误分支）。
+    日志与惩罚口径完全在 `_handle_restricted` / `_handle_endpoint` 内，本函数
+    不新增任何可观察副作用。
+    """
+    if kind is ErrKind.RESTRICTED:
+        # 账号被上游风控限制：同渠道其余号大概率同样被限，逐个换号只会在
+        # 上游多留几条记录（见 _handle_restricted）
+        attributed = executor._handle_restricted(
+            provider_id=provider_id, credential_id=credential_id, model=model,
+            error=error, username=username, started=started,
+            attributed=attributed, tried=tried)
+    elif kind is ErrKind.ENDPOINT:
+        # 端点级限流（TRAE 4011）：同渠道每个号都会回同一条，跳过整个渠道；
+        # 零账号惩罚（见 _handle_endpoint）
+        executor._handle_endpoint(
+            provider_id=provider_id, credential_id=credential_id,
+            error=error, tried=tried)
+    else:
+        return None
+    return _KindRouting(last_error=error, last_kind=kind, attributed=attributed)
+
+
 class _StreamTimeout(Exception):
     """流式取下一事件的计时超时（A1）。
 
@@ -1596,26 +1642,17 @@ class Executor:
                             self._skip_provider(provider_id, tried)
                             broke_out = True
                             break
-                        if kind is ErrKind.RESTRICTED:
-                            # 账号被上游风控限制：同渠道其余号大概率同样被限，
-                            # 逐个换号只会在上游多留几条记录（见 _handle_restricted）
-                            attributed = self._handle_restricted(
-                                provider_id=provider_id, credential_id=credential_id,
-                                model=target.model, error=event,
-                                username=state.username, started=state.started,
-                                attributed=attributed, tried=tried)
+                        routing = _route_kind(
+                            kind, executor=self, provider_id=provider_id,
+                            credential_id=credential_id, model=target.model,
+                            error=event, username=state.username,
+                            started=state.started, attributed=attributed,
+                            tried=tried)
+                        if routing is not None:
+                            # RESTRICTED / ENDPOINT：跳过整个渠道（见 _route_kind）
+                            attributed = routing.attributed
                             last_error = UpstreamStreamError(event)
-                            last_kind = kind
-                            broke_out = True
-                            break
-                        if kind is ErrKind.ENDPOINT:
-                            # 端点级限流（TRAE 4011）：同渠道每个号都会回同一条，
-                            # 跳过整个渠道；零账号惩罚（见 _handle_endpoint）
-                            self._handle_endpoint(
-                                provider_id=provider_id, credential_id=credential_id,
-                                error=event, tried=tried)
-                            last_error = UpstreamStreamError(event)
-                            last_kind = kind
+                            last_kind = routing.last_kind
                             broke_out = True
                             break
                         logger.warning(
@@ -1772,20 +1809,15 @@ class Executor:
                                              target.model, state.started, error, kind)
                         last_error, last_kind = error, kind
                         self._skip_provider(provider_id, tried)
-                    elif kind is ErrKind.RESTRICTED:
-                        # 账号被上游风控限制：跳过该渠道，别让同渠道其它号继续撞
-                        attributed = self._handle_restricted(
-                            provider_id=provider_id, credential_id=credential_id,
-                            model=target.model, error=error,
-                            username=state.username, started=state.started,
-                            attributed=attributed, tried=tried)
-                        last_error, last_kind = error, kind
-                    elif kind is ErrKind.ENDPOINT:
-                        # 端点级限流（HTTP 形态，TRAE 4011）：跳过该渠道
-                        self._handle_endpoint(
-                            provider_id=provider_id, credential_id=credential_id,
-                            error=error, tried=tried)
-                        last_error, last_kind = error, kind
+                    elif (routing := _route_kind(
+                            kind, executor=self, provider_id=provider_id,
+                            credential_id=credential_id, model=target.model,
+                            error=error, username=state.username,
+                            started=state.started, attributed=attributed,
+                            tried=tried)) is not None:
+                        # RESTRICTED / ENDPOINT：跳过整个渠道（见 _route_kind）
+                        attributed = routing.attributed
+                        last_error, last_kind = routing.last_error, routing.last_kind
                     else:
                         logger.warning("上游 %s 错误（凭证 %s，kind=%s）: %s",
                                        provider_id, credential_id, kind,
@@ -2688,20 +2720,14 @@ class Executor:
                                              target.model, started, error, kind)
                         last_error, last_kind = error, kind
                         self._skip_provider(provider_id, tried)
-                    elif kind is ErrKind.RESTRICTED:
-                        # 账号被上游风控限制：跳过该渠道，别让同渠道其它号继续撞
-                        attributed = self._handle_restricted(
-                            provider_id=provider_id, credential_id=credential_id,
-                            model=target.model, error=error,
-                            username=username, started=started,
-                            attributed=attributed, tried=tried)
-                        last_error, last_kind = error, kind
-                    elif kind is ErrKind.ENDPOINT:
-                        # 端点级限流（HTTP 形态）：跳过该渠道，零账号惩罚
-                        self._handle_endpoint(
-                            provider_id=provider_id, credential_id=credential_id,
-                            error=error, tried=tried)
-                        last_error, last_kind = error, kind
+                    elif (routing := _route_kind(
+                            kind, executor=self, provider_id=provider_id,
+                            credential_id=credential_id, model=target.model,
+                            error=error, username=username, started=started,
+                            attributed=attributed, tried=tried)) is not None:
+                        # RESTRICTED / ENDPOINT：跳过整个渠道（见 _route_kind）
+                        attributed = routing.attributed
+                        last_error, last_kind = routing.last_error, routing.last_kind
                     else:
                         logger.warning("上游 %s 错误（凭证 %s，kind=%s）: %s",
                                        provider_id, credential_id, kind,
@@ -2737,20 +2763,14 @@ class Executor:
                                              target.model, started, error, kind)
                         last_error, last_kind = error, kind
                         self._skip_provider(provider_id, tried)
-                    elif kind is ErrKind.RESTRICTED:
-                        # 流内账号限制：跳过该渠道，别让其它号继续撞
-                        attributed = self._handle_restricted(
-                            provider_id=provider_id, credential_id=credential_id,
-                            model=target.model, error=error,
-                            username=username, started=started,
-                            attributed=attributed, tried=tried)
-                        last_error, last_kind = error, kind
-                    elif kind is ErrKind.ENDPOINT:
-                        # 流内端点级限流：跳过该渠道（同渠道每个号都回同一条）
-                        self._handle_endpoint(
-                            provider_id=provider_id, credential_id=credential_id,
-                            error=error, tried=tried)
-                        last_error, last_kind = error, kind
+                    elif (routing := _route_kind(
+                            kind, executor=self, provider_id=provider_id,
+                            credential_id=credential_id, model=target.model,
+                            error=error, username=username, started=started,
+                            attributed=attributed, tried=tried)) is not None:
+                        # RESTRICTED / ENDPOINT：跳过整个渠道（见 _route_kind）
+                        attributed = routing.attributed
+                        last_error, last_kind = routing.last_error, routing.last_kind
                     else:
                         attributed = self._note_upstream_error(
                             credential_id, kind, provider_id, target.model, error,
