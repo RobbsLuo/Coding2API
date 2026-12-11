@@ -45,13 +45,15 @@ export const LATENCY_METRICS = new Set(["latency", "ttfb"]);
 /**
  * 请求明细的合并列：把同类列并成一列，默认值一眼可读，悬停展开全部子项。
  *
- * Token = 输入 / 输出 / 命中 / 命中率；延迟 = 耗时 / 首字。合并把列数从 14 压到
+ * Token = 输入 / 输出 / 命中 / 写入 / 命中率；延迟 = 耗时 / 首字。合并把列数从 14 压到
  * 约 10（窄屏卡片也少一半字段），排序能力靠列头下拉选子列保留（见 SortMenuHead）。
  */
 export const TOKEN_COLUMNS = [
   { key: "input_tokens", get label() { return tr("输入"); } },
   { key: "output_tokens", get label() { return tr("输出"); } },
   { key: "cached_tokens", get label() { return tr("命中"); } },
+  // 缓存写入（Anthropic 口径）：抬高成本但不影响命中率，单列出来才解释得清账单。
+  { key: "cache_creation_tokens", get label() { return tr("写入"); } },
   { key: "cache_rate", get label() { return tr("命中率"); } },
 ] as const;
 
