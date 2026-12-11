@@ -913,8 +913,8 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     limit_guard = LimitGuard(limits_repo,
                              lambda since: day_usage(db, since=since))
     # 成本档（默认关闭）：聚合最近窗口内 usage_events 已有列的实测单位价，
-    # 供调度器在同一健康档同分凭证之间做「便宜者优先」。窗口/阈值与延迟档
-    # 对齐（同一组常量），开关现读运行态覆盖层；带 30s 短 TTL 缓存。
+    # 供调度器在同一健康档同分凭证之间做「便宜者优先」。窗口/阈值是成本档
+    # 自有默认值（与延迟档数值相同但互不绑定），带 30s 短 TTL 缓存。
     cost_ranking = CostRanking(
         lambda since, model: cost_rows(db, since, model))
     # 延迟档（默认关闭）：聚合最近窗口内 usage_events 已有列的 p50 延迟，

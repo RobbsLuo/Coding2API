@@ -14,7 +14,8 @@
 
 聚合结果按模型做短 TTL 缓存（默认 30s）：选号是每请求一次的热路径，窗口内
 的延迟分布变化很慢，没必要每次选号都扫一遍明细表。缓存键含模型名，避免
-A 模型的结论套到 B 模型上。
+A 模型的结论套到 B 模型上。缓存与取参实现在 `engine/window_ranks.py`（与
+成本档共用），本模块只给常量与聚合口径。
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Iterable, Sequence
 
-from ..config import live
+from .window_ranks import WindowRanking
 
 # 默认窗口 30 分钟、样本阈值 5 条：窗口短到能反映「当前这一阵」的速度，又长到
 # 单账号在中等流量下能凑够样本。两者都可热更（见 runtime_settings）。
@@ -59,52 +60,38 @@ def latency_rows(db, since: int, model: str) -> list[tuple[str, int]]:
     return [(row["credential_id"], row["latency_ms"]) for row in rows]
 
 
-class LatencyRanking:
+class LatencyRanking(WindowRanking):
     """`(凭证, 模型)` → 窗口内 p50 延迟，带短 TTL 缓存。
 
     `source(since, model)` 给出 `[(credential_id, latency_ms), ...]`；判定本身
     不依赖数据库，测试可注入假实现。`window` / `min_samples` 传标量或零参
-    callable（热更），见 `config.live`。
+    callable（热更），见 `config.live`。缓存与取参见 `WindowRanking`。
     """
+
+    max_models = LATENCY_MAX_MODELS
 
     def __init__(self, source: Callable[[int, str], Iterable[tuple[str, int]]],
                  *, window: object = LATENCY_WINDOW_SECONDS,
                  min_samples: object = LATENCY_MIN_SAMPLES,
                  ttl: float = LATENCY_SNAPSHOT_TTL_SECONDS,
                  now_fn: Callable[[], float] = time.time) -> None:
-        self._source = source
-        self._window = live(window)
-        self._min_samples = live(min_samples)
-        self._ttl = ttl
-        self._now = now_fn
-        # 模型 → (聚合时刻, {credential_id: p50})
-        self._cache: dict[str, tuple[float, dict[str, float]]] = {}
+        super().__init__(source, window=window, min_samples=min_samples,
+                         ttl=ttl, now_fn=now_fn)
 
-    def invalidate(self) -> None:
-        """丢弃全部缓存（窗口/阈值被热更后由调用方决定是否调用）。"""
-        self._cache.clear()
-
-    def p50_for(self, model: str) -> dict[str, float]:
-        """该模型下各凭证的 p50 延迟；样本不足或无数据的凭证**不出现**在结果里。"""
-        now = self._now()
-        cached = self._cache.get(model)
-        if cached is not None and now - cached[0] < self._ttl:
-            return cached[1]
-        since = int(now) - max(int(self._window()), 0)
-        minimum = max(int(self._min_samples()), 1)
+    def aggregate(self, rows: Iterable[tuple[str, int]],
+                  min_samples: int) -> dict[str, float]:
+        """各凭证样本的中位数；样本不足的凭证被丢弃。"""
         buckets: dict[str, list[int]] = {}
-        for credential_id, latency in self._source(since, model):
+        for credential_id, latency in rows:
             if not credential_id or latency is None:
                 continue
             buckets.setdefault(credential_id, []).append(int(latency))
-        ranks = {
+        return {
             credential_id: percentile_50(samples)
             for credential_id, samples in buckets.items()
-            if len(samples) >= minimum
+            if len(samples) >= min_samples
         }
-        if len(self._cache) >= LATENCY_MAX_MODELS:
-            # 模型名来自请求（不可信数量），缓存必须有界：超了整表丢，代价是
-            # 下一批选号各重算一次聚合。
-            self._cache.clear()
-        self._cache[model] = (now, ranks)
-        return ranks
+
+    def p50_for(self, model: str) -> dict[str, float]:
+        """该模型下各凭证的 p50 延迟；样本不足或无数据的凭证**不出现**在结果里。"""
+        return self.ranks_for(model)
