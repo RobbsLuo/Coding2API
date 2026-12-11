@@ -323,6 +323,10 @@ class Settings(BaseSettings):
     # 次要到期排序窗口：主窗口打平（含都为 0）时才比较，7 天覆盖一个完整的小包
     # 到期周期，避免只看 36h 而漏掉一周内仍会过期的积分；≤0 关闭该级
     quota_expiry_secondary_window_seconds: int = 7 * 86400
+    # 成本档（默认关闭）：开启后在同一健康档同分凭证之间按最近窗口内
+    # usage_events 实测单位价升序选号（便宜者优先，数据源是已有的 cost_usd）。
+    # 关闭时排序键逐字节不变。
+    cost_routing_enabled: bool = False
     # 延迟档（默认关闭）：开启后在同一健康档同分凭证之间按最近窗口内的 p50
     # 延迟升序选号（数据源是 usage_events 已有的 latency_ms）。关闭时排序键
     # 逐字节不变——样本不足的凭证排在有样本的之后，credential_id 仍为兜底。

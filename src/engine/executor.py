@@ -431,6 +431,14 @@ class ExecutorDeps:
     # 到期的凭证先只放 1 个在途请求，成功后再全量回池；None 表示不启用
     # （向后兼容，届时到期即全量回池）。
     half_open: Any | None = None
+    # 成本档（src/engine/cost.py 的 CostRanking）：选号前按**当前模型**聚合
+    # 最近窗口内的实测单位价（usage_events 已有 cost_usd / token 列），注入
+    # `Candidate` 之后的排序键。None = 未装配（此时恒关闭）。**开关与聚合层
+    # 分开传**：零参 callable 时每次选号现读（热更），所以生产装配传
+    # `cost_enabled=lambda: runtime.cost_routing_enabled`，管理台改完下一个
+    # 请求即生效；标量 True/False 用于测试与向后兼容。
+    cost: Any | None = None
+    cost_enabled: Any = False
     # 延迟档（src/engine/latency.py 的 LatencyRanking）：选号前按**当前模型**
     # 聚合最近窗口内的 p50 延迟（数据源是 usage_events 已有列），注入
     # `Candidate` 之后的排序键。None = 未装配（此时恒关闭）。**开关与聚合层
@@ -3292,6 +3300,7 @@ class Executor:
             credential_id = (self._sticky(usable, tried, affinity_id)
                              or self._deps.scheduler.select(
                                  usable, tried, now,
+                                 cost_ranks=self._cost_ranks(target.model),
                                  latency_ranks=self._latency_ranks(target.model)))
             if credential_id is None:
                 return None
@@ -3309,6 +3318,19 @@ class Executor:
             usable = [c for c in usable
                       if c.credential_id != credential_id]
         return None
+
+    def _cost_ranks(self, model: str) -> dict[str, float] | None:
+        """当前模型的成本档：`{credential_id: 实测单价}`；关闭/未装配则 None。
+
+        归一模型名与成功统计行写入的 `model` 列同口径，聚合才能对上同一批样本。
+        聚合层自带短 TTL 缓存，这里只负责一次字典查询，选号热路径零额外开销。
+        开关每次现读（`live`），管理台热更后下一个请求即生效；关闭时直接返回
+        None，连聚合层都不查——排序退回到原链，与改动前逐字节一致。
+        """
+        source = self._deps.cost
+        if source is None or not live(self._deps.cost_enabled)():
+            return None
+        return source.unit_cost_for(model)
 
     def _latency_ranks(self, model: str) -> dict[str, float] | None:
         """当前模型的延迟档：`{credential_id: p50 毫秒}`；关闭/未装配则 None。

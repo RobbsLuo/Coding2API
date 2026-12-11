@@ -36,6 +36,7 @@ EN_LABELS: dict[str, str] = {
     "nonstream_keepalive_seconds": "Non-streaming keepalive (s)",
     "quota_expiry_window_seconds": "Credit expiry primary window (s)",
     "quota_expiry_secondary_window_seconds": "Credit expiry secondary window (s)",
+    "cost_routing_enabled": "Cost-first routing",
     "latency_routing_enabled": "Latency-first routing",
     "latency_window_seconds": "Latency aggregation window (s)",
     "latency_min_samples": "Latency sample threshold",
@@ -225,6 +226,13 @@ EN_DESCRIPTIONS: dict[str, str] = {
     "quota_expiry_secondary_window_seconds": "Only compared when the primary window ties "
                                              "(including both zero); disabled when the primary "
                                              "window is <=0.",
+    "cost_routing_enabled": "When enabled, credentials in the same health tier with equal "
+                            "scores are ordered by measured unit cost (USD per billed token) "
+                            "from the recent window, cheapest first; credentials without enough "
+                            "samples sort after those with data and credential_id remains the "
+                            "final tiebreak. Off by default: the sort key is byte-identical to "
+                            "before. Reads the existing usage_events.cost_usd and token columns "
+                            "only (no credit-to-currency conversion).",
     "latency_routing_enabled": "When enabled, credentials in the same health tier with equal "
                                "scores are ordered by p50 latency of successful requests in "
                                "the recent window (fastest first); credentials without enough "

@@ -900,3 +900,58 @@ def test_select_latency_default_off_is_byte_identical():
             cand("c", health=90, quota_remaining=9.0)]
     assert Scheduler().select(pool, set(), NOW) == "c"
     assert Scheduler().select(pool, set(), NOW, latency_ranks=None) == "c"
+
+
+# ------------------------------------------------------------------ 成本档
+
+
+def test_select_cost_ranks_cheapest_first_within_same_score():
+    """成本档：同健康档同分内按实测单价升序（便宜者优先），credential_id 兜底。"""
+    pool = [cand("dear", health=90), cand("cheap", health=90)]
+    # 无成本数据（None / 空表）：退回 credential_id 兜底，顺序与关闭时一致
+    assert Scheduler().select(pool, set(), NOW) == "cheap"
+    assert Scheduler().select(pool, set(), NOW, cost_ranks={}) == "cheap"
+    # 有数据：单价小者优先，压过 id 字典序
+    assert Scheduler().select(pool, set(), NOW,
+                              cost_ranks={"dear": 0.002, "cheap": 0.001}) == "cheap"
+    assert Scheduler().select(pool, set(), NOW,
+                              cost_ranks={"dear": 0.001, "cheap": 0.002}) == "dear"
+
+
+def test_select_cost_without_samples_sorts_after_sampled():
+    """样本不足（聚合层不返回该键）排在有数据的之后，即使它 id 更靠前。"""
+    pool = [cand("aaa", health=90), cand("zzz", health=90)]
+    assert Scheduler().select(pool, set(), NOW,
+                              cost_ranks={"zzz": 0.001}) == "zzz"
+
+
+def test_select_cost_never_crosses_health_tier_or_expiry():
+    """成本是偏好不是准入：健康度更差、到期积分更多的号不能靠便宜越过。"""
+    pool = [cand("known", health=90), cand("unknown", health=None)]
+    assert Scheduler().select(pool, set(), NOW,
+                              cost_ranks={"known": 0.9, "unknown": 0.001}) == "known"
+    expiring = [cand("steady", health=90),
+                cand("burn", health=90, expiry_ladder=[(NOW + 600, 100.0)])]
+    assert Scheduler().select(expiring, set(), NOW,
+                              cost_ranks={"steady": 0.001, "burn": 0.9}) == "burn"
+
+
+def test_select_cost_ranks_precede_latency_ranks():
+    """两档同开：先比便宜，再比快（成本键插在延迟键之前）。"""
+    pool = [cand("fast", health=90), cand("cheap", health=90)]
+    assert Scheduler().select(pool, set(), NOW,
+                              cost_ranks={"fast": 0.002, "cheap": 0.001},
+                              latency_ranks={"fast": 10.0, "cheap": 900.0}) == "cheap"
+    # 成本打平（都无数据）时仍由延迟决出
+    assert Scheduler().select(pool, set(), NOW,
+                              cost_ranks={},
+                              latency_ranks={"fast": 10.0, "cheap": 900.0}) == "fast"
+
+
+def test_select_cost_default_off_is_byte_identical():
+    """开关关闭（cost_ranks=None）时排序键与改动前逐字节一致。"""
+    pool = [cand("b", health=90, quota_remaining=5.0),
+            cand("a", health=90, quota_remaining=5.0),
+            cand("c", health=90, quota_remaining=9.0)]
+    assert Scheduler().select(pool, set(), NOW) == "c"
+    assert Scheduler().select(pool, set(), NOW, cost_ranks=None) == "c"
