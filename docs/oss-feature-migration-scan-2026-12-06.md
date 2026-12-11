@@ -46,15 +46,21 @@
 |---|---|---|
 | P2-8 协议样本补到 8 家 | 5/13 | 需真号抓包，成本 M |
 
-> **下一轮只剩**：上表 P2-8，加上 11-30 §3.1 中尚未核实的 P2 渠道（京东 JoyBuilder / 火山方舟 Coding Plan / 小米 MiMo Token Plan 的额度与共享条款）。
->
-> **渠道段 12-11 订正**：11-30 记为 P0 待接的 **OpenCode Go 已落地**（`src/provider/opencode_go/client.py`，三协议 `PROTOCOLS = ("openai", "anthropic", "gemini")` + `x-opencode-session` 硬门禁），P1 待接的 **MiniMax M Plan 已落地**（`src/provider/minimax_code/`：`client.py` / `oauth.py` / `credential.py` / `events.py`；公开订阅 Key 走 `GENERIC_CHANNELS`）。两者均已进 `KNOWN_PROVIDERS`，**不再列入下一轮评估**。本轮仅作状态订正，不重新评估 P2-8。
+> **下一轮只剩**：上表 P2-8，加上 11-30 §3.1 中尚未核实的 P2 渠道（京东 JoyBuilder / 火山方舟 Coding Plan / 小米 MiMo Token Plan 的额度与共享条款）。OpenCode Go、MiniMax M Plan 已落地，**不再进入下一轮评估**。
 
 > P2-12（图像）/ P2-13（视频）已于 2026-12-10 定论**不做**（免费档实测 404，证据见上表与 `scripts/probe_image_video_export.py`），不再进入下一轮评估。
 
-> **12-11 回核（纯状态订正，未新增评估）**：`KNOWN_PROVIDERS` 基线由 13 项订正为 **15 项**（`src/engine/model_resolver.py:23-25`：codebuddy / codebuddy_intl / trae / zen / kilo / qoder / codearts / officeace / raccoon / lingxi / copilot / qwen_code + **opencode_go** + **minimax_code** + generic）。本轮只改文档，不动 `src/`，也不重评 P2-8 的技术可行性。
+---
 
-渠道侧结论沿用 11-30（唯一 P0 = OpenCode Go）——**该句已作废**，OpenCode Go 与 MiniMax M Plan 均已落地，见上文 §2 的 12-11 订正。
+## 4. 12-11 回核（纯状态订正，未新增评估）
+
+本轮**只订正状态与计数**，不新增渠道评估、不重评 P2-8 的技术可行性。
+
+- **`KNOWN_PROVIDERS` 基线：13 项 → 15 项**（12 项内置渠道 + `opencode_go` + `minimax_code` + `generic`）。常量定义在 `src/engine/model_resolver.py:23-25`：codebuddy / codebuddy_intl / trae / zen / kilo / qoder / codearts / officeace / raccoon / lingxi / copilot / qwen_code 为原 12 项。原文记的 13 项是漏算 `opencode_go` / `minimax_code` 后的旧基线，已作废。
+- **渠道段 P0 / P1 状态订正**：11-30 记为 P0 待接的 **OpenCode Go 已落地**——落地路径 `src/provider/opencode_go/client.py`（三协议 `PROTOCOLS = ("openai", "anthropic", "gemini")` + `x-opencode-session` 硬门禁）。记为 P1 待接的 **MiniMax M Plan 已落地**——落地路径 `src/provider/minimax_code/`（`client.py` / `oauth.py` / `credential.py` / `events.py`；公开订阅 Key 走 `GENERIC_CHANNELS`，不新增独立 provider）。两者均已进 `KNOWN_PROVIDERS`。
+- **作废结论**：「渠道侧唯一 P0 = OpenCode Go」与「建议顺序第 5/6 步：真号验证 → 建 `src/provider/opencode_go/`」两句已不成立，两项均转为已完成项。
+- **下一轮收敛**：只剩 P2-8（真实协议样本补到 8 家）与 11-30 §3.1 中尚未核实的 P2 渠道（京东 JoyBuilder / 火山方舟 Coding Plan / 小米 MiMo Token Plan 的额度与共享条款）。P2-8 的样本覆盖计数（5/13）沿用 11-30 巡检口径，本轮不改数，只记录下一轮需对 15 项基线重算分母。
+- **边界**：纯文档改动，不动 `src/`、`tests/`、`schema.sql` 与任何渠道代码；渠道落地路径只写模块路径不带行号，避免下次重构失效。
 
 ---
 
