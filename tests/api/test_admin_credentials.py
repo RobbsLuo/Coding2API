@@ -118,7 +118,16 @@ def test_manual_checkin_resets_provider_daily_attempts(admin_client):
         action=ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS)
     assert len(rows) == 1
     assert rows[0]["actor"] == "root" and rows[0]["target"] == credential_id
-    assert "2026-11-04", "3" in rows[0]["detail"]
+    # 两条独立断言：写成 `assert "a", "b" in x` 是元组、恒真，detail 零覆盖（COD-203）。
+    detail = rows[0]["detail"]
+    assert "2026-11-04" in detail, f"审计 detail 缺重置前日期：{detail!r}"
+    assert "3" in detail, f"审计 detail 缺重置前次数：{detail!r}"
+    # 再按生产拼装口径（src/api/admin_credentials.py）精确比对整串：
+    # 计数前后值或 scope 文案一改，这里必失败。
+    assert detail == (
+        "重置签到尝试计数（process_local）：attempts ('2026-11-04', 3) → (\"\", 0)，"
+        "login_rejected 2026-11-04 → 无"
+    ), detail
 
 
 def test_checkin_scope_null_when_provider_has_no_reset_hook(admin_client):
