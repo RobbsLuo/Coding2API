@@ -284,21 +284,16 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
     # 部署下这里只清到本进程那一份，前端必须在成功提示里说明，否则「点了没
     # 反应」会被当成 bug 复报。
     reset_scope = getattr(provider, "checkin_reset_scope", None) or "process_local"
+    reset_before = None
+    reset_done = False
     try:
         # 人工签到是显式意图：先清掉 provider 的当日自动尝试计数（如小浣熊侧车
         # 的每日试领上限），否则「自动试满 + 手动再点」会一直回「次数已用完」。
         # 可选钩子，按 `getattr` 约定跳过未实现的渠道（同 tasks/checkin 的 checkin_scope）。
         reset_attempts = getattr(provider, "reset_checkin_attempts", None)
         if callable(reset_attempts):
-            before = reset_attempts(data)
-            if audit is not None:
-                logger.info("重置签到计数 %s：%s（%s）", credential_id, before, reset_scope)
-                audit.record(
-                    actor=actor, action=ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS,
-                    target=credential_id,
-                    detail=f"重置签到尝试计数（{reset_scope}）："
-                           f"attempts {before[0]} → (\"\", 0)，"
-                           f"login_rejected {before[1] or '无'} → 无")
+            reset_before = reset_attempts(data)
+            reset_done = True
         with credential_scope(credential_id):
             result = await provider.checkin(data)
     except Exception as error:  # noqa: BLE001 - 上游失败 → 失败结果，非 500
@@ -313,6 +308,20 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
         return {"ok": False, "credit": None, "code": None,
                 "message": localize(f"签到失败：{reason}", "checkin_failed", language),
                 "already_checked_in": False, "status": None}
+    # 审计留痕放到签到结果确定之后，并单独兜住（COD-202）：审计库抖动只该损失
+    # 留痕，不能把「计数已清空、上游签到其实没发起」改判成「签到失败」——口径
+    # 同批量端点（审计落库失败不吞掉操作结果，只 warning）。
+    if reset_done and audit is not None:
+        try:
+            logger.info("重置签到计数 %s：%s（%s）", credential_id, reset_before, reset_scope)
+            audit.record(
+                actor=actor, action=ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS,
+                target=credential_id,
+                detail=f"重置签到尝试计数（{reset_scope}）："
+                       f"attempts {reset_before[0]} → (\"\", 0)，"
+                       f"login_rejected {reset_before[1] or '无'} → 无")
+        except Exception as error:  # noqa: BLE001 - 留痕失败不该毁掉签到结果
+            logger.warning("重置签到计数审计写入失败 %s: %s", credential_id, error)
     if result.ok:
         # 签到成功就会改变额度（领到积分 / 确认今日已发）：立刻重探测一次，
         # 套餐明细与额度合计不必等下一轮周期探测。`already_checked_in` 也照样
