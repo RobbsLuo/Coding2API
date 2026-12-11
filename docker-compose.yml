@@ -138,6 +138,8 @@ services:
       QUOTA_EXPIRY_WINDOW_SECONDS: ${QUOTA_EXPIRY_WINDOW_SECONDS:-129600}
       # 次到期排序窗口（秒）：主窗口打平（含都为 0）时才比较；≤0 关闭该级
       QUOTA_EXPIRY_SECONDARY_WINDOW_SECONDS: ${QUOTA_EXPIRY_SECONDARY_WINDOW_SECONDS:-604800}
+      # 成本档（默认关）：同健康档同分凭证按最近窗口内实测单价升序选号
+      COST_ROUTING_ENABLED: ${COST_ROUTING_ENABLED:-false}
       # 延迟档（默认关）：同健康档同分凭证按最近窗口内 p50 延迟升序选号
       LATENCY_ROUTING_ENABLED: ${LATENCY_ROUTING_ENABLED:-false}
       # 延迟聚合窗口（秒）：只看该窗口内的成功请求；<=0 视为无数据

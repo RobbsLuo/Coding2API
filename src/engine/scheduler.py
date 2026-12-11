@@ -398,6 +398,7 @@ class Scheduler:
 
     def select(self, candidates: Iterable[Candidate], tried: set[str],
                now: int, *,
+               cost_ranks: Mapping[str, float] | None = None,
                latency_ranks: Mapping[str, float] | None = None) -> str | None:
         """返回应使用的 credential_id；无可用的返回 None。
 
@@ -434,7 +435,13 @@ class Scheduler:
         在途分摊 / 到期额度，但永远不能让 exhausted 或 unknown 的号越过 known
         档——权重是偏好，不是准入条件。全 0（默认）时排序与无该字段时一致。
 
-        **延迟档**（`latency_ranks`，默认 None = 关闭）：`{credential_id: p50 毫秒}`，
+        **成本档**（`cost_ranks`，默认 None = 关闭）：`{credential_id: 实测单价}`，
+        由调用方按**当前模型**聚合后注入（数据源见 `engine/cost.py`）。插在延迟
+        档之前——即同健康档同分内先比便宜，再比快；样本不足/无数据的凭证排在
+        有数据的之后，credential_id 仍是最终兜底。None 或空表时该键恒为同一值，
+        排序与关闭时逐字节一致。
+
+        **延迟档**（`latency_ranks`，默认 None = 关闭）：`{credential_id: p50 毫秒}`,
         由调用方按**当前模型**聚合后注入（数据源见 `engine/latency.py`）。插在
         剩余积分之后、credential_id 之前——即同健康档同分内先比延迟，样本不足/
         无数据的凭证排在有样本的之后，credential_id 仍是最终兜底。None 或空表
@@ -458,6 +465,7 @@ class Scheduler:
                            -c.expiry_credits(now, secondary),
                            _rank(c.health), -(_health_value(c.health)),
                            -_remaining_value(c.quota_remaining),
+                           _cost_rank(c.credential_id, cost_ranks),
                            _latency_rank(c.credential_id, latency_ranks),
                            c.credential_id),
         )
@@ -722,6 +730,21 @@ def _remaining_value(remaining: float | None) -> float:
     （见 `expiring_credits`），此处沿用同一口径。
     """
     return remaining if remaining is not None else 0.0
+
+
+def _cost_rank(credential_id: str,
+               ranks: Mapping[str, float] | None) -> tuple[int, float]:
+    """成本档排序键：(无数据=1, 0.0) 恒排在有数据的 (0, 单价) 之后。
+
+    `ranks` 为 None（未装配 / 开关关闭）时全部返回同一值——排序退回到
+    `credential_id` 兜底，与加成本档之前逐字节一致。单价升序即便宜者优先。
+    """
+    if not ranks:
+        return (1, 0.0)
+    value = ranks.get(credential_id)
+    if value is None:
+        return (1, 0.0)
+    return (0, float(value))
 
 
 def _latency_rank(credential_id: str,
