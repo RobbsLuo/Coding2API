@@ -1438,6 +1438,7 @@ export const TEXT_EN: Record<string, string> = {
   "顶层必须是数组": "The top level must be an array",
   "项填写不合法（不能为空或非数字），请先修正。": "invalid entries (blank or not a number); fix them first.",
   "额度耗尽": "Quota exhausted",
+  "渠道端点限流": "Endpoint rate limited",
   "首次使用向导": "First-run wizard",
   "首次建立基线": "First baseline established",
   "默认": "Default",

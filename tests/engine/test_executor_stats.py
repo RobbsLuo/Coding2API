@@ -492,6 +492,8 @@ def test_error_type_mapping_covers_all_kinds():
     # 按异常类型先判成 upstream_timeout，不会落到这里。
     assert _error_type_for(ErrKind.SOFT) == "rate_limit"
     assert _error_type_for(ErrKind.OTHER) == "upstream_error"
+    # 端点级限流（TRAE 4011）单列：不是账号额度，换号/重登都无效
+    assert _error_type_for(ErrKind.ENDPOINT) == "endpoint_rate_limited"
     # 「上游没这个模型」独立成类：与「请求无效」分开（2026-10-26）
     assert _error_type_for(ErrKind.BLOCKED) == "model_not_found"
     assert _error_type_for(ErrKind.INVALID) == "invalid_request"
@@ -514,6 +516,7 @@ def test_blocked_error_type_is_controlled():
     assert "truncated_stream" in CONTROLLED_ERROR_TYPES
     assert "network_error" in CONTROLLED_ERROR_TYPES
     assert "image_format" in CONTROLLED_ERROR_TYPES
+    assert "endpoint_rate_limited" in CONTROLLED_ERROR_TYPES
 
 
 def test_network_connect_error_is_classified_and_not_penalized():
@@ -1190,6 +1193,190 @@ async def test_complete_inline_request_error_records_real_type(repo):
             {"messages": [{"role": "user", "content": "hi"}]}), username="erin")
     assert collector.events[-1]["error_type"] == "invalid_request"
     assert credentials.candidates()[0].cooling_until is None
+
+async def test_stream_inband_endpoint_skips_channel_without_cooling(repo):
+    """流内 4011（端点级限流）：跳过整个渠道、零账号惩罚、错误单列 endpoint。
+
+    issue #205 的实际形态：一条请求把 6 个号挨个撞一遍、全 4011，按 OTHER 累计
+    3 次就把整池锁 10min。正确处置是「命中即跳过该渠道」且不写任何冷却。
+    """
+    from src.compat.openai.request import parse_chat_request
+    from src.engine.executor import Executor, ExecutorDeps
+    from src.engine.scheduler import Scheduler
+
+    credentials, _db = repo
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    credentials.add(provider="trae", credential_data={"accessToken": "b"})
+    collector = RecordingCollector()
+    limited = Event(kind=EventKind.ERROR, error_kind=ErrKind.ENDPOINT,
+                    error_code=4011,
+                    error_message="We're sorry, your requests have exceeded the rate limit.")
+
+    class Inband:
+        id = "trae"
+        calls = 0
+
+        async def stream_chat(self, _data, _payload, _model):
+            Inband.calls += 1
+            yield limited
+
+    executor = Executor(ExecutorDeps(
+        providers={"trae": Inband()}, credentials=credentials,
+        scheduler=Scheduler(), default_model="glm-5.2", stats=collector))
+
+    chunks = [chunk async for chunk in executor.stream(parse_chat_request(
+        {"messages": [{"role": "user", "content": "hi"}], "stream": True}))]
+
+    assert Inband.calls == 1                  # 同渠道第二个号没有被拿去撞
+    assert b"endpoint is rate limiting" in chunks[-1]
+    # 零惩罚：两个号都没有冷却
+    assert [c.cooling_until for c in credentials.candidates()] == [None, None]
+    assert [event["error_type"] for event in collector.events] == [
+        "endpoint_rate_limited"]
+
+
+async def test_stream_http_endpoint_skips_channel_without_cooling(repo):
+    """HTTP 形态的端点级限流：与流内事件同一处置（跳过渠道 + 零惩罚）。"""
+    from src.compat.openai.request import parse_chat_request
+    from src.engine.executor import Executor, ExecutorDeps
+    from src.engine.scheduler import Scheduler
+
+    credentials, _db = repo
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    credentials.add(provider="trae", credential_data={"accessToken": "b"})
+    collector = RecordingCollector()
+
+    class HttpLimited(Exception):
+        status = 429
+        error_code = 4011
+
+        def kind(self):
+            return ErrKind.ENDPOINT
+
+    class Boom:
+        id = "trae"
+        calls = 0
+
+        async def stream_chat(self, _data, _payload, _model):
+            Boom.calls += 1
+            raise HttpLimited("rate limit")
+            yield  # pragma: no cover - 抛错后不可达，保持异步生成器形态
+
+    executor = Executor(ExecutorDeps(
+        providers={"trae": Boom()}, credentials=credentials,
+        scheduler=Scheduler(), default_model="glm-5.2", stats=collector))
+    chunks = [chunk async for chunk in executor.stream(parse_chat_request(
+        {"messages": [{"role": "user", "content": "hi"}], "stream": True}))]
+
+    assert chunks
+    assert Boom.calls == 1
+    assert [c.cooling_until for c in credentials.candidates()] == [None, None]
+    assert [event["error_type"] for event in collector.events] == [
+        "endpoint_rate_limited"]
+
+
+async def test_complete_inband_endpoint_skips_channel_without_cooling(repo):
+    """非流式聚合遇到流内 4011：同样跳过渠道、零惩罚、单列 endpoint。"""
+    from src.compat.openai.request import parse_chat_request
+    from src.engine.executor import Executor, ExecutorDeps
+    from src.engine.scheduler import Scheduler
+
+    credentials, _db = repo
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    credentials.add(provider="trae", credential_data={"accessToken": "b"})
+    collector = RecordingCollector()
+    limited = Event(kind=EventKind.ERROR, error_kind=ErrKind.ENDPOINT,
+                    error_code=4011, error_message="rate limit")
+
+    class Inband:
+        id = "trae"
+        calls = 0
+
+        async def stream_chat(self, _data, _payload, _model):
+            Inband.calls += 1
+            yield limited
+
+    executor = Executor(ExecutorDeps(
+        providers={"trae": Inband()}, credentials=credentials,
+        scheduler=Scheduler(), default_model="glm-5.2", stats=collector))
+
+    with pytest.raises(NoHealthyCredential) as caught:
+        await executor.complete(parse_chat_request(
+            {"messages": [{"role": "user", "content": "hi"}]}))
+
+    assert Inband.calls == 1
+    assert "endpoint is rate limiting" in str(caught.value)
+    assert [c.cooling_until for c in credentials.candidates()] == [None, None]
+    assert [event["error_type"] for event in collector.events] == [
+        "endpoint_rate_limited"]
+
+
+async def test_complete_http_endpoint_skips_channel_without_cooling(repo):
+    """非流式 HTTP 形态的端点级限流：同样跳过渠道、零惩罚。"""
+    from src.compat.openai.request import parse_chat_request
+    from src.engine.executor import Executor, ExecutorDeps
+    from src.engine.scheduler import Scheduler
+
+    credentials, _db = repo
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    credentials.add(provider="trae", credential_data={"accessToken": "b"})
+    collector = RecordingCollector()
+
+    class HttpLimited(Exception):
+        status = 429
+        error_code = 4011
+
+        def kind(self):
+            return ErrKind.ENDPOINT
+
+    class Boom:
+        id = "trae"
+        calls = 0
+
+        async def stream_chat(self, _data, _payload, _model):
+            Boom.calls += 1
+            raise HttpLimited("rate limit")
+            yield  # pragma: no cover - 抛错后不可达，保持异步生成器形态
+
+    executor = Executor(ExecutorDeps(
+        providers={"trae": Boom()}, credentials=credentials,
+        scheduler=Scheduler(), default_model="glm-5.2", stats=collector))
+
+    with pytest.raises(NoHealthyCredential) as caught:
+        await executor.complete(parse_chat_request(
+            {"messages": [{"role": "user", "content": "hi"}]}))
+
+    assert Boom.calls == 1
+    assert "endpoint is rate limiting" in str(caught.value)
+    assert [c.cooling_until for c in credentials.candidates()] == [None, None]
+    assert [event["error_type"] for event in collector.events] == [
+        "endpoint_rate_limited"]
+
+
+def test_endpoint_limited_helpers_ignore_errors_without_kind():
+    """`_endpoint_limited` 走可选 `kind()` 协议：不实现 / 自己抛错都当「不是」。
+
+    `_unavailable_text` 会在任何耗尽请求上调用它，不能让一个坏 `kind()` 把
+    收尾文案变成异常。
+    """
+    from src.engine.executor import _endpoint_limited, _endpoint_limited_message
+
+    assert _endpoint_limited(None) is False
+    assert _endpoint_limited(RuntimeError("boom")) is False
+
+    class BadKind(Exception):
+        def kind(self):
+            raise RuntimeError("bad kind")
+
+    assert _endpoint_limited(BadKind()) is False
+    # 无 last_error 时文案不带冒号细节（与 `_unavailable_message` 同口径）
+    assert _endpoint_limited_message(None).endswith("another provider)")
+    # 受控标识：只给业务码，不回显上游正文
+    assert "upstream code 4011" in _endpoint_limited_message(
+        type("WithCode", (Exception,), {"error_code": 4011})("body-secret"))
+    assert "body-secret" not in _endpoint_limited_message(
+        type("WithCode", (Exception,), {"error_code": 4011})("body-secret"))
+
 
 async def test_restricted_11140_cools_account_and_skips_channel(repo):
     """403/11140（账号被上游限制）：2h 账号级冷却 + 跳过该渠道，不换号去撞。

@@ -877,8 +877,10 @@ class Executor:
         若该模型在所有候选凭证上都处于**模型级**冷却（上游限流或上游节点
         故障，如 Qoder 的 `[FAIL]node:…Execution failed`），给出「模型暂时
         不可用」的文案而不是误导性的「凭证不可用」——账号本身是好的，换个
-        模型立即可用。
+        模型立即可用。端点级限流（TRAE 4011）同理单列：换号 / 重登都无效。
         """
+        if _endpoint_limited(last_error):
+            return _endpoint_limited_message(last_error)
         if self._all_model_cooled(target):
             return _model_cooled_message(target.model, last_error,
                                          self._suggestions(target.model))
@@ -1606,6 +1608,16 @@ class Executor:
                             last_kind = kind
                             broke_out = True
                             break
+                        if kind is ErrKind.ENDPOINT:
+                            # 端点级限流（TRAE 4011）：同渠道每个号都会回同一条，
+                            # 跳过整个渠道；零账号惩罚（见 _handle_endpoint）
+                            self._handle_endpoint(
+                                provider_id=provider_id, credential_id=credential_id,
+                                error=event, tried=tried)
+                            last_error = UpstreamStreamError(event)
+                            last_kind = kind
+                            broke_out = True
+                            break
                         logger.warning(
                             "上游 %s 流内错误（凭证 %s，kind=%s）: code=%s %s",
                             provider_id, credential_id, kind,
@@ -1767,6 +1779,12 @@ class Executor:
                             model=target.model, error=error,
                             username=state.username, started=state.started,
                             attributed=attributed, tried=tried)
+                        last_error, last_kind = error, kind
+                    elif kind is ErrKind.ENDPOINT:
+                        # 端点级限流（HTTP 形态，TRAE 4011）：跳过该渠道
+                        self._handle_endpoint(
+                            provider_id=provider_id, credential_id=credential_id,
+                            error=error, tried=tried)
                         last_error, last_kind = error, kind
                     else:
                         logger.warning("上游 %s 错误（凭证 %s，kind=%s）: %s",
@@ -2678,6 +2696,12 @@ class Executor:
                             username=username, started=started,
                             attributed=attributed, tried=tried)
                         last_error, last_kind = error, kind
+                    elif kind is ErrKind.ENDPOINT:
+                        # 端点级限流（HTTP 形态）：跳过该渠道，零账号惩罚
+                        self._handle_endpoint(
+                            provider_id=provider_id, credential_id=credential_id,
+                            error=error, tried=tried)
+                        last_error, last_kind = error, kind
                     else:
                         logger.warning("上游 %s 错误（凭证 %s，kind=%s）: %s",
                                        provider_id, credential_id, kind,
@@ -2720,6 +2744,12 @@ class Executor:
                             model=target.model, error=error,
                             username=username, started=started,
                             attributed=attributed, tried=tried)
+                        last_error, last_kind = error, kind
+                    elif kind is ErrKind.ENDPOINT:
+                        # 流内端点级限流：跳过该渠道（同渠道每个号都回同一条）
+                        self._handle_endpoint(
+                            provider_id=provider_id, credential_id=credential_id,
+                            error=error, tried=tried)
                         last_error, last_kind = error, kind
                     else:
                         attributed = self._note_upstream_error(
@@ -3571,6 +3601,20 @@ class Executor:
             credential_id, ErrKind.RESTRICTED, provider_id, model, error,
             username=username, started=started) or attributed
 
+    def _handle_endpoint(self, *, provider_id: str, credential_id: str,
+                         error: Exception, tried: set[str]) -> None:
+        """渠道端点级拒绝（TRAE `llm_utils_chat` 的 4011）：跳过该渠道，不罚号。
+
+        与 `_handle_restricted` 的差别只在**惩罚**：ENDPOINT ∈ NO_PENALTY_KINDS，
+        `note_error` 零动作（不冷却、不累计、不写 `credentials`），所以这里不调
+        `_note_upstream_error`。为什么必须跳过整个渠道：4011 是通路的拒绝
+        （同池零消耗的冷号同样被拒，见 issue #205），同渠道每个号都会回同一条，
+        逐个换号只会把一次上游拒绝复制成 N 次尝试、并把整池写进冷却。
+        """
+        logger.warning("上游 %s 端点限流（凭证 %s 跳过该渠道，不罚号）: %s",
+                       provider_id, credential_id, _restricted_summary(error))
+        self._skip_provider(provider_id, tried)
+
     def _disabled_reason(self, provider_id: str, error: Exception | None) -> str:
         """DEAD 的可操作原因：交由 provider 识别上游点名的账号级限制。
 
@@ -4015,6 +4059,36 @@ def _is_account_permission_denied(error: Exception | None) -> bool:
         return False
 
 
+def _endpoint_limited(error: Exception | None) -> bool:
+    """是不是「整条通路被上游限流」（TRAE 4011，而非账号额度 / 凭证失效）。
+
+    与 `_is_account_permission_denied` 同形：`kind()` 是可选协议，不实现就
+    当作不是；取的是**最后一个**尝试的真实归因（`_unavailable_text` 只在该
+    请求所有候选都失败后调用）。
+    """
+    if error is None:
+        return False
+    try:
+        return error.kind() is ErrKind.ENDPOINT
+    except Exception:  # noqa: BLE001 - kind() 是可选协议，不实现就当不是
+        return False
+
+
+def _endpoint_limited_message(last_error: Exception | None) -> str:
+    """端点级限流的 503 文案：换号 / 重登都无效，只能等上游放开这条通路。
+
+    不能沿用「all credentials unavailable」——那句读起来是「整池凭证挂了」，
+    会把人引向重登、换号、加号，而这三件事在通路级拒绝下全部无效。
+    """
+    message = ("upstream endpoint is rate limiting this deployment "
+               "(switching accounts does not help; retry later or use "
+               "another provider)")
+    summary = _error_summary(last_error)
+    if summary:
+        message += f": {summary}"
+    return message
+
+
 def _model_cooled_message(model: str, last_error: Exception | None,
                           suggestions: list[str] | None = None) -> str:
     """模型级冷却耗尽候选时的 503 文案（账号没问题，只是这个模型暂不可用）。
@@ -4189,6 +4263,11 @@ def _error_type_for(kind: ErrKind) -> str:
     """
     if kind is ErrKind.NETWORK:
         return "network_error"
+    if kind is ErrKind.ENDPOINT:
+        # 端点级限流（TRAE 4011）：不是账号额度、不是凭证失效，换号换模型都无效。
+        # 归 `rate_limit` 会让运维去等额度恢复或加号；单列一类才读得出「这条
+        # 通路被上游整体限了，只能等放开或换渠道」。
+        return "endpoint_rate_limited"
     if kind is ErrKind.UPSTREAM_PROTOCOL:
         # 上游响应不符合协议（非 JSON / 形状不符 / SSE 帧超限 / 会话票据
         # 失效）：既不是额度也不是请求参数写错，独立成「渠道响应异常」。

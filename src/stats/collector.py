@@ -101,6 +101,9 @@ CONTROLLED_ERROR_TYPES = frozenset({
     "model_unavailable", "context_overflow", "model_capability", "image_format",
     "rate_limit", "upstream_error", "upstream_protocol", "upstream_timeout",
     "network_error",
+    # 端点级限流（TRAE llm_utils_chat 的 4011）：整条通路对调用方整体限流，
+    # 不是账号额度、也不是凭证失效。单列一类，与 `rate_limit`（等额度）分开。
+    "endpoint_rate_limited",
     "upstream_first_event_timeout", "upstream_idle_timeout",
     "truncated_stream",
     "unclassified_error",

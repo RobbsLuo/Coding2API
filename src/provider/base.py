@@ -82,6 +82,12 @@ class ErrKind(StrEnum):
     CONCURRENCY = "concurrency"
     # 该后端无此模型（11102）：(账号, 模型) 负缓存，重试无意义
     BLOCKED = "blocked"
+    # 渠道端点级拒绝（TRAE `llm_utils_chat` 的 4011「rate limit」）：上游对
+    # **整条通路**的调用方限流，不是这个账号的额度/状态问题（同池零消耗的冷号
+    # 同样被拒，见 issue #205）。处置是「零账号惩罚 + 跳过整个渠道」：换号、
+    # 换模型、重登都无效，只能等上游放开这条通路。若按 OTHER 累计，一次请求
+    # 轮换 3 个号、约 3 轮就把整池锁 10min，并把人引向无效的运维动作。
+    ENDPOINT = "endpoint"
     # 请求级错误（请求体坏 11101 / 渠道风控 11128 / 图片无效 11135）：不是
     # 账号的问题，不冷却、不累计；仍会换号重试。上下文超限（11115）走
     # CONTEXT、模型能力拒绝（CodeArts 001001020）走 CAPABILITY，三者处置
@@ -137,10 +143,13 @@ MODEL_SCOPED_KINDS = frozenset({ErrKind.MODEL, ErrKind.BLOCKED, ErrKind.CONCURRE
 # NETWORK = 本机 DNS/连接失败（连上游之前就失败，惩罚凭证只会放大网络抖动）；
 # UPSTREAM_PROTOCOL = 上游响应不符合协议（非 JSON / 形状不符 / SSE 帧超限 /
 # 会话票据失效）——同样不罚号，但调用点仍要落一行 `usage_events` 留痕。
-# 与 INVALID 的区别：INVALID 跳过**整个上游**（换号也回同一条），这些只换号。
+# ENDPOINT = 整条通路对调用方限流（TRAE 4011）：同样零账号惩罚，但**跳过整个
+# 渠道**而不是换号——换号只会让同一份端点级拒绝在 N 个号上各撞一次。
+# 与 INVALID 的区别：INVALID 跳过**整个上游**（换号也回同一条）并以 400 收尾，
+# 这些是「等放量」的 503 语义。
 NO_PENALTY_KINDS = frozenset({
     ErrKind.REQUEST, ErrKind.CONTEXT, ErrKind.IMAGE_FORMAT,
-    ErrKind.NETWORK, ErrKind.UPSTREAM_PROTOCOL,
+    ErrKind.NETWORK, ErrKind.UPSTREAM_PROTOCOL, ErrKind.ENDPOINT,
 })
 
 # 「这次请求形态上游不接受」→ 换号无用，跳过整个上游。EXECUTOR 对这两类都
