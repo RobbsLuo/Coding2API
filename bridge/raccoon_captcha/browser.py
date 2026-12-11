@@ -2,12 +2,17 @@
 
 ## 现行链路的唯一可行做法（2026-12-10 真号实测：045920 / 055920 / 6203 各 +300）
 
-1. 打开 `/login?product_code=work&lang=zh`，点「切换为密码登录」，填手机号 + 密码，
-   点「登录」，再点协议弹窗的「同意」；
+1. 打开 `/login?product_code=work&lang=zh`；2026-12-11 上游改版后默认是「微信扫码」
+   页签且盖一层「同意并继续」协议弹窗，密码表单是 `inert + visibility:hidden`。
+   须依次点「同意并继续」→「手机号登录」→「切换为密码登录」，密码框才可见，
+   再填手机号 + 密码、点「登录」（见 `login()`）。
 2. 进 `/work/home?lang=zh`，关掉「小浣熊有新变化」更新弹窗；
 3. 点左侧卡片上的 **「领取积分」按钮**；
 4. 阿里云「无痕验证」通过时官方前端**直接领取成功**（不弹滑块）；
-5. 弹滑块就拖到最右端，SDK 回调再次触发领取。
+5. 没通过时会先发一次**不带 `captcha_param`** 的 `daily-claim`（回 `1000201`）
+   再弹滑块——这次失败不能当最终结果（`_run_claim` 只在确认已领取时收口，
+   否则 reset 掉它、拖完滑块再以新的最终响应为准）；
+6. 弹滑块就拖到最右端，SDK 回调再次触发领取。
 
 ## 为什么必须点页面上的按钮（反面教材，勿回退）
 
@@ -33,6 +38,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import random
 from typing import Any
@@ -123,6 +129,27 @@ async def _click_text(page: Any, text: str, *, timeout_ms: int = 6000) -> bool:
     return False
 
 
+async def _click_text_any(page: Any, text: str, *, timeout_ms: int = 6000) -> bool:
+    """按可见文案点任意元素（不限定 role）。
+
+    登录页的页签 / 「切换为密码登录」是 `<a>` / `<span>` 而非 `<button>`，
+    `get_by_role("button")` 抓不到（2026-12-11 上游改版后实测），故登录流程
+    用这个更宽的匹配：先按 button，再退化为按可见文本。找不到返回 False。
+    """
+    for factory in (
+        lambda: page.get_by_role("button", name=text, exact=True),
+        lambda: page.get_by_text(text, exact=True),
+    ):
+        try:
+            locator = factory()
+            if await locator.count():
+                await locator.first.click(timeout=timeout_ms)
+                return True
+        except Exception:  # noqa: BLE001 - 文案/结构变化都按「没点到」处理
+            continue
+    return False
+
+
 async def _dismiss_modals(page: Any) -> None:
     """关掉更新公告之类的遮挡弹窗（点「我知道了」）。
 
@@ -136,14 +163,26 @@ async def _dismiss_modals(page: Any) -> None:
 
 
 async def login(page: Any, phone: str, password: str) -> None:
-    """密码登录。失败抛 `SolverError`（重试无意义，别空锤上游风控）。"""
+    """密码登录。失败抛 `SolverError`（重试无意义，别空锤上游风控）。
+
+    2026-12-11 上游改版后的登录页：默认停在「微信扫码」页签，密码表单是
+    `inert + visibility:hidden`（直接 `fill` 会报 `element is not visible`，
+    表现为侧车 `login form not found`）。必须按 **同意并继续 → 手机号登录 →
+    切换为密码登录** 三步走，密码框才可见。每一步都「有就点、没有就跳过」：
+    同一会话记住上次页签时相应入口会消失，硬等会把可登录的号挡在外面。
+    """
     await page.goto(LOGIN_URL, wait_until="domcontentloaded")
     await asyncio.sleep(2.0)
-    if not await _click_text(page, "切换为密码登录", timeout_ms=6000):
-        # 已经是密码表单（同一会话记忆上次选的页签）时没有这个链接，继续。
-        pass
+    await _click_text_any(page, "同意并继续", timeout_ms=3000)   # 协议弹窗
+    await asyncio.sleep(0.8)
+    await _click_text_any(page, "手机号登录", timeout_ms=4000)   # 切到手机号页签
+    await asyncio.sleep(1.0)
+    await _click_text_any(page, "切换为密码登录", timeout_ms=5000)  # 验证码 → 密码
     await asyncio.sleep(1.0)
     try:
+        # 兜底：等密码框真正可见再填，避免在隐藏表单上空转 8 秒。
+        await page.wait_for_selector("#login-identifier", state="visible",
+                                     timeout=8000)
         await page.fill("#login-identifier", phone, timeout=8000)
         await page.fill("#login-password", password, timeout=8000)
     except Exception as error:  # noqa: BLE001
@@ -151,7 +190,7 @@ async def login(page: Any, phone: str, password: str) -> None:
     await asyncio.sleep(0.5)
     if not await _click_text(page, "登录", timeout_ms=8000):
         raise SolverError("login button not found")
-    # 服务协议/隐私弹窗：必须点「同意」才继续。
+    # 服务协议/隐私弹窗：必须点「同意」才继续（旧版页面的残留弹窗，可跳过）。
     await asyncio.sleep(2.5)
     await _click_text(page, "同意", timeout_ms=6000)
     await asyncio.sleep(4.0)
@@ -298,6 +337,25 @@ class _ClaimWatcher:
             await self._task
         return self.result
 
+    def reset(self) -> None:
+        """丢弃已捕获的响应，准备接收下一次领取。
+
+        上游改版后点「领取积分」会先发一次无痕验证的 `daily-claim`（无
+        `captcha_param` 时多半 `1000201`），随后才弹滑块、拖完再发最终那次。
+        无痕失败后必须 reset，否则 watcher 会永远返回第一次的失败响应。
+        """
+        self.result = None
+        self._task = None
+
+
+def _is_claimed(raw: dict[str, Any]) -> bool:
+    """响应是否已代表领取成功（无痕直放时会在滑块出现前就成功）。"""
+    try:
+        _normalize(raw)
+    except Exception:  # noqa: BLE001 - 任何失败形态都算「未成功」
+        return False
+    return True
+
 
 async def _run_claim(page: Any, token: str) -> dict[str, Any]:
     """在已登录的首页上点「领取积分」并处理滑块，返回领取响应。"""
@@ -307,23 +365,35 @@ async def _run_claim(page: Any, token: str) -> dict[str, Any]:
     # `claimable` 与 `unknown`（状态接口没读到）都往下走点击：卡片真在就直接领，
     # 不在就由「找不到按钮」兜住，不会把能领的账号误挡在外面。
     watcher = _ClaimWatcher(page)
+    # 卡片是异步渲染的，首页刚到时可能还没出现按钮：最多等 15 秒再点，
+    # 避免把「渲染慢」误报成「找不到领取入口」。
+    if state == "claimable":
+        with contextlib.suppress(Exception):
+            await page.get_by_role("button", name=CLAIM_BUTTON_TEXT,
+                                   exact=True).first.wait_for(
+                                       state="visible", timeout=15000)
     if not await _click_text(page, CLAIM_BUTTON_TEXT, timeout_ms=10000):
         raise CaptchaUnavailable("claim button not found")
-    # 无痕验证直接放行时，领取请求会在弹窗判断之前就发出。
+    # 无痕验证直接放行时，领取请求会在弹窗判断之前就发出——但**只有确实领取
+    # 成功**才能据此收口。上游改版后这里会先出现一次「无 captcha_param」的
+    # 1000201 失败再弹滑块；旧逻辑把它当最终结果直接返回，导致永远不拖滑块。
     early = await watcher.wait(timeout=6.0)
-    if early is not None:
+    if early is not None and _is_claimed(early):
         return early
-    if not await _wait_popup(page, timeout=POPUP_TIMEOUT):
-        late = await watcher.wait(timeout=CLAIM_TIMEOUT)
-        if late is not None:
-            return late
-        raise SolverError("claim request did not start after clicking")
-    await _warm_mouse(page)
-    await _human_drag(page)
-    result = await watcher.wait(timeout=CLAIM_TIMEOUT)
-    if result is None:
-        raise SolverError("claim request did not arrive after drag")
-    return result
+    if await _wait_popup(page, timeout=POPUP_TIMEOUT):
+        watcher.reset()          # 丢弃无痕失败那次，只认拖动后的最终响应
+        await _warm_mouse(page)
+        await _human_drag(page)
+        result = await watcher.wait(timeout=CLAIM_TIMEOUT)
+        if result is None:
+            raise SolverError("claim request did not arrive after drag")
+        return result
+    if early is not None:
+        return early             # 没有滑块：把这次失败交回上层分类
+    late = await watcher.wait(timeout=CLAIM_TIMEOUT)
+    if late is not None:
+        return late
+    raise SolverError("claim request did not start after clicking")
 
 
 async def claim_daily_points(phone: str, password: str) -> dict[str, Any]:
