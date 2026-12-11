@@ -146,14 +146,25 @@ export function buildActions(deps: ActionsDeps): Actions {
           // 渠道可选回填的活动状态：连续天数/今日积分（TRAE 为 null，拼接自动跳过）
           const streak = result.status?.streak_days ?? null;
           const tail = streak === null ? "" : tr("（连续 {0} 天）", [streak]);
+          // 重置签到计数只在本进程生效（COD-190）：多进程 / sidecar 部署下
+          // 另一份计数需要重启签到 worker 才清得掉。后端明确下发 scope 时
+          // 必须在成功提示里告知，否则「点了没反应」会被当成 bug 复报。
+          const scopeNote =
+            result.ok && result.scope
+              ? tr("（签到计数重置仅对当前进程生效；多进程部署需重启签到 worker 才彻底清空）")
+              : "";
           if (result.ok && result.already_checked_in) {
             // 渠道把「已签到」返回成 HTTP 400 + code=10001，这不是错误
-            showNotice(trText(`${result.message || tr("今天已签到，请明天再来")}${tail}`));
+            showNotice(
+              trText(`${result.message || tr("今天已签到，请明天再来")}${tail}${scopeNote}`),
+            );
           } else if (result.ok) {
             showNotice(
               (result.credit === null
                 ? tr("签到成功")
-                : tr("签到成功，获得 {0} 积分", [formatNumber(result.credit)])) + tail,
+                : tr("签到成功，获得 {0} 积分", [formatNumber(result.credit)])) +
+                tail +
+                scopeNote,
             );
           } else {
             showNotice(

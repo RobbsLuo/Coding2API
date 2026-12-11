@@ -927,6 +927,7 @@ uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqli
 - **时区**：镜像默认 `TZ=Asia/Shanghai`；签到 / 额度周期按「今天 9 点」判断 → 必须与宿主一致。
 - **TRAE 回调地址**：`PUBLIC_BASE_URL` 默认只在本机可用，远程 / 容器部署改成浏览器能开的地址。忘改也不会静默失败：基址落回环 / `0.0.0.0` → 回调改用当前请求 origin；「添加凭证」显示实际地址。浏览器侧打不开回调时（NAS / 远程常见「网络错误」），把地址栏整条链接粘回 TRAE 粘贴框即可完成登录。
 - **端口**：compose 里 `PORT` 同时决定容器内监听与宿主映射。
+- **多 worker / sidecar：签到尝试计数是进程内状态**。自动签到用来防「密码登录轰炸」的每日尝试计数（`_bridge_attempts` / `_bridge_login_rejected`）**只存在于 provider 单例所在的那个进程**。管理台点「立即签到」会先清掉这份计数（响应体带 `scope: process_local`，前端提示里也写明），但若管理台与签到 worker **不在同一进程**（多 worker 起多个 `uvicorn` worker、或签到跑在独立 sidecar / 定时任务进程），人工点击清不到对侧那份，仍可能回「今日自动领取尝试次数已用完」。处置：**重启真正跑签到的那个 worker**（`docker compose restart` / `systemctl restart`）后重试，计数随进程重建归零。日志与审计里每次重置都会留一条 `credential.reset_checkin_attempts`（含重置前后计数），可用于核对究竟哪一份被清到了。跨进程共享计数状态暂不支持（不引入 Redis / 广播）。
 - **改代码后重建镜像**：`docker compose up -d` 不带 `--build` 会跑旧代码；改 `src/` 或前端后必须 `docker compose up -d --build`。
 
 ### 启动前自检（doctor）

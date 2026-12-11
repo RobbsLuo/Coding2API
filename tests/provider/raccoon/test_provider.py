@@ -747,21 +747,30 @@ def test_reset_checkin_attempts_clears_daily_gate():
     """人工签到前清掉当日侧车计数与登录拒绝标记。
 
     自动签到试满 3 次后，管理台点「立即签到」不应再被「次数已用完」挡下。
+    返回重置前快照（COD-190 审计用），且只清本进程 dict。
     """
     provider = RaccoonProvider()
     provider._bridge_attempts["u"] = ("2026-11-04", 3)
     provider._bridge_login_rejected["u"] = "2026-11-04"
-    provider.reset_checkin_attempts(DATA)
+    assert provider.reset_checkin_attempts(DATA) == (("2026-11-04", 3), "2026-11-04")
     assert "u" not in provider._bridge_attempts
     assert "u" not in provider._bridge_login_rejected
+    # 对外声明的作用域：进程内，多 worker 部署需重启签到 worker
+    assert "process_local" in provider.checkin_reset_scope
 
 
 def test_reset_checkin_attempts_noop_without_identity():
     """既无 uid 也无 phone 时无键可清，安全跳过（不抛异常）。"""
     provider = RaccoonProvider()
-    provider.reset_checkin_attempts({})
+    assert provider.reset_checkin_attempts({}) == (("", 0), "")
     assert provider._bridge_attempts == {}
     assert provider._bridge_login_rejected == {}
+
+
+def test_reset_checkin_attempts_reports_empty_snapshot_when_clean():
+    """本进程本来就没计数（如计数在另一个 worker）→ 快照为空，审计看得出没命中。"""
+    provider = RaccoonProvider()
+    assert provider.reset_checkin_attempts(DATA) == (("", 0), "")
 
 
 async def test_checkin_bridge_success_resets_attempts(monkeypatch, frozen_now):

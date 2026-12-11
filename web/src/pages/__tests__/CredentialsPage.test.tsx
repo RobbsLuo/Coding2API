@@ -928,6 +928,30 @@ describe("CredentialsPage", () => {
     expect(await screen.findByTestId("credentials-notice")).toHaveTextContent("签到成功");
   });
 
+  it("签到成功提示说明重置仅对当前进程生效（COD-190）", async () => {
+    // 后端下发 scope=process_local：多 worker 部署下人工重置清不到签到 worker
+    // 那份计数，提示必须写明需重启 worker，否则「点了没反应」会被当 bug 复报。
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/checkin")) {
+          return jsonResponse({ ok: true, credit: null, code: 0, message: "",
+                                already_checked_in: false, scope: "process_local" });
+        }
+        return jsonResponse(listBody([makeCredential({ id: "cred_1" })]));
+      }),
+    );
+
+    renderPage(<CredentialsPage />, ADMIN);
+    await settle();
+    await expandCredentialGroups();
+    await userEvent.click(screen.getByTestId("checkin-cred_1"));
+    const notice = await screen.findByTestId("credentials-notice");
+    expect(notice).toHaveTextContent("签到成功");
+    expect(notice).toHaveTextContent("仅对当前进程生效");
+  });
+
   it("英文模式下签到提示不出现中文（COD-43）", async () => {
     // 后端英文模式下发英文 message；前端仍需保证「code=」这类本地拼接与
     // 渠道硬编码中文被翻掉，页面提示整体无中文。

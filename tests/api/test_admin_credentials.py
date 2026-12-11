@@ -74,7 +74,9 @@ def test_credential_probe_and_checkin_endpoints(admin_client):
     checkin = client.post(f"/api/credentials/{credential_id}/checkin")
     assert checkin.status_code == 200
     assert checkin.json() == {"ok": True, "credit": 5, "code": 0, "message": "ok",
-                              "already_checked_in": False, "status": None}
+                              "already_checked_in": False, "status": None,
+                              # 重置作用域随结果下发（COD-190）：前端提示「仅本进程」
+                              "scope": "process_local"}
     assert client.post("/api/credentials/ghost/probe").status_code == 400
     assert client.post("/api/credentials/ghost/checkin").status_code == 400
 
@@ -82,7 +84,11 @@ def test_manual_checkin_resets_provider_daily_attempts(admin_client):
     """管理台「立即签到」先调 provider.reset_checkin_attempts 清当日自动计数。
 
     小浣熊自动签到每日最多 3 次侧车尝试；试满后人工再点不应继续回「次数已用完」。
+    重置只对当前进程生效（COD-190），故必须留审计：detail 带重置前后计数，
+    事后能判断是不是另一个进程的计数没被清到。
     """
+    from src.audit.actions import ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS
+
     app, client = admin_client
     calls = []
 
@@ -94,6 +100,8 @@ def test_manual_checkin_resets_provider_daily_attempts(admin_client):
 
         def reset_checkin_attempts(self, data):
             calls.append(data)
+            # 重置前快照（日期, 次数）、登录被拒日期
+            return (("2026-11-04", 3), "2026-11-04")
 
         async def checkin(self, _data):
             return CheckinResult(ok=True, credit=1, code=0, message="ok")
@@ -104,7 +112,27 @@ def test_manual_checkin_resets_provider_daily_attempts(admin_client):
     response = client.post(f"/api/credentials/{credential_id}/checkin")
     assert response.status_code == 200
     assert response.json()["ok"] is True
+    assert response.json()["scope"] == "process_local"
     assert calls and calls[0]["bearer_token"] == "t"
+    rows = app.state.services.audit.query(
+        action=ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS)
+    assert len(rows) == 1
+    assert rows[0]["actor"] == "root" and rows[0]["target"] == credential_id
+    assert "2026-11-04", "3" in rows[0]["detail"]
+
+
+def test_checkin_scope_absent_provider_defaults_to_process_local(admin_client):
+    """未声明 `checkin_reset_scope` 的渠道仍下发 process_local（不返回 null）。
+
+    前端拿 `scope` 决定是否追加「仅当前进程生效」提示，缺字段会静默不提示。
+    """
+    app, client = admin_client
+    app.state.services.registry["codebuddy"] = _StubCodeBuddy()
+    credential_id = app.state.credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "t"})
+    response = client.post(f"/api/credentials/{credential_id}/checkin")
+    assert response.status_code == 200
+    assert response.json()["scope"] == "process_local"
 
 
 def test_credential_checkin_upstream_error_is_failed_result_not_500(admin_client):
