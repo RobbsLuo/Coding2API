@@ -35,9 +35,8 @@ from fastapi.responses import JSONResponse
 from ..compat.openai.errors import error_payload
 from ..compat.openai.request import InvalidRequest
 from ..engine.executor import NoHealthyCredential
-from ..key_quota import Lease, QuotaExceeded
+from ..key_quota import Lease, QuotaExceeded, attach_rate_limit_snapshot
 from ..provider.codebuddy.tools import ToolRejected
-from ..request_context import RATE_LIMIT_SCOPE_KEY
 from ..runtime_settings import blocked_webhook_host
 from .deps import ApiKeyPrincipal, Services, api_key_user, read_json_body
 from .endpoints import _CombinedLease, quota_exceeded_response
@@ -107,10 +106,7 @@ def _admit_quota(services: Services, principal: ApiKeyPrincipal,
         lease.release()
         raise
     # 与聊天出口同一份 `x-ratelimit-*` 快照（同源同窗口），挂在 request.scope。
-    windows = services.key_quota.rate_limit_windows(
-        principal.key_id, principal.quota)
-    if windows:                      # 空元组即不发头，别塞一个空占位
-        request.scope[RATE_LIMIT_SCOPE_KEY] = windows
+    attach_rate_limit_snapshot(services, principal, request)
     return _CombinedLease(lease, user_lease)
 
 

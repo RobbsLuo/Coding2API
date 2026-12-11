@@ -793,7 +793,10 @@ def test_apply_writes_one_audit_event_and_preview_does_not(db, capsys):
         "system:script:purge_failure_stats", "stats.purge_failure", None, None, 1)
     payload = json.loads(detail)
     assert set(payload) == {"filter", "deleted", "now", "backup",
-                           "db", "groups", "range", "script"}
+                           "db", "groups", "range", "script",
+                           "skipped_hours"}
+    # 没有 unsafe 小时也写 []（detail 结构稳定，便于断言「汇总是否全同步」）。
+    assert payload["skipped_hours"] == []
     assert payload["deleted"] == 2
     assert payload["filter"] == {"all": False, "provider": "qoder",
                                  "error_type": None, "days": None}
@@ -855,6 +858,77 @@ def test_apply_rolls_back_audit_and_delete_together(db, monkeypatch, capsys):
     assert conn.execute(
         "SELECT COUNT(*) FROM usage_events WHERE ok = 0").fetchone()[0] == 3
     assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
+
+
+def test_apply_audit_records_skipped_hours(db, capsys):
+    """命中 unsafe 小时：审计 `detail.skipped_hours` 与 stdout 同一份清单。
+
+    这批小时的汇总没跟着明细变（保留原值），只写在 stdout 事后无从核对；
+    detail 里必须是 ISO8601 UTC 小时串、升序。
+    """
+    import json
+
+    database, collector = db
+    conn = database.connect()
+    hour = (int(time.time()) // 3600) * 3600
+    for i in range(2):   # 本次删除的目标
+        collector.record(username="u", provider="qoder", model="m", ok=False,
+                         error_type="invalid_request", now=hour + i)
+    for i in range(2, 5):  # 同小时里留下、与本次删除无关的明细
+        collector.record(username="u", provider="zen", model="m", ok=False,
+                         error_type="upstream_error", now=hour + i)
+    collector.rollup_hourly()
+    # 半删：绕过脚本直接删掉一条（模拟旧版秒级切点/保留期裁剪留下的偏差）
+    conn.execute("DELETE FROM usage_events WHERE ts = ?", (hour + 4,))
+    conn.commit()
+    db_path = Path(database.path)
+    database.close()
+
+    assert PURGE.main(["--db", str(db_path), "--provider", "qoder", "--apply"]) == 4
+    out = capsys.readouterr().out
+    payload = json.loads(_audit_rows(db_path)[0][3])
+    assert payload["skipped_hours"] == [
+        time.strftime("%Y-%m-%dT%H:00:00Z", time.gmtime(hour))]
+    # 既有字段口径不变：删的是 qoder 的 2 条，跳过的却是整小时。
+    assert payload["deleted"] == 2
+    assert payload["groups"] == [{"key": ["qoder", "m", "invalid_request"],
+                                  "deleted": 2}]
+    assert "跳过的 1 个小时" in out
+
+
+def test_apply_audit_records_recompute_error(db, monkeypatch, capsys):
+    """重算在 rollup 事务内抛错：审计与删除都还在（detail 带 recompute_error）。
+
+    只 monkeypatch `_hourly_upsert_rollup`（真实 `DbAdapter.transaction` 内部），
+    让异常从 rollup 的 `with` 里抛出——这才走真实回滚路径：rollup 的
+    `transaction()` 深度 0、连接已在事务里时不重新 BEGIN，异常直接 `rollback()`
+    整条连接。审计若还挂在那条事务里会被一起抹掉（实测 audit_events 0 行），
+    所以删除 + 审计必须先 commit。
+    """
+    import json
+
+    import src.stats.collector as collector_mod
+
+    database, collector = db
+    _seed(collector)
+    db_path = Path(database.path)
+    database.close()
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("rollup failed")
+
+    monkeypatch.setattr(collector_mod, "_hourly_upsert_rollup", boom)
+    with pytest.raises(RuntimeError, match="rollup failed"):
+        PURGE.main(["--db", str(db_path), "--provider", "qoder", "--apply"])
+
+    rows = _audit_rows(db_path)
+    assert len(rows) == 1
+    payload = json.loads(rows[0][3])
+    assert payload["recompute_error"] == "RuntimeError: rollup failed"
+    # 失败不影响已算出的口径：删除数、skipped_hours 与删除本身都已落盘。
+    assert payload["deleted"] == 2
+    assert payload["skipped_hours"] == []
+    assert _failed_rows(db_path) == 1   # 只剩 zen 那条；qoder 的 2 条真删了
 
 
 def _seed_content_rejected(collector: StatsCollector) -> None:

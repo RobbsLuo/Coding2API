@@ -755,8 +755,8 @@ def test_reset_checkin_attempts_clears_daily_gate():
     assert provider.reset_checkin_attempts(DATA) == (("2026-11-04", 3), "2026-11-04")
     assert "u" not in provider._bridge_attempts
     assert "u" not in provider._bridge_login_rejected
-    # 对外声明的作用域：进程内，多 worker 部署需重启签到 worker
-    assert "process_local" in provider.checkin_reset_scope
+    # 对外声明的作用域是机器可读枚举（COD-205）：不得下发中文说明，文案归 i18n
+    assert provider.checkin_reset_scope == "process_local"
 
 
 def test_reset_checkin_attempts_noop_without_identity():

@@ -171,7 +171,8 @@ def ts_window(*, first_ts: int | None, last_ts: int | None,
 def audit_detail(*, script: str, db_path: Path, backup_path: Path, now: int,
                  deleted: int, filter: dict[str, object],
                  groups: list[dict[str, object]],
-                 window: dict[str, object]) -> dict[str, object]:
+                 window: dict[str, object],
+                 skipped_hours: list[str] | None = None) -> dict[str, object]:
     """`--apply` 的审计 `detail` 唯一构造点：单条记录即可复原一次删除。
 
     除原有的 `filter` / `deleted` / `now` / `backup` 外，补齐事后核对缺的证据：
@@ -183,15 +184,21 @@ def audit_detail(*, script: str, db_path: Path, backup_path: Path, now: int,
       删除数，与 stdout 逐行打印的内容同源。
     - `range`：见 `ts_window`。
     - `script`：执行脚本名，与 `actor` 的后缀同值，便于按脚本筛选。
+    - `skipped_hours`：本次**跳过了汇总重算**的小时（ISO8601 UTC 小时串、升序），
+      由调用方给出；不给则不写这个键（不需要该口径的脚本保持原结构）。
+      小时汇总没跟着明细变的那批小时必须留痕，否则事后看审计会以为汇总已完全同步。
 
     不新增表、不改 schema：沿用 `audit_events.detail` 的 JSON 扩展键。
     """
-    return {
+    detail: dict[str, object] = {
         "filter": filter, "deleted": deleted, "now": now,
         "backup": str(Path(backup_path).resolve()),
         "db": str(Path(db_path).resolve()),
         "groups": groups, "range": dict(window), "script": script,
     }
+    if skipped_hours is not None:
+        detail["skipped_hours"] = list(skipped_hours)
+    return detail
 
 
 def insert_audit_event(conn: sqlite3.Connection, *, script: str, action: str,
@@ -203,9 +210,10 @@ def insert_audit_event(conn: sqlite3.Connection, *, script: str, action: str,
     但脚本没有登录用户，所以 `actor` 固定为 `system:script:<脚本名>`，`ip` 留空。
 
     **不自己开事务、不自己 commit**：三个清理脚本的删除与这里必须原子——
-    `conn` 是脚本已持有的同一连接，`commit()` 由调用方在删完、汇总重算完后统一做，
-    任一步抛异常都不留半条审计（脚本进程以非 0 退出）。id 形状与
-    `src.db.repo._new_id("audit")` 一致，避免两套生成器。
+    `conn` 是脚本已持有的同一连接，`commit()` 由调用方做：删除与审计一起提交，
+    提交之后才重算汇总（rollup 自己的事务失败只回滚它自己，不会把已提交的
+    删除与审计一起抹掉）。任一步抛异常都不留半条审计（脚本进程以非 0 退出）。
+    id 形状与 `src.db.repo._new_id("audit")` 一致，避免两套生成器。
     """
     event_id = f"audit_{uuid.uuid4().hex[:16]}"
     conn.execute(

@@ -745,11 +745,9 @@ class RaccoonProvider:
         default_factory=dict, init=False, repr=False)
 
     id: str = "raccoon"
-    #: 人工重置签到计数的作用域：进程内 dict 只能清本进程（见
-    #: `reset_checkin_attempts`），对外响应体与前端提示按此文案展示。
-    checkin_reset_scope: ClassVar[str] = (
-        "process_local：仅清当前进程的签到尝试计数；多进程 / sidecar 部署下"
-        "需重启对应签到 worker 才彻底清空")
+    #: 人工重置签到计数的作用域枚举（COD-205）：进程内 dict 只能清本进程（见
+    #: `reset_checkin_attempts`）。只下发机器可读值，中文提示归 `web/src/i18n`。
+    checkin_reset_scope: ClassVar[str] = "process_local"
     #: 出口是原生 OpenAI `chat/completions`：引擎据此在流式请求出站前补
     #: `stream_options.include_usage=true`（上游只在该字段存在时才回 usage，
     #: 见 `raccoon/events.py` 模块注释）。声明见

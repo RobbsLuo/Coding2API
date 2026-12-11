@@ -27,8 +27,10 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from .engine.limits import day_start
+from .request_context import RATE_LIMIT_SCOPE_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +187,26 @@ def format_reset(seconds: int) -> str:
         return f"{minutes}m{rest}s"
     hours, minutes = divmod(minutes, 60)
     return f"{hours}h{minutes}m{rest}s"
+
+
+def attach_rate_limit_snapshot(services: Any, principal: Any,
+                               request: Any) -> None:
+    """把本 Key 的配额窗口快照挂到 `request.scope`（出口 `x-ratelimit-*` 的来源）。
+
+    两个出口（`api/endpoints` 的 chat 骨架与 `api/tools` 的检索/抓取）准入之后
+    都要写这一份快照，且必须**同源同窗口**。此前两处各抄一段
+    `rate_limit_windows()` + 判空写 scope：任一处改口径（失败响应也发头、改用
+    窗口内剩余而非 `rpm - len` 之类）都只会改到一半，客户端在 chat 与工具出口
+    看到不同的余量语义。
+
+    「窗口为 None 即不写这个 key（= 不发头）别塞 None 占位」的判定完全收在
+    这里，调用方无条件单行调用、不再各自分支。参数用鸭子类型注解，是为了让
+    配额层不反向依赖 `api` 层（`Services` / `ApiKeyPrincipal` 在那边）。
+    """
+    windows = services.key_quota.rate_limit_windows(
+        principal.key_id, principal.quota)
+    if windows:                      # 空元组即不发头，别塞一个空占位
+        request.scope[RATE_LIMIT_SCOPE_KEY] = windows
 
 
 @dataclass
