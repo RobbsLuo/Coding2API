@@ -34,8 +34,9 @@ stderr 打印警示行；显式指定时还额外要求 `--yes`，未给则退�
 重算前的兜底校验（`sync_hourly_guarded`）：区间内「仍有明细、但条数少于现有
 汇总 requests」的小时视为明细已被部分删除（历史保留期裁剪或旧版秒级切点
 留下的偏差），该小时**跳过 REPLACE** 并打印 warning，保留原汇总而不是写入
-残缺值。被跳过的小时列表会打印出来便于核对；已删掉的明细无法还原，既有偏差
-不回填。
+残缺值。被跳过的小时列表会打印出来，并写进审计 `detail.skipped_hours`
+（ISO8601 UTC 升序，无跳过为 `[]`）——这批小时的汇总没跟着明细变，事后核对
+口径不能只靠 stdout；已删掉的明细无法还原，既有偏差不回填。
 `usage_hourly_dim` 是失败趋势 `/api/stats/error-trend` 的唯一数据源，漏清会让
 已删的失败数永久留着。只清这些小时是关键：小时汇总永久保留，而超出保留期的
 明细已被 `purge_expired` 删掉，无条件清孤儿会把历史汇总一起删掉。
@@ -71,6 +72,7 @@ stderr 打印警示行；显式指定时还额外要求 `--yes`，未给则退�
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -256,8 +258,15 @@ def _restore_hours(conn, saved: dict[str, tuple[tuple[str, ...], list]]) -> None
             f"VALUES ({marks})", rows)
 
 
+def _iso_hours(hours: list[int]) -> list[str]:
+    """小时桶起点 → ISO8601 UTC 小时串（升序，与 `partial_hours` 的返回值口径一致）。"""
+    return [time.strftime("%Y-%m-%dT%H:00:00Z", time.gmtime(hour))
+            for hour in hours]
+
+
 def sync_hourly_guarded(conn, hours: tuple[int, int] | None,
-                        doomed: dict[str, dict[tuple, int]] | None = None) -> list[int]:
+                        doomed: dict[str, dict[tuple, int]] | None = None,
+                        skipped: list[int] | None = None) -> list[int]:
     """重算 `hours` 区间的小时汇总（含孤儿清理），再还原「明细不完整」的小时；
     返回被跳过的小时。
 
@@ -269,9 +278,11 @@ def sync_hourly_guarded(conn, hours: tuple[int, int] | None,
     区间内 `partial_hours` 判出的不安全小时仍做整行快照，重算 + 孤儿清理后
     原样放回——它们在同一区间里，会被收窄后的 rollup 覆盖。
 
-    已删掉的明细无法还原，既有偏差不回填；被跳过的小时列表会打印出来便于核对。
+    已删掉的明细无法还原，既有偏差不回填；被跳过的小时列表会打印出来，并且
+    由 `main` 先算出来写进审计 `detail.skipped_hours`（`skipped` 参数就是那份
+    已算出的清单，重算复用同一份，避免审计与重算两套口径）。
     """
-    unsafe = partial_hours(conn, hours, doomed)
+    unsafe = partial_hours(conn, hours, doomed) if skipped is None else list(skipped)
     saved = _save_hours(conn, unsafe) if unsafe else {}
     for hour in unsafe:
         print(f"warning: {time.strftime('%Y-%m-%d %H', time.localtime(hour))} "
@@ -380,19 +391,32 @@ def main(argv: list[str] | None = None) -> int:
                        last_ts=max(group[5] for group in groups))
     deleted = delete_groups(conn, provider=args.provider,
                             error_type=args.error_type, days=args.days, now=now)
-    # 先写审计再重算汇总：`sync_hourly` 内部 rollup 走 `DbAdapter.transaction`，
-    # 退出时 commit——审计放在它后面就落在删除事务之外，写审计失败时删除已提交。
+    # 被跳过的小时必须在重算前算出来：`sync_hourly` 内部 rollup 走
+    # `DbAdapter.transaction`，退出时 commit——审计放在它后面就落在删除事务之外，
+    # 写审计失败时删除已提交。所以顺序是：删明细 → 算出 unsafe → 写审计（带
+    # skipped_hours，与删除同事务）→ 重算（复用同一份 unsafe 清单）。
+    # 否则这批「汇总没跟着明细变」的小时只留在 stdout，审计里看不出汇总没同步。
+    skipped = partial_hours(conn, hours, doomed)
+    detail = audit_detail(
+        script="purge_failure_stats", db_path=db_path, backup_path=target,
+        now=now, deleted=deleted,
+        filter={"all": args.all, "provider": args.provider,
+                "error_type": args.error_type, "days": args.days},
+        groups=audit_groups, window=window, skipped_hours=_iso_hours(skipped))
     # 与删除同事务：删除或审计任一失败都整体回滚，库里不留半条痕迹。
-    insert_audit_event(
+    event_id = insert_audit_event(
         conn, script="purge_failure_stats", action=ACTION_STATS_PURGE_FAILURE,
-        now=now,
-        detail=audit_detail(
-            script="purge_failure_stats", db_path=db_path, backup_path=target,
-            now=now, deleted=deleted,
-            filter={"all": args.all, "provider": args.provider,
-                    "error_type": args.error_type, "days": args.days},
-            groups=audit_groups, window=window))
-    sync_hourly_guarded(conn, hours, doomed)
+        now=now, detail=detail)
+    try:
+        sync_hourly_guarded(conn, hours, doomed, skipped)
+    except BaseException as exc:
+        # 重算失败删除不回滚（重算内部已 commit），所以审计必须留下失败标记，
+        # 否则事后看到的是一条「删除成功」却没有汇总同步结论的事件。
+        detail["recompute_error"] = f"{type(exc).__name__}: {exc}"
+        conn.execute("UPDATE audit_events SET detail = ? WHERE id = ?",
+                     (json.dumps(detail, ensure_ascii=False), event_id))
+        conn.commit()
+        raise
     conn.commit()
     # 打印同一个 now：人可直接把这两个数与预览的「共 N 条」对齐核对。
     print(f"已删除 {deleted} 条明细（时间基准 now={now}，预览命中 {total} 条），"

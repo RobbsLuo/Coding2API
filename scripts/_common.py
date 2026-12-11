@@ -171,7 +171,8 @@ def ts_window(*, first_ts: int | None, last_ts: int | None,
 def audit_detail(*, script: str, db_path: Path, backup_path: Path, now: int,
                  deleted: int, filter: dict[str, object],
                  groups: list[dict[str, object]],
-                 window: dict[str, object]) -> dict[str, object]:
+                 window: dict[str, object],
+                 skipped_hours: list[str] | None = None) -> dict[str, object]:
     """`--apply` 的审计 `detail` 唯一构造点：单条记录即可复原一次删除。
 
     除原有的 `filter` / `deleted` / `now` / `backup` 外，补齐事后核对缺的证据：
@@ -183,15 +184,21 @@ def audit_detail(*, script: str, db_path: Path, backup_path: Path, now: int,
       删除数，与 stdout 逐行打印的内容同源。
     - `range`：见 `ts_window`。
     - `script`：执行脚本名，与 `actor` 的后缀同值，便于按脚本筛选。
+    - `skipped_hours`：本次**跳过了汇总重算**的小时（ISO8601 UTC 小时串、升序），
+      由调用方给出；不给则不写这个键（不需要该口径的脚本保持原结构）。
+      小时汇总没跟着明细变的那批小时必须留痕，否则事后看审计会以为汇总已完全同步。
 
     不新增表、不改 schema：沿用 `audit_events.detail` 的 JSON 扩展键。
     """
-    return {
+    detail: dict[str, object] = {
         "filter": filter, "deleted": deleted, "now": now,
         "backup": str(Path(backup_path).resolve()),
         "db": str(Path(db_path).resolve()),
         "groups": groups, "range": dict(window), "script": script,
     }
+    if skipped_hours is not None:
+        detail["skipped_hours"] = list(skipped_hours)
+    return detail
 
 
 def insert_audit_event(conn: sqlite3.Connection, *, script: str, action: str,
