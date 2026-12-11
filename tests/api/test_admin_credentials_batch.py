@@ -161,6 +161,38 @@ def test_batch_checkin_failed_reset_leaves_no_success_audit(batch_app):
     assert [row["target"] for row in rows] == [None]
 
 
+def test_checkin_without_audit_skips_reset_audit(batch_app):
+    """不传 audit 的调用方（内部复用 `checkin_credential_once`）不写重置审计。
+
+    `audit` / `actor` 是可选参数：批量端点现在传了（COD-204），但函数本身
+    必须能在没有审计仓储时照常重置计数 + 签到，故这里直连函数覆盖
+    `audit is None` 分支。
+    """
+    import asyncio
+
+    from src.api.admin_credentials import checkin_credential_once
+
+    app, _client = batch_app
+    credential_id = _add(app)
+    reset_calls: list[dict] = []
+
+    class _Resettable(_StubProvider):
+        def reset_checkin_attempts(self, data):
+            reset_calls.append(data)
+            return (("", 0), "")
+
+    provider = _Resettable()
+    app.state.services.registry["codebuddy"] = provider
+    provider = app.state.services.registry["codebuddy"]
+    data = app.state.credentials.credential_data(credential_id)
+    detail = asyncio.run(checkin_credential_once(
+        app.state.credentials, provider, data, credential_id,
+        lambda _id: None, app.state.services.checkin_events))
+    assert detail["ok"] is True
+    assert len(reset_calls) == 1
+    assert app.state.audit.query(action="credential.reset_checkin_attempts") == []
+
+
 def test_batch_checkin_failure_keeps_ok_false(batch_app):
     app, client = batch_app
     credential_id = _add(app)
