@@ -389,7 +389,11 @@ async def _run_claim(page: Any, token: str) -> dict[str, Any]:
             raise SolverError("claim request did not arrive after drag")
         return result
     if early is not None:
-        return early             # 没有滑块：把这次失败交回上层分类
+        # 没有滑块：把这次失败交回上层分类。1000201/1000202（无痕验证未通过）
+        # 是「先失败再弹滑块」的中间态，这次偏偏没弹（渲染慢 / 弹窗被
+        # `_dismiss_modals` 吞掉），绝不能当最终结果放行——一律按失败抛回，
+        # 重试交给上层与人工。
+        raise _early_failure(early)
     late = await watcher.wait(timeout=CLAIM_TIMEOUT)
     if late is not None:
         return late
@@ -454,6 +458,29 @@ def _claim_kind(code: int | None, status: int) -> str:
     if status >= 500:
         return "unavailable"
     return "rejected"
+
+
+def _claim_failure_text(kind: str) -> str:
+    """失败分类 → 可读文案（侧车错误体 `error` 字段，主服务直接展示）。"""
+    return {
+        "captcha_failed": "验证码未通过（无痕验证失败且未弹滑块），需重试或在网页端手动领取",
+        "busy": "上游系统繁忙，稍后重试",
+        "expired": "领取已过期，稍后重试",
+        "unavailable": "上游服务不可用，稍后重试",
+    }.get(kind, "每日积分领取被上游拒绝")
+
+
+def _early_failure(raw: dict[str, Any]) -> ClaimRejected:
+    """无滑块的 early 响应 → 结构化失败（绝不透传成成功结果）。"""
+    body = raw.get("body")
+    status = raw.get("status")
+    code = _business_code(body)
+    kind = _claim_kind(code, status if isinstance(status, int) else 0)
+    if code in (None, 0):
+        # 没有业务码 / 业务码 0 却没有成功体：不能猜成后续码，按通用拒绝。
+        return ClaimRejected("rejected", code,
+                             "领取无痕验证返回空结果，未确认成功，需重试")
+    return ClaimRejected(kind, code, _claim_failure_text(kind))
 
 
 def _normalize(raw: dict[str, Any]) -> dict[str, Any]:
