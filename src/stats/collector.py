@@ -83,6 +83,11 @@ CONTROLLED_ERROR_TYPES = frozenset({
     #                            冷却不可用（_exhaust_error_type；换个模型即可用）
     #   rate_limit         — 权益/额度耗尽（_error_type_for(PLAN/CREDIT/MODEL/
     #                        CONCURRENCY/QUEUE)）或上游限流（SOFT）
+    #   endpoint_rate_limited — 端点级限流（TRAE llm_utils_chat 的 4011）：整条通路
+    #                        对调用方整体限流，既不是账号额度、也不是凭证失效，
+    #                        故与 `rate_limit`（等额度）分开单列一类。它是上游侧
+    #                        失败，计入上游错误率告警与失败归因排行（不在
+    #                        query.NON_UPSTREAM_ERROR_TYPES 里）
     #   context_overflow   — 上下文超限（11115 prompt too long）
     #   image_format       — 带图请求被拒（11133：图片格式 / tools schema 形态）
     #   model_capability   — 模型不支持该请求形态（CodeArts 001001020 not multimodal）
@@ -100,10 +105,7 @@ CONTROLLED_ERROR_TYPES = frozenset({
     "invalid_request", "model_not_found", "upstream_blocked", "no_healthy_credential",
     "model_unavailable", "context_overflow", "model_capability", "image_format",
     "rate_limit", "upstream_error", "upstream_protocol", "upstream_timeout",
-    "network_error",
-    # 端点级限流（TRAE llm_utils_chat 的 4011）：整条通路对调用方整体限流，
-    # 不是账号额度、也不是凭证失效。单列一类，与 `rate_limit`（等额度）分开。
-    "endpoint_rate_limited",
+    "network_error", "endpoint_rate_limited",
     "upstream_first_event_timeout", "upstream_idle_timeout",
     "truncated_stream",
     "unclassified_error",
