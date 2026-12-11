@@ -15,6 +15,7 @@
 
 ### Changed
 
+- 内部重构（无行为变化）：`engine/cost.py` 与 `engine/latency.py` 的「按模型 TTL 有界缓存 + `live(window)` / `live(min_samples)` 取参」抽到 `engine/window_ranks.WindowRanking`，两档只实现 `aggregate(rows, min_samples)`；`COST_WINDOW_SECONDS` / `COST_MIN_SAMPLES` / `COST_SNAPSHOT_TTL_SECONDS` 改为独立字面量（数值不变）。此前 `COST_*` 直接别名 `LATENCY_*` 且缓存逐段复制，调延迟档口径会静默改成本档选号行为（COD-206）。
 - 内部重构（无行为变化）：`RESTRICTED` / `ENDPOINT` 的「跳过整个渠道」处置收敛到 `engine/executor.py` 模块级 `_route_kind`，流式/非流式 × 流内事件/HTTP 异常四个调用点不再各抄一份；新增参数化用例钉死四处一致，改处置口径只改一处、漏改即红灯（COD-191）。
 
 ## [0.17.0] - 2026-12-11

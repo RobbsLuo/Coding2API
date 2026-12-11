@@ -13,18 +13,6 @@ from src.engine.cost import (
     CostRanking,
     cost_rows,
 )
-from src.engine.latency import (
-    LATENCY_MIN_SAMPLES,
-    LATENCY_SNAPSHOT_TTL_SECONDS,
-    LATENCY_WINDOW_SECONDS,
-)
-
-
-def test_constants_align_with_latency_tier():
-    """三档常量与延迟档对齐：两档同构，改一边就一起改。"""
-    assert COST_WINDOW_SECONDS == LATENCY_WINDOW_SECONDS
-    assert COST_MIN_SAMPLES == LATENCY_MIN_SAMPLES
-    assert COST_SNAPSHOT_TTL_SECONDS == LATENCY_SNAPSHOT_TTL_SECONDS
 
 
 def _fake(rows_by_model):
@@ -35,6 +23,37 @@ def _fake(rows_by_model):
         return rows_by_model.get(model, [])
 
     return source, calls
+
+
+def test_cost_constants_are_independent_literals():
+    """成本档默认值自家定义，不再跟延迟档绑在一起。"""
+    assert (COST_WINDOW_SECONDS, COST_MIN_SAMPLES,
+            COST_SNAPSHOT_TTL_SECONDS, COST_MAX_MODELS) == (1800, 5, 30.0, 64)
+
+
+def test_cost_ranking_ignores_latency_constants(monkeypatch):
+    """解耦回归：篡改延迟档常量后，成本档窗口 / 阈值 / TTL 行为不变。"""
+    import src.engine.latency as latency
+
+    monkeypatch.setattr(latency, "LATENCY_WINDOW_SECONDS", 1)
+    monkeypatch.setattr(latency, "LATENCY_MIN_SAMPLES", 99)
+    monkeypatch.setattr(latency, "LATENCY_SNAPSHOT_TTL_SECONDS", 0.0)
+    monkeypatch.setattr(latency, "LATENCY_MAX_MODELS", 1)
+
+    clock = [10_000.0]
+    source, calls = _fake({"m": [("a", 0.001, 100), ("a", 0.001, 100),
+                                  ("a", 0.001, 100), ("a", 0.001, 100),
+                                  ("a", 0.001, 100)]})
+    ranking = CostRanking(source, now_fn=lambda: clock[0])
+    assert ranking.unit_cost_for("m") == {"a": pytest.approx(0.00001)}
+    assert calls == [(10_000 - COST_WINDOW_SECONDS, "m")]   # 默认窗口未受影响
+    ranking.unit_cost_for("m")
+    assert len(calls) == 1                                   # 默认 TTL 30s 仍生效
+    assert CostRanking.max_models == COST_MAX_MODELS          # 默认上界仍是 64
+
+    # 默认样本阈值仍是 5：只有 4 条样本的凭证算无数据
+    short, _ = _fake({"m": [("a", 0.001, 100)] * 4})
+    assert CostRanking(short, now_fn=lambda: 10_000.0).unit_cost_for("m") == {}
 
 
 def test_unit_cost_is_total_cost_over_total_tokens_with_min_samples():
