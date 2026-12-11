@@ -112,6 +112,8 @@ export function StatsOverviewCards({
     && cachedInput < stats.input_tokens;
   const tokenHint =
     tr("输入 {0}（命中 {1} · 未命中 {2}）", [formatCompact(stats?.input_tokens), hitText, missText])
+    // 缓存写入（Anthropic 口径）：计入成本但不抬命中率，紧跟命中后面说清楚。
+    + tr(" · 写入 {0}", [formatCompact(stats?.cache_creation_tokens)])
     + tr(" · 输出 {0} · 推理 {1}", [formatCompact(stats?.output_tokens), formatCompact(stats?.reasoning_tokens)])
     + tr(" · 缓存命中率 {0}", [cacheRateText])
     + (cacheReported && partialCache ? tr("（按已上报请求计算）") : "");
