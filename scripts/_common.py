@@ -21,6 +21,61 @@ from pathlib import Path
 #: 脚本没有登录用户，审计的 actor 用固定前缀 + 脚本名，不伪造身份。
 SCRIPT_ACTOR_PREFIX = "system:script:"
 
+#: 只读取证要看的三张表（明细 + 两张小时汇总）。
+EVIDENCE_TABLES = ("usage_events", "usage_hourly", "usage_hourly_dim")
+
+# 结论三态（三个清理脚本共用一份口径，避免漂移）：
+#   empty_dataset  三表全空 / 无从判定——本机空库不能证明「已经清理干净」
+#   no_matches     有数据，但本次条件一行都没命中
+#   matches        有数据且有待清理行
+STATE_EMPTY = "empty_dataset"
+STATE_NO_MATCHES = "no_matches"
+STATE_MATCHES = "matches"
+
+#: 中文结论行（禁用「无需清理」指代空库）。
+CONCLUSION_LABELS = {
+    STATE_EMPTY: "无数据·无法判定",
+    STATE_NO_MATCHES: "有数据·无需清理",
+    STATE_MATCHES: "有待清理行",
+}
+
+#: 三态对应的进程退出码：三态互相可区分，又不会与 argparse 的参数错误（2）混淆。
+#: 空库单独一个非 0 值，让巡检立刻看出「没取到数据」而不是脚本故障。
+EXIT_CODES = {STATE_EMPTY: 3, STATE_NO_MATCHES: 0, STATE_MATCHES: 4}
+
+
+def evidence(conn, db_path: Path) -> dict[str, int]:
+    """只读取证：打印所连库的绝对路径 / 大小 / mtime 与三表行数，返回行数。
+
+    巡检最大的坑是把「本机空库」读成「生产上已经清理干净」：两者此前的输出
+    一模一样。先把「看的是哪个库、库有多大、三张表各几行」摊在结论行前面，
+    空库就再也冒充不了「已清理」。纯 `SELECT COUNT(*)`，不写库、不建审计。
+    """
+    resolved = db_path.resolve()
+    info = resolved.stat()
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(info.st_mtime))
+    print(f"取证：库 {resolved}（{info.st_size} 字节，mtime {stamp}）")
+    counts = {table: int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+              for table in EVIDENCE_TABLES}
+    print("取证：" + " / ".join(f"{table}={counts[table]} 行"
+                               for table in EVIDENCE_TABLES))
+    return counts
+
+
+def conclusion_state(counts: dict[str, int], *, matched: bool) -> str:
+    """三表全空 → `empty_dataset`；否则按是否命中分 `matches` / `no_matches`。"""
+    if not any(counts.values()):
+        return STATE_EMPTY
+    return STATE_MATCHES if matched else STATE_NO_MATCHES
+
+
+def print_conclusion(state: str, note: str = "") -> int:
+    """打印三态结论行（`note` 为附加说明），返回该态的退出码。"""
+    print(f"结论：{CONCLUSION_LABELS[state]}（{state}，exit {EXIT_CODES[state]}）")
+    if note:
+        print(f"说明：{note}")
+    return EXIT_CODES[state]
+
 
 def backup(db_path: Path, *, keep: int = 5) -> Path:
     """写库前备份主库文件到同目录，失败即中止；返回备份路径。

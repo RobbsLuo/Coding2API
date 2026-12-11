@@ -77,6 +77,13 @@ export function ErrorTrendPanel({ username }: ErrorTrendPanelProps) {
         {tr("聚合口径，不含逐行救援判定：来自小时汇总（永久保留），只有失败行数，没有「未救回」；逐行救援判定与钻取见下方「失败归因」（仅明细保留期内）。")}
         </Notice>
       </div>
+      {/* 来源标注（COD-186）：趋势不过滤探测行，一次管理台「单测」失败会按真实
+          小时桶进主序列。不给探针维度拆分，只能靠文案让排障者别误判成渠道故障。 */}
+      <div data-testid="error-trend-probe-source" className="mt-2">
+        <Notice tone="muted">
+        {tr("含账号单测失败行（来源标记 system:account_probe）：管理台「单测」按钮的结果也计入本趋势，且没有探针维度可拆，排障时不要把一次单测失败当成渠道故障。")}
+        </Notice>
+      </div>
 
       {status === "loading" ? (
         <div data-testid="error-trend-loading" className="mt-2 text-sm text-muted-foreground">

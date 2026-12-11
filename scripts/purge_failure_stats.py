@@ -49,6 +49,15 @@ stderr 打印警示行；显式指定时还额外要求 `--yes`，未给则退�
     3. 人工确认预览结论后，才在快照副本上加 `--apply` 执行
 本机空库（或仅含 log_events 的备份）预览出「各分组 0 行」只是基线证据，
 不能作为「无需清理」的结论。
+
+结论三态与退出码（三个清理脚本共用，见 `scripts/_common.py`）：
+    empty_dataset  无数据·无法判定  exit 3   三表（usage_events / usage_hourly /
+                                            usage_hourly_dim）全空，本机空库证明
+                                            不了任何清理结论
+    no_matches     有数据·无需清理  exit 0   有数据，本次条件一行未命中
+    matches        有待清理行      exit 4   有数据且有待删行（预览与执行均如此）
+每次运行先做只读取证：打印所连库绝对路径、文件大小、mtime 与三表行数，再给
+结论行；空库与无匹配路径一律不写 `audit_events`。
 无法覆盖整小时的小时不会被重算（汇总保持原值，只打 warning）；已删掉的明细
 无法还原，这些小时的历史偏差需运维自行评估。
 
@@ -71,11 +80,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts._common import (  # noqa: E402
     audit_detail,
     backup,
+    conclusion_state,
+    evidence,
     hour_range,
     hourly_columns,
     hourly_conflict_keys,
     hourly_key_sql,
     insert_audit_event,
+    print_conclusion,
     requests_expr,
     sync_hourly,
     ts_window,
@@ -322,6 +334,8 @@ def main(argv: list[str] | None = None) -> int:
     # 预览只读：mode=ro URI，不建 WAL/SHM、不 chmod、不写库，快照文件校验和不变。
     database = Database(db_path, read_only=not args.apply)
     conn = database.connect()
+    # 先取证再看命中：把「看的是哪个库、三表各几行」摊在结论行前面。
+    counts = evidence(conn, db_path)
     groups = failure_groups(conn, provider=args.provider,
                             error_type=args.error_type, days=args.days, now=now)
     print(f"目标库: {db_path}")
@@ -329,10 +343,12 @@ def main(argv: list[str] | None = None) -> int:
                                               time.localtime(now))}）")
     if not groups:
         # 空结果不是「无需清理」的结论：本机空库/仅 log_events 的备份只是基线证据。
-        print("各分组 0 行：usage_events 中没有 ok=0 的失败明细")
-        print("注意：本机空库不能作为「无需清理」的依据；"
-              "请先用 scripts/backup_db.py 取生产一致性快照，再用 --db <快照> 预览")
-        return 0
+        print("各分组 0 行：本次条件没有命中 ok=0 的失败明细")
+        return print_conclusion(
+            conclusion_state(counts, matched=False),
+            "三表全空时本机空库不能作为「已清理」的依据，请先取生产一致性快照"
+            "（scripts/backup_db.py）再用 --db <快照> 复核",
+        )
     for provider, model, error_type, count, first_ts, last_ts in groups:
         first = time.strftime("%Y-%m-%d %H:%M", time.localtime(first_ts))
         last = time.strftime("%Y-%m-%d %H:%M", time.localtime(last_ts))
@@ -340,10 +356,11 @@ def main(argv: list[str] | None = None) -> int:
               f"x{count:<4} {first} ~ {last}")
     total = sum(group[3] for group in groups)
     print(f"共 {total} 条失败明细（{len(groups)} 组）")
+    exit_code = print_conclusion(conclusion_state(counts, matched=True))
 
     if not args.apply:
         print("预览模式，未修改数据库；确认无误后加 --apply 执行")
-        return 0
+        return exit_code
 
     target = backup(db_path)
     # 先取区间再删：删完就查不出自己动过哪些小时了
@@ -383,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
     if content_rejected:
         print("注意：content_rejected 明细已删除且不可恢复（申诉只能靠上面的备份）；"
               "access_freezes 计数仍保留，未被本次删除清除")
-    return 0
+    return exit_code
 
 
 if __name__ == "__main__":

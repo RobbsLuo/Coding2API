@@ -26,6 +26,14 @@
     python3 scripts/cleanup_invalid_stats.py                 # 预览，不写库
     python3 scripts/cleanup_invalid_stats.py --apply         # 备份后删除
     python3 scripts/cleanup_invalid_stats.py --db PATH ...   # 指定数据库
+
+结论三态与退出码（三个清理脚本共用，见 `scripts/_common.py`）：
+    empty_dataset  无数据·无法判定  exit 3   三表（usage_events / usage_hourly /
+                                            usage_hourly_dim）全空
+    no_matches     有数据·无需清理  exit 0   有数据，但无白打组
+    matches        有待清理行      exit 4   有数据且有白打组（预览与执行均如此）
+每次运行先做只读取证：打印所连库绝对路径、文件大小、mtime 与三表行数，再给
+结论行；空库与无匹配路径一律不写 `audit_events`。
 """
 
 from __future__ import annotations
@@ -37,7 +45,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts._common import audit_detail, backup, insert_audit_event, sync_hourly, ts_window  # noqa: E402
+from scripts._common import (  # noqa: E402
+    audit_detail,
+    backup,
+    conclusion_state,
+    evidence,
+    insert_audit_event,
+    print_conclusion,
+    sync_hourly,
+    ts_window,
+)
 from src.audit.actions import ACTION_STATS_CLEANUP_INVALID  # noqa: E402
 from src.db.conn import Database  # noqa: E402
 
@@ -114,10 +131,17 @@ def main(argv: list[str] | None = None) -> int:
     # 预览走 SQLite mode=ro：不建库、不改权限/mtime、不落备份。
     database = Database(db_path, read_only=not args.apply)
     conn = database.connect()
+    # 先取证再看命中：空库与「已清干净」必须能被一句话分开。
+    counts = evidence(conn, db_path)
     stale = stale_groups(conn)
     if not stale:
-        print("没有需要清理的记录")
-        return 0
+        print("没有命中白打判定（本上游对该模型无成功、另一上游有成功）的明细")
+        return print_conclusion(
+            conclusion_state(counts, matched=False),
+            "三表全空时本机空库不能作为「已清理」的依据，请先取生产一致性快照"
+            "再用 --db <快照> 复核",
+        )
+    exit_code = print_conclusion(conclusion_state(counts, matched=True))
     for provider, model, count, _low, _high in sorted(stale):
         print(f"  {provider:<10} {model:<24} x{count}")
     total = sum(group[2] for group in stale)
@@ -125,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.apply:
         print("预览模式，未修改数据库；确认无误后加 --apply 执行")
-        return 0
+        return exit_code
 
     target = backup(db_path)
     hours = _deleted_hours(stale)
@@ -150,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     sync_hourly(conn, hours)
     conn.commit()
     print(f"已删除 {total} 条明细，小时汇总已同步（备份: {target}；审计已写入）")
-    return 0
+    return exit_code
 
 
 if __name__ == "__main__":

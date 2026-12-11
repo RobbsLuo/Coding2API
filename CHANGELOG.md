@@ -10,7 +10,7 @@
 
 ### Added
 
-- 三个清理脚本 `--apply` 补审计：`scripts/purge_failure_stats.py` / `cleanup_invalid_stats.py` / `cleanup_orphan_dim.py` 删除失败明细或孤儿汇总后，与删除同事务写一条 `audit_events`（动作 `stats.purge_failure` / `stats.cleanup_invalid` / `stats.cleanup_orphan_dim`，`actor` 记 `system:script:<脚本名>`，`detail` 统一为 `{filter, deleted, now, backup}` 四键），与解冻 `access_freeze` / 复活凭证同口径。此前库里不留任何痕迹，「失败面板为什么变好、成功率为什么变过」只能翻 shell 历史；预览与 dry-run 路径不写。README / TECHNICAL「回滚只能靠备份、无告知」的口径同步改为「`--apply` 会写审计」（COD-170）。
+- 三个清理脚本 `--apply` 补审计：`scripts/purge_failure_stats.py` / `cleanup_invalid_stats.py` / `cleanup_orphan_dim.py` 删除失败明细或孤儿汇总后，与删除同事务写一条 `audit_events`（动作 `stats.purge_failure` / `stats.cleanup_invalid` / `stats.cleanup_orphan_dim`，`actor` 记 `system:script:<脚本名>`，`detail` 统一为 `{filter, deleted, now, backup}` 四键，COD-184 又补了 `db` / `groups` / `range` / `script`），与解冻 `access_freeze` / 复活凭证同口径。此前库里不留任何痕迹，「失败面板为什么变好、成功率为什么变过」只能翻 shell 历史；预览与 dry-run 路径不写。README / TECHNICAL「回滚只能靠备份、无告知」的口径同步改为「`--apply` 会写审计」（COD-170）。
 - 清理脚本审计补可核对证据：三条 `stats.*` 审计的 `detail` 在 `{filter, deleted, now, backup}` 之外新增 `db`（解析后的库绝对路径）/ `groups`（`[{key, deleted}]` 命中分组与各分组删除数）/ `range`（`{days, since, first_ts, last_ts}`，筛选下界与命中行覆盖的时间范围）/ `script`（执行脚本名），由 `scripts/_common.audit_detail` 统一构造。`--db` 传相对路径或走默认路径时也落绝对路径，与 `detail.backup` 同目录互证——单条 `audit_events` 即可复原一次删除，「删的是哪个库」不再只能靠 shell 历史猜。不新增表、不改 schema；删除/备份实现与事务顺序不变，预览与 dry-run 仍不写（COD-184）。
 - 统计面板暴露「未定价请求」：`/api/stats/overview` 在成本口径旁新增 `unpriced_requests`（同时间窗、同作用域复用 `usage_hourly_dim.cost_unknown`，即拿到 token 但刊例价表无该模型的行；零 token 的失败行不算），前端成本卡按 `cache_hit` 同范式在提示行展示计数与「成本为 0 可能是没定价而非免费」说明，中英文案齐备。此前该计数只被 `key_quota` 用来让成本配额 fail closed，面板看不到，运营无法区分「真免费」与「没定价」；配额判定与预算告警逻辑不变（COD-176）。
 
@@ -18,6 +18,7 @@
 
 ### Changed
 
+- 三个清理脚本先只读取证再给结论，空库不再冒充「已清理」：`scripts/purge_failure_stats.py` / `cleanup_invalid_stats.py` / `cleanup_orphan_dim.py` 在清理判断前统一打印所连库绝对路径、文件大小、mtime 与 `usage_events` / `usage_hourly` / `usage_hourly_dim` 三表行数，结论收敛成三态——`empty_dataset`「无数据·无法判定」（exit 3）、`no_matches`「有数据·无需清理」（exit 0）、`matches`「有待清理行」（exit 4）。此前三者对空库分别输出「各分组 0 行 + 本机空库不能作为依据」「没有需要清理的记录」「明细为空（可能已全部过期），无法判定孤儿」，巡检无法区分「没取到数据」与「确实无需清理」，会把空库误读成失败归因已清理干净。共用辅助在 `scripts/_common.py`（`evidence` / `conclusion_state` / `print_conclusion`）；delete 语句、审计写入条件与 schema 均不变，空库与无匹配路径一律不写 `audit_events`（COD-185）。
 - 口径变化：内容拒绝独立成 `content_rejected` 一类（受控白名单），不再记成 `invalid_request`；此类失败只留明细、不计入成功率分母，失败归因排行里可与真正的参数错误分开看。清理脚本 `scripts/cleanup_invalid_stats.py` 同步只清理 `invalid_request`，不再连带删掉内容拒绝明细（COD-144）。
 - 口径变化：失败趋势与失败归因排行的默认窗口收敛——趋势图默认 24h、排行默认 7d 的差异写进面板说明，趋势响应附窗口内 `client_disconnect` 合计与 `error_types[].non_upstream` 标记（见上方 Fixed 同名条目）（COD-146）。
 - 预览只读：`scripts/cleanup_invalid_stats.py` 不带 `--apply` 时以 SQLite `mode=ro` 打开，不再改库文件权限 / mtime、不建 WAL、不落备份；清理失败明细改两段式「取快照 → 只读预览（分组 / 行数 / 最早最晚时间）→ 人工确认 → 在快照副本上 `--apply`」，禁止直连生产库预览或删除（COD-148、COD-151）。

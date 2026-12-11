@@ -25,6 +25,15 @@
     python3 scripts/cleanup_orphan_dim.py                 # 预览，不写库
     python3 scripts/cleanup_orphan_dim.py --apply         # 备份后清理
     python3 scripts/cleanup_orphan_dim.py --db PATH ...
+
+结论三态与退出码（三个清理脚本共用，见 `scripts/_common.py`）：
+    empty_dataset  无数据·无法判定  exit 3   三表（usage_events / usage_hourly /
+                                            usage_hourly_dim）全空，明细为空时
+                                            孤儿无从判定
+    no_matches     有数据·无需清理  exit 0   有数据，但无孤儿失败分组
+    matches        有待清理行      exit 4   有数据且有孤儿失败分组（预览与执行均如此）
+每次运行先做只读取证：打印所连库绝对路径、文件大小、mtime 与三表行数，再给
+结论行；空库与无匹配路径一律不写 `audit_events`。
 """
 
 from __future__ import annotations
@@ -36,7 +45,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts._common import audit_detail, backup, insert_audit_event, sync_hourly, ts_window  # noqa: E402
+from scripts._common import (  # noqa: E402
+    audit_detail,
+    backup,
+    conclusion_state,
+    evidence,
+    insert_audit_event,
+    print_conclusion,
+    sync_hourly,
+    ts_window,
+)
 from src.audit.actions import ACTION_STATS_CLEANUP_ORPHAN_DIM  # noqa: E402
 from src.db.conn import Database  # noqa: E402
 
@@ -138,12 +156,18 @@ def main(argv: list[str] | None = None) -> int:
     # 预览走 SQLite mode=ro：不建库、不改权限/mtime、不落备份（COD-169）。
     database = Database(db_path, read_only=not args.apply)
     conn = database.connect()
+    # 先取证再看命中：「明细为空」与「汇总干净」必须能被一句话分开。
+    counts = evidence(conn, db_path)
     oldest = oldest_detail_hour(conn)
     groups = orphan_groups(conn, oldest=oldest)
     dim_total, event_total = failure_totals(conn, oldest=oldest)
     if oldest is None:
-        print("明细为空（可能已全部过期），无法判定孤儿，未做任何处理")
-        return 0
+        print("明细为空（可能已全部过期），孤儿无从判定，未做任何处理")
+        return print_conclusion(
+            conclusion_state(counts, matched=False),
+            "明细为空时孤儿无法判定：三表全空请先取生产一致性快照；"
+            "明细已全部过期则属历史数据，一行未动",
+        )
     since = time.strftime("%Y-%m-%d %H:%M", time.localtime(oldest))
     print(f"清理区间：{since} 起（明细最老小时）至当前")
     for hour, username, provider, model, error_type, failures in groups:
@@ -156,12 +180,12 @@ def main(argv: list[str] | None = None) -> int:
     print(f"清理前：汇总失败合计 {dim_total}，明细 ok=0 合计 {event_total}，"
           f"差 {dim_total - event_total}")
     if not groups:
-        print("没有需要清理的孤儿失败分组")
-        return 0
+        return print_conclusion(conclusion_state(counts, matched=False))
+    exit_code = print_conclusion(conclusion_state(counts, matched=True))
 
     if not args.apply:
         print("预览模式，未修改数据库；确认无误后加 --apply 执行")
-        return 0
+        return exit_code
 
     target = backup(db_path)
     hours = (groups[0][0], groups[-1][0])
@@ -191,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"已删除 {deleted} 条汇总行并按明细重算（备份: {target}；审计已写入）")
     print(f"清理后：汇总失败合计 {dim_total}，明细 ok=0 合计 {event_total}，"
           f"差 {dim_total - event_total}")
-    return 0
+    return exit_code
 
 
 if __name__ == "__main__":
