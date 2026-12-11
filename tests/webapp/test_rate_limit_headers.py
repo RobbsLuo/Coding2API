@@ -10,6 +10,9 @@ from src.webapp.rate_limit_headers import (
     LIMIT_HEADER,
     REMAINING_HEADER,
     RESET_HEADER,
+    TOKEN_LIMIT_HEADER,
+    TOKEN_REMAINING_HEADER,
+    TOKEN_RESET_HEADER,
     RateLimitHeadersMiddleware,
 )
 
@@ -37,7 +40,8 @@ def _writer(status: int, *, window=None, spoof: bool = False, chunks: int = 1):
     async def app(scope, _receive, send):
         if window is not None:
             scope[RATE_LIMIT_SCOPE_KEY] = window
-        headers = ([(b"X-Ratelimit-Remaining-Requests", b"999")]
+        headers = ([(b"X-Ratelimit-Remaining-Requests", b"999"),
+                    (b"X-Ratelimit-Remaining-Tokens", b"999")]
                    if spoof else [])
         await send({"type": "http.response.start", "status": status,
                     "headers": headers})
@@ -50,7 +54,7 @@ def _writer(status: int, *, window=None, spoof: bool = False, chunks: int = 1):
 @pytest.mark.parametrize(("status", "chunks"), [(200, 1), (200, 3), (201, 1)])
 async def test_success_writes_three_headers(status, chunks):
     """非流式 / 流式 / 其他 2xx：三个头都写，值来自本次快照。"""
-    sent = await _run(_writer(status, window=RateLimitWindow(5, 4, 90),
+    sent = await _run(_writer(status, window=(RateLimitWindow(5, 4, 90),),
                              chunks=chunks))
     headers = _headers(sent[0])
     assert headers[LIMIT_HEADER] == b"5"
@@ -60,11 +64,13 @@ async def test_success_writes_three_headers(status, chunks):
 
 async def test_failure_gets_no_headers_and_spoof_is_stripped():
     """失败响应维持 Retry-After 语义：不发这三个头，上游同名头也剥掉。"""
-    sent = await _run(_writer(429, window=RateLimitWindow(5, 0, 5), spoof=True))
+    sent = await _run(_writer(429, window=(RateLimitWindow(5, 0, 5),
+                                           RateLimitWindow(50, 0, 5, "tokens")),
+                             spoof=True))
     headers = _headers(sent[0])
-    assert LIMIT_HEADER not in headers
-    assert REMAINING_HEADER not in headers
-    assert RESET_HEADER not in headers
+    for name in (LIMIT_HEADER, REMAINING_HEADER, RESET_HEADER,
+                 TOKEN_LIMIT_HEADER, TOKEN_REMAINING_HEADER, TOKEN_RESET_HEADER):
+        assert name not in headers
 
 
 async def _no_window(status=200):
@@ -77,6 +83,7 @@ async def test_no_snapshot_means_no_headers(status):
     headers = _headers((await _no_window(status))[0])
     assert REMAINING_HEADER not in headers
     assert LIMIT_HEADER not in headers
+    assert TOKEN_REMAINING_HEADER not in headers   # 上游同名 tokens 头同样剥离
 
 
 async def test_non_http_scope_passes_through():
@@ -88,3 +95,23 @@ async def test_non_http_scope_passes_through():
 
     await _run(app, scope={"type": "lifespan"})
     assert calls == ["lifespan"]
+
+
+async def test_success_writes_requests_and_tokens_headers():
+    """rpm + tpm 同配：requests 与 tokens 两组三件套一起发，reset 同一写法。"""
+    sent = await _run(_writer(200, window=(RateLimitWindow(5, 4, 90),
+                                          RateLimitWindow(1000, 700, 45, "tokens"))))
+    headers = _headers(sent[0])
+    assert (headers[LIMIT_HEADER], headers[REMAINING_HEADER],
+            headers[RESET_HEADER]) == (b"5", b"4", b"1m30s")
+    assert (headers[TOKEN_LIMIT_HEADER], headers[TOKEN_REMAINING_HEADER],
+            headers[TOKEN_RESET_HEADER]) == (b"1000", b"700", b"45s")
+
+
+async def test_only_tokens_snapshot_writes_tokens_headers_only():
+    """只配 daily_tokens：只发 tokens 三件套，requests 组缺席（不发假数字）。"""
+    sent = await _run(_writer(200, window=(RateLimitWindow(1000, 200, 43_200,
+                                                          "tokens"),)))
+    headers = _headers(sent[0])
+    assert LIMIT_HEADER not in headers
+    assert TOKEN_LIMIT_HEADER in headers

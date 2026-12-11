@@ -209,11 +209,11 @@ def _admit_quota(request: Request, principal: ApiKeyPrincipal,
         lease.release()              # 用户级拒绝不该占着 Key 的并发名额
         raise
     # 出口的 `x-ratelimit-*`：与上面判定同源同窗口（快照由响应头中间件在
-    # 发成功响应时读取）。算不出剩余请求数时不写这个 key = 不发头。
-    window = services.key_quota.rate_limit_window(
+    # 发成功响应时读取）。requests / tokens 两组各自算得出才进快照。
+    windows = services.key_quota.rate_limit_windows(
         principal.key_id, principal.quota)
-    if window is not None:           # 无值即不发头，别塞一个 None 占位
-        request.scope[RATE_LIMIT_SCOPE_KEY] = window
+    if windows:                      # 空元组即不发头，别塞一个空占位
+        request.scope[RATE_LIMIT_SCOPE_KEY] = windows
     return _CombinedLease(lease, user_lease)
 
 

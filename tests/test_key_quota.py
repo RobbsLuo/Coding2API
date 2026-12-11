@@ -376,3 +376,70 @@ def test_rate_limit_window_swallows_aggregation_failure():
 
     guard = KeyQuotaGuard(boom, now_fn=_Clock(NOON))
     assert guard.rate_limit_window("k1", KeyQuota(daily_requests=5)) is None
+
+
+def test_rate_limit_windows_requests_and_tokens_for_rpm_plus_tpm():
+    """rpm + tpm 同配：两组头都出，tokens 的剩余随窗口内已用 token 递减。"""
+    clock = _Clock()
+    guard = KeyQuotaGuard(now_fn=clock)
+    quota = KeyQuota(rpm=3, tpm=100)
+    assert guard.rate_limit_windows("k1", quota) == (
+        RateLimitWindow(3, 3, 60),
+        RateLimitWindow(100, 100, 60, "tokens"),
+    )
+    guard.admit("k1", quota, tokens=40)     # 在途也算已用，与准入判定同源
+    clock.now += 10
+    assert guard.rate_limit_windows("k1", quota) == (
+        RateLimitWindow(3, 2, 50),
+        RateLimitWindow(100, 60, 50, "tokens"),
+    )
+
+
+def test_rate_limit_windows_tokens_fall_back_to_daily_tokens():
+    """没配 tpm 但有当日 token 上限：tokens 组走当日聚合，剩余与用量互补。"""
+    guard = KeyQuotaGuard(lambda key_id, *, since: KeyUsage(input_tokens=700,
+                                                           output_tokens=100),
+                          now_fn=_Clock(NOON))
+    assert guard.rate_limit_windows("k1", KeyQuota(daily_tokens=1000)) == (
+        RateLimitWindow(1000, 200, 43_200, "tokens"),
+    )
+
+
+def test_rate_limit_windows_prefers_tpm_over_daily_tokens():
+    """tpm 与 daily_tokens 同配：只发一组 tokens 头，取更紧的 tpm 分钟窗。"""
+    guard = KeyQuotaGuard(lambda key_id, *, since: KeyUsage(input_tokens=900),
+                          now_fn=_Clock(NOON))
+    assert guard.rate_limit_windows("k1", KeyQuota(tpm=100,
+                                                   daily_tokens=1000)) == (
+        RateLimitWindow(100, 100, 60, "tokens"),
+    )
+
+
+def test_rate_limit_windows_query_daily_aggregate_once():
+    """requests + tokens 两组当日窗口共用一次聚合查询（同一次快照）。"""
+    calls = []
+
+    def usage(key_id, *, since):
+        calls.append(key_id)
+        return KeyUsage(requests=2, input_tokens=300)
+
+    guard = KeyQuotaGuard(usage, now_fn=_Clock(NOON))
+    assert guard.rate_limit_windows(
+        "k1", KeyQuota(daily_requests=10, daily_tokens=1000)) == (
+        RateLimitWindow(10, 8, 43_200),
+        RateLimitWindow(1000, 700, 43_200, "tokens"),
+    )
+    assert calls == ["k1"]
+
+
+def test_rate_limit_windows_absent_for_concurrency_only_and_bad_aggregate():
+    """只配并发 → 空元组（一个头都不发）；当日聚合失败 → token 组缺席不报错。"""
+    guard = KeyQuotaGuard(now_fn=_Clock(NOON))
+    assert guard.rate_limit_windows("k1", KeyQuota(max_concurrency=2)) == ()
+    assert guard.rate_limit_windows("k1", KeyQuota(daily_tokens=5)) == ()
+
+    def boom(key_id, *, since):
+        raise RuntimeError("db down")
+
+    broken = KeyQuotaGuard(boom, now_fn=_Clock(NOON))
+    assert broken.rate_limit_windows("k1", KeyQuota(daily_tokens=5)) == ()

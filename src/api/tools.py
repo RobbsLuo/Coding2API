@@ -107,10 +107,10 @@ def _admit_quota(services: Services, principal: ApiKeyPrincipal,
         lease.release()
         raise
     # 与聊天出口同一份 `x-ratelimit-*` 快照（同源同窗口），挂在 request.scope。
-    window = services.key_quota.rate_limit_window(
+    windows = services.key_quota.rate_limit_windows(
         principal.key_id, principal.quota)
-    if window is not None:           # 无值即不发头，别塞一个 None 占位
-        request.scope[RATE_LIMIT_SCOPE_KEY] = window
+    if windows:                      # 空元组即不发头，别塞一个空占位
+        request.scope[RATE_LIMIT_SCOPE_KEY] = windows
     return _CombinedLease(lease, user_lease)
 
 

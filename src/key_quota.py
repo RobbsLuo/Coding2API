@@ -158,11 +158,17 @@ class QuotaExceeded(Exception):
 
 @dataclass(frozen=True)
 class RateLimitWindow:
-    """对外 `x-ratelimit-*` 三件套的口径：本 Key 当前窗口的上限/剩余/距重置。"""
+    """对外 `x-ratelimit-*` 三件套的口径：本 Key 当前窗口的上限/剩余/距重置。
+
+    `unit` 决定头名后缀：`requests` → `x-ratelimit-*-requests`（请求数窗口），
+    `tokens` → `x-ratelimit-*-tokens`（`tpm` 分钟窗 / `daily_tokens` 当日窗）。
+    两组头共用同一结构、同一次快照产出，避免两套口径各自漂移。
+    """
 
     limit: int
     remaining: int
     reset_seconds: int
+    unit: str = "requests"
 
 
 def format_reset(seconds: int) -> str:
@@ -230,19 +236,35 @@ class KeyQuotaGuard:
         return self._inflight.get(key_id, 0)
 
     def rate_limit_window(self, key_id: str, quota: KeyQuota) -> RateLimitWindow | None:
-        """当前窗口的 (上限, 剩余请求数, 距重置秒数)；算不出来时返回 None。
+        """**请求数**三件套的窗口（只配 token 型配额时返回 None）。"""
+        moment = self._now()
+        return self._request_window(
+            key_id, quota, moment, lambda: self._daily_usage(key_id, moment))
 
-        口径与准入判定**同源**，不新增计量：
-        - 配了 `rpm` → 用它的一分钟滑动窗口（与 OpenAI 的 `x-ratelimit-*`
-          同义：窗口内已准入的请求数含在途，`_events` 里就是判定用的那一份）；
-        - 只配了 `daily_requests` → 用当日窗口（北京时间自然日，与
-          `_check_daily` 同一次聚合查询）；
-        - 两项都没配（只配 token/成本/并发）→ None：算不出「剩余请求数」，
-          发 0 是假数字，宁可不发头。
+    def rate_limit_windows(self, key_id: str,
+                           quota: KeyQuota) -> tuple[RateLimitWindow, ...]:
+        """本次出口该发的全部窗口快照：`requests` 在前、`tokens` 在后。
 
-        查询/聚合异常同样返回 None（不注入头），与准入的 fail open 一致。
+        算不出来的那一组直接缺席（空元组 = 一个头都不发），失败响应/未配置
+        token 型配额的行为与 COD-195 完全一致。同一次快照里当日聚合只查一次
+        库（`requests` 与 `tokens` 共用），口径与 `_check_daily` 同源。
         """
         moment = self._now()
+        cached: list[KeyUsage | None] = []
+
+        def daily_usage() -> KeyUsage | None:
+            if not cached:           # 同一次快照只查一次库，两组头共用结果
+                cached.append(self._daily_usage(key_id, moment))
+            return cached[0]
+
+        windows = (self._request_window(key_id, quota, moment, daily_usage),
+                   self._token_window(key_id, quota, moment, daily_usage))
+        return tuple(window for window in windows if window is not None)
+
+    def _request_window(self, key_id: str, quota: KeyQuota, moment: float,
+                        daily_usage: Callable[[], KeyUsage | None],
+                        ) -> RateLimitWindow | None:
+        """请求数窗口：`rpm` 一分钟滑动窗优先，其次 `daily_requests` 当日窗。"""
         if quota.rpm:
             events = self._prune(key_id, moment)
             reset = (_window_retry(events, moment, self._window)
@@ -251,20 +273,59 @@ class KeyQuotaGuard:
                                    remaining=max(0, quota.rpm - len(events)),
                                    reset_seconds=reset)
         if quota.daily_requests:
-            if self._usage is None:
+            usage = daily_usage()
+            if usage is None:
                 return None          # 没有聚合源 = 当日用量未知，不发假余量
-            try:
-                usage = self._usage(key_id, since=day_start(int(moment)))
-            except Exception as error:  # noqa: BLE001 - 头是旁路信息，不发即可
-                logger.warning("Key 配额窗口查询失败，本次不发 x-ratelimit 头: %s",
-                               error)
-                return None
-            reset = int(day_start(int(moment)) + 86400 - moment)
             return RateLimitWindow(limit=quota.daily_requests,
                                    remaining=max(0, quota.daily_requests
                                                  - usage.requests),
-                                   reset_seconds=max(1, reset))
+                                   reset_seconds=self._daily_reset(moment))
         return None
+
+    def _token_window(self, key_id: str, quota: KeyQuota, moment: float,
+                      daily_usage: Callable[[], KeyUsage | None],
+                      ) -> RateLimitWindow | None:
+        """token 窗口：`tpm` 分钟窗优先（更紧、可退避价值更高），其次当日。
+
+        与准入同源：`tpm` 读 `_events` 里判定用的同一份 token 估算（含在途），
+        `daily_tokens` 读 `_check_daily` 的同一次当日聚合。两组都配时只发 tpm。
+        """
+        if quota.tpm:
+            events = self._prune(key_id, moment)
+            reset = (_window_retry(events, moment, self._window)
+                     if events else int(self._window))
+            used = sum(tokens for _, tokens in events)
+            return RateLimitWindow(limit=quota.tpm,
+                                   remaining=max(0, quota.tpm - used),
+                                   reset_seconds=reset, unit="tokens")
+        if quota.daily_tokens:
+            usage = daily_usage()
+            if usage is None:
+                return None
+            return RateLimitWindow(limit=quota.daily_tokens,
+                                   remaining=max(0, quota.daily_tokens
+                                                 - usage.tokens),
+                                   reset_seconds=self._daily_reset(moment),
+                                   unit="tokens")
+        return None
+
+    def _daily_usage(self, key_id: str, moment: float) -> KeyUsage | None:
+        """当日聚合（与 `_check_daily` 同源同窗口）；无聚合源/查库失败返回 None。
+
+        查询异常只让这次不发头，与准入的 fail open 一致——头是旁路信息。
+        """
+        if self._usage is None:
+            return None
+        try:
+            return self._usage(key_id, since=day_start(int(moment)))
+        except Exception as error:  # noqa: BLE001 - 头是旁路信息，不发即可
+            logger.warning("Key 配额窗口查询失败，本次不发 x-ratelimit 头: %s",
+                           error)
+            return None
+
+    def _daily_reset(self, moment: float) -> int:
+        """距当日窗口重置的秒数（北京时间自然日，至少 1s）。"""
+        return max(1, int(day_start(int(moment)) + 86400 - moment))
 
     # ------------------------------------------------------------ 准入
 
