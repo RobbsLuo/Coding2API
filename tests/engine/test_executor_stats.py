@@ -1353,6 +1353,95 @@ async def test_complete_http_endpoint_skips_channel_without_cooling(repo):
         "endpoint_rate_limited"]
 
 
+_ROUTE_SITES = ("stream-inband", "stream-http", "complete-inband", "complete-http")
+
+
+class _KindHTTPError(Exception):
+    """带 `kind()` 的上游异常替身：引擎按它分类，不需要真 HTTP 响应。"""
+
+    status = 429
+
+    def __init__(self, kind: ErrKind, message: str) -> None:
+        super().__init__(message)
+        self._kind = kind
+
+    def kind(self) -> ErrKind:
+        return self._kind
+
+
+@pytest.mark.parametrize("site", _ROUTE_SITES)
+@pytest.mark.parametrize("kind,error_type,cooled", [
+    (ErrKind.ENDPOINT, "endpoint_rate_limited", 0),
+    (ErrKind.RESTRICTED, "account_restricted", 1),
+])
+async def test_every_routing_site_shares_one_kind_disposition(
+        repo, monkeypatch, site, kind, error_type, cooled):
+    """四个调用点（流式/非流式 × 流内事件/HTTP 异常）必须共用 `_route_kind`。
+
+    这段处置曾经逐字抄了四份：改端点限流口径（落 usage_events、改跳过粒度）
+    时很容易只改一处，其余三处静默沿用旧口径且原用例全绿。本用例对每个
+    调用点断言同一组可观察结果（入口被调用一次、渠道内第二个号没被打、
+    错误类型、冷却条数），任一处漏改即红灯。
+
+    `cooled` = 触发号被冷却的条数：RESTRICTED 罚号 1 条，ENDPOINT 零惩罚。
+    """
+    from src.compat.openai.request import parse_chat_request
+    from src.engine import executor as executor_module
+    from src.engine.executor import Executor, ExecutorDeps
+    from src.engine.scheduler import Scheduler
+
+    credentials, _db = repo
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    credentials.add(provider="trae", credential_data={"accessToken": "b"})
+    collector = RecordingCollector()
+    provider_calls: list[int] = []
+    failure: Event | Exception = (
+        Event(kind=EventKind.ERROR, error_kind=kind, error_code=4011,
+              error_message="rate limit")
+        if site.endswith("inband") else _KindHTTPError(kind, "rate limit"))
+
+    class Provider:
+        id = "trae"
+
+        async def stream_chat(self, _data, _payload, _model):
+            provider_calls.append(1)
+            if isinstance(failure, Exception):
+                raise failure
+            yield failure
+            # 抛错路径不可达，这里只为保持异步生成器形态
+            yield failure  # pragma: no cover
+
+    # 入口探针：钉住「四个调用点都只经由这一份实现」，顺带记录返回的 last_kind
+    routed: list[tuple[ErrKind, ErrKind]] = []
+    original = executor_module._route_kind
+
+    def spy(kind_arg: ErrKind, **kwargs):
+        outcome = original(kind_arg, **kwargs)
+        assert outcome is not None
+        routed.append((kind_arg, outcome.last_kind))
+        return outcome
+
+    monkeypatch.setattr(executor_module, "_route_kind", spy)
+
+    executor = Executor(ExecutorDeps(
+        providers={"trae": Provider()}, credentials=credentials,
+        scheduler=Scheduler(), default_model="glm-5.2", stats=collector))
+    request = {"messages": [{"role": "user", "content": "hi"}]}
+    if site.startswith("stream"):
+        chunks = [chunk async for chunk in executor.stream(parse_chat_request(
+            {**request, "stream": True}))]
+        assert chunks                    # 以错误帧收尾，不是静默断开
+    else:
+        with pytest.raises(NoHealthyCredential):
+            await executor.complete(parse_chat_request(request))
+
+    assert routed == [(kind, kind)]      # 单入口处置，last_kind 原样透出
+    assert len(provider_calls) == 1      # 跳过整个渠道：第二个号没被拿去撞
+    assert [e["error_type"] for e in collector.events] == [error_type]
+    cooling = [c for c in credentials.candidates() if c.cooling_until is not None]
+    assert len(cooling) == cooled
+
+
 def test_endpoint_limited_helpers_ignore_errors_without_kind():
     """`_endpoint_limited` 走可选 `kind()` 协议：不实现 / 自己抛错都当「不是」。
 
