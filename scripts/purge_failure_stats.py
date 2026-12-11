@@ -17,8 +17,10 @@
 
 `content_rejected` 例外保护（COD-168）：这批行是内容拒绝的**逐行申诉凭证**
 （真实归因在 `access_freezes`，明细行是取证依据，见 README「内容拒绝冻结」）。
-凡本次删除覆盖到它（显式 `--error-type content_rejected` 或 `--all`），都会在
-stderr 打印警示行；显式指定时还额外要求 `--yes`，未给则退出码 2、0 删除。
+凡本次删除**实际覆盖**到它都会在 stderr 打印警示行：判定不看命令行参数，而是看
+预览分组里是否出现 `content_rejected`（所以 `--provider` / `--days` 命中同样在内）。
+`--apply` 时还要求 `--yes`；未给则退出码 2、0 删除。显式 `--error-type
+content_rejected` 缺 `--yes` 在打开数据库前就拒绝（语义与旧版一致）。
 
 `--days` 的切点为什么按整点：`rollup_hourly` 对小时行是整行 REPLACE，只有
 保证「仍有明细的小时保有全部明细」重算才精确。秒级切点会在一小时内只删掉
@@ -224,8 +226,17 @@ def partial_hours(conn, hours: tuple[int, int] | None,
 
 
 def hits_content_rejected(*, error_type: str | None, all_failures: bool) -> bool:
-    """本次删除是否会覆盖 `content_rejected` 明细（显式指定或 `--all` 兜全）。"""
+    """参数层面是否能确定命中 `content_rejected`（显式指定或 `--all` 兜全）。"""
     return all_failures or error_type == CONTENT_REJECTED_ERROR_TYPE
+
+
+def groups_hit_content_rejected(groups) -> bool:
+    """预览分组里是否**实际**命中 `content_rejected` 行。
+
+    `--provider` / `--days` 的条件（`ok=0 AND provider=?` / `ok=0 AND ts>=?`）同样
+    覆盖这批申诉凭证，只看命令行参数会静默删掉它；以预览分组为准才是真命中。
+    """
+    return any(group[2] == CONTENT_REJECTED_ERROR_TYPE for group in groups)
 
 
 def warn_content_rejected() -> None:
@@ -390,6 +401,15 @@ def main(argv: list[str] | None = None) -> int:
               f"x{count:<4} {first} ~ {last}")
     total = sum(group[3] for group in groups)
     print(f"共 {total} 条失败明细（{len(groups)} 组）")
+
+    # 实际命中判定：`--provider` / `--days` 也会覆盖到申诉凭证，不能只看参数。
+    # 放在删除之前、与预览同一份 groups，所以「警示了」必然等于「将被删」。
+    if not content_rejected and groups_hit_content_rejected(groups):
+        content_rejected = True
+        warn_content_rejected()
+    if content_rejected and args.apply and not args.yes:
+        parser.error("本次筛选命中 content_rejected 明细，需要 --yes 二次确认"
+                     "（这批明细是内容拒绝的申诉凭证，删除不可恢复）")
     exit_code = print_conclusion(conclusion_state(counts, matched=True))
 
     if not args.apply:
