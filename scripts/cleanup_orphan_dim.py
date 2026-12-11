@@ -36,7 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts._common import backup, insert_audit_event, sync_hourly  # noqa: E402
+from scripts._common import audit_detail, backup, insert_audit_event, sync_hourly, ts_window  # noqa: E402
 from src.audit.actions import ACTION_STATS_CLEANUP_ORPHAN_DIM  # noqa: E402
 from src.db.conn import Database  # noqa: E402
 
@@ -170,13 +170,21 @@ def main(argv: list[str] | None = None) -> int:
     # 就落在删除事务之外，写审计失败时删除已无法回滚。
     insert_audit_event(
         conn, script="cleanup_orphan_dim", action=ACTION_STATS_CLEANUP_ORPHAN_DIM,
-        detail={
-            "filter": {"oldest_hour": oldest, "hours": list(hours),
-                       "groups": [[hour, username, provider, model, error_type]
-                                  for hour, username, provider, model,
-                                  error_type, _failures in groups]},
-            "deleted": deleted, "now": int(time.time()), "backup": str(target),
-        })
+        detail=audit_detail(
+            script="cleanup_orphan_dim", db_path=db_path, backup_path=target,
+            now=int(time.time()), deleted=deleted,
+            filter={"oldest_hour": oldest, "hours": list(hours),
+                    "groups": [[hour, username, provider, model, error_type]
+                               for hour, username, provider, model,
+                               error_type, _failures in groups]},
+            # 孤儿分组按整行删，故「各分组删除数」即该组的孤儿失败数（stdout 同值）。
+            groups=[{"key": [hour, username, provider, model, error_type],
+                     "deleted": failures}
+                    for hour, username, provider, model, error_type, failures
+                    in groups],
+            # 清理区间下界是明细最老小时，不是 CLI 筛选；天数为 None。
+            window=ts_window(days=None, since=oldest,
+                             first_ts=groups[0][0], last_ts=groups[-1][0])))
     sync_hourly(conn, hours)
     conn.commit()
     dim_total, event_total = failure_totals(conn, oldest=oldest)

@@ -237,13 +237,26 @@ def test_apply_writes_one_audit_event_and_preview_does_not(db, capsys):
     assert (actor, action) == (
         "system:script:cleanup_orphan_dim", "stats.cleanup_orphan_dim")
     payload = json.loads(detail)
-    assert set(payload) == {"filter", "deleted", "now", "backup"}
+    assert set(payload) == {"filter", "deleted", "now", "backup",
+                           "db", "groups", "range", "script"}
     assert payload["deleted"] == 1
     assert payload["filter"]["oldest_hour"] == 1_800_000_000 // HOUR * HOUR
     assert payload["filter"]["hours"] == [1_800_000_000 // HOUR * HOUR] * 2
     assert payload["filter"]["groups"] == [
         [1_800_000_000 // HOUR * HOUR, "u", "trae", "m", "invalid_request"]]
     assert Path(payload["backup"]).is_file()
+    # 库 / 备份绝对路径 + 脚本名：事后能定位「删的是哪个库」。
+    assert payload["db"] == str(db_path.resolve())
+    assert Path(payload["backup"]).parent == Path(payload["db"]).parent
+    assert payload["script"] == "cleanup_orphan_dim"
+    # 孤儿分组按整行删：groups[].deleted 即该组孤儿失败数（stdout 同值）。
+    assert payload["groups"] == [{
+        "key": [1_800_000_000 // HOUR * HOUR, "u", "trae", "m",
+                "invalid_request"], "deleted": 1}]
+    assert payload["range"] == {
+        "days": None, "since": 1_800_000_000 // HOUR * HOUR,
+        "first_ts": 1_800_000_000 // HOUR * HOUR,
+        "last_ts": 1_800_000_000 // HOUR * HOUR}
 
 
 def test_apply_rolls_back_audit_and_delete_together(db, monkeypatch):

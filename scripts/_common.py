@@ -100,6 +100,45 @@ class DbAdapter:
             self._conn.commit()
 
 
+def ts_window(*, first_ts: int | None, last_ts: int | None,
+              days: int | None = None,
+              since: int | None = None) -> dict[str, object]:
+    """审计 `detail.range`：本次实际筛选的下界与命中行覆盖的时间范围。
+
+    `days` / `since` 是筛选口径（`--days N` 与其整点对齐后的切点，没有就是 None），
+    `first_ts` / `last_ts` 是命中行自己的最早 / 最晚时刻。二者与 stdout 的
+    「分组 + 时间范围」同源同值，事后核对不会出现两套口径。
+    """
+    return {"days": days, "since": since,
+            "first_ts": first_ts, "last_ts": last_ts}
+
+
+def audit_detail(*, script: str, db_path: Path, backup_path: Path, now: int,
+                 deleted: int, filter: dict[str, object],
+                 groups: list[dict[str, object]],
+                 window: dict[str, object]) -> dict[str, object]:
+    """`--apply` 的审计 `detail` 唯一构造点：单条记录即可复原一次删除。
+
+    除原有的 `filter` / `deleted` / `now` / `backup` 外，补齐事后核对缺的证据：
+
+    - `db`：解析后的库绝对路径（相对路径 / 默认路径都归一），与 `backup` 的
+      所在目录互为印证——「删的是哪个库」不再只能靠 shell 历史猜。
+    - `backup`：备份文件绝对路径（可回滚的那份）。
+    - `groups`：`[{"key": [...分组键], "deleted": 行数}]`，命中分组与各分组
+      删除数，与 stdout 逐行打印的内容同源。
+    - `range`：见 `ts_window`。
+    - `script`：执行脚本名，与 `actor` 的后缀同值，便于按脚本筛选。
+
+    不新增表、不改 schema：沿用 `audit_events.detail` 的 JSON 扩展键。
+    """
+    return {
+        "filter": filter, "deleted": deleted, "now": now,
+        "backup": str(Path(backup_path).resolve()),
+        "db": str(Path(db_path).resolve()),
+        "groups": groups, "range": dict(window), "script": script,
+    }
+
+
 def insert_audit_event(conn: sqlite3.Connection, *, script: str, action: str,
                        detail: dict[str, object],
                        now: int | None = None) -> str:
