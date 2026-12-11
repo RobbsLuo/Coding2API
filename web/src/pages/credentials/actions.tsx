@@ -147,10 +147,11 @@ export function buildActions(deps: ActionsDeps): Actions {
           const streak = result.status?.streak_days ?? null;
           const tail = streak === null ? "" : tr("（连续 {0} 天）", [streak]);
           // 重置签到计数只在本进程生效（COD-190）：多进程 / sidecar 部署下
-          // 另一份计数需要重启签到 worker 才清得掉。后端明确下发 scope 时
-          // 必须在成功提示里告知，否则「点了没反应」会被当成 bug 复报。
+          // 另一份计数需要重启签到 worker 才清得掉。后端只在真调了重置钩子时
+          // 下发枚举 `process_local`（COD-205），必须按下发值精确判断——其它
+          // 渠道没重置任何东西，弹这条提示等于对用户撒谎。
           const scopeNote =
-            result.ok && result.scope
+            result.ok && result.scope === "process_local"
               ? tr("（签到计数重置仅对当前进程生效；多进程部署需重启签到 worker 才彻底清空）")
               : "";
           if (result.ok && result.already_checked_in) {
