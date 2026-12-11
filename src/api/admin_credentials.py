@@ -14,7 +14,6 @@ import json
 import logging
 import math
 import time
-from typing import Any
 
 import httpx
 from fastapi import APIRouter, Depends, Request
@@ -40,6 +39,7 @@ from ..auth.rbac import require_operator
 from ..compat.openai.errors import error_payload
 from ..compat.openai.request import InvalidRequest
 from ..db.crypto import CredentialDecryptError
+from ..db.repo import AuditRepository
 from ..engine.limits import day_start
 from ..provider.base import CheckinResult, GrowthResult, GrowthStep, StepStatus
 from ..provider.login_identity import (
@@ -257,7 +257,7 @@ async def probe_credential_once(credentials, provider, data, credential_id: str)
 async def checkin_credential_once(credentials, provider, data, credential_id: str,
                                   schedule_probe, checkin_events,
                                   language: str = "zh",
-                                  audit: Any | None = None,
+                                  audit: AuditRepository | None = None,
                                   actor: str = "") -> dict:
     """签到一条凭证，返回对外响应体（单条与批量共用）。
 
@@ -280,10 +280,11 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
     detail 带被重置计数的前后值，事后可判断某个 worker 的计数是否根本没被
     清到（COD-190 跨进程问题只能靠留痕观测）。
     """
-    # 重置作用域随结果下发（COD-190）：签到计数是进程内 dict，多进程 / sidecar
-    # 部署下这里只清到本进程那一份，前端必须在成功提示里说明，否则「点了没
-    # 反应」会被当成 bug 复报。
-    reset_scope = getattr(provider, "checkin_reset_scope", None) or "process_local"
+    # 重置作用域（COD-190/205）：签到计数是进程内 dict，多进程 / sidecar 部署下
+    # 这里只清到本进程那一份，前端必须在成功提示里说明。**只在真调了重置钩子时
+    # 才下发**——没有 `reset_checkin_attempts` 的渠道（codebuddy / TRAE）什么都
+    # 没重置，下发 process_local 会让前端弹出「仅本进程生效」的假提示。
+    reset_scope: str | None = None
     try:
         # 人工签到是显式意图：先清掉 provider 的当日自动尝试计数（如小浣熊侧车
         # 的每日试领上限），否则「自动试满 + 手动再点」会一直回「次数已用完」。
@@ -291,6 +292,9 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
         reset_attempts = getattr(provider, "reset_checkin_attempts", None)
         if callable(reset_attempts):
             before = reset_attempts(data)
+            # 调了钩子才确定作用域：声明了 `checkin_reset_scope` 的渠道按其枚举，
+            # 未声明的仍按进程内存语义默认 process_local（钩子都是清进程内状态）。
+            reset_scope = getattr(provider, "checkin_reset_scope", None) or "process_local"
             if audit is not None:
                 logger.info("重置签到计数 %s：%s（%s）", credential_id, before, reset_scope)
                 audit.record(
@@ -312,7 +316,9 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
             trigger="manual")
         return {"ok": False, "credit": None, "code": None,
                 "message": localize(f"签到失败：{reason}", "checkin_failed", language),
-                "already_checked_in": False, "status": None}
+                "already_checked_in": False, "status": None,
+                # 响应结构稳定：失败分支同样带 scope（未拿到结果 → None）
+                "scope": None}
     if result.ok:
         # 签到成功就会改变额度（领到积分 / 确认今日已发）：立刻重探测一次，
         # 套餐明细与额度合计不必等下一轮周期探测。`already_checked_in` 也照样
@@ -327,7 +333,8 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
     return {"ok": result.ok, "credit": result.credit, "code": result.code,
             "message": localize(result.message, code, language),
             "already_checked_in": result.already_checked_in,
-            # 重置作用域：前端在成功提示里显式告知「仅当前进程生效」
+            # 重置作用域枚举：`process_local` = 本次真调了重置钩子且只清本进程；
+            # 未调钩子为 None，前端据此不弹「仅对当前进程生效」提示。
             "scope": reset_scope,
             # 渠道可选的活动状态（连续天数/今日积分）；无此能力的渠道为 None
             "status": result.status}

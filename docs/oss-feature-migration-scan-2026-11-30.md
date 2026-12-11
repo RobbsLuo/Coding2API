@@ -1,11 +1,11 @@
 # 增量扫描（2026-11-30）：功能缺口与可新增渠道
 
-> 结论：**新渠道 0 个「免费 + 合规 + 可共享」**；唯一 P0 是 **OpenCode Go**（官方、$10/月、零逆向）。
+> 结论：**新渠道 0 个「免费 + 合规 + 可共享」**；唯一 P0 是 **OpenCode Go**（官方、$10/月、零逆向）。**12-11 订正：该 P0 与 P1 的 MiniMax M Plan 均已落地，见 §2 状态订正。**
 > 功能侧 P0 0 项（11-23 那批已全落地），P1 6 项、P2 8 项。
 > 基线：`aafbf51` / v0.15.1 / schema 40 / `KNOWN_PROVIDERS` 11 项。窗口 2026-11-23 → 11-30。
 > 事实边界：仓库 star / pushed 与提交信息为当日 GitHub API 实拉；官方端点与价格取自厂商文档原文（下文标 URL）。标 `[未核实]` 的不得排期。
 >
-> **回核（2026-12-06）**：本文 §2 的 P1 六项、P2 八项已逐条对代码复核，见 [`oss-feature-migration-scan-2026-12-06.md`](oss-feature-migration-scan-2026-12-06.md) §1。**本清单已开工且 P1 全部落地**（含 P1-5 按模型限流，当日 `41a97ab` 已扩到 `(渠道, 模型)` 桶）；下一轮只余 P2-8 / P2-12 / P2-13，勿重复评估已落地项。
+> **回核（2026-12-06）**：本文 §2 的 P1 六项、P2 八项已逐条对代码复核，见 [`oss-feature-migration-scan-2026-12-06.md`](oss-feature-migration-scan-2026-12-06.md) §1。**本清单已开工且 P1 全部落地**（含 P1-5 按模型限流，当日 `41a97ab` 已扩到 `(渠道, 模型)` 桶）；下一轮只余 P2-8 / P2-12 / P2-13；**12-11 再订正**：P2-12 / P2-13 已于 12-10 定论不做，OpenCode Go / MiniMax M Plan 已落地入库——**下一轮只剩 P2-8 与 §3.1 中尚未核实的 P2 渠道**，勿重复评估已落地项。
 
 ---
 
@@ -74,7 +74,13 @@
 | 优先级 | 渠道 | 价格 | 端点（官方原文） | ToS | 阻塞 |
 |---|---|---|---|---|---|
 | **P0** | **OpenCode Go** | $10 Go / $40 Go Plus / $20·人 Go Teams | `https://opencode.ai/inference/go` + `/openai/v1/chat/completions`、`/anthropic/v1/messages`、`/openai/v1/responses`、`/google/v1beta/models/<m>:generateContent`；模型 `GET /inference/go/v1/models`；会话头 `x-opencode-session`（`https://opencode.ai/docs/console/harnesses`） | 「designed for OpenCode **and other coding agents**」，validated clients 明列 Claude Code / Codex / Hermes / OpenClaw / Pi / Kilo Code CLI —— 第三方 agent 明确允许；Teams 按席位 → **共享池灰区**，Go 单人订阅更安全 | 真号确认三协议 + `x-opencode-session` 是否强校验；与已接 `zen` 同厂不同套餐，**base_url / 认证 / 模型目录全不同**，不能复用 zen 客户端（`zen/client.py:79-84` 只覆盖付费 Console 档） |
+
+> **状态订正（12-11）**：OpenCode Go ✅ **已落地**，不再是 P0 待接——落地路径 `src/provider/opencode_go/client.py`（三协议 `openai`/`anthropic`/`gemini`，会话头 `x-opencode-session` 硬门禁已实测）+ `src/provider/opencode_go/__init__.py`；已进 `KNOWN_PROVIDERS`。上表「阻塞」列保留为历史记录，后续不再重复评估。
+
 | **P1** | **MiniMax M Plan** | ¥49 / ¥119 / ¥469（国际 $22/$55/$132） | `https://api.minimax.io/anthropic`（Anthropic）+ `https://api.minimax.io/v1`（OpenAI），官方文档一级支持 Claude Code（`platform.minimax.io/docs/m-plan/claude-code`） | 官方允许接 Claude Code / Codex / Cursor / OpenCode / Pi —— **条款最干净的一家**；多人共享 `[未核实]` | 积分→token 汇率未公布；`MiniMax-M3.1-Flash[1m]` 的 `[1m]` 后缀语义需实测 |
+
+> **状态订正（12-11）**：MiniMax M Plan ✅ **已落地**，不再是 P1 待接——落地路径 `src/provider/minimax_code/`（`client.py` / `oauth.py` / `credential.py` / `events.py`；桌面端 OAuth 通道）+ 公开 M Plan Key 走 `GENERIC_CHANNELS`（`api.minimax.cn/anthropic#anthropic`）。已进 `KNOWN_PROVIDERS`。上表「阻塞」列保留为历史记录，后续不再重复评估。
+
 | **P1** | **Command Code Provider** | $15/月 + 按量零加价（Go $1 / Pro $20） | `api.commandcode.ai/provider/v1/{chat/completions,responses,messages,models}`；OpenAI + Anthropic 双信封，`x-cmd-zdr: 1` 走零保留（`commandcode.ai/docs/provider`） | ToS 明文 personal / non-transferable → **共享池红，只能单账号自用** | 单账号形态与本仓「公共池」定位冲突，需产品决策 |
 | **P2** | 京东 JoyBuilder | Lite ¥19.9 | 官方 OpenAI + Anthropic，聚合 DeepSeek-V3.2 / GLM-5 / Kimi-K2.5 / Qwen3-Coder | `[未核实]` | 额度与共享条款未核 |
 | **P2** | 火山方舟 Coding Plan | ¥40 / ¥200 | 官方双协议、10+ 模型 | 高 | 2026 持续超售，400/429 频繁（稳定性风险） |
@@ -106,13 +112,15 @@
 2. **P1-3 控制字符 500**（S，一次修复消掉一类 500）
 3. **P1-2 账号级模型黑名单**（M，直接减少无效轮换）
 4. **P1-4 入站 gzip / P1-6 批量导出**（各 S，可与上并行）
-5. **OpenCode Go 真号验证**（三协议 + 会话头 + 模型目录）→ 通过即建 `src/provider/opencode_go/`
-6. **MiniMax M Plan 条款复核**（共享是否违规）→ 干净则接，走 `generic` 还是新 provider 取决于是否需要 Anthropic 原生出口
+5. ~~OpenCode Go 真号验证 → 建 `src/provider/opencode_go/`~~ **已完成（12-11 回核）**：三协议 + 会话头 + Go 自有模型目录均已落地，路径 `src/provider/opencode_go/client.py`（`PROTOCOLS = ("openai", "anthropic", "gemini")`）
+6. ~~MiniMax M Plan 条款复核 → 干净则接~~ **已完成（12-11 回核）**：落地路径 `src/provider/minimax_code/`（桌面端 OAuth 全套 client/oauth/credential）；公开订阅 Key 走 `GENERIC_CHANNELS`，未新增独立 provider
+
+> **下一轮只剩**：P2-8（协议样本补到 8 家，现 5/13）与 §3.1 中尚未核实的 P2 渠道（京东 JoyBuilder / 火山方舟 Coding Plan / 小米 MiMo Token Plan 的额度与共享条款）。OpenCode Go、MiniMax M Plan 已落地，**不再进入下一轮评估**。
 
 ## 5. 未核实清单（排期前必须过）
 
-1. OpenCode Go：`x-opencode-session` 缺失是否 400；Go 与 Console 付费档模型目录差集；Teams 席位制下「一个 Key 多人用」是否被 abuse 检测命中。
-2. MiniMax M Plan 多人共享条款原文；积分→token 汇率。
+1. ~~OpenCode Go：`x-opencode-session` 缺失是否 400；Go 与 Console 付费档模型目录差集；Teams 席位制下「一个 Key 多人用」是否被 abuse 检测命中。~~ **已核实并落地（12-11）**：缺失会话头即 `400 MissingSessionID`（`src/provider/opencode_go/client.py` 模块文档记录）；Go 有独立模型目录 `GET /inference/go/v1/models`。
+2. ~~MiniMax M Plan 多人共享条款原文；积分→token 汇率。~~ **已落地（12-11）**：见 `src/provider/minimax_code/` 模块文档——每日签到积分为 Code 桌面端独有额度，公开 M Plan Key 走 `GENERIC_CHANNELS`，两条通道分开处理。
 3. Command Code Provider 单账号能否稳定承载现有流量。
 4. 京东 / 火山 / 小米三家的额度数值与共享条款。
 5. 本仓 11 渠道是否有 `/v1/embeddings`（决定 embeddings 出口做不做）。

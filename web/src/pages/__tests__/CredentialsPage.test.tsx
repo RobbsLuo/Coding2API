@@ -929,8 +929,8 @@ describe("CredentialsPage", () => {
   });
 
   it("签到成功提示说明重置仅对当前进程生效（COD-190）", async () => {
-    // 后端下发 scope=process_local：多 worker 部署下人工重置清不到签到 worker
-    // 那份计数，提示必须写明需重启 worker，否则「点了没反应」会被当 bug 复报。
+    // 后端下发 scope=process_local（COD-205 收敛为枚举）：多 worker 部署下人工
+    // 重置清不到签到 worker 那份计数，提示必须写明需重启 worker。
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
@@ -950,6 +950,30 @@ describe("CredentialsPage", () => {
     const notice = await screen.findByTestId("credentials-notice");
     expect(notice).toHaveTextContent("签到成功");
     expect(notice).toHaveTextContent("仅对当前进程生效");
+  });
+
+  it("scope 为 null 时不弹重置范围提示（COD-205）", async () => {
+    // 无 reset_checkin_attempts 钩子的渠道（codebuddy / TRAE）什么都
+    // 没重置：弹「仅对当前进程生效」是对用户撒谎，必须按下发枚举精确判断。
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/checkin")) {
+          return jsonResponse({ ok: true, credit: 3, code: 0, message: "",
+                                already_checked_in: false, scope: null });
+        }
+        return jsonResponse(listBody([makeCredential({ id: "cred_1" })]));
+      }),
+    );
+
+    renderPage(<CredentialsPage />, ADMIN);
+    await settle();
+    await expandCredentialGroups();
+    await userEvent.click(screen.getByTestId("checkin-cred_1"));
+    const notice = await screen.findByTestId("credentials-notice");
+    expect(notice).toHaveTextContent("签到成功");
+    expect(notice).not.toHaveTextContent("仅对当前进程生效");
   });
 
   it("英文模式下签到提示不出现中文（COD-43）", async () => {

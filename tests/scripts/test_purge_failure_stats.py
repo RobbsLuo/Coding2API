@@ -966,3 +966,44 @@ def test_hits_content_rejected_covers_explicit_and_all():
     assert PURGE.hits_content_rejected(error_type="invalid_request",
                                        all_failures=False) is False
     assert PURGE.hits_content_rejected(error_type=None, all_failures=False) is False
+
+
+def test_help_documents_three_states_and_snapshot_only_path(capsys):
+    """`--help` 必须自证巡检口径：三态（含 exit 码）+ 只走快照的排查路径。
+
+    现场运维只读得到 help，读不到模块 docstring；口径写在 docstring 里等于没写。
+    """
+    with pytest.raises(SystemExit) as excinfo:
+        PURGE.main(["--help"])
+    assert excinfo.value.code == 0
+    out = capsys.readouterr().out
+    assert "empty_dataset" in out and "exit 3" in out
+    assert "无数据·无法判定" in out
+    assert "no_matches" in out and "有数据·无需清理" in out and "exit 0" in out
+    assert "matches" in out and "有待清理行" in out and "exit 4" in out
+    # 唯一排查路径：先取快照，只对快照 --db 只读预览。
+    assert "scripts/backup_db.py" in out
+    assert "--db" in out
+    for group in ("provider", "model", "error_type"):
+        assert group in out
+    # 「0 行」不得被当成已清理的证据。
+    assert "已清理" in out
+    assert "不得当作" in out
+    assert "直连生产库" in out
+
+
+def test_readme_documents_snapshot_only_inspection_path():
+    """README 巡检章节：快照 → --db 预览 → 按 provider/error_type 分组，且无「0 行即已清理」。"""
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(
+        encoding="utf-8")
+    start = readme.index("**清理失败明细（`usage_events.ok = 0`）**")
+    section = readme[start:start + 2000]
+    # 顺序固定：backup_db.py 取快照 → --db 只读预览 → 按分组判断。
+    assert section.index("backup_db.py") < section.index("--db <快照>")
+    assert "只读预览" in section
+    for token in ("provider", "model", "error_type"):
+        assert token in section
+    assert "empty_dataset" in section and "exit 3" in section
+    assert "不能当作「已清理」的依据" in section
+    # 明确禁止直连生产库。
+    assert "不直连生产库" in section

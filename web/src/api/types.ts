@@ -748,9 +748,10 @@ export interface CheckinResult {
   message: string;
   /** 渠道把「已签到」返回成 400 + code=10001，这不是错误 */
   already_checked_in: boolean;
-  /** 重置签到计数的作用域（COD-190）：`process_local` = 仅本进程；多进程 /
-   *  sidecar 部署下需重启对应签到 worker 才彻底清空。后端可选字段。 */
-  scope?: string | null;
+  /** 重置签到计数的作用域枚举（COD-190/205）：**只有** `process_local` =
+   *  本次真调了重置钩子且仅清本进程；未调钩子 / 持久化语义一律为 null。
+   *  中文提示文案只存在于 i18n，前端必须按枚举精确判断。 */
+  scope?: "process_local" | null;
   /** 渠道可选回填的活动状态（CodeBuddy 有；TRAE 为 null） */
   status: CheckinStatus | null;
 }

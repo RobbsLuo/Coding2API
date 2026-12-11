@@ -42,13 +42,16 @@ stderr 打印警示行；显式指定时还额外要求 `--yes`，未给则退�
 注意副作用：失败明细删掉后，该小时的 `requests` 会下降、成功率会「变好」——这是
 删数据的必然结果，不是统计口径变了。
 
-执行顺序（禁止直连生产库预览/删除）：
-    1. 取生产一致性快照：`python3 scripts/backup_db.py`
-    2. 对快照只读预览（按渠道/模型/错误分类给出组、行数与时间范围）：
+执行顺序（禁止直连生产库预览/删除，这是唯一排查路径）：
+    1. 取生产一致性快照：`python3 scripts/backup_db.py`（部署方运维步骤）
+    2. 只用快照做只读预览（`--db <快照>`），按 provider / model / error_type
+       分组给出行数与最早/最晚时间：
        `python3 scripts/purge_failure_stats.py --db <快照> --provider qoder`
-    3. 人工确认预览结论后，才在快照副本上加 `--apply` 执行
-本机空库（或仅含 log_events 的备份）预览出「各分组 0 行」只是基线证据，
-不能作为「无需清理」的结论。
+    3. 按 provider / model / error_type 分组判断有没有脏数据，人工确认后才
+       在快照副本上加 `--apply` 执行
+本机空库（或仅含 log_events 的备份）预览出「各分组 0 行」/ `usage_events=0 行`
+只记为「空数据集·无法判定」（`empty_dataset`，exit 3），只是基线证据——既不
+等于「无需清理」，**也不得当作「已清理」的依据**；快照数据补齐后按同一路径重跑。
 
 结论三态与退出码（三个清理脚本共用，见 `scripts/_common.py`）：
     empty_dataset  无数据·无法判定  exit 3   三表（usage_events / usage_hourly /
@@ -286,7 +289,27 @@ def sync_hourly_guarded(conn, hours: tuple[int, int] | None,
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="清理失败明细（失败归因数据源）")
+    parser = argparse.ArgumentParser(
+        description="清理失败明细（失败归因数据源）",
+        # 巡检口径写进 --help：运维现场只读得到 help，读不到本文件开头的 docstring。
+        epilog=(
+            "巡检口径（唯一路径，禁止直连生产库）：\n"
+            "  1. 取生产一致性快照：uv run python scripts/backup_db.py\n"
+            "  2. 只用快照只读预览：--db <快照> [--provider ...]，按 provider /\n"
+            "     model / error_type 分组给出行数与最早/最晚时间\n"
+            "  3. 人工确认后，才在快照副本上加 --apply 执行\n"
+            "结论三态与退出码：\n"
+            "  empty_dataset  无数据·无法判定  exit 3  三表（usage_events /\n"
+            "      usage_hourly / usage_hourly_dim）全空，本机空库证明不了任何清理\n"
+            "      结论（≠ 脚本故障，也不等于「无需清理」）\n"
+            "  no_matches     有数据·无需清理  exit 0  有数据，本次条件一行未命中\n"
+            "  matches        有待清理行      exit 4  有数据且有待删行（预览与\n"
+            "      --apply 均如此）\n"
+            "预览出「各分组 0 行」/「usage_events=0 行」只记为空数据集·无法判定，\n"
+            "不得当作「已清理」的依据。\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--db", help="SQLite 路径（默认 DATA_DIR/coding2api.sqlite3）")
     parser.add_argument("--provider", help="只删该渠道的失败明细")
     parser.add_argument("--error-type", dest="error_type",
