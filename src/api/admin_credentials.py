@@ -14,7 +14,6 @@ import json
 import logging
 import math
 import time
-from typing import Any
 
 import httpx
 from fastapi import APIRouter, Depends, Request
@@ -40,6 +39,7 @@ from ..auth.rbac import require_operator
 from ..compat.openai.errors import error_payload
 from ..compat.openai.request import InvalidRequest
 from ..db.crypto import CredentialDecryptError
+from ..db.repo import AuditRepository
 from ..engine.limits import day_start
 from ..provider.base import CheckinResult, GrowthResult, GrowthStep, StepStatus
 from ..provider.login_identity import (
@@ -257,7 +257,7 @@ async def probe_credential_once(credentials, provider, data, credential_id: str)
 async def checkin_credential_once(credentials, provider, data, credential_id: str,
                                   schedule_probe, checkin_events,
                                   language: str = "zh",
-                                  audit: Any | None = None,
+                                  audit: AuditRepository | None = None,
                                   actor: str = "") -> dict:
     """签到一条凭证，返回对外响应体（单条与批量共用）。
 

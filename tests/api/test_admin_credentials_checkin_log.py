@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import time
+from typing import get_type_hints
 
+from src.api.admin_credentials import checkin_credential_once
+from src.db.repo import AuditRepository
 from src.engine.limits import day_start
 from src.provider.base import CheckinResult, Quota
 
@@ -113,3 +116,12 @@ def test_manual_checkin_upstream_exception_also_recorded(admin_client):
         f"/api/credentials/{credential_id}/checkin-events").json()["events"]
     assert len(events) == 1 and events[0]["ok"] == 0
     assert "签到失败" in events[0]["message"]
+
+
+def test_checkin_audit_param_is_typed_not_any():
+    """审计仓库参数必须是具体类型：`Any` 会让 `record()` 的 action/detail 约束
+    在静态检查期失效，传错 action 只在运行期落一条脏审计（COD-209）。
+    """
+    hints = get_type_hints(checkin_credential_once)
+    assert hints["audit"] == AuditRepository | None
+    assert hints["actor"] is str
