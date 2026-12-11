@@ -394,7 +394,11 @@ def main(argv: list[str] | None = None) -> int:
     # 被跳过的小时必须在重算前算出来：`sync_hourly` 内部 rollup 走
     # `DbAdapter.transaction`，退出时 commit——审计放在它后面就落在删除事务之外，
     # 写审计失败时删除已提交。所以顺序是：删明细 → 算出 unsafe → 写审计（带
-    # skipped_hours，与删除同事务）→ 重算（复用同一份 unsafe 清单）。
+    # skipped_hours，与删除同事务并**立即 commit**）→ 重算（复用同一份 unsafe 清单）。
+    # 先 commit 是必须的：rollup 的 `transaction()` 在「深度 0 且连接已在事务里」
+    # 时不会重新 BEGIN，失败就 `rollback()` 整条连接——审计还挂在那条事务里就会被
+    # 一起抹掉（实测 audit_events 0 行，recompute_error 也没地方落）。提交之后
+    # rollup 的回滚只影响它自己，删除与审计留下，失败再 UPDATE 补标记。
     # 否则这批「汇总没跟着明细变」的小时只留在 stdout，审计里看不出汇总没同步。
     skipped = partial_hours(conn, hours, doomed)
     detail = audit_detail(
@@ -407,10 +411,11 @@ def main(argv: list[str] | None = None) -> int:
     event_id = insert_audit_event(
         conn, script="purge_failure_stats", action=ACTION_STATS_PURGE_FAILURE,
         now=now, detail=detail)
+    conn.commit()
     try:
         sync_hourly_guarded(conn, hours, doomed, skipped)
     except BaseException as exc:
-        # 重算失败删除不回滚（重算内部已 commit），所以审计必须留下失败标记，
+        # 重算失败删除不回滚（上面已 commit），所以审计必须留下失败标记，
         # 否则事后看到的是一条「删除成功」却没有汇总同步结论的事件。
         detail["recompute_error"] = f"{type(exc).__name__}: {exc}"
         conn.execute("UPDATE audit_events SET detail = ? WHERE id = ?",

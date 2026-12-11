@@ -210,9 +210,10 @@ def insert_audit_event(conn: sqlite3.Connection, *, script: str, action: str,
     但脚本没有登录用户，所以 `actor` 固定为 `system:script:<脚本名>`，`ip` 留空。
 
     **不自己开事务、不自己 commit**：三个清理脚本的删除与这里必须原子——
-    `conn` 是脚本已持有的同一连接，`commit()` 由调用方在删完、汇总重算完后统一做，
-    任一步抛异常都不留半条审计（脚本进程以非 0 退出）。id 形状与
-    `src.db.repo._new_id("audit")` 一致，避免两套生成器。
+    `conn` 是脚本已持有的同一连接，`commit()` 由调用方做：删除与审计一起提交，
+    提交之后才重算汇总（rollup 自己的事务失败只回滚它自己，不会把已提交的
+    删除与审计一起抹掉）。任一步抛异常都不留半条审计（脚本进程以非 0 退出）。
+    id 形状与 `src.db.repo._new_id("audit")` 一致，避免两套生成器。
     """
     event_id = f"audit_{uuid.uuid4().hex[:16]}"
     conn.execute(

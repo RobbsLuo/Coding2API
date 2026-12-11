@@ -897,8 +897,17 @@ def test_apply_audit_records_skipped_hours(db, capsys):
 
 
 def test_apply_audit_records_recompute_error(db, monkeypatch, capsys):
-    """重算抛异常：审计仍写入（detail 带 recompute_error），异常原样上抛。"""
+    """重算在 rollup 事务内抛错：审计与删除都还在（detail 带 recompute_error）。
+
+    只 monkeypatch `_hourly_upsert_rollup`（真实 `DbAdapter.transaction` 内部），
+    让异常从 rollup 的 `with` 里抛出——这才走真实回滚路径：rollup 的
+    `transaction()` 深度 0、连接已在事务里时不重新 BEGIN，异常直接 `rollback()`
+    整条连接。审计若还挂在那条事务里会被一起抹掉（实测 audit_events 0 行），
+    所以删除 + 审计必须先 commit。
+    """
     import json
+
+    import src.stats.collector as collector_mod
 
     database, collector = db
     _seed(collector)
@@ -908,7 +917,7 @@ def test_apply_audit_records_recompute_error(db, monkeypatch, capsys):
     def boom(*_args, **_kwargs):
         raise RuntimeError("rollup failed")
 
-    monkeypatch.setattr(PURGE, "sync_hourly_guarded", boom)
+    monkeypatch.setattr(collector_mod, "_hourly_upsert_rollup", boom)
     with pytest.raises(RuntimeError, match="rollup failed"):
         PURGE.main(["--db", str(db_path), "--provider", "qoder", "--apply"])
 
@@ -916,9 +925,10 @@ def test_apply_audit_records_recompute_error(db, monkeypatch, capsys):
     assert len(rows) == 1
     payload = json.loads(rows[0][3])
     assert payload["recompute_error"] == "RuntimeError: rollup failed"
-    # 失败不影响已算出的口径：删除数与 skipped_hours 照旧落盘。
+    # 失败不影响已算出的口径：删除数、skipped_hours 与删除本身都已落盘。
     assert payload["deleted"] == 2
     assert payload["skipped_hours"] == []
+    assert _failed_rows(db_path) == 1   # 只剩 zen 那条；qoder 的 2 条真删了
 
 
 def _seed_content_rejected(collector: StatsCollector) -> None:
