@@ -46,12 +46,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts._common import (  # noqa: E402
+    audit_detail,
     backup,
     conclusion_state,
     evidence,
     insert_audit_event,
     print_conclusion,
     sync_hourly,
+    ts_window,
 )
 from src.audit.actions import ACTION_STATS_CLEANUP_INVALID  # noqa: E402
 from src.db.conn import Database  # noqa: E402
@@ -156,13 +158,19 @@ def main(argv: list[str] | None = None) -> int:
     # 会 commit，之后再插审计就落在删除事务之外——审计写失败将无法回滚删除。
     insert_audit_event(
         conn, script="cleanup_invalid_stats", action=ACTION_STATS_CLEANUP_INVALID,
-        detail={
+        detail=audit_detail(
+            script="cleanup_invalid_stats", db_path=db_path, backup_path=target,
+            now=int(time.time()), deleted=total,
             # 判定无 CLI 参数，过滤条件是「白打」规则本身：删掉的组清单即证据。
-            "filter": {"rule": "invalid_request 且本上游对该模型无成功、"
-                               "另一上游有成功，且窗口内无冻结命中",
-                       "groups": [[p, m] for p, m, _n, _low, _high in sorted(stale)]},
-            "deleted": total, "now": int(time.time()), "backup": str(target),
-        })
+            filter={"rule": "invalid_request 且本上游对该模型无成功、"
+                            "另一上游有成功，且窗口内无冻结命中",
+                    "groups": [[p, m] for p, m, _n, _low, _high in sorted(stale)]},
+            groups=[{"key": [p, m], "deleted": n}
+                    for p, m, n, _low, _high in sorted(stale)],
+            # 白打判定没有时间筛选：下界取命中行自己覆盖的最早整点小时。
+            window=ts_window(days=None, since=hours[0],
+                             first_ts=min(group[3] for group in stale),
+                             last_ts=max(group[4] for group in stale))))
     sync_hourly(conn, hours)
     conn.commit()
     print(f"已删除 {total} 条明细，小时汇总已同步（备份: {target}；审计已写入）")

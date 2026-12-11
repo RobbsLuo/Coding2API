@@ -386,10 +386,22 @@ def test_apply_writes_one_audit_event_and_preview_does_not(db, capsys):
     assert (actor, action) == (
         "system:script:cleanup_invalid_stats", "stats.cleanup_invalid")
     payload = json.loads(detail)
-    assert set(payload) == {"filter", "deleted", "now", "backup"}
+    assert set(payload) == {"filter", "deleted", "now", "backup",
+                           "db", "groups", "range", "script"}
     assert payload["deleted"] == 1
     assert payload["filter"]["groups"] == [["trae", "solo"]]
     assert Path(payload["backup"]).is_file()
+    # 库 / 备份绝对路径与脚本名：单条记录就能定位「删的是哪个库」。
+    assert payload["db"] == str(db_path.resolve())
+    assert Path(payload["backup"]).parent == Path(payload["db"]).parent
+    assert payload["script"] == "cleanup_invalid_stats"
+    # 命中分组与各分组删除数，与 stdout 的「trae solo x1」同源。
+    assert payload["groups"] == [{"key": ["trae", "solo"], "deleted": 1}]
+    # 白打判定无时间筛选：range 只记命中行覆盖范围与清理下界小时。
+    assert payload["range"]["days"] is None
+    hour = payload["range"]["first_ts"] // 3600 * 3600
+    assert payload["range"]["since"] == hour
+    assert payload["range"]["last_ts"] >= payload["range"]["first_ts"]
 
 
 def test_apply_rolls_back_audit_and_delete_together(db, monkeypatch):

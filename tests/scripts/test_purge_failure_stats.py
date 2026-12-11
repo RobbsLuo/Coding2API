@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -791,13 +792,50 @@ def test_apply_writes_one_audit_event_and_preview_does_not(db, capsys):
     assert (actor, action, target, ip, ok) == (
         "system:script:purge_failure_stats", "stats.purge_failure", None, None, 1)
     payload = json.loads(detail)
-    assert set(payload) == {"filter", "deleted", "now", "backup"}
+    assert set(payload) == {"filter", "deleted", "now", "backup",
+                           "db", "groups", "range", "script"}
     assert payload["deleted"] == 2
     assert payload["filter"] == {"all": False, "provider": "qoder",
                                  "error_type": None, "days": None}
     assert f"时间基准 now={payload['now']}" in out
     assert Path(payload["backup"]).is_file()          # 备份文件名对得上磁盘
+    # 「删的是哪个库」不再靠猜：库与备份都是绝对路径、同目录，互相印证。
+    assert payload["db"] == str(db_path.resolve())
+    assert Path(payload["db"]).is_file()
+    assert Path(payload["backup"]).parent == Path(payload["db"]).parent
+    assert payload["script"] == "purge_failure_stats"
+    # 命中分组与各分组删除数：与 stdout 逐行同源，事后可复原一次删除。
+    assert payload["groups"] == [{"key": ["qoder", "m", "invalid_request"],
+                                  "deleted": 2}]
+    assert "qoder" in out and "x2" in out
+    # range：无 --days 时筛选下界为空，命中行覆盖的真实时间范围仍有值。
+    assert payload["range"]["days"] is None
+    assert payload["range"]["since"] is None
+    assert payload["range"]["first_ts"] <= payload["range"]["last_ts"]
     assert "已删除 2 条明细" in out and "已写入" in out
+
+
+def test_apply_audit_records_days_cutoff_in_range(db, capsys):
+    """`--days N` 的筛选下界（整点对齐切点）与相对路径都落进 detail。"""
+    import json
+
+    database, collector = db
+    _seed(collector)
+    db_path = Path(database.path)
+    database.close()
+    relative = os.path.relpath(db_path, Path.cwd())
+
+    # 命中分组 → 结论 exit 4（COD-185 三态口径），与是否 --apply 无关。
+    assert PURGE.main(["--db", relative, "--days", "36500", "--apply"]) == 4
+    capsys.readouterr()
+    payload = json.loads(_audit_rows(db_path)[0][3])
+    # 相对路径入参 → 落盘的 db 仍是绝对路径（运维核对靠这一条）。
+    assert payload["db"] == str(db_path.resolve())
+    assert payload["range"]["days"] == 36500
+    # 切点与删除用的是同一个（`_filters` 的最后一个参数）。
+    expected = PURGE.aligned_cutoff(payload["now"] - 36500 * 86400)
+    assert payload["range"]["since"] == expected
+    assert payload["range"]["first_ts"] >= expected
 
 
 def test_apply_rolls_back_audit_and_delete_together(db, monkeypatch, capsys):

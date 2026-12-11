@@ -78,6 +78,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts._common import (  # noqa: E402
+    audit_detail,
     backup,
     conclusion_state,
     evidence,
@@ -89,6 +90,7 @@ from scripts._common import (  # noqa: E402
     print_conclusion,
     requests_expr,
     sync_hourly,
+    ts_window,
 )
 from src.audit.actions import ACTION_STATS_PURGE_FAILURE  # noqa: E402
 from src.db.conn import Database  # noqa: E402
@@ -368,6 +370,14 @@ def main(argv: list[str] | None = None) -> int:
     hours = hour_range(conn, where, params)
     doomed = {table: doomed_groups(conn, where, params, table)
               for table in _HOUR_TABLES}
+    # 审计证据先按预览同一份 groups 摘出来：删完就查不出「命中了哪些分组」。
+    audit_groups = [{"key": [provider, model, error_type], "deleted": count}
+                    for provider, model, error_type, count, _first, _last
+                    in groups]
+    window = ts_window(days=args.days,
+                       since=params[-1] if args.days is not None else None,
+                       first_ts=min(group[4] for group in groups),
+                       last_ts=max(group[5] for group in groups))
     deleted = delete_groups(conn, provider=args.provider,
                             error_type=args.error_type, days=args.days, now=now)
     # 先写审计再重算汇总：`sync_hourly` 内部 rollup 走 `DbAdapter.transaction`，
@@ -376,11 +386,12 @@ def main(argv: list[str] | None = None) -> int:
     insert_audit_event(
         conn, script="purge_failure_stats", action=ACTION_STATS_PURGE_FAILURE,
         now=now,
-        detail={
-            "filter": {"all": args.all, "provider": args.provider,
-                       "error_type": args.error_type, "days": args.days},
-            "deleted": deleted, "now": now, "backup": str(target),
-        })
+        detail=audit_detail(
+            script="purge_failure_stats", db_path=db_path, backup_path=target,
+            now=now, deleted=deleted,
+            filter={"all": args.all, "provider": args.provider,
+                    "error_type": args.error_type, "days": args.days},
+            groups=audit_groups, window=window))
     sync_hourly_guarded(conn, hours, doomed)
     conn.commit()
     # 打印同一个 now：人可直接把这两个数与预览的「共 N 条」对齐核对。
