@@ -81,6 +81,15 @@ def get_api_key_id() -> str | None:
     return _api_key_id.get()
 
 
+# 本次请求所属 Key 的配额窗口快照（出口 `x-ratelimit-*` 三件套的来源）挂在
+# `request.scope[RATE_LIMIT_SCOPE_KEY]` 上，值为 `key_quota.RateLimitWindow`，
+# 缺 key = 本次请求不该发这些头（无 Key 的 Playground、配额全关、只配 token/
+# 成本/并发）。**为什么不用 contextvar**：装配链里有 `BaseHTTPMiddleware`，端点
+# 在它 spawn 的子任务里跑，子任务里设的 contextvar 不会回流到外层的响应头
+# 中间件；scope 是同一个 dict，跨任务可见。
+RATE_LIMIT_SCOPE_KEY = "coding2api.rate_limit_window"
+
+
 # 当前请求使用的凭证 id（credentials.id）。executor 在每次调用上游前设置：
 # 出站代理按凭证分配（「一号一出口」，见 `provider/proxy.py`），provider 层
 # 读它选连接池。**只由 engine 层设置**（凭证来自调度器，不是客户端输入）。

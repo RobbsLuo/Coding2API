@@ -37,6 +37,7 @@ from ..compat.openai.request import InvalidRequest
 from ..engine.executor import NoHealthyCredential
 from ..key_quota import Lease, QuotaExceeded
 from ..provider.codebuddy.tools import ToolRejected
+from ..request_context import RATE_LIMIT_SCOPE_KEY
 from ..runtime_settings import blocked_webhook_host
 from .deps import ApiKeyPrincipal, Services, api_key_user, read_json_body
 from .endpoints import _CombinedLease, quota_exceeded_response
@@ -89,7 +90,8 @@ def _rejection(error: ToolRejected) -> JSONResponse:
                         content=error_payload(message, code, error.status))
 
 
-def _admit_quota(services: Services, principal: ApiKeyPrincipal) -> Lease:
+def _admit_quota(services: Services, principal: ApiKeyPrincipal,
+                 request: Request) -> Lease:
     """与聊天同一套两层配额（Key + 用户）；工具调用没有请求体可估 token。
 
     先 Key 后用户，用户级拒绝时归还 Key 级名额；与 `endpoints._admit_quota`
@@ -104,6 +106,11 @@ def _admit_quota(services: Services, principal: ApiKeyPrincipal) -> Lease:
     except QuotaExceeded:
         lease.release()
         raise
+    # 与聊天出口同一份 `x-ratelimit-*` 快照（同源同窗口），挂在 request.scope。
+    window = services.key_quota.rate_limit_window(
+        principal.key_id, principal.quota)
+    if window is not None:           # 无值即不发头，别塞一个 None 占位
+        request.scope[RATE_LIMIT_SCOPE_KEY] = window
     return _CombinedLease(lease, user_lease)
 
 
@@ -171,12 +178,12 @@ def _parsed_search(body: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _search_once(services: Services, principal: ApiKeyPrincipal,
-                       body: Any) -> dict[str, Any]:
+                       body: Any, request: Request) -> dict[str, Any]:
     """配额准入 + 选号检索：`/v1/tools/search` 与 `/v1/alpha/search` 同一条路径。"""
     if not isinstance(body, dict):
         raise InvalidRequest("request body must be a JSON object")
     args = _parsed_search(body)
-    lease = _admit_quota(services, principal)
+    lease = _admit_quota(services, principal, request)
     try:
         return await search_web(services, **args)
     finally:
@@ -268,7 +275,7 @@ def create_router(services: Services) -> APIRouter:
         """网页搜索：`{query, max_results?, allowed_domains?, blocked_domains?, freshness?}`。"""
         body = await read_json_body(request)
         try:
-            return await _search_once(services, principal, body)
+            return await _search_once(services, principal, body, request)
         except QuotaExceeded as error:
             return quota_exceeded_response(error)
         except ToolRejected as error:
@@ -285,7 +292,7 @@ def create_router(services: Services) -> APIRouter:
         body = await read_json_body(request)
         try:
             return _alpha_search_result(
-                await _search_once(services, principal, _alpha_search_body(body)))
+                await _search_once(services, principal, _alpha_search_body(body), request))
         except QuotaExceeded as error:
             return quota_exceeded_response(error)
         except ToolRejected as error:
@@ -314,7 +321,7 @@ def create_router(services: Services) -> APIRouter:
                                        or max_length <= 0):
             raise InvalidRequest("max_length must be a positive integer")
         try:
-            lease = _admit_quota(services, principal)
+            lease = _admit_quota(services, principal, request)
         except QuotaExceeded as error:
             return quota_exceeded_response(error)
         try:
