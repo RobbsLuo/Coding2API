@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-11
+
 ### Added
 
 - 三个清理脚本 `--apply` 补审计：`scripts/purge_failure_stats.py` / `cleanup_invalid_stats.py` / `cleanup_orphan_dim.py` 删除失败明细或孤儿汇总后，与删除同事务写一条 `audit_events`（动作 `stats.purge_failure` / `stats.cleanup_invalid` / `stats.cleanup_orphan_dim`，`actor` 记 `system:script:<脚本名>`，`detail` 统一为 `{filter, deleted, now, backup}` 四键，COD-184 又补了 `db` / `groups` / `range` / `script`），与解冻 `access_freeze` / 复活凭证同口径。此前库里不留任何痕迹，「失败面板为什么变好、成功率为什么变过」只能翻 shell 历史；预览与 dry-run 路径不写。README / TECHNICAL「回滚只能靠备份、无告知」的口径同步改为「`--apply` 会写审计」（COD-170）。
@@ -103,6 +105,7 @@
 - 登录限流、CSRF、请求体上限、Host 白名单；可选出站脱敏（`PRIVACY_RULES`）。
 - 登录与写操作留审计，凭证加密存储。
 
-[Unreleased]: https://github.com/RobbsLuo/Coding2API/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/RobbsLuo/Coding2API/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/RobbsLuo/Coding2API/releases/tag/v0.17.0
 [0.16.0]: https://github.com/RobbsLuo/Coding2API/releases/tag/v0.16.0
 [0.15.1]: https://github.com/RobbsLuo/Coding2API/releases/tag/v0.15.1

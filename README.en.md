@@ -69,7 +69,7 @@ docker compose exec coding2api python scripts/create_user.py admin --role admin
 
 > **macOS / Docker users**: `docker-compose.yml` puts data in the **named volume `coding2api-data`** (the VM's local ext4) by default. **Do not switch it back to a `./data:/app/data` bind mount** — SQLite on macOS's virtiofs shared mount corrupts the database (repeated `database disk image is malformed`; worst case the main DB header is zeroed out). See "Deployment notes".
 
-Pull the image: `docker compose pull` (or `docker pull ghcr.io/robbsluo/coding2api:v0.16.0`). The image ships both `linux/amd64` and `linux/arm64` layers, so Apple Silicon pulls native arm64 (no Rosetta). Pushing a `v*` tag to main runs `.github/workflows/publish.yml` → publishes `<tag>` + `:latest`. For https on a VPS with a public IP see "[Public deployment](#public-deployment-docker--caddy-automatic-https)".
+Pull the image: `docker compose pull` (or `docker pull ghcr.io/robbsluo/coding2api:v0.17.0`). The image ships both `linux/amd64` and `linux/arm64` layers, so Apple Silicon pulls native arm64 (no Rosetta). Pushing a `v*` tag to main runs `.github/workflows/publish.yml` → publishes `<tag>` + `:latest`. For https on a VPS with a public IP see "[Public deployment](#public-deployment-docker--caddy-automatic-https)".
 
 ## Users and roles
 
