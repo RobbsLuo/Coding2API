@@ -254,6 +254,10 @@ export const TEXT_EN: Record<string, string> = {
   "失败 {0} 次": "{0} failures",
   "客户端断连已从失败归因中排除：它与上游健康无关，不影响「谁最该修」排行与上游错误率告警。":
     "Client disconnects are excluded from failure attribution: they say nothing about upstream health, so they do not affect the \u201cwhat to fix first\u201d ranking or the upstream error-rate alert.",
+  "含账号单测失败行（来源标记 system:account_probe）：管理台「单测」按钮的结果也计入本排行，且没有探针维度可拆，排障时不要把一次单测失败当成渠道故障。":
+    "Includes account-probe failures (source marker system:account_probe): results of the admin probe button are counted here too and cannot be split out by a probe dimension, so do not read a single probe failure as a channel outage.",
+  "含账号单测失败行（来源标记 system:account_probe）：管理台「单测」按钮的结果也计入本趋势，且没有探针维度可拆，排障时不要把一次单测失败当成渠道故障。":
+    "Includes account-probe failures (source marker system:account_probe): results of the admin probe button are counted in this trend too and cannot be split out by a probe dimension, so do not read a single probe failure as a channel outage.",
   "最近失败": "Last failure",
   "平均耗时": "Avg latency",
   "平均延迟": "Avg latency",

@@ -79,6 +79,9 @@ describe("StatsPage 失败趋势", () => {
     const panel = screen.getByTestId("error-trend-panel");
     expect(within(panel).getByTestId("error-trend-notice"))
       .toHaveTextContent("聚合口径，不含逐行救援判定");
+    // COD-186：趋势不过滤探测行，界面须常显「含账号单测失败行」的来源标注
+    expect(within(panel).getByTestId("error-trend-probe-source"))
+      .toHaveTextContent("含账号单测失败行（来源标记 system:account_probe）");
     // 两个小时桶各一根柱，高度按最大值归一（9 → 100%，3 → 33%）
     const bars = within(panel).getAllByTestId(/^error-trend-bar-/);
     expect(bars).toHaveLength(2);
