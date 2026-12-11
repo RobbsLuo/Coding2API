@@ -723,6 +723,19 @@ def test_note_error_network_kind_is_zero_action():
     assert (out.cooling_until, out.err_count, out.disabled) == (None, 2, False)
     assert out.model_cooldowns is None
 
+def test_note_error_endpoint_kind_is_zero_action():
+    """端点级限流（TRAE 4011）不是账号的问题：不冷却、不累计。
+
+    按 OTHER 累计会「一条请求轮换 3 个号 × 3 轮 = 整池锁 10min」（issue #205），
+    而换号/重登对通路级拒绝全部无效。
+    """
+    from src.provider.base import NO_PENALTY_KINDS
+
+    assert ErrKind.ENDPOINT in NO_PENALTY_KINDS
+    out = Scheduler().note_error(cand(err_count=2), ErrKind.ENDPOINT, NOW)
+    assert (out.cooling_until, out.err_count, out.disabled) == (None, 2, False)
+    assert out.model_cooldowns is None
+
 def test_note_error_credit_cools_until_next_4am():
     """余额不足：冷却到次日签到时刻，而不是固定 12h。"""
     out = Scheduler().note_error(cand(), ErrKind.CREDIT, NOW)

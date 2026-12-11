@@ -523,6 +523,8 @@ describe("display helpers", () => {
     expect(usageErrorLabel("unclassified_error")).toBe("未归类异常");
     // provider 直接上报的「上游不认这个模型」：白名单里必须有，否则被静默置 NULL
     expect(usageErrorLabel("upstream_blocked")).toBe("上游封禁该模型");
+    // 端点级限流（TRAE 4011）：整条通路被限，与「额度耗尽」分开
+    expect(usageErrorLabel("endpoint_rate_limited")).toBe("渠道端点限流");
     expect(usageErrorLabel(null)).toBe("失败");
     expect(usageErrorLabel(undefined)).toBe("失败");
     // 后端新增枚举时前端不能显示空白：兜底文案带原值便于对照排查

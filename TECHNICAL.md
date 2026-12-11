@@ -68,9 +68,10 @@ class Usage:
 | `CONTEXT` | `11115 prompt is too long` | 同 REQUEST，统计独立成类 |
 | `CAPABILITY` | CodeArts `001001020` | 同 INVALID，统计独立成类 |
 | `NETWORK` | 本机网络 / DNS 失败 | 零动作，不惩罚凭证 |
+| `ENDPOINT` | 端点级限流 `4011` | 零动作（不冷却、不累计），命中即跳过整个渠道 |
 | `QUEUE` | `isQueued` / `RESOURCE_LIMIT` | 等 `retryAfterSeconds` 后原号重开 |
 
-`MODEL_SCOPED_KINDS = {MODEL, BLOCKED, CONCURRENCY}` 只写 `credential_model_cooldowns`；`NO_PENALTY_KINDS = {REQUEST, CONTEXT, NETWORK}`。账号级冷却出现 → 清该凭证模型级条目。
+`MODEL_SCOPED_KINDS = {MODEL, BLOCKED, CONCURRENCY}` 只写 `credential_model_cooldowns`；`NO_PENALTY_KINDS = {REQUEST, CONTEXT, NETWORK, ENDPOINT}`。账号级冷却出现 → 清该凭证模型级条目。
 
 | 上游信号 | CB | TRAE | Kilo | ErrKind |
 |---|---|---|---|---|
@@ -87,6 +88,7 @@ class Usage:
 | 限流 / 不存在 | 429 / 404 | 429 / 404 | — | SOFT |
 | 会话失效 | 401/403 | 401 | — | DEAD |
 | 服务端错误 | 5xx | 5xx | 500 | OTHER |
+| 端点级限流 | — | `code:4011`（HTTP 200 流内 / 非 2xx 信封） | — | ENDPOINT |
 | 请求自身无效 | 400 | 400（含 4001） | 400/404/422 | INVALID |
 
 - 回退链未出帧就用尽 → `invalid_request` 改判 400 JSON，含 11128 / 11115 / 11133 / 11135 / 11129 / 4001 语义。

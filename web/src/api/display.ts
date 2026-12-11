@@ -741,6 +741,7 @@ export type UsageErrorType =
   | "context_overflow"
   | "credential_unavailable"
   | "empty_output"
+  | "endpoint_rate_limited"
   | "image_format"
   | "invalid_request"
   | "model_capability"
@@ -769,6 +770,8 @@ export const USAGE_ERROR_LABEL: Record<UsageErrorType, string> = {
   context_overflow: "上下文超限",
   credential_unavailable: "凭证失效",
   empty_output: "上游零输出",
+  // 端点级限流（TRAE 4011）：整条通路被上游限流，换号/重登都无效
+  endpoint_rate_limited: "渠道端点限流",
   image_format: "图片格式不支持",
   invalid_request: "请求无效",
   model_capability: "模型不支持该形态",

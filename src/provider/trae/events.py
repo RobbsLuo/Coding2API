@@ -222,6 +222,13 @@ def classify_error_code(code: int | None) -> ErrKind:
     6004  = 模型不可用（MODEL）
     4001  = 参数/模型不可用（实测原文 "the param is invalid"）：换凭证没用，
             跳过该上游 —— 与 classify_status 的 400 分支同一结论。
+    4011  = 端点级限流（实测原文 "We're sorry, your requests have exceeded the
+            rate limit."，HTTP 200 + 流内 error 帧，无 Retry-After）：按整条
+            `llm_utils_chat` 通路对调用方整体拒绝，不是单个账号的额度问题
+            （同池零消耗的冷号同样被拒，见 issue #205）。按账号级 OTHER 累计
+            → 3 次锁 10min 会把整池号打空、并把人引向「重登 / 换号」这类无效
+            动作；这里判 ENDPOINT：零账号惩罚，命中即跳过该渠道（同渠道其余
+            号一次都不打）。换号/换模型都无效，只能等上游放开这条通路。
     """
     if code == 1005:
         return ErrKind.PLAN
@@ -231,6 +238,8 @@ def classify_error_code(code: int | None) -> ErrKind:
         return ErrKind.MODEL
     if code == 4001:
         return ErrKind.INVALID
+    if code == 4011:
+        return ErrKind.ENDPOINT
     return ErrKind.OTHER
 
 
@@ -241,6 +250,10 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
     14018/4008 都是配额耗尽 → CREDIT（等签到恢复）。
     """
     codes = business_codes(body.decode("utf-8", errors="replace"))
+    if 4011 in codes:
+        # 端点级限流：TRAE 正常走 HTTP 200 + 流内 error 帧，但同一拒绝也可能
+        # 出现在非 2xx 信封里（见 classify_error_code 的 4011 说明）。
+        return ErrKind.ENDPOINT
     if status == 402 or 14018 in codes or 4008 in codes:
         return ErrKind.CREDIT
     if 1005 in codes:

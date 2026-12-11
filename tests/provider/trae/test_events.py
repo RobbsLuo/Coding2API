@@ -66,6 +66,22 @@ def test_error_fixtures_classify_plan_and_other():
     assert other.error_code == 4001 and trae_events.classify_error_code(4001) is ErrKind.INVALID
     assert trae_events.classify_error_code(None) is ErrKind.OTHER
 
+def test_error_frame_4011_endpoint_rate_limit_is_endpoint():
+    """4011 = 端点级限流（issue #205）：整条通路被拒，不是账号额度/凭证问题。
+
+    HTTP 200 + 流内 error 帧、无 Retry-After；同池零消耗的冷号同样被拒。
+    分类必须是 ENDPOINT（零账号惩罚 + 跳过整个渠道），不能落 OTHER（累计 3 次
+    锁 10min 会把整池打空）。
+    """
+    frame = trae_events.SSEFrame(
+        event="error",
+        data='{"code":4011,"message":"We\'re sorry, your requests have exceeded '
+             'the rate limit. Please wait and try again later.","extra":null}')
+    event = trae_events.parse_frame(frame)
+    assert event.error_code == 4011
+    assert event.error_kind is ErrKind.ENDPOINT
+
+
 def test_error_frame_4008_quota_exhausted_is_credit():
     """4008 = "Your requests have exceeded the quota."：按配额耗尽处理（等签到恢复）。"""
     frame = trae_events.SSEFrame(
@@ -99,6 +115,8 @@ def test_classify_status_detects_1005_in_body():
     (402, b'{"code": "14018"}', ErrKind.CREDIT),
     (403, b'{"code": 4008, "message": "Your requests have exceeded the quota."}',
      ErrKind.CREDIT),                                # 配额耗尽：HTTP 形态同样判 CREDIT
+    (200, b'{"code": 4011, "message": "rate limit"}', ErrKind.ENDPOINT),
+    (429, b'{"code": 4011}', ErrKind.ENDPOINT),       # 4011 优先于 429 的通用 SOFT
 ])
 def test_classify_status_business_codes(status, body, expected):
     assert trae_events.classify_status(status, body) is expected
@@ -106,6 +124,7 @@ def test_classify_status_business_codes(status, body, expected):
 @pytest.mark.parametrize(("code", "expected"), [
     (1005, ErrKind.PLAN), (14018, ErrKind.CREDIT), (4008, ErrKind.CREDIT),
     (6004, ErrKind.MODEL), (4001, ErrKind.INVALID),
+    (4011, ErrKind.ENDPOINT),                           # 端点级限流：整条通路被拒
     (None, ErrKind.OTHER), (9999, ErrKind.OTHER),      # 未知码仍走 OTHER 兜底
 ])
 def test_classify_error_code_mapping(code, expected):

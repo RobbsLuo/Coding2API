@@ -70,7 +70,7 @@ MAX_ROTATE = 3
 # 冷却来源属于「上游点名恢复时刻」的分类：人工 `revive` **保留**这些冷却
 # （清掉只会立刻再撞一次上游），要强制清除须显式 `force=True`。
 # 不含 MODEL/BLOCKED/CONCURRENCY（模型级条目，revive 一律清）、REQUEST/CONTEXT/
-# NETWORK/UPSTREAM_PROTOCOL/CAPABILITY/QUEUE（零冷却）、OTHER（本地累计冷却，清掉无害）。
+# NETWORK/UPSTREAM_PROTOCOL/CAPABILITY/QUEUE/ENDPOINT（零冷却）、OTHER（本地累计冷却，清掉无害）。
 # 与 `note_error` 里写 `cooling_kind` 的分支必须同步：漏一处，该类的冷却
 # 就会被 revive 静默解掉。
 UPSTREAM_COOLDOWN_KINDS = frozenset({
@@ -519,6 +519,8 @@ class Scheduler:
                    > 0`）时降级为模型级 BLOCKED——那种 402 只说明该模型要额外购买
         SOFT    → 短冷却，不累计 err_count（防雪崩）
         OTHER   → 累计，达到阈值 → 中冷却
+        ENDPOINT → 零动作：端点级限流（TRAE 4011）不是账号的问题，不冷却、
+                    不累计，由 executor 跳过整个渠道（见 `_handle_endpoint`）
         MODEL / BLOCKED / CONCURRENCY → 只写 (凭证, 模型) 条目，不动账号级状态；
                            其中 CONCURRENCY 首枪 60s，**冷却到期后又被立刻打满**
                            才按命中链翻倍（封顶按渠道分档：默认 5min、长窗口渠道 30min，
