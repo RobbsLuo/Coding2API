@@ -942,6 +942,62 @@ def test_main_all_warns_about_content_rejected(db, capsys):
     assert _failed_rows(db_path) == 0
 
 
+@pytest.mark.parametrize("flags", [["--provider", "qoder"], ["--days", "7"]])
+def test_provider_or_days_apply_hitting_content_rejected_requires_yes(
+        db, capsys, flags):
+    """`--provider` / `--days` 实际命中 content_rejected：警示 + 需 --yes + 0 删除。
+
+    条件本身（`ok=0 AND provider=?` / `ok=0 AND ts>=?`）同样覆盖申诉凭证，
+    只看命令行参数会静默删掉它（COD-199）。
+    """
+    database, collector = db
+    _seed_content_rejected(collector)
+    db_path = Path(database.path)
+    database.close()
+    before = _failed_rows(db_path)
+
+    with pytest.raises(SystemExit) as excinfo:
+        PURGE.main(["--db", str(db_path), *flags, "--apply"])
+    assert excinfo.value.code == 2
+    captured = capsys.readouterr()
+    _assert_warning_has_three_elements(captured.err)
+    assert "需要 --yes" in captured.err
+    assert _failed_rows(db_path) == before, "没有二次确认就一条都不能删"
+    assert not list(db_path.parent.glob(f"{db_path.stem}-*.sqlite3")), \
+        "拒绝执行前不得产生备份稿"
+
+
+@pytest.mark.parametrize("flags", [["--provider", "qoder"], ["--days", "7"]])
+def test_provider_or_days_apply_with_yes_purges_hitting_rows(db, capsys, flags):
+    """带 `--yes` 才执行删除，并说明 access_freezes 计数未被清除。"""
+    database, collector = db
+    _seed_content_rejected(collector)
+    db_path = Path(database.path)
+    database.close()
+
+    assert PURGE.main(["--db", str(db_path), *flags, "--apply", "--yes"]) == 4
+    captured = capsys.readouterr()
+    _assert_warning_has_three_elements(captured.err)
+    assert "已删除 2 条明细" in captured.out
+    assert "access_freezes 计数仍保留" in captured.out
+    assert _failed_rows(db_path) == 0
+
+
+@pytest.mark.parametrize("flags", [["--provider", "qoder"], ["--days", "7"]])
+def test_provider_or_days_preview_hitting_content_rejected_warns(db, capsys, flags):
+    """预览不写库但照样警示：命中申诉凭证必须先告知，删除与否另说。"""
+    database, collector = db
+    _seed_content_rejected(collector)
+    db_path = Path(database.path)
+    database.close()
+
+    assert PURGE.main(["--db", str(db_path), *flags]) == 4
+    captured = capsys.readouterr()
+    _assert_warning_has_three_elements(captured.err)
+    assert "预览模式" in captured.out
+    assert _failed_rows(db_path) == 2
+
+
 def test_other_error_type_has_no_content_rejected_warning(db, capsys):
     """其他 error_type 行为与输出不变：不警示、不要求 `--yes`、无专项结尾行。"""
     database, collector = db
