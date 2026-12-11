@@ -114,7 +114,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 | 成本估算为下限 | 拿 0 冒充免费 / 猜价 | 匹配不到价表或未上报输入 token 就不计，`null` 显示 `—` |
 | 缓存写入（Anthropic `cache_creation_input_tokens`）单列并单独计价 | 并入全价 input / 用 1.25 倍系数硬编码 | 内部 `Usage.cache_creation_tokens` 与落库列同名，成本按价表 `cache_write` 单价算；价表缺该项时回落该模型 `input` 单价（不编系数）。上游不报就记 NULL / 0，不按 cached 比例推算；历史明细不回溯重算 |
 | TRAE 不报缓存时用可校准假定命中率（默认 0.95）估算积分，报表仍记 NULL | 把未上报当 0 / 直接标 0 命中 | 上游 2026-10 起 `cache_read_input_tokens` 恒 0 但缓存折扣仍生效；当 0 会把成本高估约一倍。比例由后台任务用 `credit_events` 余额差对 token 反解回写，既有实测依据又能随上游调价自愈 |
-| 批量审计只记一条汇总 | 逐条审计 | 50 个号是一次操作、一个意图 |
+| 批量审计只记一条汇总 | 逐条审计 | 50 个号是一次操作、一个意图；例外是批量签到——重置审计逐条落（`credential.reset_checkin_attempts`，含 actor 与凭证 id，COD-190/COD-204），计数没清到只能逐个观测 |
 | 窄屏表格卡片化改样式不改 DOM | 按视口渲染两套 JSX | 页面测试按 testid 断言，DOM 一变换语义就没了 |
 | 凭证页一个渠道一个组，后端不拆行 | 每条 token 一行 | `refresh_token` 一次性且绑定 `client_id` + DPoP 私钥，拆行会二次刷新并烧票 |
 | 登录后只对 officeAce 额外校验聊天凭据；`toggle enabled=true` 一并清硬禁用 | 所有渠道都在登录后探聊天 / 让启用与恢复严格分离 | officeAce 的额度/签到走控制面（临时 AK/SK）、聊天走不可续期的网关 Basic key，额度探测通过会掩盖网关 401；其他渠道登录下发的就是聊天凭据。硬禁用与软开关分两列易留 `enabled=1` 且 `disabled=1` 僵尸态，启用需让两列自洽（冷却仍归「恢复」） |

@@ -117,13 +117,17 @@ WEIGHT_MAX = 1000
 # 折中：限制同时在途的凭证数，既不打爆上游，也不至于让请求长时间挂住。
 BATCH_CONCURRENCY = 4
 
-# 批量动作 → 审计动作。探测 / 签到是只读语义（与单条端点一致，不写审计），
-# 只有真正改动凭证状态的 toggle / revive 落一条汇总流水。
+# 批量动作 → 审计动作。探测是只读语义（与单条端点一致，不写审计）；
+# toggle / revive 落一条汇总流水表达「一次操作、一个意图」；checkin 另有
+# `checkin_credential_once` 逐条写的重置审计（COD-190 / COD-204），这条汇总
+# 只标记「谁在什么时候批量签了到」。白名单与实现写入的 action 必须一致，
+# 否则批量路径的动作会被静默丢掉留痕。
 # 写入本身有兜底：审计落库失败只记 warning，不让整批操作返回 500
 # （逐条结果比留痕更重要，且变更此时已提交生效）。
 BATCH_AUDIT_ACTIONS = {
     "toggle": ACTION_CREDENTIAL_TOGGLE,
     "revive": ACTION_CREDENTIAL_REVIVE,
+    "checkin": ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS,
 }
 
 
@@ -278,7 +282,8 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
 
     `audit` / `actor` 给定时写一条 `credential.reset_checkin_attempts` 审计：
     detail 带被重置计数的前后值，事后可判断某个 worker 的计数是否根本没被
-    清到（COD-190 跨进程问题只能靠留痕观测）。
+    清到（COD-190 跨进程问题只能靠留痕观测）。单条与批量端点都传（COD-204），
+    批量因此每个成功重置的凭证各留一条，target 区分是哪条凭证。
     """
     # 重置作用域（COD-190/205）：签到计数是进程内 dict，多进程 / sidecar 部署下
     # 这里只清到本进程那一份，前端必须在成功提示里说明。**只在真调了重置钩子时
@@ -1012,8 +1017,10 @@ def create_router(services: Services) -> APIRouter:
                     provider, data = provider_for(credential_id, "checkin")
                     detail = await checkin_credential_once(
                         credentials, provider, data, credential_id, schedule_probe,
-                        services.checkin_events, language=language)
-                    # 审计已在逐条重置时落库（COD-190），这里不再重复。
+                        services.checkin_events, language=language,
+                        # 逐条落重置审计（COD-190 / COD-204）：批量入口曾漏传
+                        # audit/actor，计数没清到在流水里就完全不可观测。
+                        audit=services.audit, actor=principal.username)
                     return {"id": credential_id, "ok": bool(detail["ok"]), "detail": detail}
             except InvalidRequest as error:
                 # 凭证不存在 / 渠道不支持该能力：可预期的逐条失败，原因直接可读
@@ -1027,8 +1034,10 @@ def create_router(services: Services) -> APIRouter:
         language = resolve_language(request.headers.get("accept-language"))
         results = await asyncio.gather(*(run_one(credential_id) for credential_id in ids))
         succeeded = sum(1 for result in results if result["ok"])
-        # 审计只记一条汇总，不逐条落库：批量暂停 50 个号是一次操作、一个意图，
-        # 50 行审计会把流水刷成噪声，反而更难定位「谁在什么时候批量做了什么」。
+        # toggle / revive 只记一条汇总，不逐条落库：批量暂停 50 个号是一次操作、
+        # 一个意图，50 行流水会把噪声盖过信号。checkin 的重置审计由
+        # `checkin_credential_once` 逐条写（计数没清到要逐个观测），这条汇总
+        # 只补「谁在什么时候批量签了到」。
         # toggle 带上方向：暂停与取消暂停是同一动作名，不写方向就看不出意图。
         direction = f"（{'启用' if enabled else '暂停'}）" if action == "toggle" else ""
         audit_action = BATCH_AUDIT_ACTIONS.get(action)

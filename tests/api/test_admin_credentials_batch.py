@@ -3,7 +3,8 @@
 覆盖重点：
 - 逐条隔离（一条失败不影响其余条，不整批 400）；
 - 参数校验（未知动作 / 空 ids / 非法 ids / 超上限）→ 400；
-- 权限门槛（viewer 403）与审计（toggle/revive 落一条汇总，probe/checkin 不落）。
+- 权限门槛（viewer 403）与审计（toggle/revive 落一条汇总；checkin 除汇总外
+  由 `checkin_credential_once` 逐条重置审计，COD-204）；
 """
 
 from __future__ import annotations
@@ -115,11 +116,15 @@ def test_batch_checkin_passes_detail_and_schedules_probe(batch_app):
         time.sleep(0.02)
     assert stub.probed == ["called"]
 
-def test_batch_checkin_reset_hook_skips_audit_when_no_audit_repo(batch_app):
-    """批量签到同样先重置计数，但不落审计（`audit=None`）：批量只留汇总一条。
+def test_batch_checkin_records_reset_audit_per_credential(batch_app):
+    """批量签到与单条同口径：每个成功重置的凭证各留一条重置审计（COD-204）。
 
-    COD-190：重置作用域仍随每条 detail 下发（process_local），前端提示不靠审计。
+    COD-190：重置只对当前进程生效，计数没清到只能靠留痕观测；批量入口曾因
+    漏传 audit/actor 而完全不落库（注释还声称“已在逐条重置时落库”）。这里断言
+    逐条记录带 actor 与 credential id，另加一条带「批量 checkin」的汇总。
     """
+    from src.audit.actions import ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS
+
     app, client = batch_app
     credential_id = _add(app)
     reset_calls: list[dict] = []
@@ -134,6 +139,56 @@ def test_batch_checkin_reset_hook_skips_audit_when_no_audit_repo(batch_app):
                        json={"action": "checkin", "ids": [credential_id]}).json()
     assert body["results"][0]["ok"] is True
     assert body["results"][0]["detail"]["scope"] == "process_local"
+    assert len(reset_calls) == 1
+    rows = app.state.audit.query(action=ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS)
+    per_credential = [row for row in rows if row["target"] == credential_id]
+    assert len(per_credential) == 1
+    assert per_credential[0]["actor"] == "root"
+    # 另一条是批量意图的汇总（target=None），不是遗漏也不是重复计数
+    summary = [row for row in rows if row["target"] is None]
+    assert len(summary) == 1 and "批量 checkin" in summary[0]["detail"]
+
+
+def test_batch_checkin_failed_reset_leaves_no_success_audit(batch_app):
+    """重置失败/渠道无重置钩子时不写成功留痕：只留汇总，不伪造逐条记录。"""
+    app, client = batch_app
+    credential_id = _add(app)
+    app.state.executor._deps.providers["codebuddy"] = _StubProvider()
+
+    client.post("/api/credentials/batch",
+                json={"action": "checkin", "ids": [credential_id]})
+    rows = app.state.audit.query(action="credential.reset_checkin_attempts")
+    assert [row["target"] for row in rows] == [None]
+
+
+def test_checkin_without_audit_skips_reset_audit(batch_app):
+    """不传 audit 的调用方（内部复用 `checkin_credential_once`）不写重置审计。
+
+    `audit` / `actor` 是可选参数：批量端点现在传了（COD-204），但函数本身
+    必须能在没有审计仓储时照常重置计数 + 签到，故这里直连函数覆盖
+    `audit is None` 分支。
+    """
+    import asyncio
+
+    from src.api.admin_credentials import checkin_credential_once
+
+    app, _client = batch_app
+    credential_id = _add(app)
+    reset_calls: list[dict] = []
+
+    class _Resettable(_StubProvider):
+        def reset_checkin_attempts(self, data):
+            reset_calls.append(data)
+            return (("", 0), "")
+
+    provider = _Resettable()
+    app.state.services.registry["codebuddy"] = provider
+    provider = app.state.services.registry["codebuddy"]
+    data = app.state.credentials.credential_data(credential_id)
+    detail = asyncio.run(checkin_credential_once(
+        app.state.credentials, provider, data, credential_id,
+        lambda _id: None, app.state.services.checkin_events))
+    assert detail["ok"] is True
     assert len(reset_calls) == 1
     assert app.state.audit.query(action="credential.reset_checkin_attempts") == []
 
