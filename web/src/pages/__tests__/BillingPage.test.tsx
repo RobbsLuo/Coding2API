@@ -18,6 +18,14 @@ const REPORT = {
       requests: 12, ok_count: 11, input_tokens: 12000, output_tokens: 3000,
       cached_tokens: null, credit: null, cost_usd: 0.5, cost_cny: 3.6 },
   ],
+  models: [
+    { model: "gpt-4o-mini", requests: 12, ok_count: 11, input_tokens: 12000,
+      output_tokens: 3000, cached_tokens: null, credit: null, cost_usd: 0.5,
+      cost_cny: 3.6 },
+    { model: "unknown", requests: 1, ok_count: 0, input_tokens: 10,
+      output_tokens: 0, cached_tokens: null, credit: null, cost_usd: 0,
+      cost_cny: 0 },
+  ],
   totals: {
     requests: 12, input_tokens: 12000, output_tokens: 3000,
     cost_cny: 3.6, cost_usd: 0.5, success_rate: 11 / 12,
@@ -32,14 +40,37 @@ function mockFetch(payload: unknown = REPORT) {
 }
 
 describe("BillingPage", () => {
-  it("渲染汇总与两张表", async () => {
+  it("渲染汇总与三张表", async () => {
     mockFetch();
     renderPage(<BillingPage />);
     expect(await screen.findByTestId("billing-users")).toHaveTextContent("alice");
     expect(screen.getByTestId("billing-keys")).toHaveTextContent("ci");
+    expect(screen.getByTestId("billing-models")).toHaveTextContent("gpt-4o-mini");
+    expect(screen.getByTestId("billing-models")).toHaveTextContent("unknown");
     expect(screen.getByTestId("billing-totals")).toHaveTextContent("¥3.6");
     // 汇总里的成功率按百分比展示
     expect(screen.getByTestId("billing-totals")).toHaveTextContent("91.7%");
+  });
+
+  it("切到「按模型」维度只看模型表", async () => {
+    mockFetch();
+    renderPage(<BillingPage />);
+    await screen.findByTestId("billing-users");
+    await userEvent.click(screen.getByTestId("billing-dimension-model"));
+    expect(screen.getByTestId("billing-models")).toHaveTextContent("gpt-4o-mini");
+    // 切换是互斥视图：另外两张表不渲染，避免同一屏两套口径并列
+    expect(screen.queryByTestId("billing-users")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("billing-keys")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("billing-dimension-all"));
+    expect(screen.getByTestId("billing-users")).toBeInTheDocument();
+  });
+
+  it("旧后端不返回 models 时模型面板走空态", async () => {
+    const { models: _dropped, ...legacy } = REPORT;
+    mockFetch(legacy);
+    renderPage(<BillingPage />);
+    expect(await screen.findByTestId("billing-models"))
+      .toHaveTextContent("该月没有按模型的请求");
   });
 
   it("空数据时说明按 Key 聚合来自永久小时汇总", async () => {

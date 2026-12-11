@@ -554,6 +554,8 @@ export interface BillingRow {
   username?: string | null;
   api_key_id?: string;
   key_name?: string | null;
+  /** 模型维度的模型名（空 / 缺模型由后端归一成 `unknown`） */
+  model?: string | null;
   requests: number;
   ok_count: number;
   input_tokens: number;
@@ -573,6 +575,8 @@ export interface BillingReport {
   end: number;
   users: BillingRow[];
   keys: BillingRow[];
+  /** 按模型聚合（与 users / keys 同一账单周期与口径） */
+  models: BillingRow[];
   totals: {
     requests: number;
     input_tokens: number;

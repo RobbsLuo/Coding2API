@@ -512,6 +512,11 @@ export const TEXT_EN: Record<string, string> = {
 
   // ===== 账单页 =====
   "月度账单": "Monthly bill",
+  "该月没有按模型的请求": "No requests by model this month",
+  "模型维度与按人同口径（同一账期、同一探测排除），未识别模型归入 unknown。":
+    "The model dimension shares the by-user basis (same billing period, same probe exclusion); unrecognised models are grouped into unknown.",
+  "按用户、API Key 与模型汇总指定月份的请求、token 与成本；可导出 CSV 或 JSONL（三个维度同批行）。":
+    "Aggregates requests, tokens and cost for the selected month by user, API Key and model; export CSV or JSONL (all three dimensions in one file).",
   "按用户与 API Key 汇总指定月份的请求、token 与成本；可导出 CSV（按人）或 JSONL（逐条明细）。":
     "Aggregates requests, tokens and cost for the selected month by user and API Key; export CSV (by user) or JSONL (per-record details).",
   "账单月份": "Billing month",
