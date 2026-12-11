@@ -117,14 +117,14 @@ def test_main_preview_apply_and_idempotent(db, capsys):
     db_path = Path(database.path)
     database.close()
 
-    assert CLEANUP.main(["--db", str(db_path)]) == 0
+    assert CLEANUP.main(["--db", str(db_path)]) == 4
     out = capsys.readouterr().out
     assert "共 1 条孤儿失败数（1 组" in out
     assert "差 1" in out
     assert sqlite3.connect(str(db_path)).execute(
         "SELECT COUNT(*) FROM usage_hourly_dim").fetchone()[0] == 2
 
-    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 0
+    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 4
     out = capsys.readouterr().out
     assert "已删除 1 条汇总行" in out
     assert "清理后：汇总失败合计 0，明细 ok=0 合计 0，差 0" in out
@@ -133,15 +133,22 @@ def test_main_preview_apply_and_idempotent(db, capsys):
     assert CLEANUP.main(["--db", str(db_path)]) == 0
     out = capsys.readouterr().out
     assert "共 0 条孤儿失败数（0 组" in out
-    assert "没有需要清理的孤儿失败分组" in out
+    assert "结论：有数据·无需清理（no_matches，exit 0）" in out
+    assert "没有需要清理的孤儿失败分组" not in out
 
 
-def test_main_reports_empty_events_and_missing_db(db, tmp_path, capsys):
+def test_main_reports_empty_dataset_and_missing_db(db, tmp_path, capsys):
+    """空库 → 只读取证 + 「无数据·无法判定」exit 3（明细为空时孤儿无从判定）。"""
     database, _collector = db
     db_path = Path(database.path)
     database.close()
-    assert CLEANUP.main(["--db", str(db_path)]) == 0
-    assert "明细为空" in capsys.readouterr().out
+    before = db_path.stat()
+    assert CLEANUP.main(["--db", str(db_path)]) == 3
+    out = capsys.readouterr().out
+    assert f"取证：库 {db_path.resolve()}（{before.st_size} 字节" in out
+    assert "usage_events=0 行 / usage_hourly=0 行 / usage_hourly_dim=0 行" in out
+    assert "明细为空" in out
+    assert "结论：无数据·无法判定（empty_dataset，exit 3）" in out
     with pytest.raises(SystemExit):
         CLEANUP.main(["--db", str(tmp_path / "nope.sqlite3")])
 
@@ -168,7 +175,7 @@ def test_preview_does_not_touch_rollback_snapshot(db, tmp_path, capsys):
     before_stat = db_path.stat()
     before = hashlib.sha256(db_path.read_bytes()).hexdigest()
 
-    assert CLEANUP.main(["--db", str(db_path)]) == 0
+    assert CLEANUP.main(["--db", str(db_path)]) == 4
     out = capsys.readouterr().out
     assert "共 1 条孤儿失败数（1 组" in out
     assert "预览模式" in out
@@ -192,7 +199,7 @@ def test_preview_does_not_touch_wal_snapshot(db, tmp_path, capsys):
     db_path.chmod(0o644)
     before = hashlib.sha256(db_path.read_bytes()).hexdigest()
 
-    assert CLEANUP.main(["--db", str(db_path)]) == 0
+    assert CLEANUP.main(["--db", str(db_path)]) == 4
     assert "预览模式" in capsys.readouterr().out
     assert hashlib.sha256(db_path.read_bytes()).hexdigest() == before
     for path in tmp_path.glob("t.sqlite3*"):
@@ -209,7 +216,7 @@ def test_apply_keeps_write_mode_contract(db, tmp_path, capsys):
     db_path = _snapshot(tmp_path, journal="DELETE")
     db_path.chmod(0o644)
 
-    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 0
+    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 4
     assert "已删除 1 条汇总行" in capsys.readouterr().out
     assert stat.S_IMODE(db_path.stat().st_mode) == 0o600, "apply 路径保持收紧 0600"
     assert sqlite3.connect(str(db_path)).execute(
@@ -223,12 +230,12 @@ def test_apply_writes_one_audit_event_and_preview_does_not(db, capsys):
     db_path = Path(database.path)
     database.close()
 
-    assert CLEANUP.main(["--db", str(db_path)]) == 0
+    assert CLEANUP.main(["--db", str(db_path)]) == 4
     capsys.readouterr()
     assert sqlite3.connect(str(db_path)).execute(
         "SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
 
-    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 0
+    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 4
     capsys.readouterr()
     rows = [tuple(row) for row in sqlite3.connect(str(db_path)).execute(
         "SELECT actor, action, detail FROM audit_events")]
