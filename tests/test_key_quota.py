@@ -14,11 +14,13 @@ from src.key_quota import (
     KeyUsage,
     QuotaExceeded,
     RateLimitWindow,
+    attach_rate_limit_snapshot,
     format_reset,
     load_key_quota,
     parse_key_quota,
     quota_text,
 )
+from src.request_context import RATE_LIMIT_SCOPE_KEY
 
 # 一个固定的「某天中午」：北京时间 2026-10-18 12:00:00
 NOON = 1_792_296_000
@@ -376,3 +378,50 @@ def test_rate_limit_window_swallows_aggregation_failure():
 
     guard = KeyQuotaGuard(boom, now_fn=_Clock(NOON))
     assert guard.rate_limit_window("k1", KeyQuota(daily_requests=5)) is None
+
+
+class _StubServices:
+    """只有配额守卫的 Services 替身：快照函数只读 `key_quota` 这一个字段。"""
+
+    def __init__(self, guard: KeyQuotaGuard) -> None:
+        self.key_quota = guard
+
+
+class _StubRequest:
+    """只有 scope 的 Request 替身（本用例不调 request 的其它方法）。"""
+
+    def __init__(self) -> None:
+        self.scope: dict[str, object] = {}
+
+
+class _StubPrincipal:
+    """只有快照函数要读的两个字段的鉴权结果替身。"""
+
+    def __init__(self, quota: KeyQuota) -> None:
+        self.key_id = "k1"
+        self.quota = quota
+
+
+def test_attach_rate_limit_snapshot_writes_window_into_scope():
+    """有窗口：按 `rate_limit_window` 的原口径写进 request.scope，供头中间件读。"""
+    clock = _Clock()
+    guard = KeyQuotaGuard(now_fn=clock)
+    quota = KeyQuota(rpm=5)
+    guard.admit("k1", quota)
+    clock.now += 10
+    request = _StubRequest()
+
+    attach_rate_limit_snapshot(_StubServices(guard), _StubPrincipal(quota), request)
+
+    assert request.scope[RATE_LIMIT_SCOPE_KEY] == RateLimitWindow(5, 4, 50)
+
+
+def test_attach_rate_limit_snapshot_skips_scope_without_window():
+    """无窗口（只配 token/并发，算不出剩余请求数）：不写 key = 不发头，不塞 None。"""
+    request = _StubRequest()
+    quota = KeyQuota(tpm=100)
+
+    attach_rate_limit_snapshot(
+        _StubServices(KeyQuotaGuard()), _StubPrincipal(quota), request)
+
+    assert RATE_LIMIT_SCOPE_KEY not in request.scope

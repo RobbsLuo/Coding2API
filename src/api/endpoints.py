@@ -20,9 +20,8 @@ from ..config import Settings
 from ..engine.compress import estimate_messages
 from ..engine.executor import Executor, StreamSink
 from ..engine.sse import SSE_COMMENT
-from ..key_quota import Lease, QuotaExceeded
+from ..key_quota import Lease, QuotaExceeded, attach_rate_limit_snapshot
 from ..provider.base import aclose_stream
-from ..request_context import RATE_LIMIT_SCOPE_KEY
 from ..runtime_settings import RuntimeSettings
 from .deps import ApiKeyPrincipal, get_services, read_json_body
 from .streaming import respond_with_keepalive, respond_with_stream_start, with_keepalive
@@ -209,11 +208,8 @@ def _admit_quota(request: Request, principal: ApiKeyPrincipal,
         lease.release()              # 用户级拒绝不该占着 Key 的并发名额
         raise
     # 出口的 `x-ratelimit-*`：与上面判定同源同窗口（快照由响应头中间件在
-    # 发成功响应时读取）。算不出剩余请求数时不写这个 key = 不发头。
-    window = services.key_quota.rate_limit_window(
-        principal.key_id, principal.quota)
-    if window is not None:           # 无值即不发头，别塞一个 None 占位
-        request.scope[RATE_LIMIT_SCOPE_KEY] = window
+    # 发成功响应时读取），写快照的逻辑与工具出口共用一份。
+    attach_rate_limit_snapshot(services, principal, request)
     return _CombinedLease(lease, user_lease)
 
 
