@@ -294,6 +294,10 @@ class _KindRouting:
     `_route_kind` 只做两件事面：调用 `_handle_restricted` / `_handle_endpoint`
     并产出新的 `last_error`/`last_kind`/`attributed`；改哪个变量由调用方拿结果
     自己赋值（`last_error, last_kind = ...` 或 `last_kind = ...` 两种结算形态）。
+
+    `last_error` 是 `_route_kind` **包装后**的异常：流内信封（`Event`）在这里
+    统一变成 `UpstreamStreamError(event)`，调用方一律读它，不要就地重建——
+    否则同一字段会有两个产出点，两处是否等价只能靠人比对。
     """
     last_error: Exception
     last_kind: ErrKind
@@ -301,7 +305,7 @@ class _KindRouting:
 
 
 def _route_kind(kind: ErrKind, *, executor: Executor, provider_id: str,
-                credential_id: str, model: str, error: Exception,
+                credential_id: str, model: str, error: Exception | Event,
                 username: str, started: float, attributed: bool,
                 tried: set[str]) -> _KindRouting | None:
     """RESTRICTED / ENDPOINT 这两类「跳过整个渠道」的处置**唯一实现**。
@@ -314,23 +318,30 @@ def _route_kind(kind: ErrKind, *, executor: Executor, provider_id: str,
     返回 None = 该 kind 不归这里管（调用方继续走 REJECT / 普通错误分支）。
     日志与惩罚口径完全在 `_handle_restricted` / `_handle_endpoint` 内，本函数
     不新增任何可观察副作用。
+
+    `error` 的鸭子类型契约：既可能是异常（HTTP 错误 / 传输异常），也可能是
+    流式信封的 `Event`（流内 error 事件）。信封在这里统一包装成
+    `UpstreamStreamError(event)`——处置与 `last_error` 用的是**同一个**对象，
+    构造方式与消息文案与调用方原先就地重建时完全一致。
     """
+    wrapped: Exception = (UpstreamStreamError(error)
+                          if isinstance(error, Event) else error)
     if kind is ErrKind.RESTRICTED:
         # 账号被上游风控限制：同渠道其余号大概率同样被限，逐个换号只会在
         # 上游多留几条记录（见 _handle_restricted）
         attributed = executor._handle_restricted(
             provider_id=provider_id, credential_id=credential_id, model=model,
-            error=error, username=username, started=started,
+            error=wrapped, username=username, started=started,
             attributed=attributed, tried=tried)
     elif kind is ErrKind.ENDPOINT:
         # 端点级限流（TRAE 4011）：同渠道每个号都会回同一条，跳过整个渠道；
         # 零账号惩罚（见 _handle_endpoint）
         executor._handle_endpoint(
             provider_id=provider_id, credential_id=credential_id,
-            error=error, tried=tried)
+            error=wrapped, tried=tried)
     else:
         return None
-    return _KindRouting(last_error=error, last_kind=kind, attributed=attributed)
+    return _KindRouting(last_error=wrapped, last_kind=kind, attributed=attributed)
 
 
 class _StreamTimeout(Exception):
@@ -1659,7 +1670,7 @@ class Executor:
                         if routing is not None:
                             # RESTRICTED / ENDPOINT：跳过整个渠道（见 _route_kind）
                             attributed = routing.attributed
-                            last_error = UpstreamStreamError(event)
+                            last_error = routing.last_error
                             last_kind = routing.last_kind
                             broke_out = True
                             break

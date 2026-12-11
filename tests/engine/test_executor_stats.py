@@ -1411,14 +1411,18 @@ async def test_every_routing_site_shares_one_kind_disposition(
             # 抛错路径不可达，这里只为保持异步生成器形态
             yield failure  # pragma: no cover
 
-    # 入口探针：钉住「四个调用点都只经由这一份实现」，顺带记录返回的 last_kind
+    # 入口探针：钉住「四个调用点都只经由这一份实现」，顺带记录返回的
+    # last_kind / last_error——调用方必须原样读 `routing.last_error`，
+    # 不得就地重建（流式信封路径曾经自己 `UpstreamStreamError(event)`）
     routed: list[tuple[ErrKind, ErrKind]] = []
+    routed_errors: list[Exception] = []
     original = executor_module._route_kind
 
     def spy(kind_arg: ErrKind, **kwargs):
         outcome = original(kind_arg, **kwargs)
         assert outcome is not None
         routed.append((kind_arg, outcome.last_kind))
+        routed_errors.append(outcome.last_error)
         return outcome
 
     monkeypatch.setattr(executor_module, "_route_kind", spy)
@@ -1440,6 +1444,56 @@ async def test_every_routing_site_shares_one_kind_disposition(
     assert [e["error_type"] for e in collector.events] == [error_type]
     cooling = [c for c in credentials.candidates() if c.cooling_until is not None]
     assert len(cooling) == cooled
+
+    # 包装职责在 `_route_kind`：流式信封在这里变成 `UpstreamStreamError`，
+    # 异常原样透出；调用点直接读 `routing.last_error`，两处必须同源。
+    from src.compat.openai.errors import UpstreamStreamError
+
+    assert len(routed_errors) == 1
+    latest = routed_errors[0]
+    if isinstance(failure, Event):
+        assert isinstance(latest, UpstreamStreamError)
+        assert latest.event is failure
+        assert str(latest) == str(UpstreamStreamError(failure))
+    else:
+        assert latest is failure      # 异常不包第二层
+
+
+def test_route_kind_wraps_stream_event_and_passes_exception_through(repo):
+    """`_route_kind` 的 error 形参同时接受异常与流式事件，包装结果唯一。
+
+    流式事件不是 `Exception`：注解写实为 `Exception | Event`，包装由本函数
+    负责（`UpstreamStreamError(event)`，构造方式与原调用点就地重建一致，
+    `last_error` 与交给 `_handle_*` 的是同一个对象）。
+    """
+    from src.compat.openai.errors import UpstreamStreamError
+    from src.engine.executor import Executor, ExecutorDeps, _route_kind
+    from src.engine.scheduler import Scheduler
+
+    credentials, _db = repo
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    event = Event(kind=EventKind.ERROR, error_kind=ErrKind.RESTRICTED,
+                  error_code=11140, error_message="restricted")
+    executor = Executor(ExecutorDeps(
+        providers={}, credentials=credentials, scheduler=Scheduler(),
+        default_model="glm-5.2"))
+    kwargs = {
+        "executor": executor, "provider_id": "trae",
+        "credential_id": credentials.candidates()[0].credential_id,
+        "model": "glm-5.2", "username": "u", "started": 0.0,
+        "attributed": False, "tried": set(),
+    }
+
+    by_event = _route_kind(ErrKind.ENDPOINT, error=event, **kwargs)
+    by_exception = _route_kind(ErrKind.ENDPOINT,
+                               error=RuntimeError("boom"), **kwargs)
+
+    assert by_event is not None and by_exception is not None
+    # 流式事件 → 统一包装；异常 → 原样透出（不包第二层）
+    assert isinstance(by_event.last_error, UpstreamStreamError)
+    assert by_event.last_error.event is event
+    assert str(by_event.last_error) == str(UpstreamStreamError(event))
+    assert type(by_exception.last_error) is RuntimeError
 
 
 def test_endpoint_limited_helpers_ignore_errors_without_kind():
