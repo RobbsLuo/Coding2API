@@ -14,6 +14,7 @@ import json
 import logging
 import math
 import time
+from typing import Any
 
 import httpx
 from fastapi import APIRouter, Depends, Request
@@ -26,6 +27,7 @@ from ..audit.actions import (
     ACTION_CREDENTIAL_LIMITS,
     ACTION_CREDENTIAL_LOGIN_SECRET,
     ACTION_CREDENTIAL_PIN,
+    ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS,
     ACTION_CREDENTIAL_REVIVE,
     ACTION_CREDENTIAL_SWITCH_ACCOUNT,
     ACTION_CREDENTIAL_TAGS,
@@ -254,7 +256,9 @@ async def probe_credential_once(credentials, provider, data, credential_id: str)
 
 async def checkin_credential_once(credentials, provider, data, credential_id: str,
                                   schedule_probe, checkin_events,
-                                  language: str = "zh") -> dict:
+                                  language: str = "zh",
+                                  audit: Any | None = None,
+                                  actor: str = "") -> dict:
     """签到一条凭证，返回对外响应体（单条与批量共用）。
 
     **上游失败是正常结果，不是异常**：账号被禁用 / 登录过期 / 限流都是上游
@@ -271,14 +275,30 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
     `language` 决定**对外 message** 的语言（COD-43）：响应体是正常结果、不走全局
     错误处理器，故本地化必须在这里做，单条与批量端点才口径一致。审计落库的
     message 仍存中文原文——审计日志不随界面语言变。
+
+    `audit` / `actor` 给定时写一条 `credential.reset_checkin_attempts` 审计：
+    detail 带被重置计数的前后值，事后可判断某个 worker 的计数是否根本没被
+    清到（COD-190 跨进程问题只能靠留痕观测）。
     """
+    # 重置作用域随结果下发（COD-190）：签到计数是进程内 dict，多进程 / sidecar
+    # 部署下这里只清到本进程那一份，前端必须在成功提示里说明，否则「点了没
+    # 反应」会被当成 bug 复报。
+    reset_scope = getattr(provider, "checkin_reset_scope", None) or "process_local"
     try:
         # 人工签到是显式意图：先清掉 provider 的当日自动尝试计数（如小浣熊侧车
         # 的每日试领上限），否则「自动试满 + 手动再点」会一直回「次数已用完」。
         # 可选钩子，按 `getattr` 约定跳过未实现的渠道（同 tasks/checkin 的 checkin_scope）。
         reset_attempts = getattr(provider, "reset_checkin_attempts", None)
         if callable(reset_attempts):
-            reset_attempts(data)
+            before = reset_attempts(data)
+            if audit is not None:
+                logger.info("重置签到计数 %s：%s（%s）", credential_id, before, reset_scope)
+                audit.record(
+                    actor=actor, action=ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS,
+                    target=credential_id,
+                    detail=f"重置签到尝试计数（{reset_scope}）："
+                           f"attempts {before[0]} → (\"\", 0)，"
+                           f"login_rejected {before[1] or '无'} → 无")
         with credential_scope(credential_id):
             result = await provider.checkin(data)
     except Exception as error:  # noqa: BLE001 - 上游失败 → 失败结果，非 500
@@ -307,6 +327,8 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
     return {"ok": result.ok, "credit": result.credit, "code": result.code,
             "message": localize(result.message, code, language),
             "already_checked_in": result.already_checked_in,
+            # 重置作用域：前端在成功提示里显式告知「仅当前进程生效」
+            "scope": reset_scope,
             # 渠道可选的活动状态（连续天数/今日积分）；无此能力的渠道为 None
             "status": result.status}
 
@@ -905,7 +927,8 @@ def create_router(services: Services) -> APIRouter:
         return await checkin_credential_once(
             credentials, provider, data, credential_id, schedule_probe,
             services.checkin_events,
-            language=resolve_language(request.headers.get("accept-language")))
+            language=resolve_language(request.headers.get("accept-language")),
+            audit=services.audit, actor=principal.username)
 
     @router.post("/api/credentials/batch")
     async def batch_credentials(payload: dict, request: Request,
@@ -983,6 +1006,7 @@ def create_router(services: Services) -> APIRouter:
                     detail = await checkin_credential_once(
                         credentials, provider, data, credential_id, schedule_probe,
                         services.checkin_events, language=language)
+                    # 审计已在逐条重置时落库（COD-190），这里不再重复。
                     return {"id": credential_id, "ok": bool(detail["ok"]), "detail": detail}
             except InvalidRequest as error:
                 # 凭证不存在 / 渠道不支持该能力：可预期的逐条失败，原因直接可读

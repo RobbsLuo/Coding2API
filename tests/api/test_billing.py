@@ -172,6 +172,8 @@ def test_billing_csv_exports_users_and_audits(billing_env):
     text = response.text
     assert text.startswith("\ufeff")            # Excel 中文表头不乱码
     assert "dimension,username,key,model,requests" in text
+    # 列尾相邻追加「写入缓存」：既有列位不动，紧跟 cached_tokens 之后
+    assert "cached_tokens,cache_creation_tokens,credit,cost_cny" in text
     assert "bob" in text
     # 三个维度共用一个文件：user / key / model 各一行（口径同页面）
     lines = [line for line in text.splitlines() if line]
@@ -192,6 +194,8 @@ def test_billing_jsonl_exports_same_rows_as_page(billing_env):
     rows = [json.loads(line) for line in response.text.splitlines() if line]
     assert [row["dimension"] for row in rows] == ["user", "user", "key", "model"]
     assert {row["model"] for row in rows if row["dimension"] == "model"} == {"m"}
+    # 写入缓存的列与 CSV 表头一一对应（空值照样发字段，列结构固定）
+    assert all("cache_creation_tokens" in row for row in rows)
     assert sum(row["requests"] for row in rows if row["dimension"] == "model") == 2
     assert response.headers["X-Export-Row-Count"] == "4"
     audit = app.state.audit.query(limit=20)

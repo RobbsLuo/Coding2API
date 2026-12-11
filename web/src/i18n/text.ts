@@ -401,6 +401,7 @@ export const TEXT_EN: Record<string, string> = {
   "输入": "Input",
   "输出": "Output",
   "命中": "Hit",
+  "写入": "Write",
   "命中率": "Hit rate",
   "首字": "TTFB",
   "成功数": "Successes",
@@ -773,10 +774,13 @@ export const TEXT_EN: Record<string, string> = {
   "探测成功：剩余 {0} / {1}": "Probe OK: {0} / {1} remaining",
   "探测失败：{0}（健康度保持为「未探测」）": "Probe failed: {0} (health stays “not probed”)",
   "签到成功，获得 {0} 积分": "Checked in, earned {0} credits",
+  "（签到计数重置仅对当前进程生效；多进程部署需重启签到 worker 才彻底清空）":
+    "(attempt counter reset applies to this process only; on multi-process deployments restart the check-in worker to clear it fully)",
   "活跃上报失败：{0}": "Activity report failed: {0}",
   "今日签到（北京时间）：已签 {0} / {1}，失败 {2}，未签 {3}。失败原因见行内「签到记录」。": "Today's check-in (Beijing time): {0} / {1} done, {2} failed, {3} pending. See the inline “Check-in records” for failure reasons.",
   "今日签到（北京时间）：已签 {0} / {1}，未签 {2}（任务未轮到也算未签）。": "Today's check-in (Beijing time): {0} / {1} done, {2} pending (not yet run also counts as unchecked).",
   "命中 {0} · 输入 {1}": "Hit {0} · Input {1}",
+  " · 写入 {0}": " · Write {0}",
   // 健康度 / 额度语义 / 时间线 / 告警规则：表的取值是中文源串，渲染点再过一次 tr()
   "未探测": "Not probed",
   "无探测": "No probe",

@@ -745,6 +745,11 @@ class RaccoonProvider:
         default_factory=dict, init=False, repr=False)
 
     id: str = "raccoon"
+    #: 人工重置签到计数的作用域：进程内 dict 只能清本进程（见
+    #: `reset_checkin_attempts`），对外响应体与前端提示按此文案展示。
+    checkin_reset_scope: ClassVar[str] = (
+        "process_local：仅清当前进程的签到尝试计数；多进程 / sidecar 部署下"
+        "需重启对应签到 worker 才彻底清空")
     #: 出口是原生 OpenAI `chat/completions`：引擎据此在流式请求出站前补
     #: `stream_options.include_usage=true`（上游只在该字段存在时才回 usage，
     #: 见 `raccoon/events.py` 模块注释）。声明见
@@ -872,19 +877,28 @@ class RaccoonProvider:
             message="需在网页端手动领取每日积分"
                     "（未配置自动领取侧车或凭证未存手机号/密码）")
 
-    def reset_checkin_attempts(self, credential_data: dict) -> None:
+    def reset_checkin_attempts(self, credential_data: dict) -> tuple[tuple[str, int], str]:
         """管理台「立即签到」前清零当日的侧车尝试计数与「登录被拒」标记。
 
         `_BRIDGE_MAX_ATTEMPTS_PER_DAY` 是给**自动**签到防「密码登录轰炸」用的；
         人工点击是显式意图，且用户往往正是刚改过密码才来点，理应能立即重试。
-        只清进程内状态（与重启语义一致），不碰上游。
+        不碰上游。
+
+        **仅清本进程状态**（COD-190）：`_bridge_attempts` / `_bridge_login_rejected`
+        是进程内 dict，多进程 / sidecar 部署下管理台与签到 worker 若不在同一
+        进程，这里清不到对侧那份计数，「次数已用完」仍可能复现——需重启对应
+        签到 worker 才彻底清空。跨进程共享状态是独立议题（不引入 Redis / 广播）。
+
+        返回 `((日期, 次数), 登录被拒日期)` 的重置前快照（无记录为空串 / 0），
+        供调用方写审计：事后能判断是否还有另一进程在计数。
         """
         credential = RaccoonCredential.from_dict(credential_data)
         key = credential.uid or credential.phone
         if not key:
-            return
-        self._bridge_attempts.pop(key, None)
-        self._bridge_login_rejected.pop(key, None)
+            return (("", 0), "")
+        attempts = self._bridge_attempts.pop(key, ("", 0))
+        rejected = self._bridge_login_rejected.pop(key, "")
+        return attempts, rejected
 
     async def _claim_via_bridge(self, credential: RaccoonCredential,
                                 now: datetime) -> CheckinResult | None:

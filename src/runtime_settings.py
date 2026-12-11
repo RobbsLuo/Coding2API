@@ -190,6 +190,11 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
     HotSetting("quota_expiry_secondary_window_seconds", int, "到期积分次窗口（秒）",
                "主窗口打平（含都为 0）时才参与比较；主窗口 ≤0 时本项自动失效。",
                minimum=0, group="affinity"),
+    HotSetting("cost_routing_enabled", bool, "成本优先选号",
+               "开启后在同一健康档同分凭证之间按最近窗口内的实测单位价升序选号"
+               "（便宜者优先，样本不足的排在有数据之后，credential_id 仍为兜底）；"
+               "默认关闭 = 排序键与改动前逐字节一致。数据源是 usage_events 已有的"
+               " cost_usd 与 token 列，不加表不加列、不做积分换算。", group="affinity"),
     HotSetting("latency_routing_enabled", bool, "延迟优先选号",
                "开启后在同一健康档同分凭证之间按最近窗口内的 p50 延迟升序选号"
                "（快者优先，样本不足的排在有样本之后，credential_id 仍为兜底）；"
@@ -986,6 +991,10 @@ class RuntimeSettings:
     @property
     def quota_expiry_secondary_window_seconds(self) -> int:
         return int(self.get("quota_expiry_secondary_window_seconds"))
+
+    @property
+    def cost_routing_enabled(self) -> bool:
+        return bool(self.get("cost_routing_enabled"))
 
     @property
     def latency_routing_enabled(self) -> bool:

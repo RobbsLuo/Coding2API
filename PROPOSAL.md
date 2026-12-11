@@ -62,7 +62,9 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 
 选号顺序：**手动 pin**（绝对过滤，不是同档提权）→ **免费优先**（`credit_rate == 0`，`None` 不算免费；x0 会被实测扣费校准）→ **在途最少**（并发拆分，静态指标会全压同一个号）→ **到期额度两级**（36h 主窗口，7 天次窗口）→ **健康度三态**（`known > unknown > exhausted`，探测失败算 0 分会让其永远轮不到）→ **延迟档（可选，默认关）** → 剩余积分 → `credential_id` 稳定。
 
-**延迟档**（`LATENCY_ROUTING_ENABLED`，默认 false）：同健康档同分内按最近窗口内 **p50 延迟升序**，只读 `usage_events` 已有的 `latency_ms`（仅 `ok=1` 成功行），按模型 + 凭证聚合（`src/engine/latency.py`），窗口 `LATENCY_WINDOW_SECONDS`（默认 1800）与样本阈值 `LATENCY_MIN_SAMPLES`（默认 5）可热更；样本不足视为无数据、排在有样本之后，`credential_id` 仍为最终兜底；聚合结果 30s 进程内缓存。关闭时排序键逐字节不变。cost-based 路由留作后续。
+**延迟档**（`LATENCY_ROUTING_ENABLED`，默认 false）：同健康档同分内按最近窗口内 **p50 延迟升序**，只读 `usage_events` 已有的 `latency_ms`（仅 `ok=1` 成功行），按模型 + 凭证聚合（`src/engine/latency.py`），窗口 `LATENCY_WINDOW_SECONDS`（默认 1800）与样本阈值 `LATENCY_MIN_SAMPLES`（默认 5）可热更；样本不足视为无数据、排在有样本之后，`credential_id` 仍为最终兜底；聚合结果 30s 进程内缓存。关闭时排序键逐字节不变。
+
+**成本档**（`COST_ROUTING_ENABLED`，默认 false）：同健康档同分内、在延迟档之前按**最近窗口内实测单位价升序**（便宜者优先），只读 `usage_events` 已有的 `cost_usd` 与 token 列（仅 `ok=1` 成功行），按模型 + 凭证聚合（`src/engine/cost.py`），单位价 = Σ`cost_usd` / Σ(`input_tokens` + `output_tokens`)；窗口、样本阈值、30s 缓存与延迟档常量对齐，样本不足视为无数据、排在有数据之后，`credential_id` 仍为最终兜底。不改 `estimate_cost_usd` 计价口径、不做积分换算；关闭时排序键逐字节不变。
 
 **冷却必须分两层**：`429 + 6004` 是「此模型在当前账号用超」，`400/404 + 11102` 是「当前账号没此模型」；一律记账号级 → 一次模型级限流踢掉整号。故账号级写 `cooling_until`（带来源 `cooling_kind`，`revive` 默认保留上游点名的限流 / 额度类），模型级另建 `credential_model_cooldowns`；账号级冷却出现时清该凭证模型级条目，防「切模型」绕过。
 

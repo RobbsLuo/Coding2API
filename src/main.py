@@ -110,6 +110,7 @@ from .db.repo import (
 )
 from .db.response_session_repo import ResponseSessionRepository
 from .engine.affinity import ConversationAffinity
+from .engine.cost import CostRanking, cost_rows
 from .engine.executor import Executor, ExecutorDeps
 from .engine.half_open import HalfOpenGuard
 from .engine.inflight import InflightGuard
@@ -192,6 +193,7 @@ from .webapp.handlers import register_exception_handlers
 from .webapp.limits import BodySizeLimitMiddleware
 from .webapp.log_buffer import LogBuffer, detach_root_handler, sync_root_handler
 from .webapp.logging import configure_logging
+from .webapp.rate_limit_headers import RateLimitHeadersMiddleware
 from .webapp.request_id import RequestIdMiddleware
 from .webapp.security import host_allowed, security_middleware
 from .webapp.upstream_headers import UpstreamHeadersMiddleware
@@ -910,6 +912,11 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     model_probes = ModelProbeRepository(db)
     limit_guard = LimitGuard(limits_repo,
                              lambda since: day_usage(db, since=since))
+    # 成本档（默认关闭）：聚合最近窗口内 usage_events 已有列的实测单位价，
+    # 供调度器在同一健康档同分凭证之间做「便宜者优先」。窗口/阈值与延迟档
+    # 对齐（同一组常量），开关现读运行态覆盖层；带 30s 短 TTL 缓存。
+    cost_ranking = CostRanking(
+        lambda since, model: cost_rows(db, since, model))
     # 延迟档（默认关闭）：聚合最近窗口内 usage_events 已有列的 p50 延迟，
     # 供调度器在同一健康档同分凭证之间做「快者优先」。窗口/阈值/开关全部
     # 现读运行态覆盖层，管理台改完下一请求即生效；带 30s 短 TTL 缓存。
@@ -1007,6 +1014,12 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                                      limits=limit_guard,
                                      inflight=inflight_guard,
                                      half_open=half_open_guard,
+                                     # 成本档：聚合层常驻注入，开关每次选号现读
+                                     # （管理台热更后下一个请求即生效）；关闭时
+                                     # 排序键不变
+                                     cost=cost_ranking,
+                                     cost_enabled=lambda: (
+                                         runtime.cost_routing_enabled),
                                      # 延迟档：聚合层常驻注入，开关每次选号现读
                                      # （管理台热更后下一个请求即生效）；关闭时
                                      # 排序键不变
@@ -1479,6 +1492,10 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     # 未处理异常就地回 500 并带上这两个头（ServerErrorMiddleware 在本层之外）。
     app.add_middleware(UpstreamHeadersMiddleware,
                        enabled=lambda: bool(runtime.expose_upstream_headers))
+    # Key 配额余量响应头（`x-ratelimit-limit/remaining/reset-requests`）：
+    # 快照由 /v1 配额准入处写进请求上下文，这里只负责在成功响应上发头；
+    # 无快照（Playground / 配额全关）不发，并剥离上游同名头。
+    app.add_middleware(RateLimitHeadersMiddleware)
     # 请求 ID 必须比 BodySizeLimitMiddleware 更外层：请求体超限时后者自己造
     # 413 响应（不经过更内层的 security），只有最外层才能保证**任何**响应
     # （含 413 / Host 校验 400）都带上 X-Request-ID。

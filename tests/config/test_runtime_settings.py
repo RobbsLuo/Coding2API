@@ -780,3 +780,13 @@ def test_trae_assumed_cache_ratio_reaches_client_and_runner(admin_app):
     assert trae_client._assumed_cache_ratio() == 0.61       # noqa: SLF001
     assert runner._cache_ratio_interval == 90 * 60           # noqa: SLF001
     assert "cache_ratio" in {item["key"] for item in runner.task_status()}
+
+
+def test_cost_routing_enabled_defaults_off_and_hot_reloads():
+    """成本档开关：默认关闭，写入后运行态立即生效（无需重启）。"""
+    runtime = RuntimeSettings(_base(), MemoryStore())
+    assert runtime.cost_routing_enabled is False
+    runtime.set("cost_routing_enabled", True)
+    assert runtime.cost_routing_enabled is True
+    runtime.set("cost_routing_enabled", False)
+    assert runtime.cost_routing_enabled is False

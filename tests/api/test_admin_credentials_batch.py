@@ -115,6 +115,29 @@ def test_batch_checkin_passes_detail_and_schedules_probe(batch_app):
         time.sleep(0.02)
     assert stub.probed == ["called"]
 
+def test_batch_checkin_reset_hook_skips_audit_when_no_audit_repo(batch_app):
+    """批量签到同样先重置计数，但不落审计（`audit=None`）：批量只留汇总一条。
+
+    COD-190：重置作用域仍随每条 detail 下发（process_local），前端提示不靠审计。
+    """
+    app, client = batch_app
+    credential_id = _add(app)
+    reset_calls: list[dict] = []
+
+    class _Resettable(_StubProvider):
+        def reset_checkin_attempts(self, data):
+            reset_calls.append(data)
+            return (("", 0), "")
+
+    app.state.executor._deps.providers["codebuddy"] = _Resettable()
+    body = client.post("/api/credentials/batch",
+                       json={"action": "checkin", "ids": [credential_id]}).json()
+    assert body["results"][0]["ok"] is True
+    assert body["results"][0]["detail"]["scope"] == "process_local"
+    assert len(reset_calls) == 1
+    assert app.state.audit.query(action="credential.reset_checkin_attempts") == []
+
+
 def test_batch_checkin_failure_keeps_ok_false(batch_app):
     app, client = batch_app
     credential_id = _add(app)

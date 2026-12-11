@@ -147,6 +147,8 @@ export function tokenCell(row: UsageEventRow) {
     <Tip content={
       tr("输入 {0} · 输出 {1}", [formatCompact(row.input_tokens), formatCompact(row.output_tokens)])
       + tr(" · 命中 {0} · 命中率 {1}{2}", [hitText, rate, cacheNote])
+      // 缓存写入不开阺命中率，但抬高成本，悬停里单独给一行。
+      + tr(" · 写入 {0}", [formatCompact(row.cache_creation_tokens ?? null)])
     }>
       <span className="tabular-nums">
         {formatCompact(row.input_tokens)} / {formatCompact(row.output_tokens)}

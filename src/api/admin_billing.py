@@ -37,7 +37,8 @@ from .deps import Services, principal_from_request, request_ip
 # `username` / `key` / `model` 三列只在各自的维度上有值，其余留空。
 BILLING_HEADERS: tuple[str, ...] = (
     "dimension", "username", "key", "model", "requests", "ok_count",
-    "input_tokens", "output_tokens", "cached_tokens", "credit", "cost_cny",
+    "input_tokens", "output_tokens", "cached_tokens", "cache_creation_tokens",
+    "credit", "cost_cny",
     "success_rate",
 )
 
