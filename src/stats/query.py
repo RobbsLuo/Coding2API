@@ -310,6 +310,11 @@ EVENT_SORT_COLUMNS: dict[str, str] = {
 _GROUP_KEYS = frozenset({"provider", "model", "username", "credential_id",
                         "api_key_id"})
 
+# 月度账单的模型维度分组表达式：空 / 空白模型名归一成单行 `unknown`。
+# 只在 SQL 的 GROUP BY 里归一（不在 Python 里事后改名）：这样真叫 `unknown`
+# 的模型与空模型落在同一个桶，不会出现两行同名。
+_MODEL_GROUP_EXPR = "COALESCE(NULLIF(TRIM(model), ''), 'unknown')"
+
 # CSV 导出单次上限：明细只留一个保留期，但全量导出（几万行）会一次性拉进内存并
 # 撑爆响应。超上限时明确告知「被截断、请收窄条件」，而不是静默给半份文件。
 EXPORT_MAX_ROWS = 10000
@@ -993,7 +998,8 @@ class StatsQuery:
                       since: int | None = None, until: int | None = None,
                       sort: str | None = None,
                       order: str | None = None,
-                      table: str = "usage_hourly") -> list[dict[str, Any]]:
+                      table: str = "usage_hourly",
+                      key_expr: str | None = None) -> list[dict[str, Any]]:
         """在小时汇总上按 `key` 列聚合（渠道 / 模型 / 用户 / 凭证 / Key 共用）。
 
         `table`：凭证与 Key 维度读 `usage_hourly_dim`（多带那三个维度列），
@@ -1007,6 +1013,10 @@ class StatsQuery:
         凭证维度额外带出 `provider`（`MAX(provider)`）：同一凭证跨渠道时取字典序
         最大的那个，仅用于画 icon，不参与统计口径。凭证被硬删除后调用方仍能据此
         回退显示原渠道（见 `_attach_credential_names`）。
+
+        `key_expr`：分组表达式覆盖（默认就是 `key` 列）。只有月度账单的模型维度
+        用它把「无模型」的空串归一成 `unknown`（哨兵行不该单独成行）；分位值仍
+        按 `key` 列关联明细，空模型行因此没有分位——账单不读分位，不受影响。
         """
         if key not in _GROUP_KEYS:
             raise ValueError(f"非法分组键: {key!r}")
@@ -1031,9 +1041,10 @@ class StatsQuery:
         join, join_params = _percentile_join(key, where=pct_clause, params=pct_params)
         provider_expr = ("MAX(provider) AS provider" if key == "credential_id"
                          else "NULL AS provider")
+        group_expr = key_expr or key
         rows = self._db.connect().execute(
             f"""
-            SELECT {key} AS group_key, COALESCE(SUM(requests), 0) AS requests,
+            SELECT {group_expr} AS group_key, COALESCE(SUM(requests), 0) AS requests,
                    COALESCE(SUM(ok_count), 0) AS ok_count,
                    COALESCE(SUM(input_tokens), 0) AS input_tokens,
                    COALESCE(SUM(output_tokens), 0) AS output_tokens,
@@ -1054,7 +1065,7 @@ class StatsQuery:
                    {_speed_columns()}
             FROM {table}
             {join}
-            {where} GROUP BY {key} ORDER BY {_group_order(sort, order)}
+            {where} GROUP BY {group_expr} ORDER BY {_group_order(sort, order)}
             """, [*join_params, *params]).fetchall()
         return self._annotate_assumed(
             [self._group_row(row, key, ("provider",) if key == "credential_id" else ())
@@ -1096,17 +1107,25 @@ class StatsQuery:
                                   sort=sort, order=order)
 
     def billing(self, *, start: int, end: int) -> dict[str, Any]:
-        """月度账单：按人 + 按 Key 两套聚合 + 总计（时间窗 `[start, end)`）。
+        """月度账单：按人 / 按 Key / 按模型三套聚合 + 总计（窗口 `[start, end)`）。
 
-        两套都读小时汇总（永久保留）：按人读 `usage_hourly`，按 Key 读
-        `usage_hourly_dim`（多带 `api_key_id` 维度）。**跨月账单不再受明细保留期
-        影响**——这是全维度汇总表存在的理由（此前超出明细保留期的月份会变空）。
-        行里补 `key_name`（api_keys.name，空串保持空串）与本 Key 的归属用户，
-        便于对账时不需要再查出 Key 是谁的。
+        三套都读小时汇总（永久保留）：按人读 `usage_hourly`，按 Key 读
+        `usage_hourly_dim`（多带 `api_key_id` 维度），按模型读 `usage_hourly` 的
+        `model` 列（同一个账单周期过滤、同一个 `_exclude_probes` 口径）。**跨月
+        账单不再受明细保留期影响**——这是全维度汇总表存在的理由（此前超出明细
+        保留期的月份会变空）。行里补 `key_name`（api_keys.name，空串保持空串）
+        与本 Key 的归属用户，便于对账时不需要再查出 Key 是谁的。
+
+        模型维度把空 / 空白模型名归一成单行 `unknown`（`_MODEL_GROUP_EXPR`）：
+        选号阶段就失败、上游没回模型的请求也要算进账单，否则按模型合计会小于
+        按人合计。归一发生在 SQL 的 GROUP BY 里，所以真叫 `unknown` 的模型与
+        空模型合并成同一行，不会出现两行同名。
         """
         users = self._group_hourly("username", since=start, until=end)
         keys = self._group_hourly("api_key_id", since=start, until=end,
                                   table="usage_hourly_dim")
+        models = self._group_hourly("model", since=start, until=end,
+                                    key_expr=_MODEL_GROUP_EXPR)
         ownership = {
             row["id"]: (row["username"], row["name"])
             for row in self._db.connect().execute(
@@ -1126,7 +1145,7 @@ class StatsQuery:
         ok_count = sum(row["ok_count"] for row in users)
         totals["success_rate"] = (
             round(ok_count / totals["requests"], 4) if totals["requests"] else None)
-        return {"users": users, "keys": keys, "totals": totals,
+        return {"users": users, "keys": keys, "models": models, "totals": totals,
                 "start": start, "end": end}
 
     def by_credential(self, *, username: str | None = None,

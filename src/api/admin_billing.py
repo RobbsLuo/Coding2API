@@ -1,4 +1,4 @@
-"""月度账单：按人 / 按 Key 聚合 + CSV / JSONL 导出。
+"""月度账单：按人 / 按 Key / 按模型聚合 + CSV / JSONL 导出。
 
 管理面端点（`require_operator`）：账单天然是池级数据，viewer 拿不到——
 与明细导出同口径。时间窗按**服务器本地时区**的整月计算（运维看的「10 月账单」
@@ -6,10 +6,12 @@
 
 三种格式共用同一份查询结果：
 
-- `json`（默认）：`{month, start, end, users, keys, totals}`，前端页面直接渲染；
-- `csv`：按人汇总，带 BOM（Excel 打开中文表头不乱码）；
-- `jsonl`：该月**逐条明细**（一行一个 JSON 对象），便于下游账务系统二次聚合。
-  明细只保留一个保留期（默认 45 天），更早的月份会得到空文件——这是保留策略，不是 bug。
+- `json`（默认）：`{month, start, end, users, keys, models, totals}`，前端直接渲染；
+- `csv`：三个维度各一行（`dimension` 列区分 `user` / `key` / `model`），带 BOM
+  （Excel 打开中文表头不乱码）；
+- `jsonl`：与 CSV **同一批行**（一个聚合行一个 JSON 对象），便于下游账务系统
+  按 `dimension` 二次聚合。逐条明细导出仍在 `GET /api/stats/events`，账单不再
+  重复提供——否则「导出与页面一致」不成立（明细行数与表格行数必然不等）。
 
 导出同样写审计（与 `GET /api/stats/events?format=csv` 一致）：谁在什么时候
 把哪个月的账单拉走了。
@@ -30,10 +32,13 @@ from ..compat.openai.request import InvalidRequest
 from ..stats.csv import CSV_BOM, csv_line, format_cell
 from .deps import Services, principal_from_request, request_ip
 
-# 账单 CSV 的列（与前端表格列同源；顺序固定，下游按列名解析而不是按位置）
+# 账单 CSV 的列（与前端表格列同源；顺序固定，下游按列名解析而不是按位置）。
+# `dimension` 区分维度（user / key / model）：三个维度共用一个文件，
+# `username` / `key` / `model` 三列只在各自的维度上有值，其余留空。
 BILLING_HEADERS: tuple[str, ...] = (
-    "username", "requests", "ok_count", "input_tokens", "output_tokens",
-    "cached_tokens", "credit", "cost_cny", "success_rate",
+    "dimension", "username", "key", "model", "requests", "ok_count",
+    "input_tokens", "output_tokens", "cached_tokens", "credit", "cost_cny",
+    "success_rate",
 )
 
 
@@ -66,15 +71,35 @@ def _cell(value: object) -> str:
     return format_cell(value)
 
 
-def _users_csv(users: list[dict]) -> Iterator[str]:
+def _report_rows(report: dict) -> list[dict]:
+    """账单三个维度的行拍平成一串（CSV / JSONL 共用，顺序：人 → Key → 模型）。
+
+    每行带 `dimension`：`username` / `api_key_id` / `model` 只在各自的维度上有
+    值，其余留空——下游按 `dimension` 一列就能把同一文件还原成三张表，且行数
+    与金额合计跟页面三个表格完全对得上（导出即页面，不另算一套口径）。
+
+    Key 维度补一个 `key` 列（昵称；没有昵称时用 ID 前 12 位，与页面显示同口径），
+    否则 CSV 里只剩一个看不出是谁的 ID。
+    """
+    rows = [{**row, "dimension": "user"} for row in report["users"]]
+    rows += [{**row, "dimension": "key",
+              "key": row.get("key_name") or (row.get("api_key_id") or "")[:12] or None}
+             for row in report["keys"]]
+    rows += [{**row, "dimension": "model"} for row in report["models"]]
+    return rows
+
+
+def _report_csv(rows: list[dict]) -> Iterator[str]:
     yield CSV_BOM + csv_line(list(BILLING_HEADERS))
-    for row in users:
+    for row in rows:
         yield csv_line([_cell(row.get(column)) for column in BILLING_HEADERS])
 
 
-def _events_jsonl(rows: list[dict]) -> Iterator[str]:
+def _report_jsonl(rows: list[dict]) -> Iterator[str]:
+    """聚合行 → JSONL：字段与 CSV 列一一对应（空列也照发，列结构才固定）。"""
     for row in rows:
-        yield json.dumps(row, ensure_ascii=False) + "\n"
+        yield json.dumps({column: row.get(column) for column in BILLING_HEADERS},
+                         ensure_ascii=False) + "\n"
 
 
 def create_router(services: Services) -> APIRouter:
@@ -93,30 +118,27 @@ def create_router(services: Services) -> APIRouter:
         current = time.strftime("%Y-%m", time.localtime(now))
         chosen = month or current
         start, end = month_range(chosen)
-        if format == "jsonl":
-            rows = services.stats_query.export_events(since=start, until=end)
+        report = services.stats_query.billing(start=start, end=end)
+        if format in ("csv", "jsonl"):
+            rows = _report_rows(report)
+            kind = format.upper()
             services.audit.record(
                 actor=principal.username, action=ACTION_DATA_EXPORT,
-                target="billing", detail=f"JSONL 账单 {chosen} {len(rows)} 行",
+                target="billing", detail=f"{kind} 账单 {chosen} {len(rows)} 行",
                 ip=request_ip(request, services.settings))
+            if format == "csv":
+                return StreamingResponse(
+                    _report_csv(rows), media_type="text/csv; charset=utf-8",
+                    headers={
+                        "Content-Disposition": f'attachment; filename="billing-{chosen}.csv"',
+                        "X-Export-Row-Count": str(len(rows)),
+                        "Cache-Control": "no-store",
+                    })
             return StreamingResponse(
-                _events_jsonl(rows), media_type="application/x-ndjson; charset=utf-8",
+                _report_jsonl(rows), media_type="application/x-ndjson; charset=utf-8",
                 headers={
                     "Content-Disposition": f'attachment; filename="billing-{chosen}.jsonl"',
                     "X-Export-Row-Count": str(len(rows)),
-                    "Cache-Control": "no-store",
-                })
-        report = services.stats_query.billing(start=start, end=end)
-        if format == "csv":
-            services.audit.record(
-                actor=principal.username, action=ACTION_DATA_EXPORT,
-                target="billing",
-                detail=f"CSV 账单 {chosen} {len(report['users'])} 人",
-                ip=request_ip(request, services.settings))
-            return StreamingResponse(
-                _users_csv(report["users"]), media_type="text/csv; charset=utf-8",
-                headers={
-                    "Content-Disposition": f'attachment; filename="billing-{chosen}.csv"',
                     "Cache-Control": "no-store",
                 })
         return {"month": chosen, **report}

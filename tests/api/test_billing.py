@@ -120,6 +120,49 @@ def test_billing_csv_escapes_formula_injection_in_username(billing_env):
     assert record["cached_tokens"] == ""
 
 
+def test_billing_includes_model_dimension_same_period(billing_env):
+    """模型维度用同一账期 / 同一口径：各维度金额合计与整体一致。"""
+    _app, client, _key = billing_env
+    month = _month_of(1_790_000_000)
+    body = client.get("/api/billing", params={"month": month}).json()
+    models = {row["model"]: row for row in body["models"]}
+    assert list(models) == ["m"]
+    assert models["m"]["requests"] == body["totals"]["requests"] == 2
+    assert models["m"]["input_tokens"] == body["totals"]["input_tokens"]
+    # 跨维度恒等式：按人 / 按模型的请求数与金额合计必须相同
+    assert (sum(row["requests"] for row in body["users"])
+            == sum(row["requests"] for row in body["models"]))
+
+
+def test_billing_groups_blank_model_as_unknown(billing_env):
+    """无模型（选号阶段就失败）归入单行 unknown，不能被丢掉。"""
+    app, client, _key = billing_env
+    app.state.stats_collector.record(
+        username="root", provider="trae", model="", ok=False,
+        error_type="no_healthy_credential", now=1_790_000_300)
+    app.state.stats_collector.rollup_hourly()
+    month = _month_of(1_790_000_000)
+    body = client.get("/api/billing", params={"month": month}).json()
+    models = {row["model"]: row for row in body["models"]}
+    assert models["unknown"]["requests"] == 1
+    assert sum(row["requests"] for row in body["models"]) == body["totals"]["requests"] == 3
+
+
+def test_report_rows_falls_back_to_key_id_slice():
+    """Key 行没有昵称时用 ID 前 12 位；两者都没有时留空（不编造占位）。"""
+    from src.api.admin_billing import _report_rows
+
+    rows = _report_rows({
+        "users": [{"username": "root"}],
+        "keys": [{"api_key_id": "key_123456789abc", "key_name": ""},
+                 {"api_key_id": "", "key_name": None}],
+        "models": [{"model": "m"}],
+    })
+    assert [row["dimension"] for row in rows] == ["user", "key", "key", "model"]
+    assert rows[1]["key"] == "key_12345678"
+    assert rows[2]["key"] is None
+
+
 def test_billing_csv_exports_users_and_audits(billing_env):
     app, client, _key = billing_env
     month = _month_of(1_790_000_000)
@@ -128,21 +171,29 @@ def test_billing_csv_exports_users_and_audits(billing_env):
     assert response.headers["content-type"].startswith("text/csv")
     text = response.text
     assert text.startswith("\ufeff")            # Excel 中文表头不乱码
-    assert "username,requests" in text
+    assert "dimension,username,key,model,requests" in text
     assert "bob" in text
+    # 三个维度共用一个文件：user / key / model 各一行（口径同页面）
+    lines = [line for line in text.splitlines() if line]
+    assert sum(1 for line in lines if line.startswith("user,")) == 2
+    assert sum(1 for line in lines if line.startswith("key,")) == 1
+    assert sum(1 for line in lines if line.startswith("model,")) == 1
+    assert response.headers["X-Export-Row-Count"] == str(len(lines) - 1)
     audit = app.state.audit.query(limit=20)
     assert any("CSV 账单" in row["detail"] for row in audit)
 
 
-def test_billing_jsonl_exports_events(billing_env):
+def test_billing_jsonl_exports_same_rows_as_page(billing_env):
+    """JSONL 与 CSV / 页面同一批聚合行：一行一个维度行，字段与 CSV 列一致。"""
     app, client, _key = billing_env
     month = _month_of(1_790_000_000)
     response = client.get("/api/billing", params={"month": month, "format": "jsonl"})
     assert response.status_code == 200
-    lines = [line for line in response.text.splitlines() if line]
-    assert len(lines) == 2
-    assert all(json.loads(line)["model"] == "m" for line in lines)
-    assert response.headers["X-Export-Row-Count"] == "2"
+    rows = [json.loads(line) for line in response.text.splitlines() if line]
+    assert [row["dimension"] for row in rows] == ["user", "user", "key", "model"]
+    assert {row["model"] for row in rows if row["dimension"] == "model"} == {"m"}
+    assert sum(row["requests"] for row in rows if row["dimension"] == "model") == 2
+    assert response.headers["X-Export-Row-Count"] == "4"
     audit = app.state.audit.query(limit=20)
     assert any("JSONL 账单" in row["detail"] for row in audit)
 

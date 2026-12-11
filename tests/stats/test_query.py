@@ -1553,6 +1553,24 @@ def test_by_credential_excludes_rows_without_credential(stats):
     assert [row["credential_id"] for row in rows] == ["c1"]
 
 
+def test_billing_models_follow_same_window_and_normalize_unknown(stats):
+    """模型维度同窗口同口径；空模型与真叫 unknown 的模型合并成同一行。"""
+    collector, query = stats
+    now = int(time.time())
+    collector.record(username="u", provider="trae", model="m", ok=True,
+                     input_tokens=10, now=now)
+    collector.record(username="u", provider="trae", model="", ok=False,
+                     error_type="no_healthy_credential", now=now)
+    collector.record(username="u", provider="trae", model="unknown", ok=True,
+                     input_tokens=1, now=now)
+    billing = query.billing(start=now - 3600, end=now + 3600)
+    models = {row["model"]: row for row in billing["models"]}
+    assert set(models) == {"m", "unknown"}
+    assert models["unknown"]["requests"] == 2
+    assert sum(row["requests"] for row in billing["models"]) \
+        == billing["totals"]["requests"] == 3
+
+
 def test_group_hourly_rejects_unknown_table(stats):
     """汇总表名是 SQL 拼接位：白名单外必须显式报错。"""
     import pytest as _pytest
