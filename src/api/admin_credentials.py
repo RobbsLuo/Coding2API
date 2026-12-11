@@ -280,12 +280,14 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
     detail 带被重置计数的前后值，事后可判断某个 worker 的计数是否根本没被
     清到（COD-190 跨进程问题只能靠留痕观测）。
     """
-    # 重置作用域随结果下发（COD-190）：签到计数是进程内 dict，多进程 / sidecar
-    # 部署下这里只清到本进程那一份，前端必须在成功提示里说明，否则「点了没
-    # 反应」会被当成 bug 复报。
-    reset_scope = getattr(provider, "checkin_reset_scope", None) or "process_local"
+    # 重置作用域（COD-190/205）：签到计数是进程内 dict，多进程 / sidecar 部署下
+    # 这里只清到本进程那一份，前端必须在成功提示里说明。**只在真调了重置钩子时
+    # 才下发**——没有 `reset_checkin_attempts` 的渠道（codebuddy / TRAE）什么都
+    # 没重置，下发 process_local 会让前端弹出「仅本进程生效」的假提示。
+    reset_scope: str | None = None
+    # COD-202：审计留痕挪到 provider.checkin 之后并单独兜住，重置的前后值先存在
+    # 这里（`None` = 没调钩子 → 不写这条审计）。
     reset_before = None
-    reset_done = False
     try:
         # 人工签到是显式意图：先清掉 provider 的当日自动尝试计数（如小浣熊侧车
         # 的每日试领上限），否则「自动试满 + 手动再点」会一直回「次数已用完」。
@@ -293,7 +295,9 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
         reset_attempts = getattr(provider, "reset_checkin_attempts", None)
         if callable(reset_attempts):
             reset_before = reset_attempts(data)
-            reset_done = True
+            # 调了钩子才确定作用域：声明了 `checkin_reset_scope` 的渠道按其枚举，
+            # 未声明的仍按进程内存语义默认 process_local（钩子都是清进程内状态）。
+            reset_scope = getattr(provider, "checkin_reset_scope", None) or "process_local"
         with credential_scope(credential_id):
             result = await provider.checkin(data)
     except Exception as error:  # noqa: BLE001 - 上游失败 → 失败结果，非 500
@@ -307,11 +311,13 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
             trigger="manual")
         return {"ok": False, "credit": None, "code": None,
                 "message": localize(f"签到失败：{reason}", "checkin_failed", language),
-                "already_checked_in": False, "status": None}
+                "already_checked_in": False, "status": None,
+                # 响应结构稳定：失败分支同样带 scope（未拿到结果 → None）
+                "scope": None}
     # 审计留痕放到签到结果确定之后，并单独兜住（COD-202）：审计库抖动只该损失
     # 留痕，不能把「计数已清空、上游签到其实没发起」改判成「签到失败」——口径
     # 同批量端点（审计落库失败不吞掉操作结果，只 warning）。
-    if reset_done and audit is not None:
+    if reset_before is not None and audit is not None:
         try:
             logger.info("重置签到计数 %s：%s（%s）", credential_id, reset_before, reset_scope)
             audit.record(
@@ -336,7 +342,8 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
     return {"ok": result.ok, "credit": result.credit, "code": result.code,
             "message": localize(result.message, code, language),
             "already_checked_in": result.already_checked_in,
-            # 重置作用域：前端在成功提示里显式告知「仅当前进程生效」
+            # 重置作用域枚举：`process_local` = 本次真调了重置钩子且只清本进程；
+            # 未调钩子为 None，前端据此不弹「仅对当前进程生效」提示。
             "scope": reset_scope,
             # 渠道可选的活动状态（连续天数/今日积分）；无此能力的渠道为 None
             "status": result.status}

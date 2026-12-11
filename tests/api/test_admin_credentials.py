@@ -73,10 +73,10 @@ def test_credential_probe_and_checkin_endpoints(admin_client):
     assert probe.json()["probed"] is True
     checkin = client.post(f"/api/credentials/{credential_id}/checkin")
     assert checkin.status_code == 200
+    # 该桩没有 reset_checkin_attempts 钩子 → 什么都没重置，不下发 scope（COD-205）
     assert checkin.json() == {"ok": True, "credit": 5, "code": 0, "message": "ok",
                               "already_checked_in": False, "status": None,
-                              # 重置作用域随结果下发（COD-190）：前端提示「仅本进程」
-                              "scope": "process_local"}
+                              "scope": None}
     assert client.post("/api/credentials/ghost/probe").status_code == 400
     assert client.post("/api/credentials/ghost/checkin").status_code == 400
 
@@ -121,13 +121,44 @@ def test_manual_checkin_resets_provider_daily_attempts(admin_client):
     assert "2026-11-04", "3" in rows[0]["detail"]
 
 
-def test_checkin_scope_absent_provider_defaults_to_process_local(admin_client):
-    """未声明 `checkin_reset_scope` 的渠道仍下发 process_local（不返回 null）。
+def test_checkin_scope_null_when_provider_has_no_reset_hook(admin_client):
+    """无 `reset_checkin_attempts` 钩子的渠道（codebuddy / TRAE）不该下发 scope。
 
-    前端拿 `scope` 决定是否追加「仅当前进程生效」提示，缺字段会静默不提示。
+    COD-205：没重置任何东西还下发 process_local，前端会弹「签到计数重置仅对
+    当前进程生效」的假提示——对用户撒谎。这里断言显式 null（结构稳定）。
     """
     app, client = admin_client
     app.state.services.registry["codebuddy"] = _StubCodeBuddy()
+    credential_id = app.state.credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "t"})
+    response = client.post(f"/api/credentials/{credential_id}/checkin")
+    assert response.status_code == 200
+    assert response.json()["scope"] is None
+    assert "process_local" not in response.text
+    assert "仅" not in response.text
+
+
+def test_checkin_scope_defaults_to_enum_for_declaring_provider(admin_client):
+    """有钩子但未声明 `checkin_reset_scope` 的渠道 → 默认枚举 process_local。
+
+    钩子清的必定是进程内状态，故默认值仍是 process_local；但只在调过钩子后
+    才下发，且值必须是纯枚举（不含中文）。
+    """
+    app, client = admin_client
+
+    class Resettable:
+        id = "codebuddy"
+
+        async def probe_quota(self, _data):
+            return Quota(remaining=1, total=1, probed_at=1)
+
+        def reset_checkin_attempts(self, _data):
+            return (("", 0), "")
+
+        async def checkin(self, _data):
+            return CheckinResult(ok=True, credit=1, code=0, message="ok")
+
+    app.state.services.registry["codebuddy"] = Resettable()
     credential_id = app.state.credentials.add(
         provider="codebuddy", credential_data={"bearer_token": "t"})
     response = client.post(f"/api/credentials/{credential_id}/checkin")
@@ -163,6 +194,8 @@ def test_credential_checkin_upstream_error_is_failed_result_not_500(admin_client
     body = response.json()
     assert body["ok"] is False
     assert body["already_checked_in"] is False
+    # 失败分支同样显式返回 scope=null，响应结构稳定（COD-205）
+    assert body["scope"] is None
     # 403 → 「凭证失效，需要重新登录」；且不得回显上游原文
     assert body["message"] == "签到失败：credential_rejected"
     assert "账号已被禁用" not in body["message"]
