@@ -1,0 +1,67 @@
+"""Key 配额余量的出口响应头（`x-ratelimit-*` 三件套，纯 ASGI）。
+
+OpenAI 生态客户端（openai-python 的 `max_retries` 退避、多数 IDE 插件的
+「剩余额度」展示）读这三个头：`limit-requests`（窗口上限）、
+`remaining-requests`（本窗口剩余请求数）、`reset-requests`（距窗口重置的
+时长字符串，如 `45s` / `1m30s`）。缺失时它们只能按固定间隔盲退避，池子
+接近耗尽时反而加剧撞墙。
+
+快照由配额准入处（`api/endpoints._admit_quota` / `api/tools._admit_quota`）
+按 `key_quota` 现读的口径写进 `request.scope`（见 `request_context`）；本中间件
+只负责发头：
+
+- **只发成功响应**（status < 400）：失败响应的 `Retry-After` 语义不变（429
+  仍由 `handlers`/`quota_exceeded_response` 给），不混两种语义；
+- 没快照就不发：无 Key 的 Playground 会话、Key 配额全关、只配 token/成本/
+  并发（算不出「剩余请求数」）都不发，避免把假数字给客户端当真值；
+- 上游/中间盒若回了同名头一并剥离：否则出现两个值，且值不可信。
+
+流式的时点：响应头在首帧就绪时发出，快照在准入阶段就写好，所以流式与非
+流式同源同窗口。
+
+注册位置：与 `UpstreamHeadersMiddleware` 同层（`RequestIdMiddleware` 内侧），
+只处理 `http` scope。
+"""
+
+from __future__ import annotations
+
+from ..key_quota import format_reset
+from ..request_context import RATE_LIMIT_SCOPE_KEY
+
+LIMIT_HEADER = b"x-ratelimit-limit-requests"
+REMAINING_HEADER = b"x-ratelimit-remaining-requests"
+RESET_HEADER = b"x-ratelimit-reset-requests"
+_MANAGED_HEADERS = (LIMIT_HEADER, REMAINING_HEADER, RESET_HEADER)
+
+
+def _quota_headers(window) -> list[tuple[bytes, bytes]]:
+    return [
+        (LIMIT_HEADER, str(window.limit).encode("latin-1")),
+        (REMAINING_HEADER, str(window.remaining).encode("latin-1")),
+        (RESET_HEADER, format_reset(window.reset_seconds).encode("latin-1")),
+    ]
+
+
+class RateLimitHeadersMiddleware:
+    """按请求上下文里的配额快照给成功响应补 `x-ratelimit-*` 三个头。"""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_rate_limit(message):
+            if message["type"] == "http.response.start":
+                window = scope.get(RATE_LIMIT_SCOPE_KEY)
+                headers = [(key, value)
+                           for key, value in message.get("headers", [])
+                           if key.lower() not in _MANAGED_HEADERS]
+                if window is not None and message["status"] < 400:
+                    headers.extend(_quota_headers(window))
+                message["headers"] = headers
+            await send(message)
+
+        await self.app(scope, receive, send_with_rate_limit)

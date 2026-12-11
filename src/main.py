@@ -193,6 +193,7 @@ from .webapp.handlers import register_exception_handlers
 from .webapp.limits import BodySizeLimitMiddleware
 from .webapp.log_buffer import LogBuffer, detach_root_handler, sync_root_handler
 from .webapp.logging import configure_logging
+from .webapp.rate_limit_headers import RateLimitHeadersMiddleware
 from .webapp.request_id import RequestIdMiddleware
 from .webapp.security import host_allowed, security_middleware
 from .webapp.upstream_headers import UpstreamHeadersMiddleware
@@ -1491,6 +1492,10 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     # 未处理异常就地回 500 并带上这两个头（ServerErrorMiddleware 在本层之外）。
     app.add_middleware(UpstreamHeadersMiddleware,
                        enabled=lambda: bool(runtime.expose_upstream_headers))
+    # Key 配额余量响应头（`x-ratelimit-limit/remaining/reset-requests`）：
+    # 快照由 /v1 配额准入处写进请求上下文，这里只负责在成功响应上发头；
+    # 无快照（Playground / 配额全关）不发，并剥离上游同名头。
+    app.add_middleware(RateLimitHeadersMiddleware)
     # 请求 ID 必须比 BodySizeLimitMiddleware 更外层：请求体超限时后者自己造
     # 413 响应（不经过更内层的 security），只有最外层才能保证**任何**响应
     # （含 413 / Host 校验 400）都带上 X-Request-ID。

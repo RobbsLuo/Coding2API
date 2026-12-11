@@ -156,6 +156,31 @@ class QuotaExceeded(Exception):
         self.retry_after = max(1, int(retry_after))
 
 
+@dataclass(frozen=True)
+class RateLimitWindow:
+    """对外 `x-ratelimit-*` 三件套的口径：本 Key 当前窗口的上限/剩余/距重置。"""
+
+    limit: int
+    remaining: int
+    reset_seconds: int
+
+
+def format_reset(seconds: int) -> str:
+    """秒数 → OpenAI 口径的时长字符串（`45s` / `1m30s` / `2h0m0s`）。
+
+    客户端（含各 IDE 插件）按「时长」而不是绝对时间戳解析这个头，绝对时间
+    各家的时区/格式理解不一致，所以统一给相对时长。
+    """
+    seconds = max(1, int(seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    minutes, rest = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes}m{rest}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h{minutes}m{rest}s"
+
+
 @dataclass
 class Lease:
     """一次准入登记；请求结束（含流式收尾）必须 `release()` 归还在途名额。"""
@@ -203,6 +228,43 @@ class KeyQuotaGuard:
 
     def inflight(self, key_id: str) -> int:
         return self._inflight.get(key_id, 0)
+
+    def rate_limit_window(self, key_id: str, quota: KeyQuota) -> RateLimitWindow | None:
+        """当前窗口的 (上限, 剩余请求数, 距重置秒数)；算不出来时返回 None。
+
+        口径与准入判定**同源**，不新增计量：
+        - 配了 `rpm` → 用它的一分钟滑动窗口（与 OpenAI 的 `x-ratelimit-*`
+          同义：窗口内已准入的请求数含在途，`_events` 里就是判定用的那一份）；
+        - 只配了 `daily_requests` → 用当日窗口（北京时间自然日，与
+          `_check_daily` 同一次聚合查询）；
+        - 两项都没配（只配 token/成本/并发）→ None：算不出「剩余请求数」，
+          发 0 是假数字，宁可不发头。
+
+        查询/聚合异常同样返回 None（不注入头），与准入的 fail open 一致。
+        """
+        moment = self._now()
+        if quota.rpm:
+            events = self._prune(key_id, moment)
+            reset = (_window_retry(events, moment, self._window)
+                     if events else int(self._window))
+            return RateLimitWindow(limit=quota.rpm,
+                                   remaining=max(0, quota.rpm - len(events)),
+                                   reset_seconds=reset)
+        if quota.daily_requests:
+            if self._usage is None:
+                return None          # 没有聚合源 = 当日用量未知，不发假余量
+            try:
+                usage = self._usage(key_id, since=day_start(int(moment)))
+            except Exception as error:  # noqa: BLE001 - 头是旁路信息，不发即可
+                logger.warning("Key 配额窗口查询失败，本次不发 x-ratelimit 头: %s",
+                               error)
+                return None
+            reset = int(day_start(int(moment)) + 86400 - moment)
+            return RateLimitWindow(limit=quota.daily_requests,
+                                   remaining=max(0, quota.daily_requests
+                                                 - usage.requests),
+                                   reset_seconds=max(1, reset))
+        return None
 
     # ------------------------------------------------------------ 准入
 
