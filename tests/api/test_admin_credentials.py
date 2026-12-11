@@ -209,6 +209,81 @@ def test_credential_checkin_upstream_error_is_failed_result_not_500(admin_client
     assert body["message"] == "签到失败：credential_rejected"
     assert "账号已被禁用" not in body["message"]
 
+def test_checkin_audit_failure_does_not_fail_checkin(admin_client, monkeypatch, caplog):
+    """审计写库抛错不得把已成功的签到判成「签到失败」（COD-202）。
+
+    重置计数已经清空、上游签到也确实调用了，此时审计库抖动只该损失一条留痕；
+    旧实现把 `audit.record` 和 `provider.checkin` 放在同一个 try 里，异常被转成
+    `ok=False` + 「签到失败」，操作员会以为签到没跑（同批量端点的口径相反）。
+    """
+    from src.db.repo import AuditRepository
+
+    app, client = admin_client
+    calls = {"reset": 0, "checkin": 0}
+
+    class Resettable:
+        id = "codebuddy"
+
+        async def probe_quota(self, _data):
+            return Quota(remaining=1, total=1, probed_at=1)
+
+        def reset_checkin_attempts(self, data):
+            calls["reset"] += 1
+            return (("2026-11-04", 3), "2026-11-04")
+
+        async def checkin(self, _data):
+            calls["checkin"] += 1
+            return CheckinResult(ok=True, credit=1, code=0, message="ok")
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("audit db is locked")
+
+    monkeypatch.setattr(AuditRepository, "record", boom)
+    app.state.services.registry["codebuddy"] = Resettable()
+    credential_id = app.state.credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "t"})
+    with caplog.at_level("WARNING"):
+        response = client.post(f"/api/credentials/{credential_id}/checkin")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True and body["credit"] == 1
+    assert "签到失败" not in body["message"]
+    # 重置与上游签到各一次：审计失败不得让流程提前返回
+    assert calls == {"reset": 1, "checkin": 1}
+    assert any("审计写入失败" in record.message and record.levelname == "WARNING"
+               for record in caplog.records)
+
+
+def test_checkin_audit_failure_leaves_upstream_failure_intact(admin_client, monkeypatch):
+    """上游失败 + 审计也失败：仍返回「签到失败：…」，审计异常不外抛。"""
+    from src.db.repo import AuditRepository
+
+    app, client = admin_client
+
+    class FailingCheckin:
+        id = "codebuddy"
+
+        def reset_checkin_attempts(self, _data):
+            return (("2026-11-04", 3), "2026-11-04")
+
+        async def checkin(self, _data):
+            raise UpstreamHTTPError(
+                403, '{"code":40302,"message":"账号已被禁用"}'.encode())
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("audit db is locked")
+
+    monkeypatch.setattr(AuditRepository, "record", boom)
+    app.state.services.registry["codebuddy"] = FailingCheckin()
+    credential_id = app.state.credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "t"})
+    response = client.post(f"/api/credentials/{credential_id}/checkin")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is False
+    assert body["message"] == "签到失败：credential_rejected"
+
+
 def test_credential_checkin_message_follows_accept_language(admin_client):
     """签到提示随 Accept-Language 切换，且状态码/错误码不变（COD-43）。"""
     app, client = admin_client
