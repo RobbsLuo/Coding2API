@@ -265,12 +265,12 @@ def test_main_preview_and_apply(db, tmp_path, capsys):
     db_path = Path(database.path)
     database.close()
 
-    assert PURGE.main(["--db", str(db_path), "--provider", "qoder"]) == 0
+    assert PURGE.main(["--db", str(db_path), "--provider", "qoder"]) == 4
     assert "共 2 条失败明细" in capsys.readouterr().out
     assert sqlite3.connect(str(db_path)).execute(
         "SELECT COUNT(*) FROM usage_events").fetchone()[0] == 4
 
-    assert PURGE.main(["--db", str(db_path), "--provider", "qoder", "--apply"]) == 0
+    assert PURGE.main(["--db", str(db_path), "--provider", "qoder", "--apply"]) == 4
     assert "已删除 2 条明细" in capsys.readouterr().out
     assert sqlite3.connect(str(db_path)).execute(
         "SELECT COUNT(*) FROM usage_events").fetchone()[0] == 2
@@ -303,7 +303,7 @@ def test_main_preview_and_apply_share_one_now(db, capsys, monkeypatch):
     database.close()
 
     monkeypatch.setattr(PURGE.time, "time", _monotonic_time)
-    assert PURGE.main(["--db", str(db_path), "--days", "7", "--apply"]) == 0
+    assert PURGE.main(["--db", str(db_path), "--days", "7", "--apply"]) == 4
     out = capsys.readouterr().out
     assert "时间基准 now=1000000000" in out
     assert "共 1 条失败明细" in out                       # 边界行列出，窗口外不列
@@ -318,22 +318,40 @@ def test_main_all_flag_purges_every_failure(db, capsys):
     _seed(collector)
     db_path = Path(database.path)
     database.close()
-    assert PURGE.main(["--db", str(db_path), "--all", "--apply", "--yes"]) == 0
+    assert PURGE.main(["--db", str(db_path), "--all", "--apply", "--yes"]) == 4
     assert "已删除 3 条明细" in capsys.readouterr().out
     assert sqlite3.connect(str(db_path)).execute(
         "SELECT COUNT(*) FROM usage_events WHERE ok = 0").fetchone()[0] == 0
 
 
-def test_main_reports_zero_groups_baseline(db, capsys):
-    """空库预览必须报「各分组 0 行」并提示先取生产快照，而不是「无需清理」。"""
+def test_main_reports_empty_dataset(db, capsys):
+    """空库：先只读取证（路径/大小/mtime/三表行数），结论是「无数据·无法判定」exit 3。"""
     database, _collector = db
     db_path = Path(database.path)
     database.close()
-    assert PURGE.main(["--db", str(db_path), "--all"]) == 0
+    before = db_path.stat()
+    assert PURGE.main(["--db", str(db_path), "--all"]) == 3
     out = capsys.readouterr().out
+    assert f"取证：库 {db_path.resolve()}（{before.st_size} 字节" in out
+    assert "usage_events=0 行 / usage_hourly=0 行 / usage_hourly_dim=0 行" in out
     assert "各分组 0 行" in out
-    assert "不能作为「无需清理」的依据" in out
+    assert "结论：无数据·无法判定（empty_dataset，exit 3）" in out
+    assert "无需清理" not in out
     assert "backup_db.py" in out
+    assert not list(db_path.parent.glob(f"{db_path.stem}-*.sqlite3")), "空库不落备份"
+
+
+def test_main_reports_no_matches_on_non_empty_db(db, capsys):
+    """有数据但条件未命中 → 「有数据·无需清理」exit 0，与空库可区分。"""
+    database, collector = db
+    _seed(collector)                                  # 只有 qoder 失败 + qoder 成功
+    db_path = Path(database.path)
+    database.close()
+    assert PURGE.main(["--db", str(db_path), "--provider", "zen",
+                       "--error-type", "invalid_request"]) == 0
+    out = capsys.readouterr().out
+    assert "usage_events=4 行" in out
+    assert "结论：有数据·无需清理（no_matches，exit 0）" in out
 
 
 def test_main_preview_is_read_only(db, capsys):
@@ -349,7 +367,7 @@ def test_main_preview_is_read_only(db, capsys):
     # 先计数再取哈希：开启的读写连接关闭时可能 checkpoint WAL，反过来会误报。
     before = hashlib.sha256(db_path.read_bytes()).hexdigest()
 
-    assert PURGE.main(["--db", str(db_path), "--provider", "qoder"]) == 0
+    assert PURGE.main(["--db", str(db_path), "--provider", "qoder"]) == 4
     out = capsys.readouterr().out
     assert "目标库" in out
     assert " ~ " in out, "预览要给出每组的时间范围"
@@ -761,11 +779,11 @@ def test_apply_writes_one_audit_event_and_preview_does_not(db, capsys):
     db_path = Path(database.path)
     database.close()
 
-    assert PURGE.main(["--db", str(db_path), "--provider", "qoder"]) == 0
+    assert PURGE.main(["--db", str(db_path), "--provider", "qoder"]) == 4
     capsys.readouterr()
     assert _audit_rows(db_path) == []                 # 预览不写库
 
-    assert PURGE.main(["--db", str(db_path), "--provider", "qoder", "--apply"]) == 0
+    assert PURGE.main(["--db", str(db_path), "--provider", "qoder", "--apply"]) == 4
     out = capsys.readouterr().out
     rows = _audit_rows(db_path)
     assert len(rows) == 1
@@ -849,7 +867,7 @@ def test_content_rejected_with_yes_purges_and_reports_freezes_kept(db, capsys):
     database.close()
 
     assert PURGE.main(["--db", str(db_path), "--error-type", "content_rejected",
-                       "--apply", "--yes"]) == 0
+                       "--apply", "--yes"]) == 4
     captured = capsys.readouterr()
     _assert_warning_has_three_elements(captured.err)
     assert "已删除 1 条明细" in captured.out
@@ -865,7 +883,7 @@ def test_content_rejected_preview_with_yes_warns(db, capsys):
     database.close()
 
     assert PURGE.main(["--db", str(db_path), "--error-type", "content_rejected",
-                       "--yes"]) == 0
+                       "--yes"]) == 4
     captured = capsys.readouterr()
     _assert_warning_has_three_elements(captured.err)
     assert "预览模式" in captured.out
@@ -879,7 +897,7 @@ def test_main_all_warns_about_content_rejected(db, capsys):
     db_path = Path(database.path)
     database.close()
 
-    assert PURGE.main(["--db", str(db_path), "--all", "--apply", "--yes"]) == 0
+    assert PURGE.main(["--db", str(db_path), "--all", "--apply", "--yes"]) == 4
     captured = capsys.readouterr()
     _assert_warning_has_three_elements(captured.err)
     assert "content_rejected 明细已删除且不可恢复" in captured.out
@@ -894,7 +912,7 @@ def test_other_error_type_has_no_content_rejected_warning(db, capsys):
     database.close()
 
     assert PURGE.main(["--db", str(db_path), "--error-type", "invalid_request",
-                       "--apply"]) == 0
+                       "--apply"]) == 4
     captured = capsys.readouterr()
     assert "content_rejected" not in captured.err
     assert "content_rejected" not in captured.out

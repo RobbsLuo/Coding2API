@@ -622,6 +622,8 @@ uv run python scripts/purge_failure_stats.py --db <snapshot copy> --provider qod
 
 Preview is read-only by default (`mode=ro`: no file writes, no WAL, no backup artifact) and prints row counts plus earliest/latest timestamps per provider + model + error type. **An empty local DB (or a backup holding only `log_events`) previewing "0 rows in every group" is baseline evidence only, never a "nothing to purge" conclusion** — take a production snapshot first.
 
+All three cleanup scripts first collect read-only evidence — absolute DB path, file size, mtime and row counts of `usage_events` / `usage_hourly` / `usage_hourly_dim` — and then print one of three conclusion states: `empty_dataset` "无数据·无法判定" (exit 3, the local DB is empty and proves nothing; not a script failure), `no_matches` "有数据·无需清理" (exit 0, data present but nothing matched) and `matches` "有待清理行" (exit 4, data present and rows are pending, both in preview and `--apply`). Empty DBs and no-match runs never write `audit_events`.
+
 Restore (**stop the service first**):
 
 ```bash

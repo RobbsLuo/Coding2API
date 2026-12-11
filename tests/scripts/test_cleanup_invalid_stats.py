@@ -152,12 +152,12 @@ def test_main_preview_and_apply(db, tmp_path, capsys):
     db_path = Path(database.path)
     database.close()
 
-    assert CLEANUP.main(["--db", str(db_path)]) == 0        # 默认只预览
+    assert CLEANUP.main(["--db", str(db_path)]) == 4        # 默认只预览
     assert "共 1 条白打明细" in capsys.readouterr().out
     assert sqlite3.connect(str(db_path)).execute(
         "SELECT COUNT(*) FROM usage_events").fetchone()[0] == 2
 
-    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 0
+    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 4
     assert "已删除 1 条明细" in capsys.readouterr().out
     assert sqlite3.connect(str(db_path)).execute(
         "SELECT COUNT(*) FROM usage_events").fetchone()[0] == 1
@@ -182,7 +182,7 @@ def test_preview_is_read_only(db, tmp_path, capsys):
     before_stat = db_path.stat()
     before = hashlib.sha256(db_path.read_bytes()).hexdigest()
 
-    assert CLEANUP.main(["--db", str(db_path)]) == 0
+    assert CLEANUP.main(["--db", str(db_path)]) == 4
     assert "预览模式" in capsys.readouterr().out
     after_stat = db_path.stat()
     assert hashlib.sha256(db_path.read_bytes()).hexdigest() == before
@@ -193,12 +193,33 @@ def test_preview_is_read_only(db, tmp_path, capsys):
     assert not list(tmp_path.glob("t-*.sqlite3")), "预览不得产生备份稿"
 
 
-def test_main_reports_nothing_to_clean(db, capsys):
+def test_main_reports_empty_dataset(db, capsys):
+    """空库 → 只读取证 + 「无数据·无法判定」exit 3，不再说「没有需要清理的记录」。"""
     database, _collector = db
     db_path = Path(database.path)
     database.close()
+    before = db_path.stat()
+    assert CLEANUP.main(["--db", str(db_path)]) == 3
+    out = capsys.readouterr().out
+    assert f"取证：库 {db_path.resolve()}（{before.st_size} 字节" in out
+    assert "usage_events=0 行 / usage_hourly=0 行 / usage_hourly_dim=0 行" in out
+    assert "结论：无数据·无法判定（empty_dataset，exit 3）" in out
+    assert "没有需要清理的记录" not in out
+
+
+def test_main_reports_no_matches_on_non_empty_db(db, capsys):
+    """有数据但无白打组 → 「有数据·无需清理」exit 0。"""
+    database, collector = db
+    # 本上游成功过的偶发拒绝：判定保留，故「有数据·无需清理」
+    collector.record(username="u", provider="trae", model="solo", ok=True)
+    collector.record(username="u", provider="trae", model="solo", ok=False,
+                     error_type="invalid_request")
+    db_path = Path(database.path)
+    database.close()
     assert CLEANUP.main(["--db", str(db_path)]) == 0
-    assert "没有需要清理的记录" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "usage_events=2 行" in out
+    assert "结论：有数据·无需清理（no_matches，exit 0）" in out
 
 
 def test_main_rejects_missing_db(tmp_path):
@@ -351,12 +372,12 @@ def test_apply_writes_one_audit_event_and_preview_does_not(db, capsys):
     db_path = Path(database.path)
     database.close()
 
-    assert CLEANUP.main(["--db", str(db_path)]) == 0
+    assert CLEANUP.main(["--db", str(db_path)]) == 4
     capsys.readouterr()
     assert sqlite3.connect(str(db_path)).execute(
         "SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
 
-    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 0
+    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 4
     capsys.readouterr()
     rows = [tuple(row) for row in sqlite3.connect(str(db_path)).execute(
         "SELECT actor, action, detail FROM audit_events")]
