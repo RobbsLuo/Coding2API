@@ -78,6 +78,35 @@ def test_credential_probe_and_checkin_endpoints(admin_client):
     assert client.post("/api/credentials/ghost/probe").status_code == 400
     assert client.post("/api/credentials/ghost/checkin").status_code == 400
 
+def test_manual_checkin_resets_provider_daily_attempts(admin_client):
+    """管理台「立即签到」先调 provider.reset_checkin_attempts 清当日自动计数。
+
+    小浣熊自动签到每日最多 3 次侧车尝试；试满后人工再点不应继续回「次数已用完」。
+    """
+    app, client = admin_client
+    calls = []
+
+    class Resettable:
+        id = "codebuddy"
+
+        async def probe_quota(self, _data):
+            return Quota(remaining=1, total=1, probed_at=1)
+
+        def reset_checkin_attempts(self, data):
+            calls.append(data)
+
+        async def checkin(self, _data):
+            return CheckinResult(ok=True, credit=1, code=0, message="ok")
+
+    app.state.services.registry["codebuddy"] = Resettable()
+    credential_id = app.state.credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "t"})
+    response = client.post(f"/api/credentials/{credential_id}/checkin")
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert calls and calls[0]["bearer_token"] == "t"
+
+
 def test_credential_checkin_upstream_error_is_failed_result_not_500(admin_client):
     """上游拒绝（账号被禁用 / 登录过期）→ `ok=False` 的正常结果，不是 500。
 

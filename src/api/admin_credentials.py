@@ -273,6 +273,12 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
     message 仍存中文原文——审计日志不随界面语言变。
     """
     try:
+        # 人工签到是显式意图：先清掉 provider 的当日自动尝试计数（如小浣熊侧车
+        # 的每日试领上限），否则「自动试满 + 手动再点」会一直回「次数已用完」。
+        # 可选钩子，按 `getattr` 约定跳过未实现的渠道（同 tasks/checkin 的 checkin_scope）。
+        reset_attempts = getattr(provider, "reset_checkin_attempts", None)
+        if callable(reset_attempts):
+            reset_attempts(data)
         with credential_scope(credential_id):
             result = await provider.checkin(data)
     except Exception as error:  # noqa: BLE001 - 上游失败 → 失败结果，非 500

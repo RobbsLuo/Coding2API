@@ -872,6 +872,20 @@ class RaccoonProvider:
             message="需在网页端手动领取每日积分"
                     "（未配置自动领取侧车或凭证未存手机号/密码）")
 
+    def reset_checkin_attempts(self, credential_data: dict) -> None:
+        """管理台「立即签到」前清零当日的侧车尝试计数与「登录被拒」标记。
+
+        `_BRIDGE_MAX_ATTEMPTS_PER_DAY` 是给**自动**签到防「密码登录轰炸」用的；
+        人工点击是显式意图，且用户往往正是刚改过密码才来点，理应能立即重试。
+        只清进程内状态（与重启语义一致），不碰上游。
+        """
+        credential = RaccoonCredential.from_dict(credential_data)
+        key = credential.uid or credential.phone
+        if not key:
+            return
+        self._bridge_attempts.pop(key, None)
+        self._bridge_login_rejected.pop(key, None)
+
     async def _claim_via_bridge(self, credential: RaccoonCredential,
                                 now: datetime) -> CheckinResult | None:
         """让侧车完整领一次；不适用（未配置 / 无登录凭据）时返回 None。

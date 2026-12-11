@@ -743,6 +743,27 @@ async def test_checkin_bridge_attempts_capped_per_day(monkeypatch, frozen_now):
     assert results[-1].retry_at == raccoon_activity.next_claim_window(NOW)
 
 
+def test_reset_checkin_attempts_clears_daily_gate():
+    """人工签到前清掉当日侧车计数与登录拒绝标记。
+
+    自动签到试满 3 次后，管理台点「立即签到」不应再被「次数已用完」挡下。
+    """
+    provider = RaccoonProvider()
+    provider._bridge_attempts["u"] = ("2026-11-04", 3)
+    provider._bridge_login_rejected["u"] = "2026-11-04"
+    provider.reset_checkin_attempts(DATA)
+    assert "u" not in provider._bridge_attempts
+    assert "u" not in provider._bridge_login_rejected
+
+
+def test_reset_checkin_attempts_noop_without_identity():
+    """既无 uid 也无 phone 时无键可清，安全跳过（不抛异常）。"""
+    provider = RaccoonProvider()
+    provider.reset_checkin_attempts({})
+    assert provider._bridge_attempts == {}
+    assert provider._bridge_login_rejected == {}
+
+
 async def test_checkin_bridge_success_resets_attempts(monkeypatch, frozen_now):
     fake = CheckinFakeClient(claim_state=CLAIMABLE_STATE)
     outcomes = [
