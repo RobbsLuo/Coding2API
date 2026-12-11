@@ -1,7 +1,7 @@
 # 增量扫描（2026-12-06）：11-30 清单回核
 
 > 本轮不新增发现，只做**回核**：把 [`oss-feature-migration-scan-2026-11-30.md`](oss-feature-migration-scan-2026-11-30.md) §2 的 P1 六项 + P2 八项逐条对代码，避免下一轮把已落地项重复评估。
-> 基线：`21e21ad` / schema 46 / `KNOWN_PROVIDERS` 13 项。回核方式：每行代码锚点均按当日 HEAD 实际 `grep` 确认，行号即当前行号。
+> 基线：`21e21ad` / schema 46 / `KNOWN_PROVIDERS` 15 项（12 内置渠道 + `generic`；12-11 订正，原文误记为 13 项）。回核方式：每行代码锚点均按当日 HEAD 实际 `grep` 确认，行号即当前行号。
 > 口径提醒：11-30 文档里的「位置」列是**当日的缺口位置**，不是今日实现位置；本表「落地位置」列才是可抽查的锚点。
 > **二次复核（COD-113，HEAD `45067c7`）**：逐行 `sed -n "<行>p"` 抽查下表锚点，已修正四处漂移——P1-4 的 `limits.py` 行号、P2-7 的 IP 黑名单调用点（实现是 `access.py:103` `ip_blocked`，调用在 `webapp/security.py:163`）、P2-9 的 `refreshable` 列与 `_refreshable_flag` 行号、P2-10 的日志截断调用点（实际走 `truncate_line`）。抽查命令：
 > `grep -n "_record_empty_output" src/engine/executor.py`、`grep -n "blocked_models" src/db/schema.sql src/db/repo.py`、`grep -n "sanitize_header_value" src/provider/credential_fields.py`、`grep -n "_content_encoding\|decompressobj" src/webapp/limits.py`、`grep -n "class ModelRateLimiter" src/engine/model_rate.py`、`grep -n "credentials/export" src/api/admin_credentials.py`、`grep -n "ip_blocked" src/auth/access.py src/webapp/security.py`、`grep -n "refreshable" src/db/schema.sql src/db/repo.py`、`grep -n "truncate_line" src/webapp/log_buffer.py`。
@@ -46,9 +46,15 @@
 |---|---|---|
 | P2-8 协议样本补到 8 家 | 5/13 | 需真号抓包，成本 M |
 
+> **下一轮只剩**：上表 P2-8，加上 11-30 §3.1 中尚未核实的 P2 渠道（京东 JoyBuilder / 火山方舟 Coding Plan / 小米 MiMo Token Plan 的额度与共享条款）。
+>
+> **渠道段 12-11 订正**：11-30 记为 P0 待接的 **OpenCode Go 已落地**（`src/provider/opencode_go/client.py`，三协议 `PROTOCOLS = ("openai", "anthropic", "gemini")` + `x-opencode-session` 硬门禁），P1 待接的 **MiniMax M Plan 已落地**（`src/provider/minimax_code/`：`client.py` / `oauth.py` / `credential.py` / `events.py`；公开订阅 Key 走 `GENERIC_CHANNELS`）。两者均已进 `KNOWN_PROVIDERS`，**不再列入下一轮评估**。本轮仅作状态订正，不重新评估 P2-8。
+
 > P2-12（图像）/ P2-13（视频）已于 2026-12-10 定论**不做**（免费档实测 404，证据见上表与 `scripts/probe_image_video_export.py`），不再进入下一轮评估。
 
-渠道侧结论沿用 11-30（唯一 P0 = OpenCode Go，本轮不复核）。
+> **12-11 回核（纯状态订正，未新增评估）**：`KNOWN_PROVIDERS` 基线由 13 项订正为 **15 项**（`src/engine/model_resolver.py:23-25`：codebuddy / codebuddy_intl / trae / zen / kilo / qoder / codearts / officeace / raccoon / lingxi / copilot / qwen_code + **opencode_go** + **minimax_code** + generic）。本轮只改文档，不动 `src/`，也不重评 P2-8 的技术可行性。
+
+渠道侧结论沿用 11-30（唯一 P0 = OpenCode Go）——**该句已作废**，OpenCode Go 与 MiniMax M Plan 均已落地，见上文 §2 的 12-11 订正。
 
 ---
 
