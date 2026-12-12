@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from ..audit.actions import (
+    ACTION_CREDENTIAL_BATCH_CHECKIN,
     ACTION_CREDENTIAL_DELETE,
     ACTION_CREDENTIAL_EXPORT,
     ACTION_CREDENTIAL_IMPORT,
@@ -118,16 +119,18 @@ WEIGHT_MAX = 1000
 BATCH_CONCURRENCY = 4
 
 # 批量动作 → 审计动作。探测是只读语义（与单条端点一致，不写审计）；
-# toggle / revive 落一条汇总流水表达「一次操作、一个意图」；checkin 另有
-# `checkin_credential_once` 逐条写的重置审计（COD-190 / COD-204），这条汇总
-# 只标记「谁在什么时候批量签了到」。白名单与实现写入的 action 必须一致，
-# 否则批量路径的动作会被静默丢掉留痕。
+# toggle / revive 落一条汇总流水表达「一次操作、一个意图」；checkin 的汇总
+# 用独立动作（COD-228）：以前复用 `credential.reset_checkin_attempts`，审计页
+# 把「批量签到了 50 个号」显示成「重置签到尝试计数」，还给没有重置钩子的
+# 渠道（codebuddy / TRAE）凭空造出重置语义。真正执行重置的渠道仍由
+# `checkin_credential_once` 逐条写该动作（COD-190 / COD-204）。
+# 白名单与实现写入的 action 必须一致，否则批量路径的动作会被静默丢掉留痕。
 # 写入本身有兜底：审计落库失败只记 warning，不让整批操作返回 500
 # （逐条结果比留痕更重要，且变更此时已提交生效）。
 BATCH_AUDIT_ACTIONS = {
     "toggle": ACTION_CREDENTIAL_TOGGLE,
     "revive": ACTION_CREDENTIAL_REVIVE,
-    "checkin": ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS,
+    "checkin": ACTION_CREDENTIAL_BATCH_CHECKIN,
 }
 
 
@@ -1046,11 +1049,12 @@ def create_router(services: Services) -> APIRouter:
         # toggle / revive 只记一条汇总，不逐条落库：批量暂停 50 个号是一次操作、
         # 一个意图，50 行流水会把噪声盖过信号。checkin 的重置审计由
         # `checkin_credential_once` 逐条写（计数没清到要逐个观测），这条汇总
-        # 只补「谁在什么时候批量签了到」。
+        # 用独立动作只补「谁在什么时候批量签了到」，且**只在至少一个成功时才写**
+        # （COD-228）：全批失败什么都没签到，再落一条「批量签到」就是伪造留痕。
         # toggle 带上方向：暂停与取消暂停是同一动作名，不写方向就看不出意图。
         direction = f"（{'启用' if enabled else '暂停'}）" if action == "toggle" else ""
         audit_action = BATCH_AUDIT_ACTIONS.get(action)
-        if audit_action is not None:
+        if audit_action is not None and not (action == "checkin" and succeeded == 0):
             # 审计落库失败**不得**吞掉逐条结果：`results` 是操作员唯一的反馈
             # （成功 N / 失败 M 与失败原因），而写审计只是留痕。二者是两件事，
             # 且此时逐条变更已经提交生效，返回 500 会让操作员以为整批没跑。

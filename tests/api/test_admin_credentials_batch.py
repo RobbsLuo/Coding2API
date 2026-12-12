@@ -121,9 +121,18 @@ def test_batch_checkin_records_reset_audit_per_credential(batch_app):
 
     COD-190：重置只对当前进程生效，计数没清到只能靠留痕观测；批量入口曾因
     漏传 audit/actor 而完全不落库（注释还声称“已在逐条重置时落库”）。这里断言
-    逐条记录带 actor 与 credential id，另加一条带「批量 checkin」的汇总。
+    逐条记录带 actor 与 credential id，汇总走独立动作（COD-228），不混在
+    重置枚举里。
     """
-    from src.audit.actions import ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS
+    from src.audit.actions import (
+        ACTION_CREDENTIAL_BATCH_CHECKIN,
+        ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS,
+        ACTION_LABELS,
+    )
+
+    # 标签拆分是本次语义拆分的一半：审计页不能把批量签到显示成「重置签到尝试计数」
+    assert ACTION_LABELS[ACTION_CREDENTIAL_BATCH_CHECKIN] == "批量签到"
+    assert ACTION_LABELS[ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS] == "重置签到尝试计数"
 
     app, client = batch_app
     credential_id = _add(app)
@@ -141,24 +150,48 @@ def test_batch_checkin_records_reset_audit_per_credential(batch_app):
     assert body["results"][0]["detail"]["scope"] == "process_local"
     assert len(reset_calls) == 1
     rows = app.state.audit.query(action=ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS)
-    per_credential = [row for row in rows if row["target"] == credential_id]
-    assert len(per_credential) == 1
-    assert per_credential[0]["actor"] == "root"
-    # 另一条是批量意图的汇总（target=None），不是遗漏也不是重复计数
-    summary = [row for row in rows if row["target"] is None]
-    assert len(summary) == 1 and "批量 checkin" in summary[0]["detail"]
+    # 重置枚举里只有逐条记录，没有 target=None 的汇总
+    assert [row["target"] for row in rows] == [credential_id]
+    assert rows[0]["actor"] == "root"
+    summary = app.state.audit.query(action=ACTION_CREDENTIAL_BATCH_CHECKIN)
+    assert len(summary) == 1
+    assert summary[0]["target"] is None
+    assert "批量 checkin" in summary[0]["detail"]
 
 
 def test_batch_checkin_failed_reset_leaves_no_success_audit(batch_app):
-    """重置失败/渠道无重置钩子时不写成功留痕：只留汇总，不伪造逐条记录。"""
+    """无重置钩子的渠道：不写重置留痕，也不把汇总写成重置（COD-228 / COD-205）。"""
+    from src.audit.actions import (
+        ACTION_CREDENTIAL_BATCH_CHECKIN,
+        ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS,
+    )
+
     app, client = batch_app
     credential_id = _add(app)
     app.state.executor._deps.providers["codebuddy"] = _StubProvider()
 
     client.post("/api/credentials/batch",
                 json={"action": "checkin", "ids": [credential_id]})
-    rows = app.state.audit.query(action="credential.reset_checkin_attempts")
-    assert [row["target"] for row in rows] == [None]
+    assert app.state.audit.query(
+        action=ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS) == []
+    # 签到成功但没重置 → 只有一条「批量签到」汇总
+    summary = app.state.audit.query(action=ACTION_CREDENTIAL_BATCH_CHECKIN)
+    assert len(summary) == 1 and summary[0]["target"] is None
+
+
+def test_batch_checkin_all_failed_writes_no_summary(batch_app):
+    """全批失败什么都没签到 → 不落「批量签到」汇总（不伪造留痕）。"""
+    from src.audit.actions import ACTION_CREDENTIAL_BATCH_CHECKIN
+
+    app, client = batch_app
+    app.state.executor._deps.providers["codebuddy"] = _StubProvider(
+        checkin=CheckinResult(ok=False, message="boom"))
+
+    body = client.post("/api/credentials/batch",
+                       json={"action": "checkin",
+                             "ids": ["cred_missing_1", "cred_missing_2"]}).json()
+    assert body["succeeded"] == 0
+    assert app.state.audit.query(action=ACTION_CREDENTIAL_BATCH_CHECKIN) == []
 
 
 def test_checkin_without_audit_skips_reset_audit(batch_app):
