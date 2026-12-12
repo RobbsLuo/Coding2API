@@ -16,11 +16,15 @@
 有同 provider 的冻结命中，就**整组保留**——内容拒绝与参数写错的 invalid_request
 在明细里同形，宁可少删也不清除申诉凭证。`content_rejected` 本身不在清理范围。
 
-汇总同步：`usage_hourly` 与 `usage_hourly_dim` 都由明细全量重算
+汇总同步（`scripts._common.sync_hourly_guarded`）：`usage_hourly` 与
+`usage_hourly_dim` 都由明细重算
 （`StatsCollector.rollup_hourly` 幂等），删除后再清掉**本次删除覆盖的小时**里
 不再有明细对应的孤儿行（两张表同口径），保证明细与汇总严格一致。只清这些
 小时：小时汇总永久保留，超出保留期的明细已被 `purge_expired` 删掉，无条件清
-孤儿会把历史汇总一起删掉。
+孤儿会把历史汇总一起删掉。重算前的兜底校验与 `purge_failure_stats.py` 同一
+口径（`_common.partial_hours`）：区间内「现存明细 + 本次删除 < 汇总 requests」
+的小时明细已在本脚本之外被部分删掉，该小时整行快照后原样还原、打印 warning，
+并写进审计 `detail.skipped_hours`——不再把汇总改写成残缺值。
 
 用法：
     python3 scripts/cleanup_invalid_stats.py                 # 预览，不写库
@@ -46,14 +50,18 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts._common import (  # noqa: E402
+    HOUR_TABLES,
     audit_detail,
     backup,
     conclusion_state,
+    doomed_groups,
     empty_dataset_note,
     evidence,
     insert_audit_event,
+    iso_hours,
+    partial_hours,
     print_conclusion,
-    sync_hourly,
+    sync_hourly_guarded,
     ts_window,
 )
 from src.audit.actions import ACTION_STATS_CLEANUP_INVALID  # noqa: E402
@@ -116,6 +124,20 @@ def _deleted_hours(stale: list[tuple[str, str, int, int, int]]) -> tuple[int, in
             max(group[4] for group in stale) // 3600 * 3600)
 
 
+def _doomed_groups(conn, stale: list[tuple[str, str, int, int, int]],
+                   table: str) -> dict[tuple, int]:
+    """本次待删白打行按 rollup 的「小时 + 冲突键」分组统计 requests。"""
+    merged: dict[tuple, int] = {}
+    for provider, model, _count, _low, _high in stale:
+        groups = doomed_groups(
+            conn,
+            "ok = 0 AND error_type = 'invalid_request' AND provider = ? AND model = ?",
+            [provider, model], table)
+        for key, requests in groups.items():
+            merged[key] = merged.get(key, 0) + requests
+    return merged
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="清理跨上游白打的 invalid_request 统计")
     parser.add_argument("--db", help="SQLite 路径（默认 DATA_DIR/coding2api.sqlite3）")
@@ -153,9 +175,13 @@ def main(argv: list[str] | None = None) -> int:
 
     target = backup(db_path)
     hours = _deleted_hours(stale)
+    # 本次删除掉的请求数（按 rollup 的「小时 + 冲突键」分组）：`partial_hours`
+    # 用它把「本脚本删的」与「别处早删残的」分开，缺额才有解释。
+    doomed = {table: _doomed_groups(conn, stale, table) for table in HOUR_TABLES}
     delete_stale(conn, stale)
-    # 审计必须在 `sync_hourly` 之前写：rollup 走 `DbAdapter.transaction`，退出时
-    # 会 commit，之后再插审计就落在删除事务之外——审计写失败将无法回滚删除。
+    # 审计必须在汇总同步之前写：rollup 走 `DbAdapter.transaction`，退出时会
+    # commit，之后再插审计就落在删除事务之外——审计写失败将无法回滚删除。
+    skipped = partial_hours(conn, hours, doomed)
     insert_audit_event(
         conn, script="cleanup_invalid_stats", action=ACTION_STATS_CLEANUP_INVALID,
         detail=audit_detail(
@@ -170,8 +196,10 @@ def main(argv: list[str] | None = None) -> int:
             # 白打判定没有时间筛选：下界取命中行自己覆盖的最早整点小时。
             window=ts_window(days=None, since=hours[0],
                              first_ts=min(group[3] for group in stale),
-                             last_ts=max(group[4] for group in stale))))
-    sync_hourly(conn, hours)
+                             last_ts=max(group[4] for group in stale)),
+            # 区间内明细已不全的小时：汇总保持删除前的值，留痕。
+            skipped_hours=iso_hours(skipped)))
+    sync_hourly_guarded(conn, hours, doomed, skipped)
     conn.commit()
     print(f"已删除 {total} 条明细，小时汇总已同步（备份: {target}；审计已写入）")
     return exit_code

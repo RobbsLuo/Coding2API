@@ -64,7 +64,7 @@ def test_delete_and_sync_hourly_aligns_aggregate(db):
     stale = CLEANUP.stale_groups(conn)
     assert CLEANUP.delete_stale(conn, stale) == 1
     conn.commit()
-    CLEANUP.sync_hourly(conn, CLEANUP._deleted_hours(stale))
+    CLEANUP.sync_hourly_guarded(conn, CLEANUP._deleted_hours(stale))
     rows = [tuple(r) for r in conn.execute(
         "SELECT provider, model, requests FROM usage_hourly ORDER BY provider")]
     assert rows == [("codebuddy", "solo", 1)]
@@ -110,7 +110,7 @@ def test_sync_hourly_deletes_dim_row_when_failure_count_hits_zero(db):
     stale = CLEANUP.stale_groups(conn)
     assert CLEANUP.delete_stale(conn, stale) == 1
     conn.commit()
-    CLEANUP.sync_hourly(conn, CLEANUP._deleted_hours(stale))
+    CLEANUP.sync_hourly_guarded(conn, CLEANUP._deleted_hours(stale))
 
     assert _dim_row(conn, keys[0]) is None, "分组键已无明细 → dim 行必须整行删除"
     assert _dim_keys(conn, "trae", "invalid_request") == []
@@ -138,10 +138,73 @@ def test_sync_hourly_keeps_permanent_dim_hours_outside_deleted_range(db):
     assert [group[:2] for group in stale] == [("trae", "solo")]
     assert CLEANUP.delete_stale(conn, stale) == 1
     conn.commit()
-    CLEANUP.sync_hourly(conn, CLEANUP._deleted_hours(stale))
+    CLEANUP.sync_hourly_guarded(conn, CLEANUP._deleted_hours(stale))
     assert tuple(conn.execute(
         "SELECT requests, ok_count FROM usage_hourly_dim WHERE hour_utc = ?",
         (old_hour,)).fetchone()) == snapshot
+
+
+def _apply_detail(db_path) -> dict:
+    """回读 --apply 写下的那条审计 detail。"""
+    import json
+
+    rows = [json.loads(row[0]) for row in sqlite3.connect(str(db_path)).execute(
+        "SELECT detail FROM audit_events")]
+    assert len(rows) == 1
+    return rows[0]
+
+
+def test_apply_skips_hour_whose_detail_was_partially_deleted_elsewhere(db, capsys):
+    """区间内有「别处删残」的小时：汇总保持删除前的值 + warning + 审计留痕。"""
+    database, collector = db
+    stale_now = (int(time.time()) // 3600) * 3600
+    # 同一小时两组：白打组（本脚本要删）+ 正常组（承担「别处删残」的缺额）。
+    collector.record(username="u", provider="trae", model="solo", ok=False,
+                     error_type="invalid_request", now=stale_now)
+    for i in range(3):
+        collector.record(username="u", provider="codebuddy", model="solo", ok=True,
+                         now=stale_now + i)
+    collector.rollup_hourly()
+    conn = database.connect()
+    before = tuple(conn.execute(
+        "SELECT SUM(requests) FROM usage_hourly WHERE hour_utc = ?",
+        (stale_now,)).fetchone())
+    assert before == (4,)
+    # 别处删掉一条成功明细（模拟旧版秒级切点 / 保留期裁剪）：汇总仍是 4。
+    conn.execute("DELETE FROM usage_events WHERE ok = 1 AND ts = ?", (stale_now,))
+    conn.commit()
+    db_path = Path(database.path)
+    database.close()
+
+    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 4
+    out = capsys.readouterr().out
+    assert "warning:" in out and "明细已不全" in out and "跳过的 1 个小时" in out
+    conn = sqlite3.connect(str(db_path))
+    # 注意事项：白打组已被本脚本删掉，但整小时汇总被原样放回（含其 requests）。
+    assert conn.execute("SELECT SUM(requests) FROM usage_hourly WHERE hour_utc = ?",
+                        (stale_now,)).fetchone() == (4,)
+    assert conn.execute("SELECT COUNT(*) FROM usage_events WHERE provider = 'trae'"
+                        ).fetchone()[0] == 0
+    detail = _apply_detail(db_path)
+    hour = time.strftime("%Y-%m-%dT%H:00:00Z", time.gmtime(stale_now))
+    assert detail["skipped_hours"] == [hour]
+
+
+def test_apply_recomputes_hour_with_complete_detail(db, capsys):
+    """区间内无残缺小时：汇总按正常 rollup 收窄，无 warning、skipped_hours 为空。"""
+    database, collector = db
+    collector.record(username="u", provider="trae", model="solo", ok=False,
+                     error_type="invalid_request")
+    collector.record(username="u", provider="codebuddy", model="solo", ok=True)
+    db_path = Path(database.path)
+    database.close()
+
+    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 4
+    out = capsys.readouterr().out
+    assert "warning:" not in out and "跳过的" not in out
+    conn = sqlite3.connect(str(db_path))
+    assert conn.execute("SELECT SUM(requests) FROM usage_hourly").fetchone() == (1,)
+    assert _apply_detail(db_path)["skipped_hours"] == []
 
 
 def test_main_preview_and_apply(db, tmp_path, capsys):
@@ -387,7 +450,8 @@ def test_apply_writes_one_audit_event_and_preview_does_not(db, capsys):
         "system:script:cleanup_invalid_stats", "stats.cleanup_invalid")
     payload = json.loads(detail)
     assert set(payload) == {"filter", "deleted", "now", "backup",
-                           "db", "groups", "range", "script"}
+                           "db", "groups", "range", "script", "skipped_hours"}
+    assert payload["skipped_hours"] == []          # 明细完整 → 无跳过小时
     assert payload["deleted"] == 1
     assert payload["filter"]["groups"] == [["trae", "solo"]]
     assert Path(payload["backup"]).is_file()
