@@ -953,7 +953,11 @@ def _assert_warning_has_three_elements(text: str) -> None:
 
 
 def test_content_rejected_requires_yes_and_deletes_nothing(db, capsys):
-    """显式 `--error-type content_rejected` 缺 `--yes`：退出码 2、0 删除、先警示。"""
+    """显式 `--error-type content_rejected` 缺 `--yes`：参数级硬拒绝、退出码 2、0 删除。
+
+    COD-219：这条拒绝在打开数据库之前就发生（与命中数据无关），所以不打印
+    「本次删除覆盖 content_rejected 明细」——警示只跟随实际命中。
+    """
     database, collector = db
     _seed_content_rejected(collector)
     db_path = Path(database.path)
@@ -965,7 +969,9 @@ def test_content_rejected_requires_yes_and_deletes_nothing(db, capsys):
                     "--apply"])
     assert excinfo.value.code == 2
     captured = capsys.readouterr()
-    _assert_warning_has_three_elements(captured.err)
+    assert "本次删除覆盖 content_rejected 明细" not in captured.err
+    assert "需要 --yes" in captured.err
+    assert "目标库" not in captured.out, "硬拒绝发生在打开数据库之前"
     assert _failed_rows(db_path) == before, "没有二次确认就一条都不能删"
     assert not list(db_path.parent.glob(f"{db_path.stem}-*.sqlite3")), \
         "拒绝执行前不得产生备份稿"
@@ -1088,14 +1094,51 @@ def test_other_error_type_has_no_content_rejected_warning(db, capsys):
     assert _failed_rows(db_path) == 1                    # content_rejected 留着
 
 
-def test_hits_content_rejected_covers_explicit_and_all():
-    """保护判定：显式 content_rejected 或 `--all` 才算命中，其他条件不命中。"""
-    assert PURGE.hits_content_rejected(error_type="content_rejected",
-                                       all_failures=False) is True
-    assert PURGE.hits_content_rejected(error_type=None, all_failures=True) is True
-    assert PURGE.hits_content_rejected(error_type="invalid_request",
-                                       all_failures=False) is False
-    assert PURGE.hits_content_rejected(error_type=None, all_failures=False) is False
+@pytest.mark.parametrize("argv_fn", [
+    "empty_all", "empty_all_apply", "no_rejected_rows_all",
+])
+def test_all_without_content_rejected_hits_prints_no_warning(db, capsys, argv_fn):
+    """空库 / 零命中 / 有命中但不含 content_rejected：都不打警示（COD-219）。
+
+    空库先补一条非 content_rejected 数据是「零命中」以外的对照组：`--all` 真的
+    有行可删，但这些行不是申诉凭证，警示同样不该出现。
+    """
+    database, collector = db
+    if argv_fn == "no_rejected_rows_all":
+        collector.record(username="u", provider="qoder", model="m", ok=False,
+                         error_type="invalid_request")
+    db_path = Path(database.path)
+    database.close()
+    argv = {
+        "empty_all": ["--all"],
+        "empty_all_apply": ["--all", "--apply", "--yes"],
+        "no_rejected_rows_all": ["--all", "--apply", "--yes"],
+    }[argv_fn]
+
+    PURGE.main(["--db", str(db_path), *argv])
+    captured = capsys.readouterr()
+    assert "本次删除覆盖 content_rejected 明细" not in captured.err
+    assert "content_rejected" not in captured.err
+    if argv_fn == "empty_all":
+        assert "各分组 0 行" in captured.out
+        assert "结论：无数据·无法判定" in captured.out
+    else:
+        assert "结论：" in captured.out
+
+
+def test_warning_follows_hit_groups_not_params(db, capsys):
+    """命中 groups 后才警示：`--all` 有 content_rejected 行 → stderr 出警示，
+    且 stdout 的「共 N 条」已先算出（警示在预览分组之后、删除之前）。"""
+    database, collector = db
+    _seed_content_rejected(collector)
+    db_path = Path(database.path)
+    database.close()
+
+    assert PURGE.main(["--db", str(db_path), "--all"]) == 4
+    captured = capsys.readouterr()
+    _assert_warning_has_three_elements(captured.err)
+    assert "共 2 条失败明细（2 组）" in captured.out
+    assert "预览模式" in captured.out
 
 
 def test_help_documents_three_states_and_snapshot_only_path(capsys):
