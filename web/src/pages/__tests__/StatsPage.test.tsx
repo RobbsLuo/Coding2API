@@ -470,7 +470,7 @@ describe("StatsPage", () => {
   });
 
   it("请求明细：Token 合并列显示 输入/输出 · 命中率，未上报显示 —", async () => {
-    mockFetch({
+    const fetchSpy = mockFetch({
       "/api/stats/overview": OVERVIEW,
       "/api/stats/by-provider": PROVIDERS,
       "/api/stats/by-model": MODELS,
@@ -489,8 +489,17 @@ describe("StatsPage", () => {
     expect(okRow).toHaveTextContent("120 / 480 · 75.0%");
     // 列头下拉可选「写入」子列排序（TOKEN_COLUMNS）
     await userEvent.click(screen.getByTestId("event-sort-token"));
-    expect(await screen.findByTestId("event-sort-token-cache_creation_tokens"))
-      .toHaveTextContent("写入");
+    const writeItem = await screen.findByTestId(
+      "event-sort-token-cache_creation_tokens",
+    );
+    expect(writeItem).toHaveTextContent("写入");
+    // 点「写入」必须发出 sort=cache_creation_tokens，而非静默回落
+    await userEvent.click(writeItem);
+    await waitFor(() => {
+      expect(
+        fetchSpy.mock.calls.some(([u]) => String(u).includes("sort=cache_creation_tokens")),
+      ).toBe(true);
+    });
     // 失败行未上报缓存/输入 → 三项占位符
     const failedRow = within(table).getByText("额度耗尽").closest("tr")!;
     expect(failedRow).toHaveTextContent("— / — · —");

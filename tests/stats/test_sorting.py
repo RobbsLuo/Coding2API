@@ -200,19 +200,22 @@ def test_stats_events_sort_by_cache_creation_tokens():
     db = Database(":memory:")
     apply_schema(db.connect())
     collector, query = StatsCollector(db), StatsQuery(db)
-    collector.record(username="u", provider="trae", model="low", ok=True,
-                     cache_creation_tokens=10, now=1000)
+    # now 即明细 time 列；时间与写入相反（写入最大的 time 最小），回落 time 降序
+    # 会得到 low→mid→high，与按写入降序的 high→mid→low 相区分，避免空测试。
+    collector.record(username="u", provider="trae", model="high", ok=True,
+                     cache_creation_tokens=90, now=1000)
     collector.record(username="u", provider="trae", model="mid", ok=True,
                      cache_creation_tokens=50, now=1001)
-    collector.record(username="u", provider="trae", model="high", ok=True,
-                     cache_creation_tokens=90, now=1002)
+    collector.record(username="u", provider="trae", model="low", ok=True,
+                     cache_creation_tokens=10, now=1002)
     desc = query.events(sort="cache_creation_tokens", order="desc")["events"]
     assert [e["model"] for e in desc] == ["high", "mid", "low"]
     asc = query.events(sort="cache_creation_tokens", order="asc")["events"]
     assert [e["model"] for e in asc] == ["low", "mid", "high"]
-    # 非法键仍回落 time 降序（既有策略不变；给合法 order 时方向照用）
+    # 非法键仍回落 time 降序：time 最大（low）在前，与上面的写入降序相反，
+    # 证明上面的排序结果确实来自 cache_creation_tokens 而非回落。
     fallback = query.events(sort="__nope__")["events"]
-    assert [e["model"] for e in fallback] == ["high", "mid", "low"]
+    assert [e["model"] for e in fallback] == ["low", "mid", "high"]
     db.close()
 
 
