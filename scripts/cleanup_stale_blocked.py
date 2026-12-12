@@ -28,6 +28,14 @@ officeAce 的 `/v2/models` 挂着（26 个模型之一），探活判死后别�
     python3 scripts/cleanup_stale_blocked.py --db PATH    # 指定数据库
     python3 scripts/cleanup_stale_blocked.py --all        # 连「目录里有」的
                                                           # 也删（不推荐）
+
+结论三态与退出码（与另三个清理脚本同一口径，见 `scripts/_common.py`）：
+    empty_dataset  无数据·无法判定  exit 3   负缓存表为空 / 无目录快照（无判据）
+    no_matches     有数据·无需清理  exit 0   有负缓存，但无「该渠道目录里没有」的行
+    matches        有待清理行      exit 4   有待删行（预览与执行均如此）
+每次运行先做只读取证：打印所连库绝对路径、文件大小、mtime 与
+`credential_model_cooldowns` 行数，再给结论行；空库与无匹配路径一律不写
+`audit_events`。`--apply` 真删时与删除同一事务写一条 `stats.cleanup_stale_blocked`。
 """
 
 from __future__ import annotations
@@ -40,11 +48,24 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts._common import backup  # noqa: E402
+from scripts._common import (  # noqa: E402
+    STATE_EMPTY,
+    audit_detail,
+    backup,
+    conclusion_state,
+    evidence,
+    insert_audit_event,
+    print_conclusion,
+    ts_window,
+)
+from src.audit.actions import ACTION_STATS_CLEANUP_STALE_BLOCKED  # noqa: E402
 
 # 落盘目录快照里的字段名（见 `src/api/model_catalog.py` 的格式说明）。
 _CATALOG_PROVIDERS = "providers"
 _CATALOG_MODELS = "models"
+
+#: 取证只看这张表：本脚本真删的就是它，三态口径与另三个脚本共用。
+_EVIDENCE_TABLES = ("credential_model_cooldowns",)
 
 
 def _catalog_models(data_dir: Path) -> dict[str, set[str]]:
@@ -75,12 +96,14 @@ def _catalog_models(data_dir: Path) -> dict[str, set[str]]:
 
 
 def stale_rows(conn, tables: dict[str, set[str]],
-               *, include_known: bool = False) -> list[tuple[str, str, str, int]]:
+               *, include_known: bool = False,
+               now: int | None = None) -> list[tuple[str, str, str, int]]:
     """待删的负缓存行：(渠道, 模型, 凭证 id, 到期时刻)。
 
     `include_known=False`（默认）只返回「该渠道的目录里没有这个模型」的行。
     `include_known=True` 时连「目录里有」的也返回——那是管理员确认上游已恢复
-    后的强制清理。
+    后的强制清理。`now` 是筛选下界（`cooling_until > now`），与审计里的
+    `range.since` 同源；不给则取当前时刻。
     """
     rows = conn.execute(
         "SELECT cred.provider AS provider, c.model AS model, "
@@ -89,7 +112,7 @@ def stale_rows(conn, tables: dict[str, set[str]],
         "JOIN credentials cred ON cred.id = c.credential_id "
         "WHERE c.reason = 'blocked' AND c.cooling_until > ? "
         "ORDER BY cred.provider, c.model, c.credential_id",
-        (int(time.time()),),
+        (now if now is not None else int(time.time()),),
     ).fetchall()
     stale: list[tuple[str, str, str, int]] = []
     for row in rows:
@@ -136,18 +159,30 @@ def main(argv: list[str] | None = None) -> int:
     data_dir = Path(args.data_dir) if args.data_dir else db_path.parent
 
     tables = _catalog_models(data_dir)
-    if not tables:
-        print("没有可用的模型目录快照（缺 model_catalog.json 或读取失败）："
-              "无判据，不删任何行")
-        return 0
-
+    now = int(time.time())
     # 预览走 SQLite mode=ro：不建库、不改权限/mtime、不落备份（COD-169）。
     database = Database(db_path, read_only=not args.apply)
     conn = database.connect()
-    stale = stale_rows(conn, tables, include_known=args.all)
+    # 先取证再看命中：空库与「已清干净」必须能被一句话分开。
+    counts = evidence(conn, db_path, tables=_EVIDENCE_TABLES)
+    if not tables:
+        print("没有可用的模型目录快照（缺 model_catalog.json 或读取失败）："
+              "无判据，不删任何行")
+        return print_conclusion(
+            STATE_EMPTY,
+            "没有目录快照就没有「该渠道不认识这个名字」的判据："
+            "空库不能作为「已清理」的依据，请先取生产一致性快照再用 --db <快照> 复核",
+        )
+
+    stale = stale_rows(conn, tables, include_known=args.all, now=now)
     if not stale:
-        print("没有需要清理的负缓存")
-        return 0
+        print("没有命中「该渠道的模型目录里没有这个模型」判定的负缓存行")
+        return print_conclusion(
+            conclusion_state(counts, matched=False),
+            "负缓存表为空时本机空库不能作为「已清理」的依据，"
+            "请先取生产一致性快照再用 --db <快照> 复核",
+        )
+    exit_code = print_conclusion(conclusion_state(counts, matched=True))
     for provider, model, credential_id, until in stale:
         print(f"  {provider:<14} {model:<28} {credential_id} "
               f"到期 {until}")
@@ -157,13 +192,35 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.apply:
         print("预览模式，未修改数据库；确认无误后加 --apply 执行")
-        return 0
+        return exit_code
 
     target = backup(db_path)
     deleted = delete_rows(conn, stale)
+    if deleted:
+        # 删除与审计在调用方同一事务里提交：审计写失败不能留半条删除。
+        insert_audit_event(
+            conn, script="cleanup_stale_blocked",
+            action=ACTION_STATS_CLEANUP_STALE_BLOCKED,
+            now=now,
+            detail=audit_detail(
+                script="cleanup_stale_blocked", db_path=db_path,
+                backup_path=target, now=now, deleted=deleted,
+                filter={
+                    "rule": "reason='blocked' 且该渠道的模型目录里没有这个模型"
+                            + ("（--all：含目录里登记过的）" if args.all else ""),
+                    "include_known": bool(args.all),
+                },
+                groups=[{"key": [provider, model, credential_id], "deleted": 1}
+                        for provider, model, credential_id, _until in stale],
+                # 本脚本没有时间筛选：下界是 `cooling_until > now` 的 now，
+                # 命中行本身没有「时刻」列，不给伪造的 first_ts / last_ts。
+                window=ts_window(days=None, since=now,
+                                 first_ts=None, last_ts=None)),
+        )
     conn.commit()
-    print(f"已删除 {deleted} 条负缓存（备份: {target}）")
-    return 0
+    print(f"已删除 {deleted} 条负缓存（备份: {target}"
+          + ("；审计已写入）" if deleted else "；无行可删，未写审计）"))
+    return exit_code
 
 
 if __name__ == "__main__":

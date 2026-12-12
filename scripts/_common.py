@@ -50,21 +50,25 @@ CONCLUSION_LABELS = {
 EXIT_CODES = {STATE_EMPTY: 3, STATE_NO_MATCHES: 0, STATE_MATCHES: 4}
 
 
-def evidence(conn, db_path: Path) -> dict[str, int]:
-    """只读取证：打印所连库的绝对路径 / 大小 / mtime 与三表行数，返回行数。
+def evidence(conn, db_path: Path, *,
+             tables: tuple[str, ...] = EVIDENCE_TABLES) -> dict[str, int]:
+    """只读取证：打印所连库的绝对路径 / 大小 / mtime 与 `tables` 各表行数。
 
     巡检最大的坑是把「本机空库」读成「生产上已经清理干净」：两者此前的输出
-    一模一样。先把「看的是哪个库、库有多大、三张表各几行」摊在结论行前面，
+    一模一样。先把「看的是哪个库、库有多大、表各几行」摊在结论行前面，
     空库就再也冒充不了「已清理」。纯 `SELECT COUNT(*)`，不写库、不建审计。
+
+    `tables` 默认是失败明细三表；删其它表的脚本传自己的目标表（如
+    `cleanup_stale_blocked.py` 传 `credential_model_cooldowns`），三态口径不变。
     """
     resolved = db_path.resolve()
     info = resolved.stat()
     stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(info.st_mtime))
     print(f"取证：库 {resolved}（{info.st_size} 字节，mtime {stamp}）")
     counts = {table: int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
-              for table in EVIDENCE_TABLES}
+              for table in tables}
     print("取证：" + " / ".join(f"{table}={counts[table]} 行"
-                               for table in EVIDENCE_TABLES))
+                               for table in tables))
     return counts
 
 

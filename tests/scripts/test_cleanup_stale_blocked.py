@@ -141,14 +141,14 @@ def test_missing_or_broken_catalog_deletes_nothing(db, tmp_path, capsys):
     db_path = Path(db.path)
     db.close()
 
-    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path)]) == 0
+    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path)]) == 3
     assert "无判据，不删任何行" in capsys.readouterr().out
     assert sqlite3.connect(str(db_path)).execute(
         "SELECT COUNT(*) FROM credential_model_cooldowns").fetchone()[0] == 1
 
     # 快照损坏：同样不删
     (tmp_path / "model_catalog.json").write_text("{broken", encoding="utf-8")
-    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path)]) == 0
+    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path)]) == 3
     assert sqlite3.connect(str(db_path)).execute(
         "SELECT COUNT(*) FROM credential_model_cooldowns").fetchone()[0] == 1
 
@@ -163,13 +163,13 @@ def test_main_preview_and_apply(db, tmp_path, capsys):
     db_path = Path(db.path)
     db.close()
 
-    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path)]) == 0
+    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path)]) == 4
     assert "共 1 条负缓存" in capsys.readouterr().out
     assert sqlite3.connect(str(db_path)).execute(
         "SELECT COUNT(*) FROM credential_model_cooldowns").fetchone()[0] == 1
 
     assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path),
-                       "--apply"]) == 0
+                       "--apply"]) == 4
     assert "已删除 1 条负缓存" in capsys.readouterr().out
     assert sqlite3.connect(str(db_path)).execute(
         "SELECT COUNT(*) FROM credential_model_cooldowns").fetchone()[0] == 0
@@ -186,7 +186,100 @@ def test_main_reports_nothing_to_clean(db, tmp_path, capsys):
     db.close()
 
     assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path)]) == 0
-    assert "没有需要清理的负缓存" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "结论：有数据·无需清理（no_matches，exit 0）" in out
+    assert "没有需要清理的负缓存" not in out
+
+
+def test_empty_dataset_is_not_reported_as_clean(db, tmp_path, capsys):
+    """空库 + 有目录快照 → `empty_dataset`（exit 3），不能冒充「已清理」。"""
+    _catalog(tmp_path, {"codebuddy": ["m"]})
+    db_path = Path(db.path)
+    db.close()
+
+    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path)]) == 3
+    out = capsys.readouterr().out
+    assert "credential_model_cooldowns=0 行" in out
+    assert "结论：无数据·无法判定（empty_dataset，exit 3）" in out
+    assert "没有需要清理的负缓存" not in out
+
+
+def test_apply_writes_audit_event_and_dry_run_does_not(db, tmp_path, capsys):
+    """预览不写审计；`--apply` 与删除同事务写一条本脚本专用动作的审计。"""
+    conn = db.connect()
+    _credential(conn, "codebuddy")
+    _blocked(conn, "cred_codebuddy", "m-stale")
+    conn.commit()
+    _catalog(tmp_path, {"codebuddy": ["other"]})
+    db_path = Path(db.path)
+    db.close()
+
+    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path)]) == 4
+    capsys.readouterr()
+    probe = sqlite3.connect(str(db_path))
+    assert probe.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
+    probe.close()
+
+    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path),
+                       "--apply"]) == 4
+    assert "审计已写入" in capsys.readouterr().out
+    probe = sqlite3.connect(str(db_path))
+    rows = probe.execute("SELECT actor, action, detail FROM audit_events").fetchall()
+    probe.close()
+    assert len(rows) == 1
+    actor, action, detail = rows[0]
+    assert (actor, action) == ("system:script:cleanup_stale_blocked",
+                              "stats.cleanup_stale_blocked")
+    payload = json.loads(detail)
+    assert payload["deleted"] == 1
+    assert payload["groups"] == [
+        {"key": ["codebuddy", "m-stale", "cred_codebuddy"], "deleted": 1}]
+    assert payload["filter"]["include_known"] is False
+    assert payload["range"]["since"] > 0
+    assert Path(payload["db"]) == db_path.resolve()
+    assert Path(payload["backup"]).is_file()
+
+
+def test_apply_all_records_force_scope_in_audit(db, tmp_path, capsys):
+    """`--all` 的强制清理口径要进审计（否则事后分不清是不是强制删的）。"""
+    conn = db.connect()
+    _credential(conn, "officeace")
+    _blocked(conn, "cred_officeace", "m")
+    conn.commit()
+    _catalog(tmp_path, {"officeace": ["m"]})
+    db_path = Path(db.path)
+    db.close()
+
+    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path),
+                       "--apply", "--all"]) == 4
+    capsys.readouterr()
+    probe = sqlite3.connect(str(db_path))
+    detail = probe.execute(
+        "SELECT detail FROM audit_events").fetchone()[0]
+    probe.close()
+    payload = json.loads(detail)
+    assert payload["filter"]["include_known"] is True
+    assert "--all" in payload["filter"]["rule"]
+
+
+def test_apply_without_actual_deletions_writes_no_audit(db, tmp_path, capsys,
+                                                        monkeypatch):
+    """行在删除前被别的进程删掉（实际 0 行）→ 不留空审计。"""
+    conn = db.connect()
+    _credential(conn, "codebuddy")
+    _blocked(conn, "cred_codebuddy", "m-stale")
+    conn.commit()
+    _catalog(tmp_path, {"codebuddy": ["other"]})
+    db_path = Path(db.path)
+    db.close()
+    monkeypatch.setattr(CLEAN, "delete_rows", lambda conn, stale: 0)
+
+    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path),
+                       "--apply"]) == 4
+    assert "未写审计" in capsys.readouterr().out
+    probe = sqlite3.connect(str(db_path))
+    assert probe.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
+    probe.close()
 
 
 def test_main_rejects_missing_db(db, tmp_path):
@@ -219,7 +312,7 @@ def test_preview_does_not_touch_rollback_snapshot(db, tmp_path, capsys):
     before_stat = db_path.stat()
     before = hashlib.sha256(db_path.read_bytes()).hexdigest()
 
-    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path)]) == 0
+    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path)]) == 4
     out = capsys.readouterr().out
     assert "共 1 条负缓存" in out
     assert "预览模式" in out
@@ -244,7 +337,7 @@ def test_preview_does_not_touch_wal_snapshot(db, tmp_path, capsys):
     db_path.chmod(0o644)
     before = hashlib.sha256(db_path.read_bytes()).hexdigest()
 
-    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path)]) == 0
+    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path)]) == 4
     assert "预览模式" in capsys.readouterr().out
     assert hashlib.sha256(db_path.read_bytes()).hexdigest() == before
     for path in tmp_path.glob("t.sqlite3*"):
@@ -263,7 +356,7 @@ def test_apply_keeps_write_mode_contract(db, tmp_path, capsys):
     db_path.chmod(0o644)
 
     assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path),
-                       "--apply"]) == 0
+                       "--apply"]) == 4
     assert "已删除 1 条负缓存" in capsys.readouterr().out
     assert stat.S_IMODE(db_path.stat().st_mode) == 0o600, "apply 路径保持收紧 0600"
     assert sqlite3.connect(str(db_path)).execute(
