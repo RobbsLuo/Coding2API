@@ -9,6 +9,7 @@ import pytest
 
 from src.engine.limits import day_start
 from src.key_quota import (
+    RATE_LIMIT_UNITS,
     KeyQuota,
     KeyQuotaGuard,
     KeyUsage,
@@ -495,3 +496,13 @@ def test_attach_rate_limit_snapshot_skips_scope_without_window():
         _StubServices(KeyQuotaGuard()), _StubPrincipal(quota), request)
 
     assert RATE_LIMIT_SCOPE_KEY not in request.scope
+
+
+def test_rate_limit_window_unit_covers_both_registered_values():
+    """`unit` 的两个合法取值各被一条构造路径覆盖（拼头侧按键选组）。"""
+    guard = KeyQuotaGuard(now_fn=_Clock())
+    requests_window, tokens_window = guard.rate_limit_windows(
+        "k1", KeyQuota(rpm=3, tpm=100))
+    assert requests_window.unit == "requests"
+    assert tokens_window.unit == "tokens"
+    assert set(RATE_LIMIT_UNITS) == {requests_window.unit, tokens_window.unit}
