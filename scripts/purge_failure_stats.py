@@ -88,6 +88,7 @@ from scripts._common import (  # noqa: E402
     audit_detail,
     backup,
     conclusion_state,
+    empty_dataset_note,
     evidence,
     hour_range,
     hourly_columns,
@@ -328,7 +329,8 @@ def main(argv: list[str] | None = None) -> int:
             "  matches        有待清理行      exit 4  有数据且有待删行（预览与\n"
             "      --apply 均如此）\n"
             "预览出「各分组 0 行」/「usage_events=0 行」只记为空数据集·无法判定，\n"
-            "不得当作「已清理」的依据。\n"
+            "不得当作「已清理」的依据。空库时说明行会附 log_events 行数：它有行\n"
+            "而三表全空即「只写过日志、没写过用量」的本机库/备份，不是生产数据。\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -391,8 +393,7 @@ def main(argv: list[str] | None = None) -> int:
         print("各分组 0 行：本次条件没有命中 ok=0 的失败明细")
         return print_conclusion(
             conclusion_state(counts, matched=False),
-            "三表全空时本机空库不能作为「已清理」的依据，请先取生产一致性快照"
-            "（scripts/backup_db.py）再用 --db <快照> 复核",
+            empty_dataset_note(conn, counts),
         )
     for provider, model, error_type, count, first_ts, last_ts in groups:
         first = time.strftime("%Y-%m-%d %H:%M", time.localtime(first_ts))

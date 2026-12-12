@@ -342,6 +342,24 @@ def test_main_reports_empty_dataset(db, capsys):
     assert not list(db_path.parent.glob(f"{db_path.stem}-*.sqlite3")), "空库不落备份"
 
 
+def test_main_flags_log_only_db_as_not_production(tmp_path, capsys):
+    """只写过日志的库（COD-215 现场）：空库结论要附带「这份库不是生产数据」。"""
+    database = Database(tmp_path / "logonly.sqlite3")
+    apply_schema(database.connect())
+    conn = database.connect()
+    conn.execute("INSERT INTO log_events (ts, level, logger, message) "
+                 "VALUES (1, 'INFO', 'x', 'y')")
+    conn.commit()
+    db_path = Path(database.path)
+    database.close()
+    assert PURGE.main(["--db", str(db_path), "--all"]) == 3
+    out = capsys.readouterr().out
+    assert "结论：无数据·无法判定（empty_dataset，exit 3）" in out
+    assert "log_events=1 行而三表全空" in out
+    assert "不是生产数据" in out
+    assert "backup_db.py" in out
+
+
 def test_main_reports_no_matches_on_non_empty_db(db, capsys):
     """有数据但条件未命中 → 「有数据·无需清理」exit 0，与空库可区分。"""
     database, collector = db

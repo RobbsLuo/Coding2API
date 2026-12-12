@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from src.db.conn import Database
+from src.db.migrate import apply_schema
 from tests.helpers.paths import load_script
 
 COMMON = load_script("_common")
@@ -243,3 +245,37 @@ def test_cleanup_scripts_audit_actions_are_registered():
         assert ACTION_LABELS[action]
     assert len({ACTION_STATS_PURGE_FAILURE, ACTION_STATS_CLEANUP_INVALID,
                 ACTION_STATS_CLEANUP_ORPHAN_DIM}) == 3
+
+
+def test_empty_dataset_note_distinguishes_log_only_db(tmp_path):
+    """空库说明要看 `log_events`：只写过日志的库 ≠ 从没写过任何数据的空文件。
+
+    COD-215 现场靠手工 `sqlite3` 才看出「本机库只有日志、没有用量」；现在脚本
+    自己报这个差异，省掉一轮人工排查。
+    """
+    database = Database(tmp_path / "t.sqlite3")
+    apply_schema(database.connect())
+    conn = database.connect()
+    counts = {"usage_events": 0, "usage_hourly": 0, "usage_hourly_dim": 0}
+    # log_events 为空：只说「取生产快照」，不编造「只写过日志」。
+    note = COMMON.empty_dataset_note(conn, counts)
+    assert "backup_db.py" in note
+    assert COMMON.CONTRAST_TABLE not in note
+
+    # 只写过日志：把「这份库不是生产数据」摆出来。
+    conn.execute("INSERT INTO log_events (ts, level, logger, message) "
+                 "VALUES (1, 'INFO', 'x', 'y')")
+    note = COMMON.empty_dataset_note(conn, counts)
+    assert "log_events=1 行而三表全空" in note
+    assert "不是生产数据" in note
+    assert "重新取快照" in note
+
+    # 表存在且有数据 → 不补日志语义（三表已有数据，不是空库）。
+    assert "log_events" not in COMMON.empty_dataset_note(
+        conn, {"usage_events": 3, "usage_hourly": 0, "usage_hourly_dim": 0})
+
+    # 老库没有 log_events 表：吞掉 sqlite3.Error，退回基础说明。
+    conn.execute("DROP TABLE log_events")
+    note = COMMON.empty_dataset_note(conn, counts)
+    assert "backup_db.py" in note and "log_events" not in note
+    database.close()
