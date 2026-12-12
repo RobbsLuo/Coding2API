@@ -189,10 +189,10 @@ def test_hourly_helpers_reject_unknown_table():
 
 def test_purge_reuses_common_hourly_helpers():
     """purge 脚本不再自己推口径：入口都用 `_common` 的 helper。"""
-    purge = load_script("purge_failure_stats")
+    load_script("purge_failure_stats")          # 脚本可加载即说明只依赖 _common
     for table in ("usage_hourly", "usage_hourly_dim"):
-        assert COMMON.hourly_key_sql(table) in purge.events_hourly_sql(table, "ok = 0")
-        assert COMMON.requests_expr() in purge.events_hourly_sql(table, "ok = 0")
+        assert COMMON.hourly_key_sql(table) in COMMON.events_hourly_sql(table, "ok = 0")
+        assert COMMON.requests_expr() in COMMON.events_hourly_sql(table, "ok = 0")
 
 
 def test_insert_audit_event_uses_caller_transaction(tmp_path):

@@ -88,7 +88,7 @@ def get_api_key_id() -> str | None:
 # **为什么不用 contextvar**：装配链里有 `BaseHTTPMiddleware`，端点在它
 # spawn 的子任务里跑，子任务里设的 contextvar 不会回流到外层的响应头
 # 中间件；scope 是同一个 dict，跨任务可见。
-RATE_LIMIT_SCOPE_KEY = "coding2api.rate_limit_window"
+RATE_LIMIT_SCOPE_KEY = "coding2api.rate_limit_windows"
 
 
 # 当前请求使用的凭证 id（credentials.id）。executor 在每次调用上游前设置：

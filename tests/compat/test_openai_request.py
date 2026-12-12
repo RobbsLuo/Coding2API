@@ -146,3 +146,10 @@ def test_non_string_role_keeps_its_own_message():
     """非字符串角色仍报「必须是字符串」：与「取值不合法」是两个不同缺陷。"""
     with pytest.raises(InvalidRequest, match="must be a string"):
         _parse(messages=[{"role": None, "content": "x"}])
+
+
+def test_inbound_logprobs_is_silently_accepted():
+    """`logprobs` / `top_logprobs` 静默接受并忽略：老客户端不必改代码。"""
+    raw = _parse(logprobs=True, top_logprobs=3)
+    assert raw["logprobs"] is True
+    assert raw["top_logprobs"] == 3

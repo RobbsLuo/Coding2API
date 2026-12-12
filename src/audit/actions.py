@@ -32,6 +32,11 @@ ACTION_CREDENTIAL_WEIGHT = "credential.weight"
 # 人工签到前重置当日自动尝试计数（COD-190）：只对当前进程生效，落审计才能
 # 事后分清「是不是另一个 worker 的计数没被清到」。
 ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS = "credential.reset_checkin_attempts"
+# 批量签到的汇总流水（COD-228）：以前复用上面那条 action 落 target=None 的
+# 汇总，审计页把「批量签到了 50 个号」显示成「重置签到尝试计数」，还会给
+# codebuddy / TRAE 这类没有重置钩子的渠道凭空造出重置语义（违背 COD-205
+# 「没重置就不该说重置」）。汇总与逐条重置因此拆成两个动作。
+ACTION_CREDENTIAL_BATCH_CHECKIN = "credential.batch_checkin"
 # 启动后的一次性 token 列回填：以前发生在读路径上（无审计），移到后台任务后
 # 必须留痕，否则「派生列谁改的」无从追溯。每次执行最多一条汇总记录。
 ACTION_CREDENTIAL_TOKEN_BACKFILL = "credential.token_backfill"
@@ -83,6 +88,7 @@ ACTIONS: tuple[str, ...] = (
     ACTION_CREDENTIAL_LOGIN_SECRET,
     ACTION_CREDENTIAL_WEIGHT,
     ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS,
+    ACTION_CREDENTIAL_BATCH_CHECKIN,
     ACTION_CREDENTIAL_TOKEN_BACKFILL,
     ACTION_USER_POLICY,
     ACTION_API_KEY_QUOTA,
@@ -128,6 +134,7 @@ ACTION_LABELS: dict[str, str] = {
     ACTION_CREDENTIAL_LOGIN_SECRET: "设置账号密码",
     ACTION_CREDENTIAL_WEIGHT: "设置调度权重",
     ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS: "重置签到尝试计数",
+    ACTION_CREDENTIAL_BATCH_CHECKIN: "批量签到",
     ACTION_CREDENTIAL_TOKEN_BACKFILL: "回填 token 时间",
     ACTION_API_KEY_QUOTA: "设置 Key 配额",
     ACTION_API_KEY_CREATE: "创建 API Key",

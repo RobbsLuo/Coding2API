@@ -162,6 +162,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 - **按请求特征分档选模型**（`MODEL_TIER_RULES`，可热更）：`档位[:参数]=模型;…`，档位 `background:512`（`max_tokens` ≤ 512 的标题 / 摘要类请求）、`think`（客户端显式要求思考）、`long_context:64000`（估算 prompt token 达阈值）。命中即把该请求解析到档位指定的模型（可带 `@渠道`），再照常走原选号流程——一次会话里的小请求不再与主推理吃同一档额度。目标模型在本部署无**可选**凭证（硬禁用 / 暂停 / 账号级模型白名单排除，与选号同口径）时回落原模型并记 warning；留空 = 不分档，行为与改动前逐请求一致。
 - **单模型查询**（`GET /v1/models/{id}`）：三种写法 + 别名都认，大小写不敏感。找不到 / 不在 Key 白名单 → 404（`model_not_found`），不泄露池内容。两个 models 路由都接受 `x-api-key` 与 `Authorization: Bearer`。
 - **`n` 只接受 1**，否则 400。
+- **`logprobs` 不透传、恒为 `null`**：每个 choice（流式 chunk 与非流式响应）都带 `logprobs` 键、值恒 `null`，只为对齐 OpenAI schema；入站带 `logprobs` / `top_logprobs` 静默接受并忽略（不 400、不做概率计算）。
 
 ### 流式细节
 

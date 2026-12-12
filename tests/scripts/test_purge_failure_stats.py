@@ -119,7 +119,7 @@ def test_sync_hourly_aligns_aggregate(db):
     PURGE.delete_groups(conn, provider="qoder", error_type="invalid_request",
                         now=int(time.time()))
     conn.commit()
-    PURGE.sync_hourly(conn, hours)
+    COMMON._sync_hourly(conn, hours)
     rows = [tuple(r) for r in conn.execute(
         "SELECT provider, requests, ok_count FROM usage_hourly ORDER BY provider")]
     assert rows == [("qoder", 1, 1), ("zen", 1, 0)]
@@ -163,7 +163,7 @@ def test_sync_hourly_deletes_dim_row_when_failure_count_hits_zero(db):
     PURGE.delete_groups(conn, provider="qoder", error_type="invalid_request",
                         now=int(time.time()))
     conn.commit()
-    PURGE.sync_hourly(conn, hours)
+    COMMON._sync_hourly(conn, hours)
 
     assert _dim_row(conn, keys[0]) is None, "分组键已无明细 → dim 行必须整行删除"
     assert _dim_keys(conn, "qoder", "invalid_request") == []
@@ -179,7 +179,7 @@ def test_sync_hourly_clears_dim_orphans(db):
     PURGE.delete_groups(conn, provider="qoder", error_type="invalid_request",
                         now=int(time.time()))
     conn.commit()
-    PURGE.sync_hourly(conn, hours)
+    COMMON._sync_hourly(conn, hours)
     dim = [tuple(r) for r in conn.execute(
         "SELECT provider, error_type, requests, ok_count FROM usage_hourly_dim"
         " ORDER BY provider, error_type")]
@@ -208,7 +208,7 @@ def test_sync_hourly_keeps_dim_rows_outside_range_and_matching(db):
     hours = PURGE.hour_range(conn, "ok = 0", [])
     PURGE.delete_groups(conn, provider="qoder", now=int(time.time()))
     conn.commit()
-    PURGE.sync_hourly(conn, hours)
+    COMMON._sync_hourly(conn, hours)
     assert conn.execute("SELECT COUNT(*) FROM usage_hourly_dim WHERE hour_utc = ?",
                         (old_hour,)).fetchone()[0] == 1
 
@@ -230,7 +230,7 @@ def test_sync_hourly_keeps_permanent_hours_outside_deleted_range(db):
     hours = PURGE.hour_range(conn, "ok = 0", [])
     PURGE.delete_groups(conn, provider="qoder", now=int(time.time()))
     conn.commit()
-    PURGE.sync_hourly(conn, hours)
+    COMMON._sync_hourly(conn, hours)
     assert conn.execute("SELECT COUNT(*) FROM usage_hourly WHERE hour_utc = ?",
                         (old_hour,)).fetchone()[0] == 1
 
@@ -254,7 +254,7 @@ def test_sync_hourly_keeps_permanent_dim_hours_outside_deleted_range(db):
     hours = PURGE.hour_range(conn, "ok = 0", [])
     PURGE.delete_groups(conn, provider="qoder", now=int(time.time()))  # 同组键，只差小时
     conn.commit()
-    PURGE.sync_hourly(conn, hours)
+    COMMON._sync_hourly(conn, hours)
     assert tuple(conn.execute(
         "SELECT requests, ok_count FROM usage_hourly_dim WHERE hour_utc = ?",
         (old_hour,)).fetchone()) == snapshot
@@ -469,7 +469,7 @@ def test_partial_delete_keeps_hourly_exact_and_warns(db, capsys):
     conn.commit()
 
     hours = (hour, hour)
-    skipped = PURGE.sync_hourly_guarded(conn, hours, {})
+    skipped = COMMON.sync_hourly_guarded(conn, hours, {})
     conn.commit()
     assert skipped == [hour]
     assert tuple(conn.execute(
@@ -533,12 +533,12 @@ def test_partial_hours_compares_content_rejected_requests(db):
                         (hour,)).fetchone()[0] == 2
     assert conn.execute("SELECT COUNT(*) FROM usage_events WHERE ok = 0"
                         ).fetchone()[0] == 4
-    assert PURGE.partial_hours(conn, (hour, hour), {}) == []
+    assert COMMON.partial_hours(conn, (hour, hour), {}) == []
 
     # 真的少了明细才判残缺：删掉一条计数的 invalid_request
     conn.execute("DELETE FROM usage_events WHERE ts = ?", (hour,))
     conn.commit()
-    assert PURGE.partial_hours(conn, (hour, hour), {}) == [hour]
+    assert COMMON.partial_hours(conn, (hour, hour), {}) == [hour]
 
 
 def test_partial_hours_ignores_hours_fully_explained_by_this_run(db):
@@ -552,12 +552,12 @@ def test_partial_hours_ignores_hours_fully_explained_by_this_run(db):
     collector.rollup_hourly()
     where, params = "ok = 0", []
     hours = PURGE.hour_range(conn, where, params)
-    doomed = {table: PURGE.doomed_groups(conn, where, params, table)
+    doomed = {table: COMMON.doomed_groups(conn, where, params, table)
               for table in PURGE._HOUR_TABLES}
     PURGE.delete_groups(conn, now=0)
     conn.commit()
-    assert PURGE.partial_hours(conn, hours, doomed) == []
-    assert PURGE.sync_hourly_guarded(conn, hours, doomed) == []
+    assert COMMON.partial_hours(conn, hours, doomed) == []
+    assert COMMON.sync_hourly_guarded(conn, hours, doomed) == []
     conn.commit()
     # 明细全删 → 孤儿行清理掉，而不是留下 requests=3 的残缺汇总
     assert conn.execute("SELECT COUNT(*) FROM usage_hourly WHERE hour_utc = ?",
@@ -569,7 +569,7 @@ def test_sync_hourly_guarded_noop_without_hours(db, capsys):
     database, collector = db
     _seed(collector)
     conn = database.connect()
-    assert PURGE.partial_hours(conn, None) == []
+    assert COMMON.partial_hours(conn, None) == []
     assert PURGE.sync_hourly_guarded(conn, None) == []
     assert "warning:" not in capsys.readouterr().out
 
@@ -613,11 +613,11 @@ def test_rollup_scope_excludes_hours_outside_deleted_range(db, capsys):
     where, params = "ok = 0 AND ts >= ?", [doomed_hour]
     hours = PURGE.hour_range(conn, where, params)
     assert hours == (doomed_hour, doomed_hour)
-    doomed = {table: PURGE.doomed_groups(conn, where, params, table)
+    doomed = {table: COMMON.doomed_groups(conn, where, params, table)
               for table in PURGE._HOUR_TABLES}
     PURGE.delete_groups(conn, now=0)
     conn.commit()
-    assert PURGE.sync_hourly_guarded(conn, hours, doomed) == []
+    assert COMMON.sync_hourly_guarded(conn, hours, doomed) == []
     conn.commit()
     for table in PURGE._HOUR_TABLES:
         assert _all_columns(conn, table, stale) == before[table], table
@@ -643,7 +643,7 @@ def test_rollup_scope_is_subset_of_partial_hours_range(db, monkeypatch):
 
     monkeypatch.setattr(StatsCollector, "rollup_hourly", spy)
     hours = PURGE.hour_range(conn, "ok = 0", [])
-    PURGE.sync_hourly_guarded(conn, hours, {})
+    COMMON._sync_hourly(conn, hours)
     conn.commit()
 
     assert calls == [{"since": hours[0], "until": hours[1] + _HOUR}]
@@ -668,7 +668,7 @@ def test_rollup_scope_keeps_unsafe_hour_inside_range(db, capsys):
 
     where, params = "ok = 0 AND ts >= ?", [doomed_hour]
     hours = (unsafe, doomed_hour)
-    doomed = {table: PURGE.doomed_groups(conn, where, params, table)
+    doomed = {table: COMMON.doomed_groups(conn, where, params, table)
               for table in PURGE._HOUR_TABLES}
     assert PURGE.delete_groups(conn, provider="zen", now=0) == 1
     conn.commit()
@@ -694,11 +694,11 @@ def test_rollup_scope_recomputes_complete_hour_inside_range(db):
 
     where, params = "ok = 0", []
     hours = PURGE.hour_range(conn, where, params)
-    doomed = {table: PURGE.doomed_groups(conn, where, params, table)
+    doomed = {table: COMMON.doomed_groups(conn, where, params, table)
               for table in PURGE._HOUR_TABLES}
     assert PURGE.delete_groups(conn, provider="qoder", now=0) == 4
     conn.commit()
-    assert PURGE.sync_hourly_guarded(conn, hours, doomed) == []
+    assert COMMON.sync_hourly_guarded(conn, hours, doomed) == []
     conn.commit()
     assert conn.execute("SELECT SUM(requests), SUM(ok_count) FROM usage_hourly"
                         " WHERE hour_utc = ?", (base,)).fetchone()[0:2] == (1, 1)
@@ -729,7 +729,7 @@ def test_generated_sql_bytes_match_public_spec(db):
         f"WHERE ok = 0 GROUP BY {keys}")
     captured: list[str] = []
     conn.set_trace_callback(captured.append)
-    PURGE.doomed_groups(conn, "ok = 0", [], "usage_hourly_dim")
+    COMMON.doomed_groups(conn, "ok = 0", [], "usage_hourly_dim")
     conn.set_trace_callback(None)
     assert captured[0] == expected_events
     # usage_hourly 与 dim 只差冲突键/表达式，同一份模板逐字节可复现
@@ -755,7 +755,7 @@ def test_rollup_spec_reads_fields_not_positions(monkeypatch):
     assert COMMON.hourly_columns("usage_hourly_dim") == flipped.columns
     assert COMMON.hourly_conflict_keys("usage_hourly_dim") == spec.conflict_key[:2]
     keys = ", ".join(flipped.expressions[c] for c in spec.conflict_key[:2])
-    assert PURGE.events_hourly_sql("usage_hourly_dim", "ok = 0") == (
+    assert COMMON.events_hourly_sql("usage_hourly_dim", "ok = 0") == (
         f"SELECT {keys}, SUM(ok) AS requests FROM usage_events "
         f"WHERE ok = 0 GROUP BY {keys}")
 
@@ -765,7 +765,7 @@ def test_rollup_spec_reads_fields_not_positions(monkeypatch):
 def test_doomed_groups_empty_table_returns_nothing(db, table):
     """口径 helper 的空表情形：没有命中行就是空 dict（不是 None / 报错）。"""
     database, _collector = db
-    assert PURGE.doomed_groups(database.connect(), "ok = 0", [], table) == {}
+    assert COMMON.doomed_groups(database.connect(), "ok = 0", [], table) == {}
 
 
 def test_hour_groups_single_group_multiple_rows(db):
@@ -777,9 +777,9 @@ def test_hour_groups_single_group_multiple_rows(db):
         collector.record(username="u", provider="qoder", model="m", ok=False,
                          error_type="invalid_request", now=hour + i)
     collector.rollup_hourly()
-    recorded = PURGE._hour_groups(conn, (hour, hour), "usage_hourly",
-                                  from_events=False)
-    live = PURGE._hour_groups(conn, (hour, hour), "usage_hourly", from_events=True)
+    recorded = COMMON._hour_groups(conn, (hour, hour), "usage_hourly",
+                                   from_events=False)
+    live = COMMON._hour_groups(conn, (hour, hour), "usage_hourly", from_events=True)
     assert recorded == live                      # 汇总行与明细聚合同值
     assert list(recorded.values()) == [3]        # 3 行明细 → 一组、requests=3
     # 键元组长度就是 collector 的冲突键个数（口径不在这里重推）

@@ -27,7 +27,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from .engine.limits import day_start
 from .request_context import RATE_LIMIT_SCOPE_KEY
@@ -158,6 +158,12 @@ class QuotaExceeded(Exception):
         self.retry_after = max(1, int(retry_after))
 
 
+# 出口 `x-ratelimit-*` 头名后缀的合法取值：拼头侧按它选组（`_HEADER_SETS`），
+# 两处复用同一组字面量，避免一边加取值另一边漏登记。
+RATE_LIMIT_UNITS = ("requests", "tokens")
+RateLimitUnit = Literal["requests", "tokens"]
+
+
 @dataclass(frozen=True)
 class RateLimitWindow:
     """对外 `x-ratelimit-*` 三件套的口径：本 Key 当前窗口的上限/剩余/距重置。
@@ -165,12 +171,14 @@ class RateLimitWindow:
     `unit` 决定头名后缀：`requests` → `x-ratelimit-*-requests`（请求数窗口），
     `tokens` → `x-ratelimit-*-tokens`（`tpm` 分钟窗 / `daily_tokens` 当日窗）。
     两组头共用同一结构、同一次快照产出，避免两套口径各自漂移。
+    类型收窄成 `RateLimitUnit` 只为挡住笔误；运行时仍不校验（配额是旁路治理，
+    构造层不抛错），拼头侧对未登记取值降级为「少发一组头」。
     """
 
     limit: int
     remaining: int
     reset_seconds: int
-    unit: str = "requests"
+    unit: RateLimitUnit = "requests"
 
 
 def format_reset(seconds: int) -> str:
@@ -256,12 +264,6 @@ class KeyQuotaGuard:
 
     def inflight(self, key_id: str) -> int:
         return self._inflight.get(key_id, 0)
-
-    def rate_limit_window(self, key_id: str, quota: KeyQuota) -> RateLimitWindow | None:
-        """**请求数**三件套的窗口（只配 token 型配额时返回 None）。"""
-        moment = self._now()
-        return self._request_window(
-            key_id, quota, moment, lambda: self._daily_usage(key_id, moment))
 
     def rate_limit_windows(self, key_id: str,
                            quota: KeyQuota) -> tuple[RateLimitWindow, ...]:

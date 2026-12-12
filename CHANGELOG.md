@@ -10,6 +10,8 @@
 
 ### Added
 
+- 出口 `x-ratelimit-*` 的窗口单位收敛并降级：`RateLimitWindow.unit` 由裸 `str` 收窄为 `RateLimitUnit = Literal["requests", "tokens"]`（取值表 `RATE_LIMIT_UNITS`，拼头侧的`_HEADER_SETS` 复用同一组字面量，漂移即导入期断言失败）。拼头改走 `_HEADER_SETS.get(unit)`，未登记的 unit（拼成 `token` / `Tokens` 等）只丢该组头并记一条带原始 unit 值与窗口配额的 warning，状态码与 body 照常返回——此前直接索引字典，KeyError 落在 `http.response.start` 阶段，客户端拿到的是断连/500 而不是「少发一组头」。合法取值的头输出与 `Retry-After`、请求数三件套语义逐字节不变（COD-229）。
+
 - 出口补 `x-ratelimit-limit-tokens` / `x-ratelimit-remaining-tokens` / `x-ratelimit-reset-tokens`：此前只有请求数三件套，Key 配额里配了 `tpm` / `daily_tokens` 时剩余量算不出来、代码直接不发头，按 token 头展示与退避的 OpenAI 生态客户端与 IDE 插件只能盲撞 429。现在配额窗口快照扩成 `(limit, remaining, reset, unit)`，`tpm` 走分钟窗（与准入同一份事件，含在途 token 估算）、`daily_tokens` 走当日聚合（与 `_check_daily` 同源，同一次快照只查一次库）；两者同配时只发 `tpm` 那组。未配置 token 型配额或聚合失败时仍不发这组头，`Retry-After` 与请求数三件套行为不变，配额判定与 429 语义不动，不改数据库 schema（COD-210）。
 - 出口补 `x-ratelimit-limit-requests` / `x-ratelimit-remaining-requests` / `x-ratelimit-reset-requests`：带 API Key 且该 Key 配额里配了请求数上限时，成功响应（含流式）按 `key_quota` 现读口径给出本窗口上限、剩余与距重置时长（`45s` / `1m30s`，OpenAI 口径）。此前只有 `Retry-After`，OpenAI 生态客户端（`max_retries` 退避、IDE 插件剩余额度展示）只能盲退避。无 Key 的 Playground、配额全关或只配 token/成本/并发的 Key 不发；失败响应不发（`Retry-After` 语义不变）；上游回传的同名头一律剥离（COD-195）。
 - 缓存写入（cache_creation_tokens）不再只落在库里：统计明细的 Token 合并列新增「写入」子列（悬停明细与列头排序都能看到，未上报显示 `—`），总览 Token 卡的提示行在命中之后追加「写入 N」，明细导出 `GET /api/stats/export` 与账单 CSV/JSONL 均在「命中缓存」紧后追加「写入缓存」列（既有列位置不动）。此前该 token 已按 cache_write 单价计入成本，面板与导出却看不到来源，缓存写入抬高账单时无从解释（COD-193）。

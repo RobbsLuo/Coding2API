@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import stat
+import time
 from pathlib import Path
 
 import pytest
@@ -103,11 +104,67 @@ def test_delete_and_sync_realigns_dim_with_events(db):
     groups = CLEANUP.orphan_groups(conn)
     assert CLEANUP.delete_dim_groups(conn, groups) == 1
     conn.commit()
-    CLEANUP.sync_hourly(conn, (groups[0][0], groups[-1][0]))
+    CLEANUP.sync_hourly_guarded(conn, (groups[0][0], groups[-1][0]))
     rows = [tuple(r) for r in conn.execute(
         "SELECT provider, error_type, requests, ok_count FROM usage_hourly_dim")]
     assert rows == [("zen", "", 2, 2)]
     assert CLEANUP.failure_totals(conn, oldest=CLEANUP.oldest_detail_hour(conn)) == (0, 0)
+
+
+def _apply_detail(db_path) -> dict:
+    """回读 --apply 写下的那条审计 detail。"""
+    import json
+
+    rows = [json.loads(row[0]) for row in sqlite3.connect(str(db_path)).execute(
+        "SELECT detail FROM audit_events")]
+    assert len(rows) == 1
+    return rows[0]
+
+
+def test_apply_skips_hour_whose_detail_was_partially_deleted_elsewhere(db, capsys):
+    """区间内有「别处删残」的小时：汇总保持清理前的值 + warning + 审计留痕。"""
+    database, collector = db
+    hour = (int(time.time()) // 3600) * 3600
+    _seed(collector, now=hour)                     # 2 成功（zen）+ 1 失败（trae）
+    collector.record(username="u", provider="zen", model="m", ok=True, now=hour + 5)
+    collector.rollup_hourly()
+    conn = database.connect()
+    assert tuple(conn.execute(
+        "SELECT SUM(requests) FROM usage_hourly WHERE hour_utc = ?",
+        (hour,)).fetchone()) == (4,)
+    conn.execute("DELETE FROM usage_events WHERE ok = 1 AND ts = ?", (hour,))
+    conn.commit()                                  # 别处删残：明细 2 条，汇总仍 4
+    db_path = Path(database.path)
+    database.close()
+
+    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 4
+    out = capsys.readouterr().out
+    assert "warning:" in out and "明细已不全" in out and "跳过的 1 个小时" in out
+    conn = sqlite3.connect(str(db_path))
+    assert tuple(conn.execute(
+        "SELECT SUM(requests) FROM usage_hourly WHERE hour_utc = ?",
+        (hour,)).fetchone()) == (4,)
+    stamp = time.strftime("%Y-%m-%dT%H:00:00Z", time.gmtime(hour))
+    assert _apply_detail(db_path)["skipped_hours"] == [stamp]
+
+
+def test_apply_recomputes_hour_with_complete_detail(db, capsys):
+    """区间内无残缺小时：汇总按正常 rollup 重算，无 warning、skipped_hours 为空。"""
+    database, collector = db
+    hour = (int(time.time()) // 3600) * 3600
+    _seed(collector, now=hour)
+    collector.rollup_hourly()                      # 明细删前要有一份汇总
+    db_path = Path(database.path)
+    database.close()
+
+    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 4
+    out = capsys.readouterr().out
+    assert "warning:" not in out and "跳过的" not in out
+    conn = sqlite3.connect(str(db_path))
+    assert [tuple(row) for row in conn.execute(
+        "SELECT provider, requests FROM usage_hourly WHERE hour_utc = ?",
+        (hour,))] == [("zen", 2)]
+    assert _apply_detail(db_path)["skipped_hours"] == []
 
 
 def test_main_preview_apply_and_idempotent(db, capsys):
@@ -245,7 +302,8 @@ def test_apply_writes_one_audit_event_and_preview_does_not(db, capsys):
         "system:script:cleanup_orphan_dim", "stats.cleanup_orphan_dim")
     payload = json.loads(detail)
     assert set(payload) == {"filter", "deleted", "now", "backup",
-                           "db", "groups", "range", "script"}
+                           "db", "groups", "range", "script", "skipped_hours"}
+    assert payload["skipped_hours"] == []      # 明细完整 → 无跳过小时
     assert payload["deleted"] == 1
     assert payload["filter"]["oldest_hour"] == 1_800_000_000 // HOUR * HOUR
     assert payload["filter"]["hours"] == [1_800_000_000 // HOUR * HOUR] * 2

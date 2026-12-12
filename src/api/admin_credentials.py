@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from ..audit.actions import (
+    ACTION_CREDENTIAL_BATCH_CHECKIN,
     ACTION_CREDENTIAL_DELETE,
     ACTION_CREDENTIAL_EXPORT,
     ACTION_CREDENTIAL_IMPORT,
@@ -118,16 +119,18 @@ WEIGHT_MAX = 1000
 BATCH_CONCURRENCY = 4
 
 # 批量动作 → 审计动作。探测是只读语义（与单条端点一致，不写审计）；
-# toggle / revive 落一条汇总流水表达「一次操作、一个意图」；checkin 另有
-# `checkin_credential_once` 逐条写的重置审计（COD-190 / COD-204），这条汇总
-# 只标记「谁在什么时候批量签了到」。白名单与实现写入的 action 必须一致，
-# 否则批量路径的动作会被静默丢掉留痕。
+# toggle / revive 落一条汇总流水表达「一次操作、一个意图」；checkin 的汇总
+# 用独立动作（COD-228）：以前复用 `credential.reset_checkin_attempts`，审计页
+# 把「批量签到了 50 个号」显示成「重置签到尝试计数」，还给没有重置钩子的
+# 渠道（codebuddy / TRAE）凭空造出重置语义。真正执行重置的渠道仍由
+# `checkin_credential_once` 逐条写该动作（COD-190 / COD-204）。
+# 白名单与实现写入的 action 必须一致，否则批量路径的动作会被静默丢掉留痕。
 # 写入本身有兜底：审计落库失败只记 warning，不让整批操作返回 500
 # （逐条结果比留痕更重要，且变更此时已提交生效）。
 BATCH_AUDIT_ACTIONS = {
     "toggle": ACTION_CREDENTIAL_TOGGLE,
     "revive": ACTION_CREDENTIAL_REVIVE,
-    "checkin": ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS,
+    "checkin": ACTION_CREDENTIAL_BATCH_CHECKIN,
 }
 
 
@@ -293,6 +296,26 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
     # COD-202：审计留痕挪到 provider.checkin 之后并单独兜住，重置的前后值先存在
     # 这里（`None` = 没调钩子 → 不写这条审计）。
     reset_before = None
+
+    def record_reset_audit() -> None:
+        """写「重置签到尝试计数」审计；单独兜住，绝不改写签到结果。
+
+        COD-226：上游失败分支也要写——「计数已清空、上游签到失败」正是最需要
+        核对留痕的场景，不能因为 checkin 抛异常就整条丢掉。
+        """
+        if reset_before is None or audit is None:
+            return
+        try:
+            logger.info("重置签到计数 %s：%s（%s）", credential_id, reset_before, reset_scope)
+            audit.record(
+                actor=actor, action=ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS,
+                target=credential_id,
+                detail=f"重置签到尝试计数（{reset_scope}）："
+                       f"attempts {reset_before[0]} → (\"\", 0)，"
+                       f"login_rejected {reset_before[1] or '无'} → 无")
+        except Exception as error:  # noqa: BLE001 - 留痕失败不该毁掉签到结果
+            logger.warning("重置签到计数审计写入失败 %s: %s", credential_id, error)
+
     try:
         # 人工签到是显式意图：先清掉 provider 的当日自动尝试计数（如小浣熊侧车
         # 的每日试领上限），否则「自动试满 + 手动再点」会一直回「次数已用完」。
@@ -314,6 +337,8 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
             credential_id=credential_id,
             result=CheckinResult(ok=False, message=f"签到失败：{reason}"),
             trigger="manual")
+        # COD-226：上游失败前计数已被清空，这条留痕不能丢（README 口径）。
+        record_reset_audit()
         return {"ok": False, "credit": None, "code": None,
                 "message": localize(f"签到失败：{reason}", "checkin_failed", language),
                 "already_checked_in": False, "status": None,
@@ -322,17 +347,7 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
     # 审计留痕放到签到结果确定之后，并单独兜住（COD-202）：审计库抖动只该损失
     # 留痕，不能把「计数已清空、上游签到其实没发起」改判成「签到失败」——口径
     # 同批量端点（审计落库失败不吞掉操作结果，只 warning）。
-    if reset_before is not None and audit is not None:
-        try:
-            logger.info("重置签到计数 %s：%s（%s）", credential_id, reset_before, reset_scope)
-            audit.record(
-                actor=actor, action=ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS,
-                target=credential_id,
-                detail=f"重置签到尝试计数（{reset_scope}）："
-                       f"attempts {reset_before[0]} → (\"\", 0)，"
-                       f"login_rejected {reset_before[1] or '无'} → 无")
-        except Exception as error:  # noqa: BLE001 - 留痕失败不该毁掉签到结果
-            logger.warning("重置签到计数审计写入失败 %s: %s", credential_id, error)
+    record_reset_audit()
     if result.ok:
         # 签到成功就会改变额度（领到积分 / 确认今日已发）：立刻重探测一次，
         # 套餐明细与额度合计不必等下一轮周期探测。`already_checked_in` 也照样
@@ -1046,11 +1061,12 @@ def create_router(services: Services) -> APIRouter:
         # toggle / revive 只记一条汇总，不逐条落库：批量暂停 50 个号是一次操作、
         # 一个意图，50 行流水会把噪声盖过信号。checkin 的重置审计由
         # `checkin_credential_once` 逐条写（计数没清到要逐个观测），这条汇总
-        # 只补「谁在什么时候批量签了到」。
+        # 用独立动作只补「谁在什么时候批量签了到」，且**只在至少一个成功时才写**
+        # （COD-228）：全批失败什么都没签到，再落一条「批量签到」就是伪造留痕。
         # toggle 带上方向：暂停与取消暂停是同一动作名，不写方向就看不出意图。
         direction = f"（{'启用' if enabled else '暂停'}）" if action == "toggle" else ""
         audit_action = BATCH_AUDIT_ACTIONS.get(action)
-        if audit_action is not None:
+        if audit_action is not None and not (action == "checkin" and succeeded == 0):
             # 审计落库失败**不得**吞掉逐条结果：`results` 是操作员唯一的反馈
             # （成功 N / 失败 M 与失败原因），而写审计只是留痕。二者是两件事，
             # 且此时逐条变更已经提交生效，返回 500 会让操作员以为整批没跑。

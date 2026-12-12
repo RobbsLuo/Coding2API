@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from src.key_quota import RateLimitWindow
@@ -115,3 +117,33 @@ async def test_only_tokens_snapshot_writes_tokens_headers_only():
     headers = _headers(sent[0])
     assert LIMIT_HEADER not in headers
     assert TOKEN_LIMIT_HEADER in headers
+
+
+async def test_unknown_unit_drops_only_that_group(caplog):
+    """未登记的 unit 只丢该组头：状态码与 body 照常，其余头与 warning 都在。
+
+    该代码在 `http.response.start` 阶段执行，此前直接索引 `_HEADER_SETS`
+    抛 KeyError 会把已就绪的响应变成断连/500。
+    """
+    caplog.set_level(logging.WARNING, logger="src.webapp.rate_limit_headers")
+    sent = await _run(_writer(200, window=(RateLimitWindow(5, 4, 90),
+                                          RateLimitWindow(50, 7, 30, "Tokens"))))
+    assert sent[0]["status"] == 200
+    assert sent[1]["body"] == b"{}"
+    headers = _headers(sent[0])
+    assert (headers[LIMIT_HEADER], headers[REMAINING_HEADER],
+            headers[RESET_HEADER]) == (b"5", b"4", b"1m30s")
+    for name in (TOKEN_LIMIT_HEADER, TOKEN_REMAINING_HEADER, TOKEN_RESET_HEADER):
+        assert name not in headers
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("'Tokens'" in message for message in messages)
+
+
+async def test_only_unknown_unit_writes_no_headers(caplog):
+    """快照里全是未知 unit：一个 x-ratelimit 头都不发，响应仍然发出。"""
+    caplog.set_level(logging.WARNING, logger="src.webapp.rate_limit_headers")
+    sent = await _run(_writer(200, window=(RateLimitWindow(50, 7, 30, "token"),)))
+    headers = _headers(sent[0])
+    assert headers == {}
+    assert len(caplog.records) == 1
+    assert "'token'" in caplog.records[0].getMessage()
