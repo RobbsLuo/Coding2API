@@ -17,7 +17,7 @@
 （与「失败趋势」把 `''`/NULL 显示成失败同口径），否则差值归不了零。
 
 修正：受影响 `(hour_utc, username, provider, model)` 的汇总行**整体删掉**，
-再由明细全量重算（`scripts._common.sync_hourly` → `rollup_hourly` 幂等整行
+再由明细全量重算（`scripts._common.sync_hourly_guarded` → `rollup_hourly` 幂等整行
 覆盖）。汇总的正确性只能来自明细：孤儿的 `requests` / `ok_count` 同样是删明细
 前的旧值，留着只会继续虚高；小时汇总比明细多出来的量只能靠明细重算消掉。
 
@@ -51,8 +51,10 @@ from scripts._common import (  # noqa: E402
     conclusion_state,
     evidence,
     insert_audit_event,
+    iso_hours,
+    partial_hours,
     print_conclusion,
-    sync_hourly,
+    sync_hourly_guarded,
     ts_window,
 )
 from src.audit.actions import ACTION_STATS_CLEANUP_ORPHAN_DIM  # noqa: E402
@@ -115,7 +117,7 @@ def delete_dim_groups(conn, groups: list[Group]) -> int:
     """删掉受影响 `(hour, 人, 渠道, 模型)` 的全部汇总行，返回删除行数。
 
     按整组删而不是逐条删孤儿行：这两张汇总表的整行值只有从明细重算才可信，
-    调用方随后必须 `sync_hourly`（明细覆盖到的小时会立刻重建）。
+    调用方随后必须 `sync_hourly_guarded`（明细覆盖到的小时会立刻重建）。
     """
     total = 0
     for hour, username, provider, model in affected_keys(groups):
@@ -190,7 +192,10 @@ def main(argv: list[str] | None = None) -> int:
     target = backup(db_path)
     hours = (groups[0][0], groups[-1][0])
     deleted = delete_dim_groups(conn, groups)
-    # 先审计后重算：`sync_hourly` 的 rollup 会在退出时 commit，审计写在它之后
+    # 本脚本删的是**汇总行**，明细一条没动，故没有「本次删除」的明细量可抵：
+    # `doomed` 留空，区间内汇总 requests 多于现存明细的小时一律判为不全并跳过。
+    skipped = partial_hours(conn, hours, None)
+    # 先审计后重算：汇总同步的 rollup 会在退出时 commit，审计写在它之后
     # 就落在删除事务之外，写审计失败时删除已无法回滚。
     insert_audit_event(
         conn, script="cleanup_orphan_dim", action=ACTION_STATS_CLEANUP_ORPHAN_DIM,
@@ -208,8 +213,9 @@ def main(argv: list[str] | None = None) -> int:
                     in groups],
             # 清理区间下界是明细最老小时，不是 CLI 筛选；天数为 None。
             window=ts_window(days=None, since=oldest,
-                             first_ts=groups[0][0], last_ts=groups[-1][0])))
-    sync_hourly(conn, hours)
+                             first_ts=groups[0][0], last_ts=groups[-1][0]),
+            skipped_hours=iso_hours(skipped)))
+    sync_hourly_guarded(conn, hours, None, skipped)
     conn.commit()
     dim_total, event_total = failure_totals(conn, oldest=oldest)
     print(f"已删除 {deleted} 条汇总行并按明细重算（备份: {target}；审计已写入）")
