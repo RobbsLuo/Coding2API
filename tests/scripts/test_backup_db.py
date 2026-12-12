@@ -151,3 +151,14 @@ def test_restore_script_rejects_corrupt_backup(tmp_path):
 def test_restore_script_rejects_missing_backup(tmp_path):
     with pytest.raises(SystemExit):
         RESTORE_SCRIPT.main([str(tmp_path / "nope.sqlite3"), "--db", str(tmp_path / "x")])
+
+
+def test_backup_script_help_documents_snapshot_then_preview_order(capsys):
+    """--help 必须写明「先取快照，再只读预览」的顺序，避免运维直连生产库。"""
+    with pytest.raises(SystemExit) as exc:
+        BACKUP_SCRIPT.main(["--help"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "先取快照，再只读预览" in out
+    assert "purge_failure_stats.py --db" in out
+    assert "cleanup_invalid_stats.py --db" in out

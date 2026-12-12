@@ -139,7 +139,19 @@ def _doomed_groups(conn, stale: list[tuple[str, str, int, int, int]],
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="清理跨上游白打的 invalid_request 统计")
+    parser = argparse.ArgumentParser(
+        description="清理跨上游白打的 invalid_request 统计",
+        # 执行顺序写进 --help：运维现场先取快照、再只读预览，禁止直连生产库。
+        epilog=(
+            "执行顺序（先取快照，再只读预览；禁止直连生产库预览或删除）：\n"
+            "  1. 取生产一致性快照：uv run python scripts/backup_db.py\n"
+            "  2. 只用快照只读列出无效统计行：--db <快照>（默认只预览，不删除）\n"
+            "  3. 人工确认后，才在快照副本上加 --apply 执行。\n"
+            "结论三态与退出码：empty_dataset exit 3 / no_matches exit 0 /\n"
+            "matches exit 4（预览与 --apply 均如此）。\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--db", help="SQLite 路径（默认 DATA_DIR/coding2api.sqlite3）")
     parser.add_argument("--apply", action="store_true",
                         help="实际删除（默认只预览）")

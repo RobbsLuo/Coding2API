@@ -28,7 +28,21 @@ from src.db.backup import DEFAULT_KEEP, backup_database  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="SQLite 一致性备份（VACUUM INTO）")
+    parser = argparse.ArgumentParser(
+        description="SQLite 一致性备份（VACUUM INTO）",
+        # 执行顺序写进 --help：运维现场先取快照、再只读预览，禁止直连生产库。
+        epilog=(
+            "执行顺序（先取快照，再只读预览；禁止直连生产库预览或删除）：\n"
+            "  1. 对生产库只读生成一致性快照：\n"
+            "     uv run python scripts/backup_db.py [--db PROD] [--out DIR] [--keep N]\n"
+            "  2. 只用快照做只读预览（不改快照、不落备份）：\n"
+            "     uv run python scripts/purge_failure_stats.py --db <快照> --days 36500\n"
+            "     uv run python scripts/cleanup_invalid_stats.py --db <快照>\n"
+            "  3. 人工确认归因分组后，才在快照副本上加 --apply 执行。\n"
+            "参数：--db 源库路径；--out 快照目录；--keep 保留份数（0=不清理）。\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--db", help="SQLite 路径（默认 DATA_DIR/coding2api.sqlite3）")
     parser.add_argument("--out", help="备份目录（默认 主库同级 backups/）")
     parser.add_argument("--keep", type=int, default=DEFAULT_KEEP,
