@@ -20,7 +20,10 @@ from ..engine.limits import day_start
 from ..engine.model_resolver import ProviderCatalog
 from ..key_quota import KeyQuota, parse_key_quota, quota_text
 from ..model_alias import parse_model_aliases
+from ..model_match import match_keys
 from .deps import Services, csrf_protected, principal_from_request, request_ip
+from .model_merge import _finalize
+from .models import credential_providers, merged_entries
 
 # 列表「窗口用量」：值是窗口覆盖的**自然日**数（含今天）。日界与配额判定同一
 # 口径（北京时间 0 点，`day_start`）——`today` 只是 N=1 的退化情形，不引入
@@ -57,13 +60,17 @@ def _parse_allowed_models(raw: object) -> str:
         raise InvalidRequest(str(error)) from error
 
 
-def _parse_model_aliases(raw: object) -> str:
+def _parse_model_aliases(raw: object, catalog: ProviderCatalog | None = None,
+                         known: set[str] | None = None) -> str:
     """校验并规范化 Key 级模型别名（与全局 `MODEL_ALIASES` 同一语法与解析器）。
 
     保存时就拦下**写错的段**（缺 `=`、空目标、渠道不存在），而不是等请求到了
     出口才发现「别名不生效」——Key 级别名是给下游客户端固定的模型名，静默丢弃
-    会让客户端一直打到旧名字上。目标模型是否存在只检查**结构**：目录此刻未必
-    拉齐（冷启动），执行侧本来就在解析时按原名兜底。
+    会让客户端一直打到旧名字上。
+
+    目标模型名也在这里校验（`known` 非 None 时）：别名指向一个目录里没有的
+    模型，存下来只会让客户端一直打到一个必然 404 的名字上。`known` 为 None
+    表示调用方拿不到目录（冷启动一条都没拉到），此时只校验结构。
     """
     text = str(raw or "").strip()
     if not text:
@@ -74,7 +81,7 @@ def _parse_model_aliases(raw: object) -> str:
         if "=" not in chunk:
             raise InvalidRequest(
                 f"model_aliases 段 {chunk.strip()!r} 缺少 `=`（格式：对外名=模型@渠道）")
-    catalog = ProviderCatalog()
+    catalog = catalog if catalog is not None else ProviderCatalog()
     try:
         aliases = parse_model_aliases(text, catalog)
     except Exception as error:  # noqa: BLE001 - 解析器刻意宽容，这里只是兜底
@@ -83,8 +90,32 @@ def _parse_model_aliases(raw: object) -> str:
         raise InvalidRequest(
             "model_aliases 没有可用的别名段（每段形如 `对外名=模型`，"
             f"渠道只能是 {', '.join(catalog.names)} 之一）")
+    if known is not None:
+        missing = [alias.name for alias in aliases.values()
+                   if not match_keys(alias.model) & known]
+        if missing:
+            raise InvalidRequest(
+                f"model_aliases 的目标模型不存在：{', '.join(sorted(missing))}"
+                "（只能指向当前渠道能提供的模型名）")
     return text
 
+
+def _known_model_keys(services: Services) -> set[str] | None:
+    """当前渠道真能提供的模型 → 候选键集合；目录一条都没有时返回 None。
+
+    口径与 `/v1/models` / 目录页的 `available` 一致（`match_keys` 候选键），
+    故「别名目标存在」与「列表里看得到这个模型」是同一个判据。
+
+    返回 None（而不是空集）是**冷启动豁免**：进程刚起、模型目录还没拉到任何
+    一条时任何目标都会被判「不存在」，那会让管理台在启动窗口内无法保存别名。
+    """
+    keys: set[str] = set()
+    for entry in merged_entries(services, credential_providers(services)):
+        _finalize(entry)
+        keys |= match_keys(entry["id"], entry["meta"].get("name"))
+        for raw_id in entry["raw_ids"].values():
+            keys |= match_keys(raw_id)
+    return keys or None
 
 def _parse_expires_at(raw: object) -> int | None:
     """校验到期时间：null/空 = 永不过期；否则必须是正的 epoch 秒。"""
@@ -145,9 +176,21 @@ _KEY_FIELD_PARSERS: dict[str, Callable[[object], object]] = {
     "provider_binding": _parse_binding,
     "allowed_ips": _parse_allowed_ips,
     "allowed_models": _parse_allowed_models,
+    # 目标模型名要对着当前目录校验（`_known_model_keys`），故不是纯 lambda：
+    # 目录在保存那一刻取快照，与 `/v1/models` 同口径。
     "model_aliases": _parse_model_aliases,
     "expires_at": _parse_expires_at,
 }
+
+
+def _parse_field(field: str, raw: object, catalog: ProviderCatalog,
+                 known: set[str] | None) -> object:
+    """编辑接口的单字段解析：两个字段要额外上下文（渠道目录 / 现有模型键）。"""
+    if field == "provider_binding":
+        return _parse_binding(raw, catalog)
+    if field == "model_aliases":
+        return _parse_model_aliases(raw, catalog, known)
+    return _KEY_FIELD_PARSERS[field](raw)
 
 # 审计 detail 里的字段名与「空值」文案：`''` 直接打印读不出含义
 # （`来源 IP → ` 到底是不限制还是没改？）。
@@ -246,7 +289,8 @@ def create_router(services: Services) -> APIRouter:
         binding = _parse_binding(payload.get("provider_binding"), catalog)
         allowed_ips = _parse_allowed_ips(payload.get("allowed_ips"))
         allowed_models = _parse_allowed_models(payload.get("allowed_models"))
-        model_aliases = _parse_model_aliases(payload.get("model_aliases"))
+        model_aliases = _parse_model_aliases(payload.get("model_aliases"), catalog,
+                                             _known_model_keys(services))
         expires_at = _parse_expires_at(payload.get("expires_at"))
         quota = _parse_quota(payload.get("quota"))
         created = api_keys.create(
@@ -296,9 +340,8 @@ def create_router(services: Services) -> APIRouter:
                 f"不可编辑的字段: {', '.join(unknown)}"
                 f"（可编辑: {', '.join(EDITABLE_COLUMNS)}；"
                 "配额请用 PUT /api/api-keys/{key_id}/quota）")
-        changes = {field: _KEY_FIELD_PARSERS[field](
-                       payload[field], catalog) if field == "provider_binding"
-                   else _KEY_FIELD_PARSERS[field](payload[field])
+        known = _known_model_keys(services) if "model_aliases" in payload else None
+        changes = {field: _parse_field(field, payload[field], catalog, known)
                    for field in EDITABLE_COLUMNS if field in payload}
         diffs = _change_detail(row, changes)
         if not diffs:

@@ -201,3 +201,58 @@ def test_legacy_db_gains_model_aliases_column(tmp_path):
         "SELECT id, model_aliases FROM api_keys").fetchall()
     assert [tuple(row) for row in rows] == [("key_1", "")]
     assert db.connect().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+
+
+def test_saving_alias_to_unknown_model_is_rejected(tmp_path):
+    """目录已就绪时，别名目标必须真的存在（REQ-47 验收项），创建与编辑都拦。"""
+    app = _app(tmp_path)
+    with _client(app) as client:
+        key = app.state.api_keys.create("root")["api_key"]
+        # 先拉一次列表，把渠道模型灌进目录（真实流程：客户端先列模型）
+        listed = client.get("/v1/models", headers={"Authorization": f"Bearer {key}"})
+        assert listed.status_code == 200, listed.text
+        created = client.post("/api/api-keys", json={
+            "name": "bad", "model_aliases": "fast=no-such-model"})
+        assert created.status_code == 400, created.text
+        assert "目标模型不存在" in created.json()["error"]["message"]
+        # 目录里的目标（含展示名写法）照常可存
+        ok = client.post("/api/api-keys", json={
+            "name": "ok", "model_aliases": "fast=GLM 5.3;pro=kimi-k3.1-pro"})
+        assert ok.status_code == 200, ok.text
+        # 编辑同样校验：改成不存在的目标被拒，原值不动
+        key_id = ok.json()["id"]
+        rejected = client.put(f"/api/api-keys/{key_id}",
+                              json={"model_aliases": "fast=ghost-model"})
+        assert rejected.status_code == 400, rejected.text
+        assert "目标模型不存在" in rejected.json()["error"]["message"]
+        row = next(item for item in client.get("/api/api-keys").json()["api_keys"]
+                   if item["id"] == key_id)
+        assert row["model_aliases"] == "fast=GLM 5.3;pro=kimi-k3.1-pro"
+
+
+def test_unknown_alias_target_allowed_before_catalog_ready(tmp_path):
+    """目录一条都没拉到（冷启动）时只校验结构：不能把管理台锁死。"""
+    app = _app(tmp_path)
+    with _client(app) as client:
+        # 清空缓存 = 启动窗口内还没拉到任何渠道的模型表（lifespan 会先回灌快照，
+        # 故必须在客户端起来之后清）
+        app.state.services.model_list_cache.clear()
+        created = client.post("/api/api-keys", json={
+            "name": "early", "model_aliases": "fast=not-pulled-yet"})
+        assert created.status_code == 200, created.text
+        assert created.json()["model_aliases"] == "fast=not-pulled-yet"
+
+
+def test_blank_segments_and_parser_crash_are_handled(tmp_path, monkeypatch):
+    """空段被跳过、解析器意外抛错归一为 400（不让 500 冒到管理台）。"""
+    app = _app(tmp_path)
+    with _client(app) as client:
+        spaced = client.post("/api/api-keys", json={
+            "name": "spaced", "model_aliases": "fast=glm-5.3; ;"})
+        assert spaced.status_code == 200, spaced.text
+        monkeypatch.setattr("src.api.admin_keys.parse_model_aliases",
+                            lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom")))
+        crashed = client.post("/api/api-keys", json={
+            "name": "crash", "model_aliases": "fast=glm-5.3"})
+        assert crashed.status_code == 400, crashed.text
+        assert "无法解析" in crashed.json()["error"]["message"]
