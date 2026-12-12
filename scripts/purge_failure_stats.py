@@ -88,6 +88,7 @@ from scripts._common import (  # noqa: E402
     audit_detail,
     backup,
     conclusion_state,
+    empty_dataset_note,
     evidence,
     hour_range,
     hourly_columns,
@@ -225,11 +226,6 @@ def partial_hours(conn, hours: tuple[int, int] | None,
     return sorted(unsafe)
 
 
-def hits_content_rejected(*, error_type: str | None, all_failures: bool) -> bool:
-    """参数层面是否能确定命中 `content_rejected`（显式指定或 `--all` 兜全）。"""
-    return all_failures or error_type == CONTENT_REJECTED_ERROR_TYPE
-
-
 def groups_hit_content_rejected(groups) -> bool:
     """预览分组里是否**实际**命中 `content_rejected` 行。
 
@@ -328,7 +324,8 @@ def main(argv: list[str] | None = None) -> int:
             "  matches        有待清理行      exit 4  有数据且有待删行（预览与\n"
             "      --apply 均如此）\n"
             "预览出「各分组 0 行」/「usage_events=0 行」只记为空数据集·无法判定，\n"
-            "不得当作「已清理」的依据。\n"
+            "不得当作「已清理」的依据。空库时说明行会附 log_events 行数：它有行\n"
+            "而三表全空即「只写过日志、没写过用量」的本机库/备份，不是生产数据。\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -357,15 +354,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.all and args.apply and not args.yes:
         parser.error("--all --apply 需要 --yes 二次确认")
 
-    # content_rejected 是申诉凭证：先警示（stderr），显式指定时再要求 --yes。
-    # 判定放在打开数据库之前——没有二次确认就一个字节都不写。
-    content_rejected = hits_content_rejected(error_type=args.error_type,
-                                            all_failures=args.all)
-    if content_rejected:
-        warn_content_rejected()
-        if args.error_type == CONTENT_REJECTED_ERROR_TYPE and not args.yes:
-            parser.error("--error-type content_rejected 需要 --yes 二次确认"
-                         "（这批明细是内容拒绝的申诉凭证）")
+    # content_rejected 是申诉凭证：显式指定时先要求 --yes——与命中数据无关的硬拒绝，
+    # 放在打开数据库之前，没有二次确认就一个字节都不写。
+    # 警示行不在这里打：那样空库/零命中的 `--all` 也会报「本次删除覆盖 ……」，
+    # 与「警示了必然等于将被删」矛盾。改为拿到命中 groups 后再打（见下方）。
+    if args.error_type == CONTENT_REJECTED_ERROR_TYPE and not args.yes:
+        parser.error("--error-type content_rejected 需要 --yes 二次确认"
+                     "（这批明细是内容拒绝的申诉凭证）")
 
     # 时间基准只取一次：预览与 --apply 之间不再重复采样，秒级漂移会改变命中的行。
     now = int(time.time())
@@ -391,8 +386,7 @@ def main(argv: list[str] | None = None) -> int:
         print("各分组 0 行：本次条件没有命中 ok=0 的失败明细")
         return print_conclusion(
             conclusion_state(counts, matched=False),
-            "三表全空时本机空库不能作为「已清理」的依据，请先取生产一致性快照"
-            "（scripts/backup_db.py）再用 --db <快照> 复核",
+            empty_dataset_note(conn, counts),
         )
     for provider, model, error_type, count, first_ts, last_ts in groups:
         first = time.strftime("%Y-%m-%d %H:%M", time.localtime(first_ts))
@@ -404,12 +398,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # 实际命中判定：`--provider` / `--days` 也会覆盖到申诉凭证，不能只看参数。
     # 放在删除之前、与预览同一份 groups，所以「警示了」必然等于「将被删」。
-    if not content_rejected and groups_hit_content_rejected(groups):
-        content_rejected = True
+    if groups_hit_content_rejected(groups):
         warn_content_rejected()
-    if content_rejected and args.apply and not args.yes:
-        parser.error("本次筛选命中 content_rejected 明细，需要 --yes 二次确认"
-                     "（这批明细是内容拒绝的申诉凭证，删除不可恢复）")
+        if args.apply and not args.yes:
+            parser.error("本次筛选命中 content_rejected 明细，需要 --yes 二次确认"
+                         "（这批明细是内容拒绝的申诉凭证，删除不可恢复）")
     exit_code = print_conclusion(conclusion_state(counts, matched=True))
 
     if not args.apply:
@@ -469,7 +462,7 @@ def main(argv: list[str] | None = None) -> int:
     # 打印同一个 now：人可直接把这两个数与预览的「共 N 条」对齐核对。
     print(f"已删除 {deleted} 条明细（时间基准 now={now}，预览命中 {total} 条），"
           f"小时汇总已同步（备份: {target}；审计已写入）")
-    if content_rejected:
+    if groups_hit_content_rejected(groups):
         print("注意：content_rejected 明细已删除且不可恢复（申诉只能靠上面的备份）；"
               "access_freezes 计数仍保留，未被本次删除清除")
     return exit_code
