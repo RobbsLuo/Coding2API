@@ -21,10 +21,29 @@ from ..engine.compress import estimate_messages
 from ..engine.executor import Executor, StreamSink
 from ..engine.sse import SSE_COMMENT
 from ..key_quota import Lease, QuotaExceeded, attach_rate_limit_snapshot
+from ..model_alias import alias_target
 from ..provider.base import aclose_stream
 from ..runtime_settings import RuntimeSettings
 from .deps import ApiKeyPrincipal, get_services, read_json_body
 from .streaming import respond_with_keepalive, respond_with_stream_start, with_keepalive
+
+
+def apply_key_aliases(chat_request: ChatRequest,
+                      principal: ApiKeyPrincipal) -> ChatRequest:
+    """按当前 Key 的别名把请求模型名改写为目标模型（`模型@渠道` 不参与）。
+
+    在**请求进入时**按鉴权快照解析（`principal.model_aliases`），所以管理台改完
+    下一请求即生效、不需要重启或缓存失效。未命中时原样返回同一个对象——Key 级
+    未配置/未命中的路径与改造前逐字节一致（全局别名仍由执行侧解析）。
+    顶层 `model` 与 `raw["model"]` 都要改：后者是真正发往上游的请求体字段。
+    """
+    model = alias_target(chat_request.model, principal.model_aliases)
+    if model == chat_request.model:
+        return chat_request
+    raw = dict(chat_request.raw)
+    raw["model"] = model
+    return ChatRequest(model=model, messages=chat_request.messages,
+                       stream=chat_request.stream, raw=raw)
 
 
 def ensure_model_allowed(chat_request: ChatRequest, principal: ApiKeyPrincipal,
@@ -117,7 +136,7 @@ async def dispatch_compat(
     body = await read_json_body(request)
     if on_body is not None:
         on_body(body)
-    chat_request = parse(body)
+    chat_request = apply_key_aliases(parse(body), principal)
     ensure_model_allowed(chat_request, principal, settings)
     binding = principal.provider_binding
     # 配额准入：读体 + 白名单之后、executor 之前。放在这里而不是鉴权依赖里，

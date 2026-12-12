@@ -19,6 +19,7 @@ from ..db.key_update import EDITABLE_COLUMNS, update_api_key_fields
 from ..engine.limits import day_start
 from ..engine.model_resolver import ProviderCatalog
 from ..key_quota import KeyQuota, parse_key_quota, quota_text
+from ..model_alias import parse_model_aliases
 from .deps import Services, csrf_protected, principal_from_request, request_ip
 
 # 列表「窗口用量」：值是窗口覆盖的**自然日**数（含今天）。日界与配额判定同一
@@ -56,6 +57,35 @@ def _parse_allowed_models(raw: object) -> str:
         raise InvalidRequest(str(error)) from error
 
 
+def _parse_model_aliases(raw: object) -> str:
+    """校验并规范化 Key 级模型别名（与全局 `MODEL_ALIASES` 同一语法与解析器）。
+
+    保存时就拦下**写错的段**（缺 `=`、空目标、渠道不存在），而不是等请求到了
+    出口才发现「别名不生效」——Key 级别名是给下游客户端固定的模型名，静默丢弃
+    会让客户端一直打到旧名字上。目标模型是否存在只检查**结构**：目录此刻未必
+    拉齐（冷启动），执行侧本来就在解析时按原名兜底。
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    for chunk in text.split(";"):
+        if not chunk.strip():
+            continue
+        if "=" not in chunk:
+            raise InvalidRequest(
+                f"model_aliases 段 {chunk.strip()!r} 缺少 `=`（格式：对外名=模型@渠道）")
+    catalog = ProviderCatalog()
+    try:
+        aliases = parse_model_aliases(text, catalog)
+    except Exception as error:  # noqa: BLE001 - 解析器刻意宽容，这里只是兜底
+        raise InvalidRequest(f"model_aliases 无法解析：{error}") from error
+    if not aliases:
+        raise InvalidRequest(
+            "model_aliases 没有可用的别名段（每段形如 `对外名=模型`，"
+            f"渠道只能是 {', '.join(catalog.names)} 之一）")
+    return text
+
+
 def _parse_expires_at(raw: object) -> int | None:
     """校验到期时间：null/空 = 永不过期；否则必须是正的 epoch 秒。"""
     if raw is None or raw == "":
@@ -88,7 +118,7 @@ def _quota_detail(quota: KeyQuota) -> str:
 
 def _policy_detail(name: str, binding: str, allowed_ips: str,
                    allowed_models: str, expires_at: int | None,
-                   quota: KeyQuota) -> str:
+                   quota: KeyQuota, model_aliases: str = "") -> str:
     """创建审计明细：一行可读摘要，回答「这把 Key 是谁、能干什么」。
 
     Key 明文只在创建响应里返回一次，事后追责只能靠审计行——不含策略摘要的
@@ -101,6 +131,8 @@ def _policy_detail(name: str, binding: str, allowed_ips: str,
         parts.append(f"来源 IP {allowed_ips}")
     if allowed_models:
         parts.append(f"模型白名单 {allowed_models}")
+    if model_aliases:
+        parts.append(f"模型别名 {model_aliases}")
     parts.append(f"到期 {expires_at}" if expires_at else "永不过期")
     parts.append(_quota_detail(quota))
     return "；".join(parts)
@@ -113,6 +145,7 @@ _KEY_FIELD_PARSERS: dict[str, Callable[[object], object]] = {
     "provider_binding": _parse_binding,
     "allowed_ips": _parse_allowed_ips,
     "allowed_models": _parse_allowed_models,
+    "model_aliases": _parse_model_aliases,
     "expires_at": _parse_expires_at,
 }
 
@@ -123,6 +156,7 @@ _FIELD_LABELS: dict[str, str] = {
     "provider_binding": "绑定渠道",
     "allowed_ips": "来源 IP",
     "allowed_models": "模型白名单",
+    "model_aliases": "模型别名",
     "expires_at": "到期",
 }
 _FIELD_EMPTY_TEXT: dict[str, str] = {
@@ -130,6 +164,7 @@ _FIELD_EMPTY_TEXT: dict[str, str] = {
     "provider_binding": "自动",
     "allowed_ips": "不限制",
     "allowed_models": "不限制",
+    "model_aliases": "未配置",
     "expires_at": "永不过期",
 }
 
@@ -211,20 +246,22 @@ def create_router(services: Services) -> APIRouter:
         binding = _parse_binding(payload.get("provider_binding"), catalog)
         allowed_ips = _parse_allowed_ips(payload.get("allowed_ips"))
         allowed_models = _parse_allowed_models(payload.get("allowed_models"))
+        model_aliases = _parse_model_aliases(payload.get("model_aliases"))
         expires_at = _parse_expires_at(payload.get("expires_at"))
         quota = _parse_quota(payload.get("quota"))
         created = api_keys.create(
             principal.username, str(payload.get("name") or ""),
             provider_binding=binding, allowed_ips=allowed_ips,
             allowed_models=allowed_models, expires_at=expires_at,
-            quota=quota_text(quota))
+            quota=quota_text(quota), model_aliases=model_aliases)
         # 发 Key 是「造了一把进网关的凭据」，必须留痕：明文只返回这一次，
         # 事后只能靠审计行回答「这把能刷全模型的 Key 是谁建的、什么时候」。
         services.audit.record(
             actor=principal.username, action=ACTION_API_KEY_CREATE,
             target=created["id"],
             detail=_policy_detail(str(payload.get("name") or ""), binding,
-                                  allowed_ips, allowed_models, expires_at, quota),
+                                  allowed_ips, allowed_models, expires_at, quota,
+                                  model_aliases),
             ip=request_ip(request, services.settings))
         return created          # 明文只在此返回一次
 

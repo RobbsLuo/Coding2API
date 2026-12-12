@@ -1379,7 +1379,8 @@ class CredentialRepository:
 class ApiKeyRepository:
     #: 管理台可增量编辑的列；顺序与审计 detail 的字段顺序一致（`db.key_update`）。
     EDITABLE_COLUMNS: tuple[str, ...] = (
-        "name", "provider_binding", "allowed_ips", "allowed_models", "expires_at")
+        "name", "provider_binding", "allowed_ips", "allowed_models",
+        "model_aliases", "expires_at")
 
     def __init__(self, db) -> None:
         self._db = db
@@ -1387,23 +1388,25 @@ class ApiKeyRepository:
     def create(self, username: str, name: str = "", now: int | None = None,
                *, provider_binding: str = "", allowed_ips: str = "",
                allowed_models: str = "", expires_at: int | None = None,
-               quota: str = "") -> dict[str, Any]:
+               quota: str = "", model_aliases: str = "") -> dict[str, Any]:
         plaintext = generate_api_key()
         key_id = _new_id("key")
         created_at = _now(now)
         with self._db.transaction() as conn:
             conn.execute(
                 "INSERT INTO api_keys (id, username, name, key_digest, preview, created_at, "
-                "provider_binding, allowed_ips, allowed_models, expires_at, quota) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "provider_binding, allowed_ips, allowed_models, expires_at, quota, "
+                "model_aliases) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (key_id, username, name, digest_api_key(plaintext), preview_api_key(plaintext),
-                 created_at, provider_binding, allowed_ips, allowed_models, expires_at, quota),
+                 created_at, provider_binding, allowed_ips, allowed_models, expires_at, quota,
+                 model_aliases),
             )
         return {"id": key_id, "username": username, "name": name, "api_key": plaintext,
                 "preview": preview_api_key(plaintext), "created_at": created_at,
                 "provider_binding": provider_binding, "allowed_ips": allowed_ips,
                 "allowed_models": allowed_models, "expires_at": expires_at,
-                "quota": quota}
+                "quota": quota, "model_aliases": model_aliases}
 
     def update_editable_fields(self, key_id: str, username: str,
                                changes: Mapping[str, Any]) -> bool:
@@ -1448,7 +1451,8 @@ class ApiKeyRepository:
         digest = digest_api_key(api_key)
         row = self._db.connect().execute(
             "SELECT id, username, provider_binding, allowed_ips, allowed_models, "
-            "expires_at, last_used_at, quota FROM api_keys WHERE key_digest = ?",
+            "expires_at, last_used_at, quota, model_aliases FROM api_keys "
+            "WHERE key_digest = ?",
             (digest,)).fetchone()
         if row is None:
             return None
@@ -1461,7 +1465,7 @@ class ApiKeyRepository:
         # 返回值形状与旧实现一致：last_used_at 只用于上面的节流判定
         return {key: row[key] for key in
                 ("id", "username", "provider_binding", "allowed_ips",
-                 "allowed_models", "expires_at", "quota")}
+                 "allowed_models", "expires_at", "quota", "model_aliases")}
 
     def verify(self, api_key: str) -> str | None:
         row = self.authenticate(api_key)
@@ -1479,13 +1483,15 @@ class ApiKeyRepository:
         if limit is None:
             rows = self._db.connect().execute(
                 "SELECT id, username, name, preview, created_at, last_used_at, "
-                "provider_binding, allowed_ips, allowed_models, expires_at, quota "
+                "provider_binding, allowed_ips, allowed_models, expires_at, quota, "
+                "model_aliases "
                 "FROM api_keys "
                 f"WHERE username = ? ORDER BY {clause}", (username,)).fetchall()
         else:
             rows = self._db.connect().execute(
                 "SELECT id, username, name, preview, created_at, last_used_at, "
-                "provider_binding, allowed_ips, allowed_models, expires_at, quota "
+                "provider_binding, allowed_ips, allowed_models, expires_at, quota, "
+                "model_aliases "
                 "FROM api_keys "
                 f"WHERE username = ? ORDER BY {clause} LIMIT ? OFFSET ?",
                 (username, max(1, min(500, limit)), max(0, offset))).fetchall()

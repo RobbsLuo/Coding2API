@@ -205,28 +205,33 @@ def test_model_allowed_strips_anthropic_synthetic_prefix():
 def test_repository_round_trips_policy_columns(keys):
     created = keys.create("alice", "laptop", provider_binding="trae",
                           allowed_ips="10.0.0.0/8",
-                          allowed_models="glm-*", expires_at=4_100_000_000)
+                          allowed_models="glm-*", expires_at=4_100_000_000,
+                          model_aliases="fast=glm-5.3")
     assert created["provider_binding"] == "trae"
     assert created["allowed_ips"] == "10.0.0.0/8"
     assert created["allowed_models"] == "glm-*"
     assert created["expires_at"] == 4_100_000_000
+    assert created["model_aliases"] == "fast=glm-5.3"
 
     row = keys.authenticate(created["api_key"])
     assert row == {"id": created["id"], "username": "alice",
                    "provider_binding": "trae", "allowed_ips": "10.0.0.0/8",
                    "allowed_models": "glm-*", "expires_at": 4_100_000_000,
-                   "quota": ""}
+                   "quota": "", "model_aliases": "fast=glm-5.3"}
     listed = keys.list_for("alice")[0]
     assert listed["provider_binding"] == "trae"
     assert listed["allowed_ips"] == "10.0.0.0/8"
     assert listed["allowed_models"] == "glm-*"
     assert listed["expires_at"] == 4_100_000_000
+    assert listed["model_aliases"] == "fast=glm-5.3"
 
 def test_repository_defaults_to_unrestricted(keys):
     created = keys.create("alice")
     row = keys.authenticate(created["api_key"])
     assert row["provider_binding"] == "" and row["allowed_ips"] == ""
     assert row["allowed_models"] == "" and row["expires_at"] is None
+    # 未配置 Key 级别名 = ''（解析时只剩全局别名一层，与改造前一致）
+    assert row["model_aliases"] == ""
     # verify 仍是「只回用户名」的薄封装（旧调用方契约）
     assert keys.verify(created["api_key"]) == "alice"
     assert keys.authenticate("sk-nope") is None

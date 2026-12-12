@@ -50,6 +50,7 @@ from ..engine.executor import Executor
 from ..engine.limits import LimitGuard
 from ..engine.model_resolver import ProviderCatalog
 from ..key_quota import KeyQuota, KeyQuotaGuard, load_key_quota
+from ..model_alias import key_aliases
 from ..request_context import set_api_key_id
 from ..runtime_settings import RuntimeSettings
 from ..stats.live import LiveEventHub
@@ -254,6 +255,9 @@ class ApiKeyPrincipal:
     # 一把空配额的 Key 就能把管理员按人设的日配额整体绕过（Playground 已判，
     # 而 /v1 原来只判 Key 自己的 quota）。
     user_quota: KeyQuota = field(default_factory=KeyQuota)
+    # Key 级模型别名（`api_keys.model_aliases` 的解析结果，小写对外名 → 目标）。
+    # 空 dict = 未配置：解析行为与加 Key 别名前完全一致（只剩全局别名一层）。
+    model_aliases: dict[str, str] = field(default_factory=dict)
     key_id: str = ""                # api_keys.id（Key 级配额与自助用量的归属）
     quota: KeyQuota = field(default_factory=KeyQuota)  # 该 Key 的配额（全关=不受限）
 
@@ -306,6 +310,9 @@ def _api_key_principal(services: Services, request: Request,
                                 user_allowed_models=str(
                                     policy.get("allowed_models") or ""),
                                 user_quota=load_key_quota(policy.get("quota")),
+                                model_aliases=key_aliases(
+                                    record.get("model_aliases") or "",
+                                    services.provider_catalog),
                                 key_id=record["id"],
                                 quota=load_key_quota(record.get("quota")))
     # 归属权只认鉴权结果（绝不读入站头）：统计写入经 contextvar 现读，

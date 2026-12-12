@@ -32,6 +32,11 @@ CREATE TABLE IF NOT EXISTS api_keys (
     -- 与到期时间（epoch 秒，NULL=永不过期）。
     allowed_models TEXT NOT NULL DEFAULT '',
     expires_at    INTEGER,
+    -- Key 级模型别名（与全局 `MODEL_ALIASES` **同一语法**：`对外名=模型@渠道;…`，
+    -- '' = 未配置）。解析时 Key 级优先、未命中回落全局别名，两者都没有则按原名
+    -- 透传；`模型@渠道` 强制写法不参与别名改写。存文本而非拆表：别名的条目数
+    -- 由用户自己定，读路径宽容解析（坏段忽略），坏行退化为「无 Key 别名」。
+    model_aliases TEXT NOT NULL DEFAULT '',
     -- Key 级配额（JSON 文本，''=不限制）。结构见 src/auth/access.py
     -- 的 parse_key_quota：daily_requests / daily_tokens / daily_cost_usd /
     -- rpm / tpm / max_concurrency，0 或缺失的键 = 该项关闭。

@@ -81,6 +81,7 @@ export function ApiKeysPage() {
   const [binding, setBinding] = useState("");
   const [allowedIps, setAllowedIps] = useState("");
   const [allowedModels, setAllowedModels] = useState("");
+  const [modelAliases, setModelAliases] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
   const [quota, setQuota] = useState<KeyQuota>({ ...EMPTY_QUOTA });
   // 列表行「改配额」对话框：整体替换一把 Key 的配额
@@ -92,6 +93,7 @@ export function ApiKeysPage() {
   const [editBinding, setEditBinding] = useState("");
   const [editIps, setEditIps] = useState("");
   const [editModels, setEditModels] = useState("");
+  const [editAliases, setEditAliases] = useState("");
   const [editExpiresAt, setEditExpiresAt] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
   const [created, setCreated] = useState<ApiKeyCreated | null>(null);
@@ -132,6 +134,7 @@ export function ApiKeysPage() {
         provider_binding: binding,
         allowed_ips: allowedIps.trim(),
         allowed_models: allowedModels.trim(),
+        model_aliases: modelAliases.trim(),
         expires_at: parseExpiresAt(expiresAt),
         // 全 0（= 不限制）时不带该字段：保持与老后端/老请求体一致，
         // 也让「没配配额」与「显式传空配额」在日志里可区分。
@@ -142,6 +145,7 @@ export function ApiKeysPage() {
       setBinding("");
       setAllowedIps("");
       setAllowedModels("");
+      setModelAliases("");
       setExpiresAt("");
       setQuota({ ...EMPTY_QUOTA });
       setCopied(false);
@@ -182,6 +186,7 @@ export function ApiKeysPage() {
     setEditBinding(key.provider_binding);
     setEditIps(key.allowed_ips);
     setEditModels(key.allowed_models);
+    setEditAliases(key.model_aliases ?? "");
     setEditExpiresAt(expiresAtInput(key.expires_at));
     setError(null);
   };
@@ -204,6 +209,7 @@ export function ApiKeysPage() {
         provider_binding: editBinding,
         allowed_ips: editIps.trim(),
         allowed_models: editModels.trim(),
+        model_aliases: editAliases.trim(),
         expires_at: parseExpiresAt(editExpiresAt),
       });
       setEditingKey(null);
@@ -490,6 +496,18 @@ export function ApiKeysPage() {
                     onChange={(event) => setAllowedModels(event.target.value)}
                   />
                 </Field>
+                <Field
+                  label={tr("模型别名（对外名=目标模型，分号分隔，留空用全局别名）")}
+                  htmlFor="key-model-aliases-input"
+                >
+                  <Input
+                    id="key-model-aliases-input"
+                    value={modelAliases}
+                    data-testid="key-model-aliases"
+                    placeholder={tr("例如 fast=glm-5.3;smart=kimi-k3@trae")}
+                    onChange={(event) => setModelAliases(event.target.value)}
+                  />
+                </Field>
                 <Field label={tr("到期时间（留空永不过期）")} htmlFor="key-expires-at-input">
                   <Input
                     id="key-expires-at-input"
@@ -659,6 +677,18 @@ export function ApiKeysPage() {
                   data-testid="edit-key-allowed-models"
                   placeholder={tr("例如 glm-*,kimi-k3")}
                   onChange={(event) => setEditModels(event.target.value)}
+                />
+              </Field>
+              <Field
+                label={tr("模型别名（对外名=目标模型，分号分隔，留空用全局别名）")}
+                htmlFor="edit-key-model-aliases-input"
+              >
+                <Input
+                  id="edit-key-model-aliases-input"
+                  value={editAliases}
+                  data-testid="edit-key-model-aliases"
+                  placeholder={tr("例如 fast=glm-5.3;smart=kimi-k3@trae")}
+                  onChange={(event) => setEditAliases(event.target.value)}
                 />
               </Field>
               <Field label={tr("到期时间（留空永不过期）")} htmlFor="edit-key-expires-at-input">

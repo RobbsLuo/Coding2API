@@ -438,6 +438,7 @@ export const api = {
     provider_binding?: string;
     allowed_ips?: string;
     allowed_models?: string;
+    model_aliases?: string;
     expires_at?: number | null;
   }) =>
     request<ApiKeyCreated>("/api/api-keys", { method: "POST", ...json(payload) }),

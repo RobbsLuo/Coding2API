@@ -74,3 +74,28 @@ def parse_model_aliases(raw: str,
                 continue
         aliases[name] = ModelAlias(name=name, model=model, provider=provider)
     return aliases
+
+
+def key_aliases(raw: str, catalog: ProviderCatalog | None = None) -> dict[str, str]:
+    """Key 级别名配置文本 → `{小写对外名: 目标}`，目标可带 `@渠道`。
+
+    **与全局别名同一份语法与解析器**（`parse_model_aliases`）：Key 级只是把
+    同一份映射挂在 `api_keys.model_aliases` 上，读路径在鉴权时解析一次快照。
+    坏段按同一宽容口径丢弃（不能因为一把 Key 写错就让整条出口 400）。
+    """
+    aliases = parse_model_aliases(raw, catalog)
+    return {alias.name.lower(): (alias.model if alias.provider is None
+                                 else f"{alias.model}@{alias.provider}")
+            for alias in aliases.values()}
+
+
+def alias_target(model: str, mapping: dict[str, str]) -> str:
+    """按 Key 级别名改写请求模型名；未命中 / 空映射 / 已带 `@渠道` 原样返回。
+
+    `模型@渠道` 是「用户已把渠道钉死」的强制写法，别名不得改写它；未命中时
+    返回原名，交给执行侧按全局别名 / 真实 id 照旧解析（Key 级未命中回落全局
+    就发生在这里：不做任何额外处理）。
+    """
+    if not mapping or not model or "@" in model:
+        return model
+    return mapping.get(model.strip().lower(), model)
