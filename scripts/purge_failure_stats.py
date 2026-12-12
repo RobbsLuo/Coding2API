@@ -21,6 +21,9 @@
 预览分组里是否出现 `content_rejected`（所以 `--provider` / `--days` 命中同样在内）。
 `--apply` 时还要求 `--yes`；未给则退出码 2、0 删除。显式 `--error-type
 content_rejected` 缺 `--yes` 在打开数据库前就拒绝（语义与旧版一致）。
+其余拒绝分支（`--provider` / `--days` 实际命中）需要先读库才能判定，所以判定
+与预览一律走**只读**连接；只有 `--yes` 确认后才另开可写连接做备份与删除——
+被拒绝的那次运行不留任何写痕迹（不 chmod、不改 mtime、不建 -wal/-shm）。
 
 `--days` 的切点为什么按整点：`rollup_hourly` 对小时行是整行 REPLACE，只有
 保证「仍有明细的小时保有全部明细」重算才精确。秒级切点会在一小时内只删掉
@@ -235,6 +238,21 @@ def groups_hit_content_rejected(groups) -> bool:
     return any(group[2] == CONTENT_REJECTED_ERROR_TYPE for group in groups)
 
 
+def _open_read_only(db_path: Path) -> Database:
+    """判定/预览专用连接，被拒绝的那次运行不留任何写痕迹（COD-225）。
+
+    只读连接若走 `mode=ro` 而库仍是 WAL 模式，SQLite 仍会创建 `-shm`/`-wal`
+    边车文件——对生产快照就是可观察的写痕迹。`immutable=1` 声明文件不会被
+    并发修改，SQLite 于是不取锁、不建边车。本脚本判定完要么退出、要么关掉
+    只读连接再另开可写连接，没有并发写者，语义成立。
+    """
+    database = Database(db_path, read_only=True)
+    # 实例级覆盖建连 URI：不改 Database 的公共语义，只改本脚本的打开方式。
+    database._connect_uri = (  # noqa: SLF001
+        lambda: f"file:{db_path.resolve()}?mode=ro&immutable=1")
+    return database
+
+
 def warn_content_rejected() -> None:
     """删除前警示：这批明细是申诉凭证、删了不可恢复，但计数侧仍在。
 
@@ -355,7 +373,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--all --apply 需要 --yes 二次确认")
 
     # content_rejected 是申诉凭证：显式指定时先要求 --yes——与命中数据无关的硬拒绝，
-    # 放在打开数据库之前，没有二次确认就一个字节都不写。
+    # 放在打开数据库之前，没有二次确认就一个字节都不写。其余命中判定要读库，
+    # 无法前置，所以下面先用只读连接判定与预览（见 `_open_read_only`）。
     # 警示行不在这里打：那样空库/零命中的 `--all` 也会报「本次删除覆盖 ……」，
     # 与「警示了必然等于将被删」矛盾。改为拿到命中 groups 后再打（见下方）。
     if args.error_type == CONTENT_REJECTED_ERROR_TYPE and not args.yes:
@@ -371,8 +390,10 @@ def main(argv: list[str] | None = None) -> int:
     if not db_path.is_file():
         parser.error(f"数据库不存在: {db_path}")
 
-    # 预览只读：mode=ro URI，不建 WAL/SHM、不 chmod、不写库，快照文件校验和不变。
-    database = Database(db_path, read_only=not args.apply)
+    # 判定与预览一律只读：mode=ro + immutable URI，不建 WAL/SHM、不 chmod、不写库。
+    # `--apply` 也走这条路：命中 content_rejected 而缺 `--yes` 时在下面退出码 2，
+    # 此时可写连接还没构造，拒绝路径不留任何可观察写痕迹。
+    database = _open_read_only(db_path)
     conn = database.connect()
     # 先取证再看命中：把「看的是哪个库、三表各几行」摊在结论行前面。
     counts = evidence(conn, db_path)
@@ -409,6 +430,11 @@ def main(argv: list[str] | None = None) -> int:
         print("预览模式，未修改数据库；确认无误后加 --apply 执行")
         return exit_code
 
+    # 到这里二次确认已经过了：关掉只读连接，另开可写连接做备份与删除。
+    # 顺序与旧版一致（备份在前、删除在后），只是换了一条连接。
+    database.close()
+    database = Database(db_path)
+    conn = database.connect()
     target = backup(db_path)
     # 先取区间再删：删完就查不出自己动过哪些小时了
     # 与预览同一个 now、同一组条件：预览命中的行就是将被删的行。

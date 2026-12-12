@@ -1198,3 +1198,72 @@ def test_readme_documents_snapshot_only_inspection_path():
     assert "不能当作「已清理」的依据" in section
     # 明确禁止直连生产库。
     assert "不直连生产库" in section
+
+
+@pytest.mark.parametrize("flags", [["--provider", "qoder"], ["--days", "7"]])
+def test_apply_without_yes_never_constructs_writable_connection(
+        db, capsys, monkeypatch, flags):
+    """COD-225：拒绝路径只许构造只读连接，且目录里不留 -wal/-shm、不改权限。
+
+    `--provider` / `--days` 是否命中 content_rejected 要读库才知道，判定放在
+    建连之后；所以「打开时序」本身成了验收点：缺 `--yes` 被拒时，可写连接
+    一次都不能被构造（否则 chmod 0600 + mtime 变化 + 边车文件）。
+    """
+    database, collector = db
+    _seed_content_rejected(collector)
+    db_path = Path(database.path)
+    database.close()
+    before = _failed_rows(db_path)
+    stat_before = db_path.stat()
+    mode_before = stat_before.st_mode
+    listing_before = sorted(p.name for p in db_path.parent.iterdir())
+
+    opened: list[tuple[str, bool]] = []
+    real_database = PURGE.Database
+
+    class _Spy(real_database):  # type: ignore[misc, valid-type]
+        def __init__(self, path, **kwargs):
+            opened.append((str(path), bool(kwargs.get("read_only"))))
+            super().__init__(path, **kwargs)
+
+    monkeypatch.setattr(PURGE, "Database", _Spy)
+
+    with pytest.raises(SystemExit) as excinfo:
+        PURGE.main(["--db", str(db_path), *flags, "--apply"])
+    assert excinfo.value.code == 2
+    _assert_warning_has_three_elements(capsys.readouterr().err)
+    assert opened, "判定仍要读库，至少要有一个只读连接"
+    assert all(read_only for _path, read_only in opened), \
+        f"拒绝路径不得构造可写连接：{opened}"
+    assert _failed_rows(db_path) == before
+    stat_after = db_path.stat()
+    assert stat_after.st_mode == mode_before, "拒绝路径不得改库文件权限"
+    assert stat_after.st_mtime_ns == stat_before.st_mtime_ns, "拒绝路径不得改 mtime"
+    assert stat_after.st_size == stat_before.st_size
+    assert sorted(p.name for p in db_path.parent.iterdir()) == listing_before, \
+        "拒绝路径不得留下 -wal / -shm"
+
+
+def test_apply_with_yes_reopens_writable_connection_for_backup_and_delete(
+        db, capsys, monkeypatch):
+    """确认 `--yes` 后才另开可写连接：先只读判定，再可写备份+删除。"""
+    database, collector = db
+    _seed_content_rejected(collector)
+    db_path = Path(database.path)
+    database.close()
+
+    opened: list[bool] = []
+    real_database = PURGE.Database
+
+    class _Spy(real_database):  # type: ignore[misc, valid-type]
+        def __init__(self, path, **kwargs):
+            opened.append(bool(kwargs.get("read_only")))
+            super().__init__(path, **kwargs)
+
+    monkeypatch.setattr(PURGE, "Database", _Spy)
+
+    assert PURGE.main(["--db", str(db_path), "--provider", "qoder",
+                       "--apply", "--yes"]) == 4
+    assert opened == [True, False], "先只读判定，确认后才开可写连接"
+    assert _failed_rows(db_path) == 0
+    capsys.readouterr()
