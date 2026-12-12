@@ -168,6 +168,8 @@ export interface ApiKey {
   allowed_ips: string;
   /** 模型白名单（fnmatch glob，逗号分隔）；空串 = 不限制 */
   allowed_models: string;
+  /** Key 级模型别名（`对外名=模型@渠道;…`，与全局别名同语法）；空串 = 未配置 */
+  model_aliases: string;
   /** 到期时间（epoch 秒）；null = 永不过期 */
   expires_at: number | null;
 }

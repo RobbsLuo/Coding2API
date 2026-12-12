@@ -57,6 +57,7 @@ export interface ApiKeyPatch {
   provider_binding?: string;
   allowed_ips?: string;
   allowed_models?: string;
+  model_aliases?: string;
   expires_at?: number | null;
 }
 

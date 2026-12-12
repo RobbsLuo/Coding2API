@@ -152,7 +152,9 @@ SCHEMA_NAME = "schema.sql"
 # 49：usage_events / usage_hourly / usage_hourly_dim 新增 cache_creation_tokens
 # （Anthropic 口径的缓存写入 token，成本按 cache_write 单价单独估算）。老库补
 # 列后历史行为 NULL / 0 =「未采集」，不回溯重算（历史成本数值保持不变）。
-SCHEMA_VERSION = 49
+# 50：api_keys 新增 model_aliases（Key 级模型别名，与全局 `MODEL_ALIASES` 同语法）。
+# 老库补 '' = 「未配置」：解析只剩全局别名一层，请求行为与补列前逐字节一致。
+SCHEMA_VERSION = 50
 
 # (表, 列定义)：历史库升级时逐条补列
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -201,6 +203,8 @@ _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     # 老库补列后与补列前行为一致
     ("api_keys", "allowed_models TEXT NOT NULL DEFAULT ''"),
     ("api_keys", "expires_at INTEGER"),
+    # Key 级模型别名（''=未配置）：老库补 '' 后只剩全局别名一层，行为不变。
+    ("api_keys", "model_aliases TEXT NOT NULL DEFAULT ''"),
     # 成本估算（OpenRouter 刊例价 × 当时汇率）：老库补列后历史成本为 NULL。
     # usage_hourly 的 cost_known=0 表示该小时没有可定价明细，聚合值不可信。
     ("usage_events", "cost_usd REAL"),

@@ -322,6 +322,9 @@ export const TEXT_EN: Record<string, string> = {
     "Click “Create API Key” at the top right to generate one, then paste it into your external client to connect.",
   "来源 IP 白名单（逗号分隔 IP/CIDR，留空不限制）": "Source IP allowlist (comma-separated IP/CIDR; empty = unrestricted)",
   "模型白名单（逗号分隔模型名或 glob，留空不限制）": "Model allowlist (comma-separated names or globs; empty = unrestricted)",
+  "模型别名（对外名=目标模型，分号分隔，留空用全局别名）":
+    "Model aliases (public name=target model, semicolon-separated; empty = use global aliases)",
+  "例如 fast=glm-5.3;smart=kimi-k3@trae": "e.g. fast=glm-5.3;smart=kimi-k3@trae",
   "到期时间（留空永不过期）": "Expiry (empty = never expires)",
   "名称（可选）": "Name (optional)",
   "渠道绑定": "Channel binding",

@@ -21,7 +21,12 @@ from fastapi.responses import JSONResponse
 from ..compat.openai.embeddings import encode_embeddings_base64, parse_embedding_request
 from ..key_quota import QuotaExceeded
 from .deps import ApiKeyPrincipal, Services, api_key_user, read_json_body
-from .endpoints import _admit_quota, ensure_model_allowed, quota_exceeded_response
+from .endpoints import (
+    _admit_quota,
+    apply_key_aliases,
+    ensure_model_allowed,
+    quota_exceeded_response,
+)
 
 
 def create_router(services: Services) -> APIRouter:
@@ -35,7 +40,8 @@ def create_router(services: Services) -> APIRouter:
         body = await read_json_body(request)
         embedding_request = parse_embedding_request(body)
         # 投影成 ChatRequest 只为复用白名单与配额判据（TPM 按输入文本估算）
-        chat_request = embedding_request.as_chat_request()
+        chat_request = apply_key_aliases(embedding_request.as_chat_request(),
+                                         principal)
         ensure_model_allowed(chat_request, principal, settings)
         # 配额准入在调用上游之前：超限返回 429 且不消耗任何上游额度
         try:
