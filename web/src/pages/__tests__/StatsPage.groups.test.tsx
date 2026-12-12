@@ -240,6 +240,15 @@ describe("StatsPage 分组与明细", () => {
       expect(last).toContain("sort=cache_rate");
     });
 
+    // 「写入」（cache_creation_tokens）也走白名单：点列头即发该键，不静默回落
+    await userEvent.click(screen.getByTestId("event-sort-token"));
+    await userEvent.click(screen.getByTestId("event-sort-token-cache_creation_tokens"));
+    await waitFor(() => {
+      const last = spy.mock.calls.map((call) => String(call[0]))
+        .filter((url) => url.includes("/api/stats/events")).at(-1)!;
+      expect(last).toContain("sort=cache_creation_tokens");
+    });
+
     // 延迟列下拉选「首字」→ 后端 sort=ttfb_ms
     await userEvent.click(screen.getByTestId("event-sort-latency"));
     await userEvent.click(screen.getByTestId("event-sort-latency-ttfb_ms"));

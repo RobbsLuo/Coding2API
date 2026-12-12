@@ -191,6 +191,31 @@ def test_stats_events_sort_by_cache_rate():
     db.close()
 
 
+def test_stats_events_sort_by_cache_creation_tokens():
+    """「写入」（cache_creation_tokens）在白名单里，不再静默回落 time 降序。
+
+    三条记录的时间顺序与写入 token 顺序相反，排序结果必须按写入走：回落
+    time 降序会得到 now 最大的在前（即写入最小），本用例即可区分。
+    """
+    db = Database(":memory:")
+    apply_schema(db.connect())
+    collector, query = StatsCollector(db), StatsQuery(db)
+    collector.record(username="u", provider="trae", model="low", ok=True,
+                     cache_creation_tokens=10, now=1000)
+    collector.record(username="u", provider="trae", model="mid", ok=True,
+                     cache_creation_tokens=50, now=1001)
+    collector.record(username="u", provider="trae", model="high", ok=True,
+                     cache_creation_tokens=90, now=1002)
+    desc = query.events(sort="cache_creation_tokens", order="desc")["events"]
+    assert [e["model"] for e in desc] == ["high", "mid", "low"]
+    asc = query.events(sort="cache_creation_tokens", order="asc")["events"]
+    assert [e["model"] for e in asc] == ["low", "mid", "high"]
+    # 非法键仍回落 time 降序（既有策略不变；给合法 order 时方向照用）
+    fallback = query.events(sort="__nope__")["events"]
+    assert [e["model"] for e in fallback] == ["high", "mid", "low"]
+    db.close()
+
+
 def test_list_endpoints_accept_sort_params(tmp_path):
     """端到端：各列表端点接受 sort/order，未知键回落且不报错。"""
     settings = Settings(_env_file=None, APP_SECRET=SECRET, DATA_DIR=str(tmp_path),

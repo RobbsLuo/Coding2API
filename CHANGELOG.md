@@ -24,6 +24,7 @@
 
 ### Fixed
 
+- 明细「写入」（`cache_creation_tokens`）列头排序真正生效：`EVENT_SORT_COLUMNS` 此前没有该键，前端点列头发出的 `sort=cache_creation_tokens` 被静默回落成 `time` 降序，表现为「点了没反应」（与 0.17.0 宣称的「列头排序都能看到」不符）。现按写入 token 真实升/降序排序，非法排序键仍回落 `time` 降序，分页与聚合口径不变（COD-227）。
 - `scripts/purge_failure_stats.py --apply` 把「明细不完整、跳过 REPLACE」的小时写进审计 `detail.skipped_hours`（ISO8601 UTC 升序，无跳过为 `[]`），与 `deleted` / `groups` 同源同事务。提交顺序调整为「删明细 → 算出跳过清单 → 写审计并立即 commit → 重算复用同一份清单」：此前这批小时只留在 stdout，事后核对「汇总为什么没跟着明细变」无据，且 rollup 失败会把仍挂在那条事务里的审计一起回滚（实测 `audit_events` 0 行、`recompute_error` 无处可落）；重算失败仍补 `detail.recompute_error`，已删明细无法还原、既有偏差不回填（COD-200）。
 
 ## [0.17.0] - 2026-12-11
