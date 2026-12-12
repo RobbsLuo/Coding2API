@@ -20,6 +20,11 @@
 - 内部重构（无行为变化）：`RESTRICTED` / `ENDPOINT` 的「跳过整个渠道」处置收敛到 `engine/executor.py` 模块级 `_route_kind`，流式/非流式 × 流内事件/HTTP 异常四个调用点不再各抄一份；新增参数化用例钉死四处一致，改处置口径只改一处、漏改即红灯（COD-191）。
 - 内部一致性（无行为变化）：`_KindRouting.last_error` 改由 `_route_kind` 统一产出，流式信封路径不再就地重建 `UpstreamStreamError(event)`，四处调用点一律读 `routing.last_error`（包装对象同时用于处置，构造方式与消息文案不变）；`_route_kind` 的 `error` 形参注解按实际实参放宽为 `Exception | Event`（流式事件不是 `Exception`），并在 docstring 写明鸭子类型契约。新增用例断言「带异常 / 带流式事件」两条实参路径的包装结果，并钉死四处读到的 `last_error` 与包装产物同源（COD-208）。
 - 内部重构（无行为变化）：出口 `x-ratelimit-*` 快照的写入收敛到 `key_quota.attach_rate_limit_snapshot`，聊天骨架（`api/endpoints`）与检索/抓取出口（`api/tools`）不再各抄一份「取窗口 → 非 None 才写 `request.scope`」；响应头集合、取值、失败响应不发头、无 Key 不发头、上游同名头剥离等语义全部不变，补分支单测钉死（COD-207）。
+- `scripts/purge_failure_stats.py` 的 `content_rejected` 保护改按预览分组判定，不再只看命令行参数：`--provider` / `--days` 的条件同样覆盖这批内容拒绝的申诉凭证，实际命中时现在也会在 stderr 打警示，`--apply` 未给 `--yes` 则退出码 2、0 删除（此前只有显式 `--error-type content_rejected` 或 `--all` 才拦，ops 用 `--provider` 收窄范围就会静默删掉取证依据）；显式指定该类型缺 `--yes` 仍在开库前拒绝，删除/备份/审计实现与三态结论的 `0/1` 退出码不变（COD-199）。
+
+### Fixed
+
+- `scripts/purge_failure_stats.py --apply` 把「明细不完整、跳过 REPLACE」的小时写进审计 `detail.skipped_hours`（ISO8601 UTC 升序，无跳过为 `[]`），与 `deleted` / `groups` 同源同事务。提交顺序调整为「删明细 → 算出跳过清单 → 写审计并立即 commit → 重算复用同一份清单」：此前这批小时只留在 stdout，事后核对「汇总为什么没跟着明细变」无据，且 rollup 失败会把仍挂在那条事务里的审计一起回滚（实测 `audit_events` 0 行、`recompute_error` 无处可落）；重算失败仍补 `detail.recompute_error`，已删明细无法还原、既有偏差不回填（COD-200）。
 
 ## [0.17.0] - 2026-12-11
 
