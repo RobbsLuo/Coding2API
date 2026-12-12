@@ -27,8 +27,12 @@ OpenAI 生态客户端（openai-python 的 `max_retries` 退避、多数 IDE 插
 
 from __future__ import annotations
 
-from ..key_quota import format_reset
+import logging
+
+from ..key_quota import RATE_LIMIT_UNITS, RateLimitUnit, format_reset
 from ..request_context import RATE_LIMIT_SCOPE_KEY
+
+logger = logging.getLogger(__name__)
 
 LIMIT_HEADER = b"x-ratelimit-limit-requests"
 REMAINING_HEADER = b"x-ratelimit-remaining-requests"
@@ -37,18 +41,29 @@ TOKEN_LIMIT_HEADER = b"x-ratelimit-limit-tokens"
 TOKEN_REMAINING_HEADER = b"x-ratelimit-remaining-tokens"
 TOKEN_RESET_HEADER = b"x-ratelimit-reset-tokens"
 # 按快照的 `unit` 选组：请求数三件套与 token 三件套互不覆盖。
-_HEADER_SETS = {
+# 键复用 `key_quota.RATE_LIMIT_UNITS`，类型标注钉死两侧同步。
+_HEADER_SETS: dict[RateLimitUnit, tuple[bytes, bytes, bytes]] = {
     "requests": (LIMIT_HEADER, REMAINING_HEADER, RESET_HEADER),
     "tokens": (TOKEN_LIMIT_HEADER, TOKEN_REMAINING_HEADER, TOKEN_RESET_HEADER),
 }
 _MANAGED_HEADERS = tuple(name for group in _HEADER_SETS.values() for name in group)
+assert tuple(_HEADER_SETS) == RATE_LIMIT_UNITS, "头名分组与 key_quota 的取值漂移了"
 
 
 def _quota_headers(windows) -> list[tuple[bytes, bytes]]:
     """快照 → 头列表；每组三件套各出一次（`requests` 组在前）。"""
     headers: list[tuple[bytes, bytes]] = []
     for window in windows:
-        limit, remaining, reset = _HEADER_SETS[window.unit]
+        group = _HEADER_SETS.get(window.unit)
+        if group is None:
+            # 未登记的 unit（拼成 `token` / `Tokens` 等）只丢这一组头：猜错单位
+            # 会让客户端按错误的量级退避，而抛 KeyError 会打断已就绪的响应。
+            logger.warning("未知的配额窗口单位，跳过该组 x-ratelimit 头: unit=%r "
+                           "limit=%s remaining=%s reset_seconds=%s",
+                           window.unit, window.limit, window.remaining,
+                           window.reset_seconds)
+            continue
+        limit, remaining, reset = group
         headers.extend([
             (limit, str(window.limit).encode("latin-1")),
             (remaining, str(window.remaining).encode("latin-1")),
