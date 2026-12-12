@@ -67,6 +67,9 @@ ACTION_ACCESS_FREEZE_UNFREEZE = "access_freeze.unfreeze"
 ACTION_STATS_PURGE_FAILURE = "stats.purge_failure"
 ACTION_STATS_CLEANUP_INVALID = "stats.cleanup_invalid"
 ACTION_STATS_CLEANUP_ORPHAN_DIM = "stats.cleanup_orphan_dim"
+# 第四个清理脚本：它删的是 `credential_model_cooldowns` 的 blocked 行（不是明细），
+# 动作单列才能按「负缓存被清过」精确过滤，不必和删明细的那三个混在一起。
+ACTION_STATS_CLEANUP_STALE_BLOCKED = "stats.cleanup_stale_blocked"
 
 ACTIONS: tuple[str, ...] = (
     ACTION_LOGIN_SUCCESS, ACTION_LOGIN_FAILURE,
@@ -96,6 +99,7 @@ ACTIONS: tuple[str, ...] = (
     ACTION_STATS_PURGE_FAILURE,
     ACTION_STATS_CLEANUP_INVALID,
     ACTION_STATS_CLEANUP_ORPHAN_DIM,
+    ACTION_STATS_CLEANUP_STALE_BLOCKED,
 )
 
 # 界面上的中文标签（审计页筛选下拉用）
@@ -141,4 +145,5 @@ ACTION_LABELS: dict[str, str] = {
     ACTION_STATS_PURGE_FAILURE: "删除失败明细",
     ACTION_STATS_CLEANUP_INVALID: "清理白打明细",
     ACTION_STATS_CLEANUP_ORPHAN_DIM: "清理孤儿失败汇总",
+    ACTION_STATS_CLEANUP_STALE_BLOCKED: "清理噪声负缓存",
 }

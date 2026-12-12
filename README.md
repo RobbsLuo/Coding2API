@@ -630,7 +630,8 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
   - `scripts/cleanup_invalid_stats.py`：保守判定，只删「本上游对该模型从无成功、另一上游有成功」的 `invalid_request` 组；确认参数 `--apply`。
   - `scripts/purge_failure_stats.py`：按 `--provider` / `--error-type` / `--days` 显式条件删；`--all` 无条件删全部失败明细，最危险，必须 `--apply --yes` 同时确认。`--days` 切点整点向上对齐；明细已不全的小时跳过重算、汇总保持原值并打 warning 说明跳过原因。**`content_rejected` 是内容拒绝的逐行申诉凭证**（真实归因在 `access_freezes`）：**凡本次删除实际覆盖到它**（判定看预览分组里是否出现该 `error_type`，所以 `--provider` / `--days` 命中同样算）都在 stderr 打印警示行，`--apply` 还额外要求 `--yes`，未给则退出码 2、一条不删；显式 `--error-type content_rejected` 缺 `--yes` 在打开数据库前就拒绝。删完也说明 `access_freezes` 计数仍保留（与 `cleanup_invalid_stats.py` 对该类数据的保护口径对齐）。
   - `scripts/cleanup_orphan_dim.py`：只清 `usage_hourly_dim` 里的孤儿失败分组，不动明细；**一次性历史修复工具**——`scripts/_common.sync_hourly` 已在每次删明细时清同一区间的孤儿，日常无需运行。确认参数 `--apply`。
-  - 三个脚本默认**只预览、不写库**，确认后再加 `--apply`（写库前备份，`--all` 另需 `--yes`）。删除不可逆：失败明细没了，救援数（`failures − rescued`）一并丢失，该小时的 `requests` 会下降、成功率会「变好」——这是删数据的必然结果，**删除会永久改写小时汇总与成功率历史**。`--apply` 会与删除同事务写一条审计（动作 `stats.purge_failure` / `stats.cleanup_invalid` / `stats.cleanup_orphan_dim`，`actor` 记 `system:script:<脚本名>`，`detail` 含 `filter` / `deleted` / `now` / `backup` / `db` / `groups` / `range` / `script` 八键，其中 `db` 与 `backup` 都是绝对路径且同目录、`groups` 记命中分组与各分组删除数、`range` 记筛选下界与命中时间范围、`script` 记脚本名）——「删的是哪个库、删了什么、按什么条件、备份是哪份」直接查 `audit_events` 即可回答（`select action, detail from audit_events where action like 'stats.%'`），回滚仍靠那条备份（路径就在 `detail.backup` 里）。
+  - `scripts/cleanup_stale_blocked.py`（**第四个清理脚本**）：真删的是 **`credential_model_cooldowns`** 里 `reason='blocked'` 且「该渠道的模型目录（`data/model_catalog.json`）里没有这个模型」的行（那种行是请求扇出留下的噪声：该渠道本来就没有这个模型，缓存拦不到任何东西）。它不碰 `usage_events`、不改汇总。默认只预览，确认参数 `--apply`（先备份再删除，备份失败不删且非 0 退出）；取证只看 `credential_model_cooldowns`，三态与退出码和其余三个一致，无目录快照=无判据，按「无数据·无法判定」处理。
+  - 四个脚本默认**只预览、不写库**，确认后再加 `--apply`（写库前备份，`--all` 另需 `--yes`）。删除不可逆：失败明细没了，救援数（`failures − rescued`）一并丢失，该小时的 `requests` 会下降、成功率会「变好」——这是删数据的必然结果，**删除会永久改写小时汇总与成功率历史**。`--apply` 会与删除同事务写一条审计（动作 `stats.purge_failure` / `stats.cleanup_invalid` / `stats.cleanup_orphan_dim` / `stats.cleanup_stale_blocked`，`actor` 记 `system:script:<脚本名>`，`detail` 含 `filter` / `deleted` / `now` / `backup` / `db` / `groups` / `range` / `script` 八键，其中 `db` 与 `backup` 都是绝对路径且同目录、`groups` 记命中分组与各分组删除数、`range` 记筛选下界与命中时间范围、`script` 记脚本名）——「删的是哪个库、删了什么、按什么条件、备份是哪份」直接查 `audit_events` 即可回答（`select action, detail from audit_events where action like 'stats.%'`），回滚仍靠那条备份（路径就在 `detail.backup` 里）。
 
 ### 积分与签到记录
 
@@ -715,7 +716,7 @@ uv run python scripts/purge_failure_stats.py --db <快照副本> --provider qode
 
 判断口径与 `scripts/purge_failure_stats.py --help` 一致：预览出 `usage_events=0 行` / 「各分组 0 行」只记「**空数据集·无法判定**」（`empty_dataset`，exit 3）——本机空库（或仅含 `log_events` 的备份）只是基线证据，既不是「无需清理」，**也不能当作「已清理」的依据**；快照数据补齐后按同一路径重跑。
 
-三个清理脚本进入判断前都会先做一次只读取证，打印所连库的**绝对路径、文件大小、mtime** 与 `usage_events` / `usage_hourly` / `usage_hourly_dim` 三表行数，再给一行三态结论：
+四个清理脚本进入判断前都会先做一次只读取证，打印所连库的**绝对路径、文件大小、mtime** 与各表行数（三个删明细的脚本看 `usage_events` / `usage_hourly` / `usage_hourly_dim`，`cleanup_stale_blocked.py` 看 `credential_model_cooldowns`），再给一行三态结论：
 
 | 结论行 | state | exit | 含义 |
 | --- | --- | --- | --- |

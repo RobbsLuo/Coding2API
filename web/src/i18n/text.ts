@@ -78,6 +78,7 @@ const AUDIT_ACTION_MSGID: Record<string, string> = {
   "stats.purge_failure": "删除失败明细",
   "stats.cleanup_invalid": "清理白打明细",
   "stats.cleanup_orphan_dim": "清理孤儿失败汇总",
+  "stats.cleanup_stale_blocked": "清理噪声负缓存",
 };
 
 export function auditActionMsgid(code: string): string | undefined {

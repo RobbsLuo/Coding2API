@@ -524,7 +524,7 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 
 - 没凭证的渠道不读缓存、不拉上游、不展示。失败也进 TTL（负缓存）：连续失败按 `2^(n-1) × TTL` 退避，封顶 `MODEL_LIST_BACKOFF_MAX_SECONDS`（2h），成功清零。
 - `/v1/models` 与 `/api/playground/models` 走 SWR：有缓存立即回旧列表、过期渠道丢后台；某渠道一条缓存都没有时才同步等；后台刷新去重并在 `lifespan` 关闭时取消；逐渠道增量 `publish_aliases()`。
-- `model_probes.failed()` 命中的 (渠道, 模型) 只从展示摘掉，**别名登记保留**（否则收窄失效 → 全渠道扇出 → 负缓存污染）。`ModelProbeTask` 复探 `state='failed'` 行，成功即恢复；`cleanup_stale_blocked.py` 清理噪声负缓存。
+- `model_probes.failed()` 命中的 (渠道, 模型) 只从展示摘掉，**别名登记保留**（否则收窄失效 → 全渠道扇出 → 负缓存污染）。`ModelProbeTask` 复探 `state='failed'` 行，成功即恢复；`cleanup_stale_blocked.py`（清理脚本清单里的第四个）清理噪声负缓存。
 
 ### 9.3 用量统计与成本
 
@@ -538,7 +538,8 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
   - `scripts/cleanup_invalid_stats.py`：保守判定，只删「本上游对该模型从无成功、另一上游有成功」的 `invalid_request` 组；确认参数 `--apply`。
   - `scripts/purge_failure_stats.py`：按 `--provider` / `--error-type` / `--days` 显式条件删；`--all` 无条件删全部失败明细，最危险，必须 `--apply --yes` 同时确认。`--days` 切点整点向上对齐；明细已不全的小时跳过重算、汇总保持原值并打 warning 说明跳过原因。
   - `scripts/cleanup_orphan_dim.py`：只清 `usage_hourly_dim` 里的孤儿失败分组，不动明细；**一次性历史修复工具**——`scripts/_common.sync_hourly` 已在每次删明细时清同一区间的孤儿，日常无需运行。确认参数 `--apply`。
-  - 三个脚本默认**只预览、不写库**，确认后再加 `--apply`（写库前备份，`--all` 另需 `--yes`）。删除不可逆：救援数（`failures − rescued`）随之丢失，该小时 `requests` 下降、成功率变「好」——删除会**永久改写小时汇总与成功率历史**（`purge_expired` 按 `RETENTION_DAYS` 自动裁剪属同一后果）。`--apply` 在删除的同一事务里写一条 `audit_events`（`scripts/_common.insert_audit_event`）：动作 `stats.purge_failure` / `stats.cleanup_invalid` / `stats.cleanup_orphan_dim`，`actor = system:script:<脚本名>`（脚本无登录用户，不伪造身份），`target` / `ip` 留空，`detail` 为 `{filter, deleted, now, backup, db, groups, range, script}`：`db` 是解析后的库绝对路径、`backup` 是备份文件绝对路径（同目录互证，用来回答「删的是哪个库」），`groups` 是 `[{key, deleted}]`（命中分组与各分组删除数），`range` 是 `{days, since, first_ts, last_ts}`（筛选下界与命中行覆盖的时间范围），`script` 是执行脚本名；四者与 stdout 打印的内容同源同值。核对口径：`select action, detail from audit_events where action like 'stats.%'` 一条即可复原一次删除（`detail.db` 对 `detail.backup` 反查备份，`detail.groups` 对 stdout / 明细核对）。`--dry-run` 与不带 `--apply` 的预览路径不写。回滚仍靠 `detail.backup` 指向的那份 `scripts/backup_db.py` 备份。
+  - `scripts/cleanup_stale_blocked.py`（**第四个清理脚本**）：真删的是 **`credential_model_cooldowns`** 里 `reason='blocked'` 且「该渠道的模型目录（`data/model_catalog.json`）里没有这个模型」的行；不碰 `usage_events`，不改汇总（负缓存不参与统计）。同样默认只预览，确认参数 `--apply`（备份后删除，备份失败不删且非 0 退出）。取证看的是 `credential_model_cooldowns`（不是明细三表），三态/退出码与其余三个一致；无目录快照=无判据，按「无数据·无法判定」处理。
+  - 四个脚本默认**只预览、不写库**，确认后再加 `--apply`（写库前备份，`--all` 另需 `--yes`）。删除不可逆：救援数（`failures − rescued`）随之丢失，该小时 `requests` 下降、成功率变「好」——删除会**永久改写小时汇总与成功率历史**（`purge_expired` 按 `RETENTION_DAYS` 自动裁剪属同一后果）。`--apply` 在删除的同一事务里写一条 `audit_events`（`scripts/_common.insert_audit_event`）：动作 `stats.purge_failure` / `stats.cleanup_invalid` / `stats.cleanup_orphan_dim` / `stats.cleanup_stale_blocked`，`actor = system:script:<脚本名>`（脚本无登录用户，不伪造身份），`target` / `ip` 留空，`detail` 为 `{filter, deleted, now, backup, db, groups, range, script}`：`db` 是解析后的库绝对路径、`backup` 是备份文件绝对路径（同目录互证，用来回答「删的是哪个库」），`groups` 是 `[{key, deleted}]`（命中分组与各分组删除数），`range` 是 `{days, since, first_ts, last_ts}`（筛选下界与命中行覆盖的时间范围），`script` 是执行脚本名；四者与 stdout 打印的内容同源同值。核对口径：`select action, detail from audit_events where action like 'stats.%'` 一条即可复原一次删除（`detail.db` 对 `detail.backup` 反查备份，`detail.groups` 对 stdout / 明细核对）。`--dry-run` 与不带 `--apply` 的预览路径不写。回滚仍靠 `detail.backup` 指向的那份 `scripts/backup_db.py` 备份。
 - 时序指标在聚合后相除，无样本给 `null`；时间轴补小时（上限 `MAX_DENSE_HOURS` 92 天）。实时流 `GET /api/stats/events/stream`：进程内广播，订阅者有界 200、上限 8，超出 429 + `Retry-After: 10`。列表排序 `sort` 白名单 + `order`，未知键回落默认；分页 `limit` + `offset` + `total`。
 
 ## 10. 后台任务
