@@ -486,3 +486,14 @@ def test_apply_rolls_back_audit_and_delete_together(db, monkeypatch):
     conn = sqlite3.connect(str(db_path))
     assert conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0] == 2
     assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
+
+
+def test_help_documents_snapshot_then_preview_order(capsys):
+    """--help 必须写明「先取快照，再只读预览」的顺序与三态退出码。"""
+    with pytest.raises(SystemExit) as exc:
+        CLEANUP.main(["--help"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "先取快照，再只读预览" in out
+    assert "backup_db.py" in out
+    assert "empty_dataset exit 3" in out
