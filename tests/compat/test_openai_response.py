@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
+from pydantic import BaseModel
 
 from src.compat.openai.errors import UpstreamStreamError, error_payload
 from src.compat.openai.response import StreamTranslator, aggregate
@@ -156,3 +158,47 @@ def test_upstream_stream_error_kind_defaults_to_other():
 def test_error_payload_shape():
     payload = error_payload("msg", "code", 400)
     assert payload["error"]["message"] == "msg" and payload["error"]["status"] == 400
+
+
+class _StrictChoice(BaseModel):
+    """严格客户端模型：`logprobs` 必填，缺键即 ValidationError。"""
+
+    index: int
+    logprobs: dict[str, Any] | None
+    finish_reason: str | None
+
+
+class _StrictNonStreamChoice(_StrictChoice):
+    message: dict[str, Any]
+
+
+class _StrictStreamChoice(_StrictChoice):
+    delta: dict[str, Any]
+
+
+class _StrictNonStreamResponse(BaseModel):
+    choices: list[_StrictNonStreamChoice]
+
+
+class _StrictStreamChunk(BaseModel):
+    choices: list[_StrictStreamChoice]
+
+
+def test_non_stream_choice_carries_null_logprobs_for_strict_clients():
+    """choice 显式带 `logprobs: null`，否则按 OpenAI schema 严格反序列化会炸。"""
+    result = aggregate([Event(kind=EventKind.CONTENT, content="x")], "m")
+    assert result["choices"][0]["logprobs"] is None
+    body = _StrictNonStreamResponse.model_validate(result)
+    assert body.choices[0].logprobs is None
+
+
+def test_stream_chunk_choices_carry_null_logprobs_for_strict_clients():
+    """每个 chunk（含 finish_reason 收尾帧）的 choice 都带 `logprobs: null`。"""
+    t = StreamTranslator("m")
+    frames = list(t.translate(Event(kind=EventKind.CONTENT, content="你")))
+    frames += list(t.translate(Event(kind=EventKind.FINISH, finish_reason="stop")))
+    for frame in frames:
+        if frame == SSE_DONE:
+            continue
+        chunk = _StrictStreamChunk.model_validate(json.loads(frame.decode()[6:]))
+        assert chunk.choices[0].logprobs is None

@@ -31,7 +31,12 @@ def _chunk(model: str, delta: dict[str, Any], *,
         "object": "chat.completion.chunk",
         "created": int(time.time()),
         "model": model,
-        "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+        "choices": [{
+            "index": 0,
+            "delta": delta,
+            "logprobs": None,  # 恒为 null：不透传上游，形状对齐 OpenAI schema
+            "finish_reason": finish_reason,
+        }],
     }
 
 
@@ -284,7 +289,12 @@ def aggregate(events: Iterable[Event], model: str) -> dict[str, Any]:
         "object": "chat.completion",
         "created": int(time.time()),
         "model": model,
-        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+        "choices": [{
+            "index": 0,
+            "message": message,
+            "logprobs": None,  # 恒为 null：不透传上游，形状对齐 OpenAI schema
+            "finish_reason": finish_reason,
+        }],
     }
     result["usage"] = usage_payload(usage)
     return result

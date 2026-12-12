@@ -160,6 +160,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 - **Custom aliases** (`MODEL_ALIASES`, hot-reloadable): `alias=model@channel;alias2=model`, `@channel` optional. One shared table for listing and routing; entries carry `custom_alias: true`; collisions / missing targets / channels that don't hold the model are skipped with an ERROR. No alias chains.
 - **Single-model lookup** (`GET /v1/models/{id}`): accepts all three forms plus aliases, case-insensitive. Missing or not in the key allowlist → 404 (`model_not_found`) without leaking the pool. Both models routes accept `x-api-key` and `Authorization: Bearer`.
 - **`n` must be 1**, otherwise 400.
+- **`logprobs` is not forwarded and is always `null`**: every choice (streaming chunk and non-streaming response) carries the `logprobs` key with value `null`, purely to match the OpenAI schema; inbound `logprobs` / `top_logprobs` are accepted and ignored (no 400, no probability computation).
 
 ### Streaming details
 
