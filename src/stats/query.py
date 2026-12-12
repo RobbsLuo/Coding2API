@@ -288,6 +288,9 @@ EVENT_SORT_COLUMNS: dict[str, str] = {
     "input_tokens": "e.input_tokens",
     "output_tokens": "e.output_tokens",
     "cached_tokens": "e.cached_tokens",
+    # 缓存写入（Anthropic 口径）：明细表把它当 Token 合并列的子列展示，列头下拉
+    # 即排序键，故与命中同列白名单，否则点击静默回落 time 降序。
+    "cache_creation_tokens": "e.cache_creation_tokens",
     # 命中率是派生列：命中 ÷ 输入。输入为 0 / 未上报（NULL）时给 NULL——与其它
     # 可空列同例（降序时 NULL 自然排最后），不拿「未上报」冒充 0%。CAST 成 REAL
     # 走浮点除法（整数除法会截断成 0）。
