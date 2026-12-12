@@ -254,7 +254,8 @@ def test_checkin_audit_failure_does_not_fail_checkin(admin_client, monkeypatch, 
                for record in caplog.records)
 
 
-def test_checkin_audit_failure_leaves_upstream_failure_intact(admin_client, monkeypatch):
+def test_checkin_audit_failure_leaves_upstream_failure_intact(
+        admin_client, monkeypatch, caplog):
     """上游失败 + 审计也失败：仍返回「签到失败：…」，审计异常不外抛。"""
     from src.db.repo import AuditRepository
 
@@ -277,11 +278,76 @@ def test_checkin_audit_failure_leaves_upstream_failure_intact(admin_client, monk
     app.state.services.registry["codebuddy"] = FailingCheckin()
     credential_id = app.state.credentials.add(
         provider="codebuddy", credential_data={"bearer_token": "t"})
+    with caplog.at_level("WARNING"):
+        response = client.post(f"/api/credentials/{credential_id}/checkin")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is False
+    assert body["message"] == "签到失败：credential_rejected"
+    # COD-226：失败分支也走一次审计尝试（走 record_reset_audit），写失败只 warning
+    assert any("重置签到计数审计写入失败" in record.message
+               and record.levelname == "WARNING" for record in caplog.records)
+
+
+def test_checkin_failure_still_records_reset_audit(admin_client):
+    """上游签到失败 + 有 reset 钩子 → 仍恰好一条重置审计（COD-226）。
+
+    「计数已清空、上游签到失败」是最需要核对留痕的场景，README 也承诺「每次
+    重置都会留一条」，故失败分支不能丢这条审计。
+    """
+    from src.audit.actions import ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS
+
+    app, client = admin_client
+
+    class FailingCheckin:
+        id = "codebuddy"
+
+        def reset_checkin_attempts(self, _data):
+            return (("2026-11-04", 3), "2026-11-04")
+
+        async def checkin(self, _data):
+            raise UpstreamHTTPError(
+                403, '{"code":40302,"message":"账号已被禁用"}'.encode())
+
+    app.state.services.registry["codebuddy"] = FailingCheckin()
+    credential_id = app.state.credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "t"})
     response = client.post(f"/api/credentials/{credential_id}/checkin")
     assert response.status_code == 200
     body = response.json()
     assert body["ok"] is False
     assert body["message"] == "签到失败：credential_rejected"
+    rows = app.state.services.audit.query(
+        action=ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS)
+    assert len(rows) == 1, rows
+    assert rows[0]["target"] == credential_id
+    # 与成功路径同一份快照：重置前后计数都在 detail 里
+    assert rows[0]["detail"] == (
+        "重置签到尝试计数（process_local）：attempts ('2026-11-04', 3) → (\"\", 0)，"
+        "login_rejected 2026-11-04 → 无"
+    ), rows[0]["detail"]
+
+
+def test_checkin_no_reset_hook_failure_writes_no_reset_audit(admin_client):
+    """上游失败 + 无 reset 钩子 → 不写重置审计（什么都没重置）。"""
+    from src.audit.actions import ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS
+
+    app, client = admin_client
+
+    class FailingCheckin:
+        id = "codebuddy"
+
+        async def checkin(self, _data):
+            raise UpstreamHTTPError(
+                403, '{"code":40302,"message":"账号已被禁用"}'.encode())
+
+    app.state.services.registry["codebuddy"] = FailingCheckin()
+    credential_id = app.state.credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "t"})
+    response = client.post(f"/api/credentials/{credential_id}/checkin")
+    assert response.json()["ok"] is False
+    assert app.state.services.audit.query(
+        action=ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS) == []
 
 
 def test_credential_checkin_message_follows_accept_language(admin_client):
