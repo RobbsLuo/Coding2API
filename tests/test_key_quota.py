@@ -335,50 +335,55 @@ def test_format_reset_uses_openai_duration_strings():
     assert format_reset(3_725) == "1h2m5s"
 
 
-def test_rate_limit_window_reads_rpm_sliding_window():
+def test_rate_limit_windows_reads_rpm_sliding_window():
     """配了 rpm：口径与准入判定同一份事件（含在途），剩余随窗口滑出回升。"""
     clock = _Clock()
     guard = KeyQuotaGuard(now_fn=clock)
     quota = KeyQuota(rpm=3)
-    assert guard.rate_limit_window("k1", quota) == RateLimitWindow(3, 3, 60)
+    assert guard.rate_limit_windows("k1", quota) == (RateLimitWindow(3, 3, 60),)
     guard.admit("k1", quota)
     clock.now += 10
-    assert guard.rate_limit_window("k1", quota) == RateLimitWindow(3, 2, 50)
+    assert guard.rate_limit_windows("k1", quota) == (RateLimitWindow(3, 2, 50),)
     clock.now += 55                       # 第 1 条已滑出 60s 窗口
-    assert guard.rate_limit_window("k1", quota) == RateLimitWindow(3, 3, 60)
+    assert guard.rate_limit_windows("k1", quota) == (RateLimitWindow(3, 3, 60),)
 
 
-def test_rate_limit_window_falls_back_to_daily_requests():
+def test_rate_limit_windows_falls_back_to_daily_requests():
     """没配 rpm 但有当日请求数：用当日窗口（北京时间自然日），正午距重置 12h。"""
     guard = KeyQuotaGuard(lambda key_id, *, since: KeyUsage(requests=7),
                           now_fn=_Clock(NOON))
-    window = guard.rate_limit_window("k1", KeyQuota(daily_requests=10))
+    window, = guard.rate_limit_windows("k1", KeyQuota(daily_requests=10))
     assert window == RateLimitWindow(10, 3, 43_200)
 
 
-def test_rate_limit_window_remaining_never_negative():
+def test_rate_limit_windows_remaining_never_negative():
     """聚合值超过上限（并发写入的另一进程）也不能回负数给客户端。"""
     guard = KeyQuotaGuard(lambda key_id, *, since: KeyUsage(requests=99),
                           now_fn=_Clock(NOON))
-    assert guard.rate_limit_window("k1", KeyQuota(daily_requests=10)).remaining == 0
+    window, = guard.rate_limit_windows("k1", KeyQuota(daily_requests=10))
+    assert window.remaining == 0
 
 
-def test_rate_limit_window_absent_without_request_count_quota():
-    """只配 token/成本/并发 → 算不出剩余请求数，一律不发头（不发明假数字）。"""
+def test_rate_limit_windows_absent_without_request_count_quota():
+    """只配 token/成本/并发 → 算不出剩余请求数，不发 requests 组头（不发明假数字）。"""
+    def requests_windows(quota):
+        return tuple(window for window in guard.rate_limit_windows("k1", quota)
+                     if window.unit == "requests")
+
     guard = KeyQuotaGuard()
-    assert guard.rate_limit_window("k1", KeyQuota()) is None
-    assert guard.rate_limit_window("k1", KeyQuota(tpm=100, max_concurrency=1)) is None
+    assert requests_windows(KeyQuota()) == ()
+    assert requests_windows(KeyQuota(tpm=100, max_concurrency=1)) == ()
     # 配了当日请求数但没有聚合源：当日用量未知，同样不发
-    assert guard.rate_limit_window("k1", KeyQuota(daily_requests=5)) is None
+    assert requests_windows(KeyQuota(daily_requests=5)) == ()
 
 
-def test_rate_limit_window_swallows_aggregation_failure():
+def test_rate_limit_windows_swallows_aggregation_failure():
     """查库失败只影响这次不发头，不能把已放行的请求变成 500。"""
     def boom(key_id, *, since):
         raise RuntimeError("db down")
 
     guard = KeyQuotaGuard(boom, now_fn=_Clock(NOON))
-    assert guard.rate_limit_window("k1", KeyQuota(daily_requests=5)) is None
+    assert guard.rate_limit_windows("k1", KeyQuota(daily_requests=5)) == ()
 
 
 def test_rate_limit_windows_requests_and_tokens_for_rpm_plus_tpm():

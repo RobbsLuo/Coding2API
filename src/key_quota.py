@@ -265,12 +265,6 @@ class KeyQuotaGuard:
     def inflight(self, key_id: str) -> int:
         return self._inflight.get(key_id, 0)
 
-    def rate_limit_window(self, key_id: str, quota: KeyQuota) -> RateLimitWindow | None:
-        """**请求数**三件套的窗口（只配 token 型配额时返回 None）。"""
-        moment = self._now()
-        return self._request_window(
-            key_id, quota, moment, lambda: self._daily_usage(key_id, moment))
-
     def rate_limit_windows(self, key_id: str,
                            quota: KeyQuota) -> tuple[RateLimitWindow, ...]:
         """本次出口该发的全部窗口快照：`requests` 在前、`tokens` 在后。
