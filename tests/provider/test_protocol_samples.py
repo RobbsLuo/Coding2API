@@ -46,7 +46,8 @@ EXPECTED_TEXT = "中国的首都是北京。"
 EXPECTED_FINISH = "stop"
 
 #: 早于本任务就有样本、由各自 `test_events.py` 回放的渠道（不在本文件重复断言）。
-LEGACY = ("codebuddy", "trae")
+#: gemini_cli 未被 `KNOWN_PROVIDERS` 收录但已有完整 fixtures，同样计入已覆盖。
+LEGACY = ("codebuddy", "trae", "gemini_cli")
 
 #: 尚未补样本的渠道 → 待补原因（P2-8 的剩余部分，后续轮次按同一模板补）。
 PENDING: dict[str, str] = {
@@ -106,13 +107,59 @@ STREAMS = {
 }
 
 
+def _builtin_providers() -> list[str]:
+    """内置渠道（排除部署自配的 `generic`），分子/分母的单一真源。"""
+    return [name for name in KNOWN_PROVIDERS if name != "generic"]
+
+
+def _fixture_providers(root=None) -> set[str]:
+    """`src/provider/fixtures/` 下实际存在的渠道目录名。"""
+    base = PROVIDER_FIXTURES if root is None else root
+    return {path.name for path in base.iterdir() if path.is_dir()}
+
+
+def coverage_summary(fixtures: set[str], pending: set[str]) -> tuple[int, int]:
+    """返回 (已覆盖数, 分母)：已覆盖 = fixtures 目录 − PENDING；分母 = 内置渠道数。
+
+    两者均从代码/目录派生，不硬编码数字：新增样本目录自动计入已覆盖，
+    新增内置渠道自动撑大分母，无需再手改此处。
+    """
+    covered = fixtures - pending
+    return len(covered), len(_builtin_providers())
+
+
+def test_coverage_denominator_and_count_are_derived():
+    """分母取内置渠道数、已覆盖数取 fixtures−PENDING，当前为 6/14。"""
+    covered, total = coverage_summary(_fixture_providers(), set(PENDING))
+    assert total == 14, f"内置渠道（排除 generic）应为 14，实为 {total}"
+    assert covered == 6, f"已覆盖样本渠道应为 6（含 gemini_cli），实为 {covered}"
+    assert f"{covered}/{total}" == "6/14"
+
+
+def test_new_fixture_dir_raises_coverage_without_editing_test(tmp_path):
+    """手动新增一个 fixtures 目录后，不改测试即由 6/14 自动变 7/14。"""
+    root = tmp_path / "fixtures"
+    root.mkdir()
+    for name in ("codearts", "codebuddy", "gemini_cli", "qoder", "raccoon", "trae"):
+        (root / name).mkdir()
+    covered, total = coverage_summary(_fixture_providers(root), set(PENDING))
+    assert (covered, total) == (6, 14)
+    (root / "sample_new").mkdir()  # 新增样本目录，本测试不改
+    covered, total = coverage_summary(_fixture_providers(root), set(PENDING))
+    assert (covered, total) == (7, 14)
+    assert f"{covered}/{total}" == "7/14"
+
+
 def test_every_builtin_provider_is_covered_or_explicitly_pending():
-    """内置渠道要么有非空样本，要么在 PENDING 里写明待补原因（删样本即红）。"""
-    builtin = [name for name in KNOWN_PROVIDERS if name != "generic"]
-    covered = set(STREAMS) | set(LEGACY)
-    assert covered | set(PENDING) == set(builtin), "新增/改名渠道后须决定有样本还是 skip"
-    assert not covered & set(PENDING)
-    for provider in covered:
+    """内置渠道要么有非空样本目录，要么在 PENDING 里写明待补原因（删样本即红）。"""
+    builtin = set(_builtin_providers())
+    fixtures = _fixture_providers()
+    pending = set(PENDING)
+    assert not pending - builtin, f"PENDING 含未知渠道: {sorted(pending - builtin)}"
+    assert not fixtures & pending, "同一渠道不能既在 PENDING 又留样本目录"
+    undecided = builtin - fixtures - pending
+    assert not undecided, f"这些内置渠道既无样本也未在 PENDING 写原因: {sorted(undecided)}"
+    for provider in set(STREAMS) | set(LEGACY):
         directory = PROVIDER_FIXTURES / provider
         assert directory.is_dir(), f"{provider}: 缺样本目录 {directory}"
         files = sorted(path for path in directory.iterdir() if path.is_file())
