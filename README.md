@@ -713,7 +713,7 @@ uv run python scripts/purge_failure_stats.py --db <快照副本> --provider qode
 
 预览默认只读（`mode=ro`，不改文件、不建 WAL、不落备份），输出按渠道 + 模型 + 错误分类分组的行数与最早/最晚时间。**巡检只走这一条路径：`backup_db.py` 取生产一致性快照（部署方运维步骤）→ 只用 `--db <快照>` 只读预览 → 按 provider / model / error_type 分组判断有没有脏数据**；任何一步都不直连生产库查询。
 
-判断口径与 `scripts/purge_failure_stats.py --help` 一致：预览出 `usage_events=0 行` / 「各分组 0 行」只记「**空数据集·无法判定**」（`empty_dataset`，exit 3）——本机空库（或仅含 `log_events` 的备份）只是基线证据，既不是「无需清理」，**也不能当作「已清理」的依据**；快照数据补齐后按同一路径重跑。
+判断口径与 `scripts/purge_failure_stats.py --help` 一致：预览出 `usage_events=0 行` / 「各分组 0 行」只记「**空数据集·无法判定**」（`empty_dataset`，exit 3）——本机空库（或仅含 `log_events` 的备份）只是基线证据，既不是「无需清理」，**也不能当作「已清理」的依据**；快照数据补齐后按同一路径重跑。空库时说明行还会附上 `log_events` 行数：若该表有行而三表全空，说明这份库只写过日志、没写过用量（本机库或只含日志的备份），**不是生产数据**，须由部署方在生产上重新取快照。
 
 三个清理脚本进入判断前都会先做一次只读取证，打印所连库的**绝对路径、文件大小、mtime** 与 `usage_events` / `usage_hourly` / `usage_hourly_dim` 三表行数，再给一行三态结论：
 

@@ -24,6 +24,12 @@ SCRIPT_ACTOR_PREFIX = "system:script:"
 #: 只读取证要看的三张表（明细 + 两张小时汇总）。
 EVIDENCE_TABLES = ("usage_events", "usage_hourly", "usage_hourly_dim")
 
+#: 空库时用来判断「这份库到底是不是生产数据」的对照表。
+#: `log_events` 只有生产服务真正跑过才会写；它不为 0 而三表全空，说明拿到的是
+#: 「只跑过日志、没写过用量」的库（本机空库 / 只含日志的备份），必须有别于
+#: 一个从没启动过的空文件库。表可能不存在（老库），缺失按 0 处理。
+CONTRAST_TABLE = "log_events"
+
 # 结论三态（三个清理脚本共用一份口径，避免漂移）：
 #   empty_dataset  三表全空 / 无从判定——本机空库不能证明「已经清理干净」
 #   no_matches     有数据，但本次条件一行都没命中
@@ -60,6 +66,30 @@ def evidence(conn, db_path: Path) -> dict[str, int]:
     print("取证：" + " / ".join(f"{table}={counts[table]} 行"
                                for table in EVIDENCE_TABLES))
     return counts
+
+
+def empty_dataset_note(conn, counts: dict[str, int]) -> str:
+    """空库时补一句「这份库是什么」：只跑过日志 vs 从没写过任何数据。
+
+    COD-215 现场是靠手工 `sqlite3` 查 `log_events` 才看出「本机三份库都只有日志、
+    没有用量」的。这个判断本脚本自己就能做：三表全空时顺带报 `log_events` 行数，
+    把「拿到的是只含日志的快照」与「从没启动过的空文件」分开——前者说明生产数据
+    没进这份库，需要重新取快照；后者连服务都没跑起来。
+    """
+    note = ("三表全空时本机空库不能作为「已清理」的依据，请先取生产一致性快照"
+            "（scripts/backup_db.py）再用 --db <快照> 复核")
+    if any(counts.values()):
+        return note
+    try:
+        logs = int(conn.execute(
+            f"SELECT COUNT(*) FROM {CONTRAST_TABLE}").fetchone()[0])
+    except sqlite3.Error:
+        return note
+    if logs:
+        note += (f"；本次库内 {CONTRAST_TABLE}={logs} 行而三表全空，"
+                 f"说明这份库只写过日志、没写过用量（本机库或只含日志的备份），"
+                 f"不是生产数据——请由部署方在生产上重新取快照")
+    return note
 
 
 def conclusion_state(counts: dict[str, int], *, matched: bool) -> str:

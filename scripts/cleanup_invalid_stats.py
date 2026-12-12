@@ -49,6 +49,7 @@ from scripts._common import (  # noqa: E402
     audit_detail,
     backup,
     conclusion_state,
+    empty_dataset_note,
     evidence,
     insert_audit_event,
     print_conclusion,
@@ -138,8 +139,7 @@ def main(argv: list[str] | None = None) -> int:
         print("没有命中白打判定（本上游对该模型无成功、另一上游有成功）的明细")
         return print_conclusion(
             conclusion_state(counts, matched=False),
-            "三表全空时本机空库不能作为「已清理」的依据，请先取生产一致性快照"
-            "再用 --db <快照> 复核",
+            empty_dataset_note(conn, counts),
         )
     exit_code = print_conclusion(conclusion_state(counts, matched=True))
     for provider, model, count, _low, _high in sorted(stale):
