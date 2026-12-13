@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -47,10 +48,16 @@ class Database:
         """
         # 线程本地必须按实例隔离：模块级变量会让不同 Database 共用同一连接
         self._local = threading.local()
-        # 所有线程建过的连接都登记在这里：`close()` 要能一次收干净。只关「当前
-        # 线程」的连接会在多线程（如 TestClient 的线程池、后台任务线程）下漏掉
-        # 其余连接，SQLite 文件句柄与 WAL 就永远不释放。
-        self._conns: list[sqlite3.Connection] = []
+        # 所有线程建过的连接都登记在这里：`close()` 要能一次收干净。登记的是
+        # **线程弱引用**而不是连接本身——sqlite3.Connection 不支持 weakref，若
+        # 只存强引用，线程退出后连接就永远没人关闭：log-persist 消费者空闲 30s
+        # 自行退出、下次写日志再拉起，每轮留下一个线程本地连接（主库 + WAL 共
+        # 两个 fd）。实测 33h 累积 500 个连接 = 1000 个 fd，打满容器 1024 的
+        # 上限后 `accept()` 报 EMFILE，整个服务拒绝新连接（2026-12-13）。
+        # 回收时机在建新连接时（连接增长的唯一入口）：先扫掉已退出线程的连接，
+        # 最多残留「上一轮退出」的那一个，不随运行时长累积。
+        self._conns: list[tuple[weakref.ref[threading.Thread],
+                               sqlite3.Connection]] = []
         self._lock = threading.Lock()
         # 连接「代」：`close()` 递增。各线程缓存的连接带着建立时的代号，代号
         # 落后即视为已失效并重连——这样 `close()` 关掉**所有**线程的连接之后，
@@ -103,6 +110,7 @@ class Database:
             conn = None  # 上一代连接已被 close() 关闭
             self._local.tx_depth = 0
         if conn is None:
+            self._reap_dead_conns()
             conn = sqlite3.connect(self._connect_uri(), check_same_thread=False,
                                    uri=self.read_only)
             conn.row_factory = sqlite3.Row
@@ -111,12 +119,35 @@ class Database:
             self._local.conn = conn
             self._local.generation = self._generation
             with self._lock:
-                self._conns.append(conn)
+                self._conns.append((weakref.ref(threading.current_thread()), conn))
             if not self.read_only:
                 # 新库就是在这里被 sqlite3 建出来的（权限随 umask，实测 0644），
                 # WAL/SHM 也在首个写事务里出现，所以建连后再收紧一次。
                 self._secure_files()
         return conn
+
+    def _reap_dead_conns(self) -> None:
+        """关闭已退出线程的连接（见 `_conns` 注释）。
+
+        已退出线程的连接不会再被任何线程使用，但登记表不主动回收就会一直占着
+        文件句柄。只读线程存活状态、不改当前线程；`is_alive()` 在 join 之后
+        必然为 False，弱引用失效（线程对象已被回收）同样按已退出处理。
+        """
+        dead: list[sqlite3.Connection] = []
+        with self._lock:
+            kept: list[tuple[weakref.ref[threading.Thread],
+                             sqlite3.Connection]] = []
+            for ref, conn in self._conns:
+                thread = ref()
+                if thread is None or not thread.is_alive():
+                    dead.append(conn)
+                else:
+                    kept.append((ref, conn))
+            self._conns = kept
+        # 关连接放在锁外：`Connection.close()` 要等 SQLite 释放文件锁，不该
+        # 挡住别的线程登记新连接。
+        for conn in dead:
+            conn.close()
 
     def close(self) -> None:
         """关闭**所有**线程连接（测试与停机用）。
@@ -125,9 +156,9 @@ class Database:
         连接被关，也不阻止后续 `connect()` 重连。
         """
         with self._lock:
-            conns, self._conns = self._conns, []
+            entries, self._conns = self._conns, []
             self._generation += 1
-        for conn in conns:
+        for _ref, conn in entries:
             conn.close()
 
     @contextmanager

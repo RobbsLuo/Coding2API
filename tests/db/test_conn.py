@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+import gc
 import sqlite3
 import stat
+import threading
 
 import pytest
 
@@ -192,6 +194,65 @@ def test_close_invalidates_cached_connection(tmp_path):
         assert second.execute("SELECT 1").fetchone()[0] == 1
         # 代际切换同时把事务深度归零：幂等，且让后续事务从最外层开始
         assert getattr(db._local, "tx_depth", 0) == 0
+    finally:
+        db.close()
+
+
+def test_dead_thread_connection_is_reaped_on_next_connect(tmp_path):
+    """线程退出后其连接要被回收，存活线程的连接不受影响。
+
+    `log-persist` 消费者空闲 30s 就退出、下次写日志再拉起；每轮都在新线程里
+    建一个线程本地连接（主库 + WAL 两个 fd）。登记表若只存强引用，这些连接
+    永不关闭——实测 33h 累积 1000 个 fd 打满容器上限，`accept()` EMFILE。
+    """
+    db = Database(tmp_path / "coding2api.sqlite3", strict_permissions=False)
+    holder: dict[str, sqlite3.Connection] = {}
+
+    def worker() -> None:
+        holder["conn"] = db.connect()
+
+    try:
+        first = threading.Thread(target=worker)
+        first.start()
+        first.join()
+        dead_conn = holder["conn"]
+        assert dead_conn.execute("SELECT 1").fetchone()[0] == 1
+
+        # 主线程先建连：回收时它必须被判定为「存活」而保留
+        main_conn = db.connect()
+
+        second = threading.Thread(target=worker)
+        second.start()
+        second.join()
+
+        with pytest.raises(sqlite3.ProgrammingError):
+            dead_conn.execute("SELECT 1")
+        assert main_conn.execute("SELECT 1").fetchone()[0] == 1
+    finally:
+        db.close()
+
+
+def test_reap_treats_collected_thread_object_as_dead(tmp_path):
+    """线程对象已被 GC（弱引用失效）同样按已退出处理，不能漏关。"""
+    db = Database(tmp_path / "coding2api.sqlite3", strict_permissions=False)
+    holder: dict[str, sqlite3.Connection] = {}
+
+    def worker() -> None:
+        holder["conn"] = db.connect()
+
+    try:
+        thread = threading.Thread(target=worker)
+        thread.start()
+        thread.join()
+        conn = holder["conn"]
+        ref = db._conns[0][0]
+        del thread
+        gc.collect()
+        assert ref() is None
+
+        db.connect()                # 主线程首次建连 → 触发回收
+        with pytest.raises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")
     finally:
         db.close()
 
