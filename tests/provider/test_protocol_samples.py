@@ -112,10 +112,25 @@ def _builtin_providers() -> list[str]:
     return [name for name in KNOWN_PROVIDERS if name != "generic"]
 
 
+def _has_real_samples(directory) -> bool:
+    """目录内至少有一个非隐藏、非空文件才算「有真实样本」。
+
+    只判 `is_dir()` 会让空目录、0 字节占位、`.gitkeep` / `.DS_Store` 类文件
+    都抬高覆盖计数，与 P2-8「真实协议样本」的目标相悖。
+    """
+    for path in directory.iterdir():
+        if path.name.startswith("."):
+            continue
+        if path.is_file() and path.stat().st_size > 0:
+            return True
+    return False
+
+
 def _fixture_providers(root=None) -> set[str]:
-    """`src/provider/fixtures/` 下实际存在的渠道目录名。"""
+    """`src/provider/fixtures/` 下含 ≥1 个真实样本文件的渠道目录名。"""
     base = PROVIDER_FIXTURES if root is None else root
-    return {path.name for path in base.iterdir() if path.is_dir()}
+    return {path.name for path in base.iterdir()
+            if path.is_dir() and _has_real_samples(path)}
 
 
 def coverage_summary(fixtures: set[str], pending: set[str]) -> tuple[int, int]:
@@ -137,17 +152,50 @@ def test_coverage_denominator_and_count_are_derived():
 
 
 def test_new_fixture_dir_raises_coverage_without_editing_test(tmp_path):
-    """手动新增一个 fixtures 目录后，不改测试即由 6/14 自动变 7/14。"""
+    """新增一个带样本的 fixtures 目录后，不改测试即由 6/14 自动变 7/14。"""
     root = tmp_path / "fixtures"
     root.mkdir()
     for name in ("codearts", "codebuddy", "gemini_cli", "qoder", "raccoon", "trae"):
         (root / name).mkdir()
+        (root / name / "chat-basic.sse").write_text("data: {}\n", encoding="utf-8")
     covered, total = coverage_summary(_fixture_providers(root), set(PENDING))
     assert (covered, total) == (6, 14)
-    (root / "sample_new").mkdir()  # 新增样本目录，本测试不改
+    new_dir = root / "sample_new"
+    new_dir.mkdir()  # 只建空目录：还不算有真实样本
+    assert coverage_summary(_fixture_providers(root), set(PENDING)) == (6, 14)
+    # 放入带内容的样本文件，本测试不改
+    (new_dir / "chat-basic.sse").write_text("data: {}\n", encoding="utf-8")
     covered, total = coverage_summary(_fixture_providers(root), set(PENDING))
     assert (covered, total) == (7, 14)
     assert f"{covered}/{total}" == "7/14"
+
+
+def test_empty_or_placeholder_fixture_dir_does_not_count(tmp_path):
+    """只建目录 / 0 字节文件 / `.gitkeep` 占位都不算已覆盖。"""
+    root = tmp_path / "fixtures"
+    empty = root / "empty"
+    empty.mkdir(parents=True)
+    assert not _has_real_samples(empty)
+
+    zero = root / "zero"
+    zero.mkdir()
+    (zero / "chat-basic.sse").write_bytes(b"")
+    assert not _has_real_samples(zero)
+
+    placeholder = root / "placeholder"
+    placeholder.mkdir()
+    (placeholder / ".gitkeep").write_text("", encoding="utf-8")
+    (placeholder / ".DS_Store").write_bytes(b"\x00\x01")
+    assert not _has_real_samples(placeholder)
+
+    cached = root / "cached"
+    cached.mkdir()
+    (cached / "__pycache__").mkdir()
+    (cached / "__pycache__" / "sample.pyc").write_bytes(b"x")
+    assert not _has_real_samples(cached), "__pycache__ 下的缓存文件不是样本"
+
+    assert _fixture_providers(root) == set(), "占位目录一律不构成覆盖"
+    assert coverage_summary(_fixture_providers(root), set(PENDING)) == (0, 14)
 
 
 def test_every_builtin_provider_is_covered_or_explicitly_pending():
@@ -159,7 +207,8 @@ def test_every_builtin_provider_is_covered_or_explicitly_pending():
     assert not fixtures & pending, "同一渠道不能既在 PENDING 又留样本目录"
     undecided = builtin - fixtures - pending
     assert not undecided, f"这些内置渠道既无样本也未在 PENDING 写原因: {sorted(undecided)}"
-    for provider in set(STREAMS) | set(LEGACY):
+    # 口径对所有内置渠道统一生效（不再只对 STREAMS|LEGACY 生效）。
+    for provider in fixtures:
         directory = PROVIDER_FIXTURES / provider
         assert directory.is_dir(), f"{provider}: 缺样本目录 {directory}"
         files = sorted(path for path in directory.iterdir() if path.is_file())
