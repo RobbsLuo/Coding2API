@@ -38,20 +38,27 @@ CONTRAST_TABLE = "log_events"
 #   empty_dataset  三表全空 / 无从判定——本机空库不能证明「已经清理干净」
 #   no_matches     有数据，但本次条件一行都没命中
 #   matches        有数据且有待清理行
+#   invalid_arg    参数取值在库内/白名单里不存在（COD-238）——拼错与「没脏数据」
+#                  必须可区分，否则巡检会把 `--provider qoderr` 读成「已清理干净」
 STATE_EMPTY = "empty_dataset"
 STATE_NO_MATCHES = "no_matches"
 STATE_MATCHES = "matches"
+STATE_INVALID_ARG = "invalid_arg"
 
 #: 中文结论行（禁用「无需清理」指代空库）。
 CONCLUSION_LABELS = {
     STATE_EMPTY: "无数据·无法判定",
     STATE_NO_MATCHES: "有数据·无需清理",
     STATE_MATCHES: "有待清理行",
+    STATE_INVALID_ARG: "参数取值无效",
 }
 
 #: 三态对应的进程退出码：三态互相可区分，又不会与 argparse 的参数错误（2）混淆。
 #: 空库单独一个非 0 值，让巡检立刻看出「没取到数据」而不是脚本故障。
-EXIT_CODES = {STATE_EMPTY: 3, STATE_NO_MATCHES: 0, STATE_MATCHES: 4}
+#: `invalid_arg` 用 2（与 argparse 的用法错误同码）：用法/取值错误一类，且不复用
+#: 其余三态，巡检按退出码即可分辨「参数打错」与「确实没有脏数据」。
+EXIT_CODES = {STATE_EMPTY: 3, STATE_NO_MATCHES: 0, STATE_MATCHES: 4,
+              STATE_INVALID_ARG: 2}
 
 
 def evidence(conn, db_path: Path, *,
