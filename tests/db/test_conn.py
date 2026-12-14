@@ -10,11 +10,27 @@ import gc
 import sqlite3
 import stat
 import threading
+import weakref
+from collections.abc import Mapping
 
 import pytest
 
 from src.db.conn import Database
 from src.security.private_files import PrivateAccessError
+
+
+def _registered_thread_refs(db: Database) -> list[weakref.ref]:
+    """登记表里的线程弱引用。
+
+    按**类型**扫描每个登记项，而不是取固定下标：`_conns` 的容器形态（列表 /
+    dict）与字段顺序变了，这里仍然能取到弱引用，失败点只会落在真正的行为断言
+    上。
+    """
+    refs: list[weakref.ref] = []
+    for entry in db._conns:
+        holders = entry.values() if isinstance(entry, Mapping) else entry
+        refs.extend(item for item in holders if isinstance(item, weakref.ref))
+    return refs
 
 
 def _make_db(path):
@@ -233,7 +249,13 @@ def test_dead_thread_connection_is_reaped_on_next_connect(tmp_path):
 
 
 def test_reap_treats_collected_thread_object_as_dead(tmp_path):
-    """线程对象已被 GC（弱引用失效）同样按已退出处理，不能漏关。"""
+    """线程对象已被 GC（弱引用失效）同样按已退出处理，不能漏关。
+
+    这里断言的是**回收行为**：线程对象没了之后，新连接触发回收必须把这个
+    线程遗留的连接关掉。前半段（弱引用失效）只是前置条件，用来确保真的走到
+    `ref() is None` 这一支，而不是「线程已退出、但对象还活着」的另一支；它靠
+    `_registered_thread_refs` 与登记表解耦，不绑定元组布局。
+    """
     db = Database(tmp_path / "coding2api.sqlite3", strict_permissions=False)
     holder: dict[str, sqlite3.Connection] = {}
 
@@ -245,10 +267,11 @@ def test_reap_treats_collected_thread_object_as_dead(tmp_path):
         thread.start()
         thread.join()
         conn = holder["conn"]
-        ref = db._conns[0][0]
+        refs = _registered_thread_refs(db)
+        assert refs, "建过连接后登记表里应有线程弱引用"
         del thread
         gc.collect()
-        assert ref() is None
+        assert all(ref() is None for ref in refs)
 
         db.connect()                # 主线程首次建连 → 触发回收
         with pytest.raises(sqlite3.ProgrammingError):
