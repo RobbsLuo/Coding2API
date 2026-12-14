@@ -361,16 +361,90 @@ def test_main_flags_log_only_db_as_not_production(tmp_path, capsys):
 
 
 def test_main_reports_no_matches_on_non_empty_db(db, capsys):
-    """有数据但条件未命中 → 「有数据·无需清理」exit 0，与空库可区分。"""
+    """有数据但条件未命中 → 「有数据·无需清理」exit 0，与空库可区分。
+
+    取值必须**合法**（COD-238）：`zen` 库内有行（成功行），只是没有失败行；
+    取值打错走 `invalid_arg`，不再落这条分支。
+    """
     database, collector = db
     _seed(collector)                                  # 只有 qoder 失败 + qoder 成功
+    collector.record(username="u", provider="zen", model="m", ok=True)
     db_path = Path(database.path)
     database.close()
     assert PURGE.main(["--db", str(db_path), "--provider", "zen",
                        "--error-type", "invalid_request"]) == 0
     out = capsys.readouterr().out
-    assert "usage_events=4 行" in out
+    assert "usage_events=5 行" in out
     assert "结论：有数据·无需清理（no_matches，exit 0）" in out
+
+
+def test_main_rejects_misspelled_provider(db, capsys):
+    """`--provider qoderr` → 参数取值无效 exit 2，结论行里不得出现 no_matches。
+
+    巡检按退出码/结论行判断，拼错若落 no_matches(exit 0) 就会被读成「已清理干净」。
+    """
+    database, collector = db
+    _seed(collector)                                  # 库内确有 qoder 失败行
+    db_path = Path(database.path)
+    database.close()
+    assert PURGE.main(["--db", str(db_path), "--provider", "qoderr"]) == 2
+    captured = capsys.readouterr()
+    assert "结论：参数取值无效（invalid_arg，exit 2）" in captured.out
+    assert "--provider 'qoderr' 不在库内现有渠道里" in captured.out
+    assert "qoder" in captured.out                    # 告警里列出库内现有渠道
+    assert "no_matches" not in captured.out
+    assert "各分组" not in captured.out                # 未进入清理判定
+    assert "预览模式" not in captured.out
+
+
+def test_main_rejects_misspelled_error_type(db, capsys):
+    """`--error-type rate_limt` → 参数取值无效 exit 2，且报出白名单。"""
+    database, collector = db
+    _seed(collector)
+    db_path = Path(database.path)
+    database.close()
+    assert PURGE.main(["--db", str(db_path), "--error-type", "rate_limt"]) == 2
+    out = capsys.readouterr().out
+    assert "结论：参数取值无效（invalid_arg，exit 2）" in out
+    assert "--error-type 'rate_limt' 不在白名单里" in out
+    assert "invalid_request" in out                    # 白名单列出来便于核对拼写
+    assert "no_matches" not in out
+
+
+def test_main_reports_all_invalid_args_at_once(db, capsys):
+    """两个参数都非法时一次列全，不早退到第一个。"""
+    database, collector = db
+    _seed(collector)
+    db_path = Path(database.path)
+    database.close()
+    assert PURGE.main(["--db", str(db_path), "--provider", "qoderr",
+                       "--error-type", "rate_limt"]) == 2
+    out = capsys.readouterr().out
+    assert "--provider 'qoderr'" in out and "--error-type 'rate_limt'" in out
+
+
+def test_main_empty_db_treats_any_value_as_invalid(tmp_path, capsys):
+    """库内 usage_events 空 → 无法证明渠道存在，也走参数取值无效而非 empty_dataset。"""
+    database = Database(tmp_path / "empty.sqlite3")
+    apply_schema(database.connect())
+    db_path = Path(database.path)
+    database.close()
+    assert PURGE.main(["--db", str(db_path), "--provider", "qoder"]) == 2
+    out = capsys.readouterr().out
+    assert "usage_events 无任何数据" in out
+    assert "结论：参数取值无效（invalid_arg，exit 2）" in out
+    assert "empty_dataset" not in out
+
+
+def test_invalid_arg_note_accepts_valid_values_and_ignores_unset(db, capsys):
+    """合法取值 / 不给参数 → 说明为空（`--days`、`--all` 不受本校验影响）。"""
+    known = {"qoder"}
+    assert PURGE.invalid_arg_note(provider=None, error_type=None,
+                                  known_providers=known) == ""
+    assert PURGE.invalid_arg_note(provider="qoder", error_type="invalid_request",
+                                  known_providers=known) == ""
+    assert PURGE.invalid_arg_note(provider="QODER", error_type=None,
+                                  known_providers=known) != ""   # 严格全等，不折叠大小写
 
 
 def test_main_preview_is_read_only(db, capsys):
@@ -1172,6 +1246,7 @@ def test_help_documents_three_states_and_snapshot_only_path(capsys):
     assert "无数据·无法判定" in out
     assert "no_matches" in out and "有数据·无需清理" in out and "exit 0" in out
     assert "matches" in out and "有待清理行" in out and "exit 4" in out
+    assert "invalid_arg" in out and "参数取值无效" in out and "exit 2" in out
     # 唯一排查路径：先取快照，只对快照 --db 只读预览。
     assert "scripts/backup_db.py" in out
     assert "--db" in out
