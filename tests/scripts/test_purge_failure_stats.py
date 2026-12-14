@@ -375,6 +375,8 @@ def test_main_reports_no_matches_on_non_empty_db(db, capsys):
                        "--error-type", "invalid_request"]) == 0
     out = capsys.readouterr().out
     assert "usage_events=5 行" in out
+    # 非空库的 no_matches 只输出取证行，不带空库说明（COD-239）。
+    assert "三表全空时本机空库不能作为「已清理」的依据" not in out
     assert "结论：有数据·无需清理（no_matches，exit 0）" in out
 
 
