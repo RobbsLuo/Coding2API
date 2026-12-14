@@ -11,7 +11,7 @@ import secrets
 from dataclasses import dataclass
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from .credential import TraeCredential
+from .credential import TraeCredential, new_device_id
 from .events import CLIENT_ID, IDE_VERSION, UpstreamProtocolViolation
 
 LOGIN_VERSION = "1"
@@ -37,8 +37,8 @@ class CallbackInfo:
 
 
 def new_machine_identity() -> tuple[str, str]:
-    """生成 hex32 的 machine_id / device_id（登录 URL 与落盘凭证共用）。"""
-    return secrets.token_hex(16), secrets.token_hex(16)
+    """生成 hex32 的 machine_id 与合法十进制 device_id（登录 URL 与落盘凭证共用）。"""
+    return secrets.token_hex(16), new_device_id()
 
 
 def login_trace_id(machine_id: str, device_id: str, salt: str | None = None) -> str:

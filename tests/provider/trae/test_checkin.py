@@ -139,3 +139,12 @@ def test_new_checkin_device_id_is_fresh_numeric_string():
     ids = {new_checkin_device_id() for _ in range(50)}
     assert len(ids) == 50, "设备号必须每次不同"
     assert all(i.isdigit() and len(i) == 16 for i in ids)
+
+
+def test_new_device_id_is_bounded_16_digit_decimal():
+    from src.provider.trae.credential import TRAE_DEVICE_ID_MAX, new_device_id
+
+    ids = {new_device_id() for _ in range(50)}
+    assert len(ids) == 50
+    assert all(i.isdigit() and len(i) == 16 for i in ids)
+    assert all(0 < int(i) <= TRAE_DEVICE_ID_MAX for i in ids)

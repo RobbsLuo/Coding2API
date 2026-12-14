@@ -8,7 +8,13 @@ import httpx
 import pytest
 
 from src.provider.base import ErrKind, EventKind, Model
-from src.provider.trae.client import TraeClient, TraeCredential, prepare_body
+from src.provider.trae.client import (
+    TraeClient,
+    TraeCredential,
+    _normalized_device_id,
+    prepare_body,
+)
+from src.provider.trae.credential import TRAE_DEVICE_ID_MAX
 from tests.provider.trae._support import client as _trae_client
 
 
@@ -26,12 +32,48 @@ def test_prepare_body_function_choice_without_name_is_dropped():
 def test_solo_headers_include_device_and_auth():
     from src.provider.trae.client import solo_headers
 
-    headers = solo_headers(TraeCredential(access_token="a", machine_id="m", device_id="d"))
-    assert headers["X-Machine-Id"] == "m" and headers["X-Device-Id"] == "d"
+    headers = solo_headers(TraeCredential(access_token="a", machine_id="m",
+                                          device_id="2825474306307317"))
+    assert headers["X-Machine-Id"] == "m"
+    assert headers["X-Device-Id"] == "2825474306307317"
     # 原 SOLOHeaders 实测必须的头：Authorization 与 X-Cloudide-Token 并存
     assert headers["Authorization"] == "Cloud-IDE-JWT a"
     assert headers["X-Cloudide-Token"] == "a"
     assert headers["Request-Traffic-Type"] == "prod"
+
+
+def test_normalized_device_id_keeps_legal_decimal():
+    assert _normalized_device_id(TraeCredential(device_id=" 123 ")) == "123"
+    assert _normalized_device_id(TraeCredential(
+        device_id=str(TRAE_DEVICE_ID_MAX))) == str(TRAE_DEVICE_ID_MAX)
+
+
+@pytest.mark.parametrize("raw", ["d" * 32, "0", str(TRAE_DEVICE_ID_MAX + 1), ""])
+def test_normalized_device_id_derives_legal_decimal_for_invalid_raw(raw):
+    cred = TraeCredential(uid="u1", access_token="tok", device_id=raw)
+    first = _normalized_device_id(cred)
+    assert first.isdigit() and 0 < int(first) <= TRAE_DEVICE_ID_MAX
+    # 同一凭证派生稳定；不同 uid 派生不同设备号
+    assert first == _normalized_device_id(cred)
+    assert first != _normalized_device_id(TraeCredential(
+        uid="u2", access_token="tok", device_id=raw))
+
+
+def test_normalized_device_id_fallback_seeds_and_empty():
+    # uid 优先于 raw / access_token
+    assert _normalized_device_id(TraeCredential(uid="u1", device_id="x",
+                                                access_token="t")) == \
+        _normalized_device_id(TraeCredential(uid="u1", device_id="y",
+                                             access_token="t"))
+    # 无 uid 时用 raw，再退到 access_token
+    assert _normalized_device_id(TraeCredential(device_id="x")) == \
+        _normalized_device_id(TraeCredential(device_id="x", access_token="t"))
+    assert _normalized_device_id(TraeCredential(access_token="tok")).isdigit()
+    # 全部为空 → 空串，solo_headers 不发送 X-Device-Id
+    assert _normalized_device_id(TraeCredential()) == ""
+    from src.provider.trae.client import solo_headers
+
+    assert "X-Device-Id" not in solo_headers(TraeCredential())
 
 def test_ug_headers_carry_region_and_auth():
     """积分/签到端点（api.trae.cn）的独立头集合——此前缺失导致探测 401。

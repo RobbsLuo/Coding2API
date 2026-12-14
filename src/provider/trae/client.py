@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import math
@@ -42,7 +43,12 @@ from .callback import (
     new_machine_identity,
     parse_callback_url,
 )
-from .credential import TraeCredential, new_checkin_device_id, parse_credential
+from .credential import (
+    TRAE_DEVICE_ID_MAX,
+    TraeCredential,
+    new_checkin_device_id,
+    parse_credential,
+)
 from .events import (
     AGENT_HOST,
     APP_ID,
@@ -277,6 +283,21 @@ def _fill_estimated_credit(event: Event, model: str) -> None:
         usage.credit_estimated = True
 
 
+def _normalized_device_id(credential: TraeCredential) -> str:
+    """X-Device-Id 必须是纯十进制且 <= 2^52-2，否则 Trae CN 聊天恒回 4011。
+
+    旧凭证（hex32）与空值按凭证自带的稳定种子派生，保证同一凭证设备号不变。
+    """
+    raw = (credential.device_id or "").strip()
+    if raw.isdigit() and 0 < int(raw) <= TRAE_DEVICE_ID_MAX:
+        return raw
+    seed = (credential.uid or raw or credential.access_token[:32] or "").strip()
+    if not seed:
+        return ""
+    digest = hashlib.sha256(f"trae-device:{seed}".encode()).hexdigest()
+    return str(int(digest[:13], 16) % TRAE_DEVICE_ID_MAX + 1)
+
+
 def solo_headers(credential: TraeCredential, *, stream: bool = True) -> dict[str, str]:
     """聊天/模型端点头（agent host）。逐项对照原实现 SOLOHeaders（实测必须）。"""
     token = credential.access_token
@@ -302,8 +323,9 @@ def solo_headers(credential: TraeCredential, *, stream: bool = True) -> dict[str
         headers["X-Uid"] = credential.uid
     if credential.machine_id:
         headers["X-Machine-Id"] = credential.machine_id
-    if credential.device_id:
-        headers["X-Device-Id"] = credential.device_id
+    device_id = _normalized_device_id(credential)
+    if device_id:
+        headers["X-Device-Id"] = device_id
     return headers
 
 

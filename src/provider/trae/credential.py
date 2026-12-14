@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -126,6 +127,14 @@ def new_checkin_device_id() -> str:
     「同 uid 永远同样的号」，用久后连续失败；换成没用过的号当次即成功）。
     不持久化：设备号只是签到 API 的校验参数，上游按 uid 记账，换号不影响发放。
     """
-    import secrets
-
     return f"{secrets.randbelow(10 ** _CHECKIN_DEVICE_DIGITS):0{_CHECKIN_DEVICE_DIGITS}d}"
+
+
+# Trae CN 自 2026-12-10 起校验聊天端点的 X-Device-Id：必须为纯十进制且
+# <= 2^52-2，否则 llm_utils_chat 稳定返回 4011（issue #257）。
+TRAE_DEVICE_ID_MAX = (1 << 52) - 2
+
+
+def new_device_id() -> str:
+    """生成合法登录设备号：16 位十进制且 <= TRAE_DEVICE_ID_MAX。"""
+    return str(secrets.randbelow(TRAE_DEVICE_ID_MAX - 10 ** 15 + 1) + 10 ** 15)

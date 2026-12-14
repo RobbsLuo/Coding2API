@@ -42,9 +42,14 @@ def test_resolve_public_callback_url():
     settings = Settings(_env_file=None, APP_SECRET=SECRET, PUBLIC_BASE_URL="https://gw.example/")
     assert resolve_public_callback_url(settings) == "https://gw.example/authorize"
 
-def test_new_machine_identity_is_hex32():
+def test_new_machine_identity_has_valid_device_id():
+    from src.provider.trae.credential import TRAE_DEVICE_ID_MAX
+
     machine_id, device_id = new_machine_identity()
-    assert len(machine_id) == 32 and len(device_id) == 32 and machine_id != device_id
+    assert len(machine_id) == 32
+    assert device_id.isdigit() and len(device_id) == 16
+    assert 0 < int(device_id) <= TRAE_DEVICE_ID_MAX
+    assert machine_id != device_id
 
 
 def test_login_trace_id_is_stable_for_same_salt():

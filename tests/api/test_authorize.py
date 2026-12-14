@@ -39,7 +39,11 @@ def test_trae_start_auth_builds_login_url_with_public_callback():
     assert session.callback_url == "https://gw.example/authorize"
     assert "auth_callback_url=https%3A%2F%2Fgw.example%2Fauthorize" in session.auth_url
     machine_id, _, device_id = session.state.partition(":")
-    assert len(machine_id) == 32 and len(device_id) == 32
+    from src.provider.trae.credential import TRAE_DEVICE_ID_MAX
+
+    assert len(machine_id) == 32
+    assert device_id.isdigit() and len(device_id) == 16
+    assert 0 < int(device_id) <= TRAE_DEVICE_ID_MAX
 
 async def test_trae_complete_callback_exchanges_token():
     """回调链接必须真的换 token，而不是只存 refreshToken。"""
