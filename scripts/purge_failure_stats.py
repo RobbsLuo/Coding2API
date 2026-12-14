@@ -63,7 +63,10 @@ content_rejected` 缺 `--yes` 在打开数据库前就拒绝（语义与旧版�
     empty_dataset  无数据·无法判定  exit 3   三表（usage_events / usage_hourly /
                                             usage_hourly_dim）全空，本机空库证明
                                             不了任何清理结论
-    no_matches     有数据·无需清理  exit 0   有数据，本次条件一行未命中
+    no_matches     有数据·无需清理  exit 0   有数据，本次条件一行未命中（且取值合法）
+    invalid_arg    参数取值无效      exit 2   开库后校验：--provider 不在库内
+        DISTINCT provider 里，或 --error-type 不在 CONTROLLED_ERROR_TYPES
+        白名单里（拼错就是这一类，绝不能读成「已清理」）；库为空时同样如此
     matches        有待清理行      exit 4   有数据且有待删行（预览与执行均如此）
 每次运行先做只读取证：打印所连库绝对路径、文件大小、mtime 与三表行数，再给
 结论行；空库与无匹配路径一律不写 `audit_events`。
@@ -89,6 +92,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts._common import (  # noqa: E402
     HOUR_TABLES,
+    STATE_INVALID_ARG,
     audit_detail,
     backup,
     conclusion_state,
@@ -105,6 +109,7 @@ from scripts._common import (  # noqa: E402
 )
 from src.audit.actions import ACTION_STATS_PURGE_FAILURE  # noqa: E402
 from src.db.conn import Database  # noqa: E402
+from src.stats.collector import CONTROLLED_ERROR_TYPES  # noqa: E402
 from src.stats.query import CONTENT_REJECTED_ERROR_TYPE  # noqa: E402
 
 # 汇总表：孤儿清理与残缺校验都要两张表同口径（dim 表是失败趋势的唯一数据源）。
@@ -177,6 +182,42 @@ def groups_hit_content_rejected(groups) -> bool:
     return any(group[2] == CONTENT_REJECTED_ERROR_TYPE for group in groups)
 
 
+def _known_providers(conn) -> set[str]:
+    """库内现有渠道（`SELECT DISTINCT provider`），用作 `--provider` 的校验集。
+
+    不硬编码渠道名单：上游新增渠道时脚本不会误判为「参数错」；库为空则集合为空，
+    任何取值都判无效——此时无法证明该渠道存在，不能让巡检拿到「清理干净」。
+    """
+    return {row[0] for row in conn.execute(
+        "SELECT DISTINCT provider FROM usage_events")}
+
+
+def invalid_arg_note(*, provider: str | None, error_type: str | None,
+                     known_providers: set[str]) -> str:
+    """返回非法参数的说明（一次列全）；全部合法返回空串。
+
+    `--error-type` 对照 `CONTROLLED_ERROR_TYPES` 白名单（NULL/未上报分组由不带该
+    参数覆盖，不在此校验）；匹配严格全等，不做大小写折叠或前缀/模糊匹配。
+    """
+    problems = []
+    if provider is not None and provider not in known_providers:
+        problems.append(
+            f"--provider {provider!r} 不在库内现有渠道里"
+            f"（{'/'.join(sorted(known_providers)) or '库内 usage_events 无任何数据'}）")
+    if error_type is not None and error_type not in CONTROLLED_ERROR_TYPES:
+        problems.append(
+            f"--error-type {error_type!r} 不在白名单里"
+            f"（{'/'.join(sorted(CONTROLLED_ERROR_TYPES))}）")
+    return "；".join(problems)
+
+
+def _report_invalid_args(note: str) -> int:
+    """参数取值无效的独立结论：不复用 no_matches（巡检按退出码/结论行判断）。"""
+    print(f"参数取值无效：{note}")
+    print("本次未执行任何清理判定，退出码不代表「没有脏数据」——请核对取值拼写")
+    return print_conclusion(STATE_INVALID_ARG)
+
+
 def _open_read_only(db_path: Path) -> Database:
     """判定/预览专用连接，被拒绝的那次运行不留任何写痕迹（COD-225）。
 
@@ -217,6 +258,9 @@ def main(argv: list[str] | None = None) -> int:
             "      usage_hourly / usage_hourly_dim）全空，本机空库证明不了任何清理\n"
             "      结论（≠ 脚本故障，也不等于「无需清理」）\n"
             "  no_matches     有数据·无需清理  exit 0  有数据，本次条件一行未命中\n"
+            "  invalid_arg    参数取值无效      exit 2  --provider 不在库内\n"
+            "      DISTINCT provider 里，或 --error-type 不在白名单\n"
+            "      （CONTROLLED_ERROR_TYPES）里；拼错即此类，不读成「已清理」\n"
             "  matches        有待清理行      exit 4  有数据且有待删行（预览与\n"
             "      --apply 均如此）\n"
             "预览出「各分组 0 行」/「usage_events=0 行」只记为空数据集·无法判定，\n"
@@ -275,6 +319,13 @@ def main(argv: list[str] | None = None) -> int:
     conn = database.connect()
     # 先取证再看命中：把「看的是哪个库、三表各几行」摊在结论行前面。
     counts = evidence(conn, db_path)
+    # 取值校验必须在任何清理判定之前（COD-238）：拼错的取值此前与「没脏数据」
+    # 逐字同形、同退出码，巡检会把参数打错读成「失败归因已清理干净」。
+    problems = invalid_arg_note(provider=args.provider, error_type=args.error_type,
+                                known_providers=_known_providers(conn))
+    if problems:
+        database.close()
+        return _report_invalid_args(problems)
     groups = failure_groups(conn, provider=args.provider,
                             error_type=args.error_type, days=args.days, now=now)
     print(f"目标库: {db_path}")
