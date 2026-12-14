@@ -270,9 +270,12 @@ def test_empty_dataset_note_distinguishes_log_only_db(tmp_path):
     assert "不是生产数据" in note
     assert "重新取快照" in note
 
-    # 表存在且有数据 → 不补日志语义（三表已有数据，不是空库）。
-    assert "log_events" not in COMMON.empty_dataset_note(
-        conn, {"usage_events": 3, "usage_hourly": 0, "usage_hourly_dim": 0})
+    # 表存在且有数据 → 非空数据集不返回任何说明（否则与取证行互相打脸）。
+    for counts_non_empty in (
+        {"usage_events": 3, "usage_hourly": 0, "usage_hourly_dim": 0},
+        {"usage_events": 0, "usage_hourly": 0, "usage_hourly_dim": 1},
+    ):
+        assert COMMON.empty_dataset_note(conn, counts_non_empty) == ""
 
     # 老库没有 log_events 表：吞掉 sqlite3.Error，退回基础说明。
     conn.execute("DROP TABLE log_events")

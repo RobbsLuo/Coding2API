@@ -83,11 +83,15 @@ def empty_dataset_note(conn, counts: dict[str, int]) -> str:
     没有用量」的。这个判断本脚本自己就能做：三表全空时顺带报 `log_events` 行数，
     把「拿到的是只含日志的快照」与「从没启动过的空文件」分开——前者说明生产数据
     没进这份库，需要重新取快照；后者连服务都没跑起来。
+
+    这段说明只对空库成立：数据集非空（任一表有行）时返回空串，否则 `no_matches`
+    分支会先打印取证行（如 `usage_events=2 行`）再跟一句「三表全空时……」，
+    自相矛盾。
     """
     note = ("三表全空时本机空库不能作为「已清理」的依据，请先取生产一致性快照"
             "（scripts/backup_db.py）再用 --db <快照> 复核")
     if any(counts.values()):
-        return note
+        return ""
     try:
         logs = int(conn.execute(
             f"SELECT COUNT(*) FROM {CONTRAST_TABLE}").fetchone()[0])
