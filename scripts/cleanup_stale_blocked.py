@@ -141,7 +141,18 @@ def delete_rows(conn, stale: list[tuple[str, str, str, int]]) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="清理「该渠道从来没有这个模型」的负缓存行")
+        description="清理「该渠道从来没有这个模型」的负缓存行",
+        # 执行顺序写进 --help：运维现场先取快照、再只读预览，禁止直连生产库。
+        epilog=(
+            "执行顺序（先取快照，再只读预览；禁止直连生产库预览或删除）：\n"
+            "  1. 取生产一致性快照：uv run python scripts/backup_db.py\n"
+            "  2. 只用快照只读列出待删负缓存行：--db <快照>（默认只预览，不删除）\n"
+            "  3. 人工确认后，才在快照副本上加 --apply 执行。\n"
+            "结论三态与退出码见模块 docstring（empty_dataset exit 3 /\n"
+            "no_matches exit 0 / matches exit 4）。\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--db", help="SQLite 路径（默认 DATA_DIR/coding2api.sqlite3）")
     parser.add_argument("--data-dir", help="数据目录（默认取数据库所在目录）")
     parser.add_argument("--apply", action="store_true",

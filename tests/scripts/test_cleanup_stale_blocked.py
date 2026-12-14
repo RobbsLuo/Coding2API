@@ -361,3 +361,15 @@ def test_apply_keeps_write_mode_contract(db, tmp_path, capsys):
     assert stat.S_IMODE(db_path.stat().st_mode) == 0o600, "apply 路径保持收紧 0600"
     assert sqlite3.connect(str(db_path)).execute(
         "PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+
+
+def test_help_documents_snapshot_then_preview_order(capsys):
+    """--help 必须写明「先取快照，再只读预览」的顺序并点名 backup_db.py。"""
+    with pytest.raises(SystemExit) as exc:
+        CLEAN.main(["--help"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "先取快照，再只读预览" in out
+    assert "scripts/backup_db.py" in out
+    assert "--apply" in out
+    assert "empty_dataset exit 3" in out
