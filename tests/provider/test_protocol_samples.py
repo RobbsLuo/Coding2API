@@ -118,36 +118,71 @@ def _fixture_providers(root=None) -> set[str]:
     return {path.name for path in base.iterdir() if path.is_dir()}
 
 
-def coverage_summary(fixtures: set[str], pending: set[str]) -> tuple[int, int]:
-    """返回 (已覆盖数, 分母)：已覆盖 = fixtures 目录 − PENDING；分母 = 内置渠道数。
+def _covered_providers(fixtures: set[str], pending: set[str]) -> set[str]:
+    """已覆盖渠道 = (fixtures 目录 ∩ 内置渠道) − PENDING。
 
-    两者均从代码/目录派生，不硬编码数字：新增样本目录自动计入已覆盖，
-    新增内置渠道自动撑大分母，无需再手改此处。
+    分子必须先与内置渠道集合取交集：`src/provider/fixtures/` 下还有非内置渠道
+    （如 gemini_cli），若直接算 `fixtures - pending`，分子会出现分母之外的渠道，
+    比值可超 100%（如 15/14），语义也不再是「内置渠道覆盖数」。
     """
-    covered = fixtures - pending
-    return len(covered), len(_builtin_providers())
+    return (fixtures & set(_builtin_providers())) - pending
+
+
+def coverage_summary(fixtures: set[str], pending: set[str]) -> tuple[int, int]:
+    """返回 (已覆盖数, 分母)：已覆盖 = 内置渠道 ∩ fixtures − PENDING；分母 = 内置渠道数。
+
+    两者均从代码/目录派生，不硬编码数字：内置渠道新增样本目录自动计入已覆盖，
+    新增内置渠道自动撑大分母，无需再手改此处；分子恒为分母子集。
+    """
+    return len(_covered_providers(fixtures, pending)), len(_builtin_providers())
 
 
 def test_coverage_denominator_and_count_are_derived():
-    """分母取内置渠道数、已覆盖数取 fixtures−PENDING，当前为 6/14。"""
-    covered, total = coverage_summary(_fixture_providers(), set(PENDING))
+    """分母取内置渠道数、已覆盖数取「内置 ∩ fixtures − PENDING」，当前为 5/14。"""
+    fixtures, pending = _fixture_providers(), set(PENDING)
+    covered_set = _covered_providers(fixtures, pending)
+    covered, total = coverage_summary(fixtures, pending)
     assert total == 14, f"内置渠道（排除 generic）应为 14，实为 {total}"
-    assert covered == 6, f"已覆盖样本渠道应为 6（含 gemini_cli），实为 {covered}"
-    assert f"{covered}/{total}" == "6/14"
+    assert covered_set <= set(_builtin_providers()), (
+        f"分子含非内置渠道: {sorted(covered_set - set(_builtin_providers()))}")
+    assert covered == 5, f"已覆盖样本渠道应为 5（不含非内置 gemini_cli），实为 {covered}"
+    assert f"{covered}/{total}" == "5/14"
+    assert "gemini_cli" in fixtures, "gemini_cli 样本目录应保留，仅统计时排除"
+    assert "gemini_cli" not in covered_set, "非内置 gemini_cli 不得计入分子"
+    assert covered <= total
+
+
+def test_non_builtin_fixture_never_exceeds_denominator():
+    """内置渠道全有样本 + 存在非内置 gemini_cli 时，比值为 14/14 而非 15/14。"""
+    builtin = set(_builtin_providers())
+    covered, total = coverage_summary(builtin | {"gemini_cli"} | {"sample_new"}, set())
+    assert (covered, total) == (14, 14), f"分子须为分母子集，实为 {covered}/{total}"
+    assert covered / total <= 1.0
+
+
+def test_pending_is_excluded_from_numerator():
+    """pending 内的内置渠道即使有样本目录也不计入分子。"""
+    fixtures = {"codearts", "qoder", "raccoon", "zen"}
+    assert _covered_providers(fixtures, set()) == {"codearts", "qoder", "raccoon", "zen"}
+    assert _covered_providers(fixtures, {"zen"}) == {"codearts", "qoder", "raccoon"}
+    assert coverage_summary(fixtures, {"zen"}) == (3, 14)
 
 
 def test_new_fixture_dir_raises_coverage_without_editing_test(tmp_path):
-    """手动新增一个 fixtures 目录后，不改测试即由 6/14 自动变 7/14。"""
+    """给缺样本的内置渠道新增 fixtures 目录后，不改测试即由 5/14 自动变 6/14。"""
     root = tmp_path / "fixtures"
     root.mkdir()
     for name in ("codearts", "codebuddy", "gemini_cli", "qoder", "raccoon", "trae"):
         (root / name).mkdir()
-    covered, total = coverage_summary(_fixture_providers(root), set(PENDING))
+    fixtures = _fixture_providers(root)
+    covered, total = coverage_summary(fixtures, set(PENDING))
+    assert (covered, total) == (5, 14)
+    (root / "zen").mkdir()  # zen 是内置渠道，补目录后本测试不改
+    covered, total = coverage_summary(_fixture_providers(root), set(PENDING) - {"zen"})
     assert (covered, total) == (6, 14)
-    (root / "sample_new").mkdir()  # 新增样本目录，本测试不改
-    covered, total = coverage_summary(_fixture_providers(root), set(PENDING))
-    assert (covered, total) == (7, 14)
-    assert f"{covered}/{total}" == "7/14"
+    assert f"{covered}/{total}" == "6/14"
+    (root / "sample_new").mkdir()  # 非内置渠道的目录不涨分子
+    assert coverage_summary(_fixture_providers(root), set(PENDING) - {"zen"}) == (6, 14)
 
 
 def test_every_builtin_provider_is_covered_or_explicitly_pending():
