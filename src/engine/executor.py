@@ -1694,11 +1694,12 @@ class Executor:
                     # 工具调用 / 用量。此前会落成 `ok=True`（健康度不降、成功率
                     # 虚高），客户端只看到空回复。
                     #
-                    # **必须在把 FINISH 交给 translator 之前判**：`translate(FINISH)`
-                    # 会立刻写出收尾帧与 `[DONE]`（`_close`），之后重试就会对同一
-                    # 个客户端重复发 `[DONE]`。这里不罚号（不是账号的错）、不换号
-                    # （同号重试才能判断是不是偶发），每个链项重试一次；仍空则按
-                    # 失败留痕 `empty_output`（受控统计类型，零冷却）。
+                    # **必须在把 FINISH 交给 translator 之前判**：重试时不能把
+                    # 这次尝试的 FINISH 留给 translator（否则会记录挂起的收尾
+                    # 状态，重试后的响应可能混入上一次的终态语义）。这里不罚号
+                    # （不是账号的错）、不换号（同号重试才能判断是不是偶发），
+                    # 每个链项重试一次；仍空则按失败留痕 `empty_output`（受控统计
+                    # 类型，零冷却）。
                     if (event.kind is EventKind.FINISH and not state.saw_output
                             and not state.empty_retried):
                         state.empty_retried = True
@@ -1738,6 +1739,11 @@ class Executor:
                     if empty_final:
                         self._record_empty_output(
                             target, state, provider_id, credential_id)
+                        # FINISH 现在只记录挂起原因、不立即成帧，仍必须走 finish()
+                        # 给客户端补终态帧，否则会挂住等 [DONE]。
+                        for frame in state.translator.finish():
+                            emitted = True
+                            yield frame
                         return
                     truncated = not state.saw_finish
                     if truncated:
