@@ -134,11 +134,13 @@ def test_new_checkin_device_id_is_fresh_numeric_string():
     历史教训：此处曾断言「由 uid 确定性派生」——那是单次对照得出的错误结论
     （派生值对第二个账号连续 4 次 9074，而随机新值当次成功）。不要改回确定性派生。
     """
-    from src.provider.trae.credential import new_checkin_device_id
+    from src.provider.trae.credential import TRAE_DEVICE_ID_MAX, new_checkin_device_id
 
     ids = {new_checkin_device_id() for _ in range(50)}
     assert len(ids) == 50, "设备号必须每次不同"
     assert all(i.isdigit() and len(i) == 16 for i in ids)
+    # COD-244：签到号与聊天号共用同一上限，不再有「签到侧不校验」的第二套语义
+    assert all(0 < int(i) <= TRAE_DEVICE_ID_MAX for i in ids)
 
 
 def test_new_device_id_is_bounded_16_digit_decimal():
