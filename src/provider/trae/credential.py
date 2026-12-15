@@ -117,24 +117,30 @@ def parse_credential(raw: bytes | dict[str, Any]) -> TraeCredential:
 # 因此不猜格式，改为「每次 claim 生成一个新的随机数字串 + 9074 退避重试」：
 # 成熟实现（trae2api-more / auto-checkin-hub）同样把 9074 当限流退避，
 # 退避节奏 60→120→240→480s 封顶。
-_CHECKIN_DEVICE_DIGITS = 16
+
+# 设备号上限只有一套语义（COD-244）：Trae CN 自 2026-12-10 起校验 X-Device-Id
+# 必须为纯十进制且 <= 2^52-2，否则 llm_utils_chat 稳定返回 4011（issue #257）。
+# 签到端点（api.trae.cn）未见该上限的独立依据，故不假设「签到不校验」：
+# 两套生成器共用同一常量，签到号同样收敛在 [10^15, TRAE_DEVICE_ID_MAX]，
+# 既满足 16 位十进制（9074 退避所需的数字串形态），也不会撞聊天侧的位宽校验。
+TRAE_DEVICE_ID_MAX = (1 << 52) - 2
+_DEVICE_ID_MIN = 10 ** 15
 
 
 def new_checkin_device_id() -> str:
-    """生成一个全新的签到设备 ID：16 位数字串。
+    """生成一个全新的签到设备 ID：16 位十进制且 <= TRAE_DEVICE_ID_MAX。
 
     每次调用都不同——设备号复用是 9074 的可疑诱因之一（观测：派生值即
     「同 uid 永远同样的号」，用久后连续失败；换成没用过的号当次即成功）。
     不持久化：设备号只是签到 API 的校验参数，上游按 uid 记账，换号不影响发放。
+    上限与聊天侧统一（见 TRAE_DEVICE_ID_MAX 注释）：签到端不校验该上限的
+    反证不存在，宁可让签到号也落在安全区间，避免周期性撞 9074/9004 难归因。
     """
-    return f"{secrets.randbelow(10 ** _CHECKIN_DEVICE_DIGITS):0{_CHECKIN_DEVICE_DIGITS}d}"
-
-
-# Trae CN 自 2026-12-10 起校验聊天端点的 X-Device-Id：必须为纯十进制且
-# <= 2^52-2，否则 llm_utils_chat 稳定返回 4011（issue #257）。
-TRAE_DEVICE_ID_MAX = (1 << 52) - 2
+    device_id = str(secrets.randbelow(TRAE_DEVICE_ID_MAX - _DEVICE_ID_MIN + 1) + _DEVICE_ID_MIN)
+    assert 0 < int(device_id) <= TRAE_DEVICE_ID_MAX  # 单一上限：越界即生成逻辑出错
+    return device_id
 
 
 def new_device_id() -> str:
     """生成合法登录设备号：16 位十进制且 <= TRAE_DEVICE_ID_MAX。"""
-    return str(secrets.randbelow(TRAE_DEVICE_ID_MAX - 10 ** 15 + 1) + 10 ** 15)
+    return str(secrets.randbelow(TRAE_DEVICE_ID_MAX - _DEVICE_ID_MIN + 1) + _DEVICE_ID_MIN)
