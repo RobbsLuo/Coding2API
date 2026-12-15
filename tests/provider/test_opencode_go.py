@@ -404,11 +404,11 @@ async def test_stream_chat_anthropic_frames():
     kinds = [e.kind for e in events]
     assert kinds == [
         EventKind.USAGE, EventKind.TOOL_CALLS, EventKind.CONTENT,
-        EventKind.REASONING, EventKind.TOOL_CALLS, EventKind.FINISH, EventKind.USAGE]
+        EventKind.REASONING, EventKind.TOOL_CALLS, EventKind.USAGE, EventKind.FINISH]
     assert events[0].usage.cached_tokens == 1
     assert events[1].tool_calls[0]["function"]["name"] == "f"
-    assert events[5].finish_reason == "tool_calls"
-    assert events[6].usage.output_tokens == 7
+    assert events[5].usage.output_tokens == 7
+    assert events[6].finish_reason == "tool_calls"
 
 
 async def test_stream_chat_anthropic_error_and_ignored_frames():
@@ -815,6 +815,88 @@ def test_split_system_drops_empty_system_content():
     ])
     assert system == ""
     assert len(rest) == 1
+
+
+def test_anthropic_body_preserves_markers_mid_system_thinking_and_tool_images():
+    marker = {"type": "ephemeral", "ttl": "1h"}
+    tool_marker = {"type": "ephemeral"}
+    payload = {
+        "messages": [
+            {"role": "system", "content": 42},
+            {"role": "system", "content": [
+                "junk", {"text": 1},
+                {"type": "text", "text": "lead"},
+                {"type": "text", "text": ""},
+            ]},
+            {"role": "system", "content": [
+                {"type": "text", "text": " cached", "cache_control": marker},
+                {"type": "text", "text": ""},
+            ]},
+            {"role": "user", "content": "u1"},
+            {"role": "system", "content": "mid"},
+            {"role": "assistant", "content": "", "reasoning_content": "think",
+             "tool_calls": [{"id": "c1", "function": {
+                 "name": "f", "arguments": "{}"}, "cache_control": marker}]},
+            {"role": "tool", "tool_call_id": "c1", "content": [
+                {"type": "text", "text": "res", "cache_control": marker},
+                {"type": "image_url", "image_url": {
+                    "url": "data:;base64,AAA"}, "cache_control": marker},
+            ], "cache_control": tool_marker},
+            {"role": "tool", "tool_call_id": "c2", "content": [
+                {"type": "text", "text": "plain"}]},
+            {"role": "tool", "tool_call_id": "c3", "content": []},
+            {"role": "system", "content": [
+                {"type": "text", "text": "mid cached", "cache_control": marker}]},
+            {"role": "system", "content": ""},
+            {"role": "user", "content": [
+                "junk", {"type": "audio"},
+                {"type": "text", "text": "look", "cache_control": marker},
+                {"type": "text", "text": "", "cache_control": marker},
+                {"type": "text", "text": ""},
+                {"type": "image_url", "image_url": {"url": "https://x/i.png"},
+                 "cache_control": marker},
+                {"type": "image_url", "image_url": "https://raw/i.png"},
+                {"type": "image_url", "image_url": {}},
+            ]},
+        ],
+        "tools": [{"type": "function", "function": {"name": "f"},
+                   "cache_control": marker}],
+    }
+    body = go_client._anthropic_body(payload, "m")
+    assert body["system"] == [
+        {"type": "text", "text": "lead"},
+        {"type": "text", "text": "\n\n"},
+        {"type": "text", "text": " cached", "cache_control": marker},
+    ]
+    assert body["tools"][0]["cache_control"] == marker
+    messages = body["messages"]
+    assert [m["role"] for m in messages] == [
+        "user", "system", "assistant", "user", "system", "user"]
+    assert messages[1]["content"] == "mid"
+    assert messages[2]["content"] == [
+        {"type": "thinking", "thinking": "think", "signature": "coding2api"},
+        {"type": "tool_use", "id": "c1", "name": "f", "input": {},
+         "cache_control": marker},
+    ]
+    assert messages[3]["content"] == [
+        {"type": "tool_result", "tool_use_id": "c1", "content": [
+            {"type": "text", "text": "res", "cache_control": marker},
+            {"type": "image", "source": {
+                "type": "base64", "media_type": "image/png", "data": "AAA"},
+             "cache_control": marker},
+        ], "cache_control": tool_marker},
+        {"type": "tool_result", "tool_use_id": "c2", "content": "plain"},
+        {"type": "tool_result", "tool_use_id": "c3", "content": ""},
+    ]
+    assert messages[4]["content"] == [
+        {"type": "text", "text": "mid cached", "cache_control": marker}]
+    assert messages[5]["content"] == [
+        {"type": "text", "text": "look", "cache_control": marker},
+        {"type": "text", "text": "", "cache_control": marker},
+        {"type": "image", "source": {"type": "url", "url": "https://x/i.png"},
+         "cache_control": marker},
+        {"type": "image", "source": {"type": "url", "url": "https://raw/i.png"}},
+    ]
 
 
 def test_anthropic_messages_skips_malformed_tool_calls():

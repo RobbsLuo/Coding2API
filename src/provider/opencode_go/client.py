@@ -31,11 +31,13 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import secrets
 import string
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 import httpx
@@ -56,6 +58,10 @@ DEFAULT_PROTOCOL = "openai"
 #   {GO_API_ROOT}{GO_OPENAI_PATH} / {GO_ANTHROPIC_PATH} / {GO_GEMINI_PATH}
 GO_API_ROOT = "/inference/go"
 GO_MODELS_PATH = "/v1/models"
+# Go 订阅用量端点（官方 Console Go 文档 2026-12 列出；本仓未用真号验证）：
+# 响应形状 {"usage": {"rolling"|"weekly"|"monthly": {"status", "percent", "resetsAt"}}}，
+# percent = 已用百分比（0-100），resetsAt = ISO 8601。只读这一个入口，不循环尝试别名。
+GO_USAGE_PATH = "/v1/usage"
 GO_OPENAI_PATH = "/openai/v1/chat/completions"
 GO_ANTHROPIC_PATH = "/anthropic/v1/messages"
 # Gemini 的路径里带模型名与 RPC 名，故是模板（`{model}` 占位）。
@@ -67,6 +73,11 @@ API_KEY_FIELDS: tuple[str, ...] = ("api_key", "apiKey", "token", "access_token")
 # Anthropic 族必填 `max_tokens`，缺失即 400。chat 载荷里没有这个字段时用它兜底
 # （够一次普通回答；上游按实际用量计费，不会因为上限高就多扣）。
 DEFAULT_MAX_TOKENS = 8192
+
+# 与 `generic/protocol.py` / `compat/anthropic/response.py` 同一占位签名：
+# 入站兼容层回灌历史 assistant 时只剩 `reasoning_content`，上游要求 thinking
+# 块带 signature，故用本仓既有占位值。
+_THINKING_SIGNATURE = "coding2api"
 
 # 会话 id 形态与时间编码：与 Zen 同一套官方 `Identifier.create`（`ses_` + 12 位
 # 时间 hex + 14 位 base62）。这里**独立实现**而不是 import zen——两个渠道的上游
@@ -199,18 +210,130 @@ def _image_parts(content: Any) -> list[dict[str, Any]]:
     return images
 
 
-def _split_system(messages: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
-    """拆出 system 消息（Anthropic 的 `system` 是顶层字段，不是一条 message）。"""
-    system: list[str] = []
+def _system_blocks(content: Any) -> list[dict[str, Any]]:
+    """system 内容 → Anthropic text 块数组（保留每块的 `cache_control`）。"""
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}] if content else []
+    if not isinstance(content, list):
+        return []
+    blocks: list[dict[str, Any]] = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        text = block.get("text")
+        if not isinstance(text, str):
+            continue
+        marker = block.get("cache_control")
+        if not text and marker is None:
+            continue
+        item: dict[str, Any] = {"type": "text", "text": text}
+        if marker is not None:
+            item["cache_control"] = marker
+        blocks.append(item)
+    return blocks
+
+
+def _system_content(content: Any) -> str | list[dict[str, Any]] | None:
+    """单条 system 内容：无标记折成字符串；有标记保留块数组。"""
+    blocks = _system_blocks(content)
+    if not blocks:
+        return None
+    if any("cache_control" in block for block in blocks):
+        return blocks
+    return "".join(block["text"] for block in blocks)
+
+
+def _split_system(
+    messages: list[dict[str, Any]],
+) -> tuple[str | list[dict[str, Any]], list[dict[str, Any]]]:
+    """拆出**开头连续**的 system 消息（Anthropic 的 `system` 是顶层字段）。
+
+    只提升连续前缀；首个非 system 消息之后的 mid-session system 留在 rest
+    中按原位置输出，不能一律顶到顶层（会改变对话语义）。
+    """
+    contents: list[Any] = []
     rest: list[dict[str, Any]] = []
+    in_prefix = True
     for message in messages:
-        if message.get("role") == "system":
-            text = _text_of(message.get("content"))
-            if text:
-                system.append(text)
+        if in_prefix and message.get("role") == "system":
+            contents.append(message.get("content"))
         else:
+            in_prefix = False
             rest.append(message)
-    return "\n\n".join(system), rest
+    groups = [_system_blocks(content) for content in contents]
+    nonempty = [blocks for blocks in groups if blocks]
+    if not nonempty:
+        return "", rest
+    if any("cache_control" in block for blocks in nonempty for block in blocks):
+        combined: list[dict[str, Any]] = []
+        for blocks in nonempty:
+            if combined:
+                combined.append({"type": "text", "text": "\n\n"})
+            combined.extend(blocks)
+        return combined, rest
+    return "\n\n".join(
+        "".join(block["text"] for block in blocks) for blocks in nonempty), rest
+
+
+def _anthropic_image(value: Any) -> dict[str, Any] | None:
+    """chat 的 `image_url` 值 → Anthropic `image` 块（data URL 拆 base64）。"""
+    url = value.get("url") if isinstance(value, dict) else value
+    if not isinstance(url, str) or not url:
+        return None
+    if url.startswith("data:"):
+        header, _, data = url.partition(",")
+        media_type = header.split(";")[0][len("data:"):] or "image/png"
+        return {"type": "image",
+                "source": {"type": "base64", "media_type": media_type,
+                           "data": data}}
+    return {"type": "image", "source": {"type": "url", "url": url}}
+
+
+def _anthropic_content_blocks(content: Any) -> list[dict[str, Any]]:
+    """chat content → Anthropic 内容块数组（保留块上的 `cache_control`）。"""
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}] if content else []
+    if not isinstance(content, list):
+        return []
+    blocks: list[dict[str, Any]] = []
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        kind = part.get("type")
+        marker = part.get("cache_control")
+        if kind == "text":
+            text = part.get("text")
+            if isinstance(text, str) and (text or marker is not None):
+                block: dict[str, Any] = {"type": "text", "text": text}
+                if marker is not None:
+                    block["cache_control"] = marker
+                blocks.append(block)
+        elif kind == "image_url":
+            image = _anthropic_image(part.get("image_url"))
+            if image is not None:
+                if marker is not None:
+                    image["cache_control"] = marker
+                blocks.append(image)
+    return blocks
+
+
+def _anthropic_tool_result_content(content: Any) -> str | list[dict[str, Any]]:
+    """tool 结果：纯文本保持字符串；含图片/标记时用内容块数组。"""
+    blocks = _anthropic_content_blocks(content)
+    if not blocks:
+        return ""
+    if all(block["type"] == "text" for block in blocks) and not any(
+            "cache_control" in block for block in blocks):
+        return "\n".join(block["text"] for block in blocks)
+    return blocks
+
+
+def _anthropic_thinking_block(message: dict[str, Any]) -> dict[str, Any] | None:
+    reasoning = message.get("reasoning_content")
+    if isinstance(reasoning, str) and reasoning:
+        return {"type": "thinking", "thinking": reasoning,
+                "signature": _THINKING_SIGNATURE}
+    return None
 
 
 def _anthropic_tools(tools: Any) -> list[dict[str, Any]]:
@@ -226,35 +349,56 @@ def _anthropic_tools(tools: Any) -> list[dict[str, Any]]:
         if not isinstance(name, str) or not name:
             continue
         schema = function.get("parameters")
-        converted.append({
+        converted_tool: dict[str, Any] = {
             "name": name,
             "description": str(function.get("description") or ""),
             "input_schema": schema if isinstance(schema, dict)
             else {"type": "object", "properties": {}},
-        })
+        }
+        marker = tool.get("cache_control")
+        if marker is not None:
+            converted_tool["cache_control"] = marker
+        converted.append(converted_tool)
     return converted
 
 
 def _anthropic_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """chat messages → Anthropic messages（tool 结果要变成 user 的 tool_result 块）。"""
+    """chat messages → Anthropic messages（含 mid-system / tool_result / thinking）。"""
     converted: list[dict[str, Any]] = []
+
+    def append(message: dict[str, Any]) -> None:
+        previous = converted[-1] if converted else None
+        if (previous is not None and previous["role"] == message["role"]
+                and isinstance(previous["content"], list)
+                and isinstance(message["content"], list)):
+            previous["content"].extend(message["content"])
+        else:
+            converted.append(message)
+
     for message in messages:
         role = message.get("role")
+        if role == "system":
+            content = _system_content(message.get("content"))
+            if content is not None:
+                append({"role": "system", "content": content})
+            continue
         if role == "tool":
-            converted.append({
-                "role": "user",
-                "content": [{
-                    "type": "tool_result",
-                    "tool_use_id": str(message.get("tool_call_id") or ""),
-                    "content": _text_of(message.get("content")),
-                }],
-            })
+            result: dict[str, Any] = {
+                "type": "tool_result",
+                "tool_use_id": str(message.get("tool_call_id") or ""),
+                "content": _anthropic_tool_result_content(message.get("content")),
+            }
+            marker = message.get("cache_control")
+            if marker is not None:
+                result["cache_control"] = marker
+            append({"role": "user", "content": [result]})
             continue
         if role == "assistant":
             blocks: list[dict[str, Any]] = []
-            text = _text_of(message.get("content"))
-            if text:
-                blocks.append({"type": "text", "text": text})
+            thinking = _anthropic_thinking_block(message)
+            if thinking is not None:
+                blocks.append(thinking)
+            blocks.extend(_anthropic_content_blocks(message.get("content")))
             for call in message.get("tool_calls") or []:
                 function = call.get("function") if isinstance(call, dict) else None
                 if not isinstance(function, dict):
@@ -265,23 +409,22 @@ def _anthropic_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 except ValueError:
                     # 坏 arguments 已经由兼容层 fail-closed，这里只兜住非 JSON 串
                     args = {}
-                blocks.append({
+                tool_block: dict[str, Any] = {
                     "type": "tool_use",
                     "id": str(call.get("id") or ""),
                     "name": str(function.get("name") or ""),
                     "input": args if isinstance(args, dict) else {},
-                })
+                }
+                marker = call.get("cache_control")
+                if marker is not None:
+                    tool_block["cache_control"] = marker
+                blocks.append(tool_block)
             if blocks:
-                converted.append({"role": "assistant", "content": blocks})
+                append({"role": "assistant", "content": blocks})
             continue
-        blocks = []
-        text = _text_of(message.get("content"))
-        if text:
-            blocks.append({"type": "text", "text": text})
-        for image in _image_parts(message.get("content")):
-            blocks.append({"type": "image", "source": {"type": "url", "url": image["url"]}})
+        blocks = _anthropic_content_blocks(message.get("content"))
         if blocks:
-            converted.append({"role": "user", "content": blocks})
+            append({"role": "user", "content": blocks})
     return converted
 
 
@@ -380,8 +523,9 @@ def _gemini_body(payload: dict[str, Any], model: str) -> dict[str, Any]:
             contents.append({"role": "model" if role == "assistant" else "user",
                              "parts": parts})
     body: dict[str, Any] = {"contents": contents}
-    if system:
-        body["systemInstruction"] = {"parts": [{"text": system}]}
+    system_text = _text_of(system)
+    if system_text:
+        body["systemInstruction"] = {"parts": [{"text": system_text}]}
     config: dict[str, Any] = {}
     for src, dst in (("temperature", "temperature"), ("top_p", "topP"),
                      ("max_tokens", "maxOutputTokens")):
@@ -513,6 +657,7 @@ def _anthropic_events(frame: SSEFrame) -> list[Event]:
                 input_tokens=_int_of(usage.get("input_tokens")),
                 output_tokens=_int_of(usage.get("output_tokens")),
                 cached_tokens=_int_of(usage.get("cache_read_input_tokens")),
+                reasoning_tokens=_anthropic_reasoning_tokens(usage),
             ))]
         return []
     if kind == "content_block_start":
@@ -547,22 +692,32 @@ def _anthropic_events(frame: SSEFrame) -> list[Event]:
         return []
     if kind == "message_delta":
         events: list[Event] = []
+        usage = payload.get("usage")
+        if isinstance(usage, dict):
+            # usage 必须先于 FINISH：出口在 FINISH 处收尾，反过来会把用量吞成 0。
+            events.append(Event(kind=EventKind.USAGE, usage=Usage(
+                output_tokens=_int_of(usage.get("output_tokens")),
+                reasoning_tokens=_anthropic_reasoning_tokens(usage),
+            )))
         delta = payload.get("delta")
         reason = delta.get("stop_reason") if isinstance(delta, dict) else None
         if isinstance(reason, str) and reason:
             events.append(Event(kind=EventKind.FINISH,
                                 finish_reason=_ANTHROPIC_FINISH.get(reason, "stop")))
-        usage = payload.get("usage")
-        if isinstance(usage, dict):
-            events.append(Event(kind=EventKind.USAGE, usage=Usage(
-                output_tokens=_int_of(usage.get("output_tokens")),
-            )))
         return events
     return []
 
 
 def _int_of(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _anthropic_reasoning_tokens(usage: dict[str, Any]) -> int | None:
+    """Anthropic `output_tokens_details.thinking_tokens` → 中立思考 token。"""
+    details = usage.get("output_tokens_details")
+    if not isinstance(details, dict):
+        return None
+    return _int_of(details.get("thinking_tokens"))
 
 
 def _gemini_events(frame: SSEFrame) -> list[Event]:

@@ -302,6 +302,105 @@ def test_body_system_text_handles_scalar_and_non_string_blocks():
         {"role": "system", "content": 42}]}, "m").get("system") is None
 
 
+def test_body_preserves_system_markers_and_mid_session_system():
+    marker = {"type": "ephemeral", "ttl": "1h"}
+    body = anthropic_body({"messages": [
+        {"role": "system", "content": "lead"},
+        {"role": "system", "content": [
+            {"type": "text", "text": "cached", "cache_control": marker},
+            {"type": "text", "text": ""},
+        ]},
+        {"role": "user", "content": "u1"},
+        {"role": "system", "content": "mid"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "system", "content": [
+            {"type": "text", "text": "mid2", "cache_control": marker},
+            {"type": "text", "text": ""},
+            {"type": "text", "text": "", "cache_control": marker},
+        ]},
+        {"role": "system", "content": ""},
+        {"role": "user", "content": "u2"},
+    ]}, "m")
+    assert body["system"] == [
+        {"type": "text", "text": "lead"},
+        {"type": "text", "text": "\n"},
+        {"type": "text", "text": "cached", "cache_control": marker},
+    ]
+    # 只有开头连续 system 提到顶层；中途 system 保留原位置与原标记
+    assert [m["role"] for m in body["messages"]] == [
+        "user", "system", "assistant", "system", "user"]
+    assert body["messages"][1]["content"] == "mid"
+    assert body["messages"][3]["content"] == [
+        {"type": "text", "text": "mid2", "cache_control": marker},
+        {"type": "text", "text": "", "cache_control": marker},
+    ]
+
+
+def test_body_preserves_cache_control_and_tool_result_images():
+    marker = {"type": "ephemeral", "ttl": "5m"}
+    tool_marker = {"type": "ephemeral"}
+    body = anthropic_body({"messages": [
+        {"role": "user", "content": [
+            {"type": "text", "text": "look", "cache_control": marker},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"},
+             "cache_control": marker},
+            {"type": "text", "text": "", "cache_control": marker},
+            {"type": "text", "text": ""},
+        ]},
+        {"role": "assistant", "content": "", "reasoning_content": "think",
+         "tool_calls": [{"id": "c1", "function": {"name": "f", "arguments": "{}"},
+                         "cache_control": marker}]},
+        {"role": "tool", "tool_call_id": "c1", "content": [
+            {"type": "text", "text": "res", "cache_control": marker},
+            {"type": "image_url", "image_url": {"url": "https://x.example/i.png"},
+             "cache_control": marker},
+        ], "cache_control": tool_marker},
+        {"role": "tool", "tool_call_id": "c2", "content": ""},
+    ], "tools": [{"type": "function", "function": {"name": "f"},
+                  "cache_control": marker}]}, "m")
+    assert body["tools"] == [{"name": "f", "input_schema":
+                              {"type": "object", "properties": {}},
+                              "cache_control": marker}]
+    assert body["messages"][0]["content"] == [
+        {"type": "text", "text": "look", "cache_control": marker},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                     "data": "AAA"}, "cache_control": marker},
+        {"type": "text", "text": "", "cache_control": marker},
+    ]
+    assert body["messages"][1]["content"] == [
+        {"type": "thinking", "thinking": "think", "signature": "coding2api"},
+        {"type": "tool_use", "id": "c1", "name": "f", "input": {},
+         "cache_control": marker},
+    ]
+    assert body["messages"][2]["content"] == [
+        {"type": "tool_result", "tool_use_id": "c1", "content": [
+            {"type": "text", "text": "res", "cache_control": marker},
+            {"type": "image", "source": {"type": "url",
+                                         "url": "https://x.example/i.png"},
+             "cache_control": marker},
+        ], "cache_control": tool_marker},
+        {"type": "tool_result", "tool_use_id": "c2", "content": ""},
+    ]
+
+
+def test_stream_reads_thinking_tokens():
+    events = _events(
+        '{"type":"message_start","message":{"usage":{"output_tokens":4,'
+        '"output_tokens_details":{"thinking_tokens":2}}}}',
+        '{"type":"message_delta","delta":{"stop_reason":"end_turn"},'
+        '"usage":{"output_tokens":9}}',
+        '{"type":"message_stop"}')
+    assert events[0].usage.reasoning_tokens == 2
+    assert events[0].usage.output_tokens == 9
+    # 非对象 details / 非整数值 → 未知（不推算）
+    for details in ('"junk"', '{"thinking_tokens":"x"}'):
+        bad = _events(
+            '{"type":"message_start","message":{"usage":'
+            '{"output_tokens_details":' + details + '}}}',
+            '{"type":"message_stop"}')
+        assert bad[0].usage.reasoning_tokens is None
+
+
 def test_body_drops_blank_text_blocks():
     assert anthropic_body({"messages": [
         {"role": "user", "content": [{"type": "text", "text": ""}]},
