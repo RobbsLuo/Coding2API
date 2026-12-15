@@ -869,6 +869,9 @@ class OpenCodeGoClient(LazyClients):
     def models_url(self) -> str:
         return f"{self.host}{self.api_root}{GO_MODELS_PATH}"
 
+    def usage_url(self) -> str:
+        return f"{self.host}{self.api_root}{GO_USAGE_PATH}"
+
     def chat_url(self, model: str = "") -> str:
         """按协议族拼对话 URL（Gemini 的模型名在路径里，故要 model）。"""
         if self.protocol == "anthropic":
@@ -944,6 +947,27 @@ class OpenCodeGoClient(LazyClients):
             raise base.UpstreamProtocolViolation("models api returned no models")
         return models
 
+    async def fetch_usage(self, api_key: str = "") -> dict[str, Any]:
+        """`GET /inference/go/v1/usage`：Go 订阅三窗口用量（普通 JSON）。"""
+        headers = self.headers(api_key)
+        headers.pop("Accept", None)
+        response = await self._short.get(self.usage_url(), headers=headers)
+        if response.status_code >= 400:
+            raise UpstreamHTTPError(response.status_code,
+                                    await base.read_body_bounded(response),
+                                    **base.retry_hints(response.headers))
+        try:
+            data = response.json()
+        except ValueError as error:
+            raise base.UpstreamProtocolViolation("non-JSON usage response") from error
+        if not isinstance(data, dict):
+            raise base.UpstreamProtocolViolation("usage response is not a JSON object")
+        return data
+
+    async def fetch_quota(self, api_key: str = "") -> Quota:
+        """读取并解析 Go 订阅额度；读不懂返回 `probe_failed=True`。"""
+        return _quota_from_usage(await self.fetch_usage(api_key))
+
 
 @dataclass(slots=True)
 class OpenCodeGoProvider:
@@ -979,8 +1003,13 @@ class OpenCodeGoProvider:
         return classify_status(status, body)
 
     async def probe_quota(self, credential_data: dict) -> Quota:
-        """无额度接口 → 未知（probe_failed），绝不返回 total=None 被判「已耗尽」。"""
-        return Quota(probe_failed=True, probed_at=int(time.time()))
+        """Go 订阅三窗口用量 → 0-100 标度；任何读取/形状异常都回落「未知」。"""
+        moment = int(time.time())
+        try:
+            return await self.client.fetch_quota(_api_key(credential_data))
+        except (httpx.HTTPError, base.UpstreamHTTPError,
+                base.UpstreamProtocolViolation):
+            return Quota(probe_failed=True, probed_at=moment)
 
     async def list_models(self, credential_data: dict) -> list[Model]:
         return await self.client.fetch_models(_api_key(credential_data))
@@ -998,3 +1027,66 @@ class OpenCodeGoProvider:
 
 def _api_key(credential_data: dict) -> str:
     return str(credential_data.get("api_key") or "")
+
+
+# Go 订阅三个额度窗口，顺序与上游响应一致（也是 packages 的展示顺序）。
+_USAGE_WINDOWS = ("rolling", "weekly", "monthly")
+
+
+def _percent_of(window: dict[str, Any]) -> float | None:
+    """校验窗口 `percent`（已用百分比 0-100）与 `status`。"""
+    percent = window.get("percent")
+    status = window.get("status")
+    if (isinstance(percent, bool) or not isinstance(percent, (int, float))
+            or not math.isfinite(percent) or percent < 0 or percent > 100):
+        return None
+    if not isinstance(status, str) or not status:
+        return None
+    return float(percent)
+
+
+def _parse_reset(value: Any) -> int | None:
+    """ISO 8601 `resetsAt` → epoch 秒；非法/缺失返回 None。"""
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return int(moment.timestamp())
+
+
+def _quota_from_usage(body: Any, *, now: int | None = None) -> Quota:
+    """Go `usage` 响应 → Quota（0-100 刻度，取最紧窗口为 remaining）。
+
+    三个窗口缺一不可：缺字段/类型不对/超范围都按「未知」处理，绝不默认成
+    0% 已用（会被判成还有额度）或 0 剩余（会误判耗尽）。
+    """
+    stamp = int(time.time()) if now is None else now
+    usage = body.get("usage") if isinstance(body, dict) else None
+    if not isinstance(usage, dict):
+        return Quota(probe_failed=True, probed_at=stamp)
+    packages: list[dict[str, Any]] = []
+    remaining_candidates: list[float] = []
+    reset_candidates: list[int] = []
+    for name in _USAGE_WINDOWS:
+        window = usage.get(name)
+        if not isinstance(window, dict):
+            return Quota(probe_failed=True, probed_at=stamp)
+        percent = _percent_of(window)
+        reset = _parse_reset(window.get("resetsAt"))
+        if percent is None or reset is None:
+            return Quota(probe_failed=True, probed_at=stamp)
+        packages.append({"name": name, "total": 100.0,
+                         "used": percent, "end": reset})
+        remaining_candidates.append(100.0 - percent)
+        reset_candidates.append(reset)
+    return Quota(
+        remaining=min(remaining_candidates),
+        total=100.0,
+        cycle_end=min(reset_candidates),
+        packages=packages,
+        probed_at=stamp,
+    )
