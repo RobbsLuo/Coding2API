@@ -39,6 +39,8 @@ pnpm exec tsc --noEmit && pnpm exec vitest run && pnpm build
 
 中文文档为主，`README.en.md` 为英文镜像，两篇结构一一对应。改配置项时，`README` 配置表、`.env.example`、`docker-compose.yml`、`src/config.py` 四处要一致。
 
+**渠道更名只改显示名，不动 provider id**：CodeBuddy 已于 2026-12-14 官方改名 WorkBuddy Code，文档显示名写「CodeBuddy / WorkBuddy Code」，provider id 仍是 `codebuddy` / `codebuddy_intl`（DB / 配置向后兼容）。
+
 ## 引用与授权
 
 引用信息见 [`CITATION.cff`](CITATION.cff)（GitHub「Cite this repository」可直接导出 APA / BibTeX）。贡献即视为以 MIT 授权（见 [`LICENSE`](LICENSE)）；上游渠道署名见 [`NOTICE`](NOTICE)。

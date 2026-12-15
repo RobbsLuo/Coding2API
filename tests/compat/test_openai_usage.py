@@ -26,6 +26,7 @@ def _chat(usage: Usage | None) -> list[dict]:
     if usage is not None:
         frames += list(t.translate(Event(kind=EventKind.USAGE, usage=usage)))
     frames += list(t.translate(Event(kind=EventKind.FINISH, finish_reason="stop")))
+    frames += list(t.finish())
     return [_payload(f) for f in frames if f != SSE_DONE]
 
 
@@ -38,7 +39,9 @@ def test_finish_emits_usage_chunk_between_finish_and_done():
     frames = list(t.translate(Event(kind=EventKind.CONTENT, content="hi")))
     frames += list(t.translate(Event(
         kind=EventKind.USAGE, usage=Usage(11, 7, reasoning_tokens=13, cached_tokens=5))))
-    frames += list(t.translate(Event(kind=EventKind.FINISH, finish_reason="stop")))
+    assert list(t.translate(
+        Event(kind=EventKind.FINISH, finish_reason="stop"))) == []
+    frames += list(t.finish())
 
     assert frames[-1] == SSE_DONE
     usage_frame = _payload(frames[-2])
@@ -90,9 +93,49 @@ def test_multiple_usage_events_keep_the_last_reported():
     frames = list(t.translate(Event(kind=EventKind.USAGE, usage=Usage(10, 5))))
     frames += list(t.translate(Event(kind=EventKind.USAGE, usage=Usage(20, 8))))
     frames += list(t.translate(Event(kind=EventKind.FINISH, finish_reason="stop")))
+    frames += list(t.finish())
     assert _payload(frames[-2])["usage"]["prompt_tokens"] == 20
     assert _payload(frames[-2])["usage"]["total_tokens"] == 28
 
+
+def test_usage_after_finish_reaches_final_usage_chunk():
+    """OpenAI 标准流：CONTENT → FINISH → USAGE（choices 空）→ [DONE]。"""
+    t = StreamTranslator("m")
+    frames = list(t.translate(Event(kind=EventKind.CONTENT, content="hi")))
+    assert list(t.translate(
+        Event(kind=EventKind.FINISH, finish_reason="stop"))) == []
+    assert list(t.translate(
+        Event(kind=EventKind.USAGE, usage=Usage(11, 7)))) == []
+    frames += list(t.finish())
+
+    assert frames[-1] == SSE_DONE
+    usage_frame = _payload(frames[-2])
+    assert usage_frame["choices"] == []
+    assert usage_frame["usage"]["prompt_tokens"] == 11
+    assert usage_frame["usage"]["completion_tokens"] == 7
+    assert usage_frame["usage"]["total_tokens"] == 18
+    assert _payload(frames[-3])["choices"][0]["finish_reason"] == "stop"
+    assert t.done_sent is True
+    assert list(t.finish()) == []
+
+def test_finish_event_without_usage_still_closes_on_finish():
+    t = StreamTranslator("m")
+    frames = list(t.translate(Event(kind=EventKind.CONTENT, content="hi")))
+    assert list(t.translate(
+        Event(kind=EventKind.FINISH, finish_reason="stop"))) == []
+    frames += list(t.finish())
+    assert frames[-1] == SSE_DONE
+    assert _payload(frames[-2])["choices"][0]["finish_reason"] == "stop"
+    assert all("usage" not in _payload(f) for f in frames[:-1])
+
+def test_error_after_pending_finish_emits_error_frame():
+    t = StreamTranslator("m")
+    list(t.translate(Event(kind=EventKind.CONTENT, content="hi")))
+    assert list(t.translate(
+        Event(kind=EventKind.FINISH, finish_reason="stop"))) == []
+    frames = list(t.translate(
+        Event(kind=EventKind.ERROR, error_message="late")))
+    assert _payload(frames[0])["error"]["message"] == "late"
 
 def test_stream_usage_chunk_matches_non_streaming_shape():
     """流式收尾帧与非流式 aggregate() 的 usage 必须逐字段一致。"""

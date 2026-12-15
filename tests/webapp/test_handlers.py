@@ -14,6 +14,26 @@ from src.main import build_app
 from tests.helpers.auth import isolated_settings
 
 
+def test_is_anthropic_messages_matches_alias_and_trailing_slash():
+    from src.webapp.handlers import _is_anthropic_messages
+
+    class _Url:
+        def __init__(self, path):
+            self.path = path
+
+    class _Request:
+        def __init__(self, path):
+            self.url = _Url(path)
+
+    for path in ("/v1/messages", "/v1/messages/",
+                 "/anthropic/v1/messages", "/anthropic/v1/messages/",
+                 "/v1/messages/count_tokens",
+                 "/anthropic/v1/messages/count_tokens"):
+        assert _is_anthropic_messages(_Request(path)) is True
+    for path in ("/v1/chat/completions", "/v1/responses", "/api/messages"):
+        assert _is_anthropic_messages(_Request(path)) is False
+
+
 def test_client_disconnect_during_body_returns_499(tmp_path, monkeypatch):
     """读请求体时客户端断开：499 + client_disconnected，而非 500。
 

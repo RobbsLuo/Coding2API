@@ -4,7 +4,7 @@
 
 ## 为什么
 
-<!-- 触发问题：issue 号、现场现象、上游变更。没有上下文的话评审只能靠猜。 -->
+<!-- 触发问题：issue 号、现场现象、上游变更。 -->
 
 Fixes #
 
@@ -22,16 +22,9 @@ Fixes #
 
 ## 验证
 
-```bash
-# 后端（门槛：行/分支覆盖 100%）
-uv run ruff check src tests scripts
-uv run pytest -q --cov=src --cov-report=term --cov-fail-under=100
+质量门槛（ruff / pytest 行分支覆盖 100% / 前端 tsc + vitest + build）见 `AGENTS.md`。
 
-# 前端
-cd web && pnpm exec tsc --noEmit && pnpm exec vitest run && pnpm build
-```
-
-- [ ] 上述命令本地全绿
+- [ ] 上述门槛本地全绿
 - [ ] 改过 `src/` 的话，**已重启后端**再验（不重启 = 老后端 + 新前端，新端点 404）
 - [ ] 未在 CI 覆盖的验证（真机请求、上游实测、多平台）写在下面
 

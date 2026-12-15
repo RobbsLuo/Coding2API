@@ -18,8 +18,9 @@ def _frames(chunks: list[bytes]) -> list[tuple[str, dict]]:
                 parsed.append((line[7:], json.loads(lines[index + 1][6:])))
     return parsed
 
-def _translate(events: list[Event]) -> list[tuple[str, dict]]:
-    translator = ResponsesStreamTranslator("m")
+def _translate(events: list[Event], *, custom_tools: frozenset[str] = frozenset()
+               ) -> list[tuple[str, dict]]:
+    translator = ResponsesStreamTranslator("m", custom_tools=custom_tools)
     chunks: list[bytes] = []
     for event in events:
         chunks.extend(translator.translate(event))
@@ -92,6 +93,69 @@ def test_translate_tool_calls_accumulate_arguments():
     assert item["arguments"] == '{"a":1}'
     assert item["status"] == "completed"
 
+def test_translate_custom_tool_call_restores_input_events():
+    frames = _translate([
+        Event(kind=EventKind.TOOL_CALLS, tool_calls=[
+            {"index": 0, "id": "call_p", "type": "function",
+             "function": {"name": "apply_patch",
+                          "arguments": '{"input": "*** Begin'}}]),
+        Event(kind=EventKind.TOOL_CALLS, tool_calls=[
+            {"index": 0, "function": {"arguments": ' Patch"}'}}]),
+        Event(kind=EventKind.FINISH, finish_reason="tool_calls"),
+    ], custom_tools=frozenset({"apply_patch"}))
+    names = [name for name, _ in frames]
+    assert "response.custom_tool_call_input.delta" in names
+    assert "response.custom_tool_call_input.done" in names
+    assert "response.function_call_arguments.delta" not in names
+    assert "response.function_call_arguments.done" not in names
+    added = [payload for name, payload in frames
+             if name == "response.output_item.added"][0]
+    assert added["item"]["type"] == "custom_tool_call"
+    assert added["item"]["input"] == ""
+    assert added["item"]["name"] == "apply_patch"
+    delta = [payload for name, payload in frames
+             if name == "response.custom_tool_call_input.delta"][0]
+    assert delta["delta"] == "*** Begin Patch"
+    done = [payload for name, payload in frames
+            if name == "response.custom_tool_call_input.done"][0]
+    assert done["input"] == "*** Begin Patch"
+    item_done = [payload for name, payload in frames
+                 if name == "response.output_item.done"][0]
+    assert item_done["item"]["type"] == "custom_tool_call"
+    assert item_done["item"]["input"] == "*** Begin Patch"
+    assert item_done["item"]["status"] == "completed"
+    final_item = frames[-1][1]["response"]["output"][0]
+    assert final_item["type"] == "custom_tool_call"
+    assert final_item["call_id"] == "call_p"
+    assert final_item["input"] == "*** Begin Patch"
+
+
+def test_translate_custom_tool_invalid_arguments_keeps_raw_input():
+    """流式已发 custom added；参数畸形时把原文当 input，不丢模型输出。"""
+    frames = _translate([
+        Event(kind=EventKind.TOOL_CALLS, tool_calls=[
+            {"index": 0, "id": "call_p", "function": {
+                "name": "apply_patch", "arguments": "not json"}}]),
+        Event(kind=EventKind.FINISH, finish_reason="tool_calls"),
+    ], custom_tools=frozenset({"apply_patch"}))
+    done = [payload for name, payload in frames
+            if name == "response.custom_tool_call_input.done"][0]
+    assert done["input"] == "not json"
+
+
+def test_translate_non_custom_tool_stays_function_call_with_custom_set():
+    frames = _translate([
+        Event(kind=EventKind.TOOL_CALLS, tool_calls=[
+            {"index": 0, "id": "call_1", "function": {
+                "name": "f", "arguments": "{}"}}]),
+        Event(kind=EventKind.FINISH, finish_reason="tool_calls"),
+    ], custom_tools=frozenset({"apply_patch"}))
+    names = [name for name, _ in frames]
+    assert "response.function_call_arguments.done" in names
+    assert "response.custom_tool_call_input.done" not in names
+    assert frames[-1][1]["response"]["output"][0]["type"] == "function_call"
+
+
 def test_translate_reasoning_after_text_reuses_single_item():
     """先正文后思考：created 只发一次，reasoning item 只建一个、逐片累积。"""
     frames = _translate([
@@ -110,12 +174,53 @@ def test_stale_events_after_terminate_are_ignored():
     translator = ResponsesStreamTranslator("m")
     list(translator.translate(Event(kind=EventKind.CONTENT, content="x")))
     list(translator.translate(Event(kind=EventKind.FINISH, finish_reason="stop")))
+    list(translator.finish())
     assert translator.done_sent is True
     assert list(translator.translate(Event(kind=EventKind.FINISH,
                                            finish_reason="stop"))) == []
     assert list(translator.translate(Event(kind=EventKind.ERROR,
                                            error_message="late"))) == []
     assert translator.error_frame("late", "invalid_request") == b""
+
+def test_finish_event_defers_terminal_event_until_finish():
+    translator = ResponsesStreamTranslator("m")
+    list(translator.translate(Event(kind=EventKind.CONTENT, content="x")))
+    assert list(translator.translate(
+        Event(kind=EventKind.FINISH, finish_reason="stop"))) == []
+    assert translator.done_sent is False
+    frames = _frames(list(translator.finish()))
+    assert frames[-1][0] == "response.completed"
+    assert translator.done_sent is True
+
+def test_usage_after_finish_reaches_completed_response():
+    """FINISH 后的 usage-only chunk 必须进入最终 response.completed。"""
+    frames = _translate([
+        Event(kind=EventKind.CONTENT, content="hi"),
+        Event(kind=EventKind.FINISH, finish_reason="stop"),
+        Event(kind=EventKind.USAGE, usage=Usage(input_tokens=4, output_tokens=6)),
+    ])
+    assert frames[-1][0] == "response.completed"
+    assert frames[-1][1]["response"]["usage"]["input_tokens"] == 4
+    assert frames[-1][1]["response"]["usage"]["output_tokens"] == 6
+
+def test_finish_event_without_usage_still_completes():
+    frames = _translate([
+        Event(kind=EventKind.CONTENT, content="hi"),
+        Event(kind=EventKind.FINISH, finish_reason="stop"),
+    ])
+    assert frames[-1][0] == "response.completed"
+    assert frames[-1][1]["response"]["output"][0]["content"][0]["text"] == "hi"
+
+def test_error_after_pending_finish_emits_failed():
+    translator = ResponsesStreamTranslator("m")
+    list(translator.translate(Event(kind=EventKind.CONTENT, content="x")))
+    assert list(translator.translate(
+        Event(kind=EventKind.FINISH, finish_reason="stop"))) == []
+    frames = _frames(list(translator.translate(
+        Event(kind=EventKind.ERROR, error_message="boom"))))
+    assert [name for name, _ in frames] == ["response.failed"]
+    assert translator.done_sent is True
+    assert list(translator.finish()) == []
 
 def test_fail_after_content_keeps_created_single():
     translator = ResponsesStreamTranslator("m")
@@ -268,3 +373,43 @@ def test_completion_to_response_tolerates_bad_tool_call_entries():
     item = payload["output"][0]
     assert item["call_id"] == "c1"
     assert item["name"] == "" and item["arguments"] == ""
+
+
+def test_completion_to_response_restores_custom_tool_call():
+    payload = completion_to_response({
+        "choices": [{"finish_reason": "tool_calls", "message": {
+            "role": "assistant", "content": None,
+            "tool_calls": [{"id": "call_p", "type": "function",
+                            "function": {"name": "apply_patch",
+                                         "arguments": '{"input": "*** Patch"}'}}]}}],
+    }, custom_tools=frozenset({"apply_patch"}))
+    item = payload["output"][0]
+    assert item["type"] == "custom_tool_call"
+    assert item["call_id"] == "call_p"
+    assert item["name"] == "apply_patch"
+    assert item["input"] == "*** Patch"
+    assert item["status"] == "completed"
+    assert "arguments" not in item
+
+
+def test_completion_to_response_custom_bad_arguments_falls_back_to_function():
+    """非流式参数非法 / 缺 input / 非字符串：回落 function_call 保住原文。"""
+    for arguments in ("not json", "{}", '{"input": 5}', ""):
+        payload = completion_to_response({
+            "choices": [{"message": {"tool_calls": [{
+                "id": "call_p", "function": {"name": "apply_patch",
+                                             "arguments": arguments}}]}}],
+        }, custom_tools=frozenset({"apply_patch"}))
+        item = payload["output"][0]
+        assert item["type"] == "function_call"
+        assert item["arguments"] == arguments
+
+
+def test_completion_to_response_custom_non_string_arguments_fallback():
+    payload = completion_to_response({
+        "choices": [{"message": {"tool_calls": [
+            {"id": "call_p", "function": {"name": "apply_patch",
+                                          "arguments": 5}}]}}],
+    }, custom_tools=frozenset({"apply_patch"}))
+    assert payload["output"][0]["type"] == "function_call"
+    assert payload["output"][0]["arguments"] == 5

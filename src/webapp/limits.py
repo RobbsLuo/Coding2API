@@ -10,6 +10,12 @@ from __future__ import annotations
 import json
 import zlib
 
+from ..compat.anthropic.response import (
+    anthropic_error_payload,
+    is_anthropic_messages_path,
+)
+from ..compat.openai.errors import error_payload
+
 # 请求体上限：登录 8KB（PBKDF2 是 CPU 密集操作，超大 body 无意义）；
 # 其余 16MB（聊天请求可能带图片 base64）。
 LOGIN_BODY_LIMIT = 8 * 1024
@@ -36,18 +42,21 @@ def _body_limit(path: str) -> int:
     return DEFAULT_BODY_LIMIT
 
 
-async def _send_too_large(send, size: int, limit: int) -> None:
+async def _send_too_large(send, size: int, limit: int, path: str = "") -> None:
     # 回填实测大小与配置上限：只有「too large」时用户无法判断是哪个限制、
     # 差多少——调大请求体或改配置都需要这两个数字。
     message = f"request body {size} bytes exceeds limit {limit} bytes"
-    body = json.dumps({"error": {"message": message, "type": "api_error",
-                                 "code": "invalid_request", "status": 413}})
+    anthropic = is_anthropic_messages_path(path)
+    code = "request_too_large" if anthropic else "invalid_request"
+    payload = (anthropic_error_payload(message, code, 413) if anthropic
+               else error_payload(message, code, 413))
+    body = json.dumps(payload)
     await send({"type": "http.response.start", "status": 413,
                 "headers": [(b"content-type", b"application/json")]})
     await send({"type": "http.response.body", "body": body.encode()})
 
 
-async def _send_unsupported_encoding(send, encoding: str) -> None:
+async def _send_unsupported_encoding(send, encoding: str, path: str = "") -> None:
     """不支持的入站 `Content-Encoding`：415 + 说清支持哪些。
 
     不静默按原文当 JSON 解析——那样客户端拿到的是「invalid JSON」400，
@@ -55,9 +64,11 @@ async def _send_unsupported_encoding(send, encoding: str) -> None:
     """
     message = (f"unsupported Content-Encoding {encoding!r}; "
                "send uncompressed or gzip")
-    body = json.dumps({"error": {"message": message, "type": "api_error",
-                                 "code": "unsupported_content_encoding",
-                                 "status": 415}})
+    payload = (anthropic_error_payload(
+                   message, "unsupported_content_encoding", 415)
+               if is_anthropic_messages_path(path) else
+               error_payload(message, "unsupported_content_encoding", 415))
+    body = json.dumps(payload)
     await send({"type": "http.response.start", "status": 415,
                 "headers": [(b"content-type", b"application/json")]})
     await send({"type": "http.response.body", "body": body.encode()})
@@ -107,10 +118,11 @@ class BodySizeLimitMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        limit = _body_limit(scope.get("path", ""))
+        path = scope.get("path", "")
+        limit = _body_limit(path)
         encoding = _content_encoding(scope)
         if encoding and encoding != "gzip":
-            await _send_unsupported_encoding(send, encoding)
+            await _send_unsupported_encoding(send, encoding, path)
             return
         # content-length 已超限时直接拒，不必读 body。压缩体只能按压缩后大小
         # 粗判（真实明文大小要解压才知道）：压缩体本身超过上限，明文必然更大，
@@ -120,7 +132,7 @@ class BodySizeLimitMiddleware:
                 try:
                     if int(value) > limit:
                         # 未读 body，回填的是声明的 content-length（与实际一致）
-                        await _send_too_large(send, int(value), limit)
+                        await _send_too_large(send, int(value), limit, path)
                         return
                 except ValueError:
                     break
@@ -206,6 +218,6 @@ class BodySizeLimitMiddleware:
                 replaced = True
                 # 分块请求没有 content-length，回填的是累计读到的实际字节数
                 # （gzip 入站时是解压后的明文量，与限额同量纲）
-                await _send_too_large(send, received, limit)
+                await _send_too_large(send, received, limit, path)
 
         await self.app(scope, limited_receive, guarded_send)

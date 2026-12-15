@@ -175,6 +175,30 @@ def test_unsupported_encoding_returns_415():
     assert "gzip" in body["error"]["message"]
 
 
+def test_anthropic_messages_body_limit_returns_anthropic_envelope():
+    """Anthropic Messages 路径的 413 用 Anthropic 信封（type=request_too_large）。"""
+    oversized = b"{" + b"x" * (16 * 1024 * 1024 + 1) + b"}"
+    sent, _ = asyncio.run(
+        _drive(headers=[("content-length", str(len(oversized)))],
+               chunks=[oversized], path="/anthropic/v1/messages"))
+    assert _status(sent) == 413
+    body = _body(sent)
+    assert body["type"] == "error"
+    assert body["error"]["type"] == "request_too_large"
+    assert "exceeds limit" in body["error"]["message"]
+
+
+def test_anthropic_messages_unsupported_encoding_returns_anthropic_envelope():
+    sent, _ = asyncio.run(
+        _drive(headers=[("content-encoding", "br")], chunks=[b"x"],
+               path="/v1/messages/count_tokens"))
+    assert _status(sent) == 415
+    body = _body(sent)
+    assert body["type"] == "error"
+    assert body["error"]["type"] == "invalid_request_error"
+    assert "unsupported Content-Encoding" in body["error"]["message"]
+
+
 @pytest.mark.parametrize("declared", [LOGIN_BODY_LIMIT + 1])
 def test_declared_content_length_over_limit_rejected_without_reading(declared):
     """content-length 已超限：直接 413，不读 body（省带宽）。"""

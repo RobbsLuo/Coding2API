@@ -22,6 +22,7 @@ def test_stream_translator_emits_role_then_content_then_done():
     t = StreamTranslator("glm-5.2")
     frames = list(t.translate(Event(kind=EventKind.CONTENT, content="你")))
     frames += list(t.translate(Event(kind=EventKind.FINISH, finish_reason="stop")))
+    frames += list(t.finish())
     first = json.loads(frames[0].decode()[6:])
     assert first["choices"][0]["delta"] == {"role": "assistant", "content": "你"}
     assert json.loads(frames[1].decode()[6:])["choices"][0]["finish_reason"] == "stop"
@@ -99,6 +100,8 @@ def test_stream_translator_finish_without_upstream_done():
 def test_stream_translator_finish_after_done_emits_nothing():
     t = StreamTranslator("m")
     list(t.translate(Event(kind=EventKind.FINISH, finish_reason="stop")))
+    frames = list(t.finish())
+    assert frames[-1] == SSE_DONE
     assert list(t.finish()) == []             # DONE 已随 _close 发出，不重复
 
 def test_stream_translator_empty_delta_is_skipped():
@@ -197,6 +200,7 @@ def test_stream_chunk_choices_carry_null_logprobs_for_strict_clients():
     t = StreamTranslator("m")
     frames = list(t.translate(Event(kind=EventKind.CONTENT, content="你")))
     frames += list(t.translate(Event(kind=EventKind.FINISH, finish_reason="stop")))
+    frames += list(t.finish())
     for frame in frames:
         if frame == SSE_DONE:
             continue

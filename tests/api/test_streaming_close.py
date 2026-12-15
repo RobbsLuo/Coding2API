@@ -80,15 +80,17 @@ async def test_after_pending_closes_inner_after_full_iteration(monkeypatch):
     """宽限到点后正常走完：内层被关闭一次。"""
     monkeypatch.setattr(streaming_module, "STREAM_START_GRACE_SECONDS", 0.01)
     marks: list[str] = []
+    gate = asyncio.Event()
 
     async def slow():
         try:
-            await asyncio.sleep(0.05)
+            await gate.wait()
             yield b"late"
         finally:
             marks.append("closed")
 
     response = await respond_with_stream_start(slow(), {})
+    gate.set()
     chunks = [chunk async for chunk in response.body_iterator]
 
     assert chunks == [b"late"]
@@ -100,16 +102,18 @@ async def test_after_pending_closes_inner_on_early_break(monkeypatch):
     """宽限到点后消费方提前断开：内层被关闭。"""
     monkeypatch.setattr(streaming_module, "STREAM_START_GRACE_SECONDS", 0.01)
     marks: list[str] = []
+    gate = asyncio.Event()
 
     async def slow():
         try:
-            await asyncio.sleep(0.05)
+            await gate.wait()
             yield b"late"
             yield b"later"
         finally:
             marks.append("closed")
 
     response = await respond_with_stream_start(slow(), {})
+    gate.set()
     async for _chunk in response.body_iterator:
         break
     await response.body_iterator.aclose()

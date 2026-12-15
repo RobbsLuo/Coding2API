@@ -13,7 +13,9 @@
 2. 认证：`Authorization: Bearer <Go API key>` **且**必带
    `x-opencode-session`（实测缺失 → `400 MissingSessionID`；官方口径是同一段
    对话复用同一个值以命中 prompt cache，故按会话线索派生稳定 id）；
-3. 无额度接口：`probe_quota` 恒返回「未知」而非「耗尽」。
+3. 额度：读 `/inference/go/v1/usage` 的 rolling / weekly / monthly 三窗口
+   （0-100 已用百分比）；读不到或形状不符时 `probe_quota` 返回「未知」而非
+   「耗尽」。
 """
 
 from .client import OpenCodeGoClient, OpenCodeGoProvider

@@ -148,6 +148,28 @@ async def test_slow_path_late_failure_yields_error_payload():
     assert payload == LATE_FAILURE_PAYLOAD
 
 
+async def test_slow_path_late_failure_anthropic_yields_anthropic_envelope():
+    """Anthropic Messages 非流式保活的 200 后失败正文也用 Anthropic 信封。"""
+    from src.api.streaming import LATE_FAILURE_ANTHROPIC_PAYLOAD
+
+    gate = asyncio.Event()
+
+    async def work():
+        await gate.wait()
+        raise RuntimeError("late boom")
+
+    response = await respond_with_keepalive(work, grace=0.01, anthropic=True)
+    frames: list[bytes] = []
+    async for chunk in response.body_iterator:
+        frames.append(chunk if isinstance(chunk, bytes) else chunk.encode())
+        if len(frames) == 2:
+            gate.set()
+    payload = json.loads(b"".join(frames))
+    assert payload == LATE_FAILURE_ANTHROPIC_PAYLOAD
+    assert payload["type"] == "error"
+    assert payload["error"]["type"] == "api_error"
+
+
 async def test_slow_path_releases_when_done():
     released: list[int] = []
     gate = asyncio.Event()

@@ -747,6 +747,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
             client=CodeBuddyClient(
                 endpoint=_codebuddy_endpoint(config),
                 sanitize_markers=config.codebuddy_sanitize_channel_markers,
+                cli_version=config.codebuddy_cli_version,
                 proxy=proxies.get("codebuddy"),
             ), pacer=chat_pacer),
         "codebuddy_intl": CodeBuddyIntlProvider(
@@ -761,6 +762,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                 intl=True,
                 gzip_body=True,
                 access_cache_path=model_access_cache_path(config.data_dir),
+                cli_version=config.codebuddy_intl_cli_version,
             ), pacer=codebuddy_intl_pacer),
         "zen": ZenProvider(
             client=ZenClient(host=_zen_endpoint(config),

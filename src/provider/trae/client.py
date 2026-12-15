@@ -334,7 +334,8 @@ def ug_headers(credential: TraeCredential, *, device_id: str = "") -> dict[str, 
 
     设备头是签到 API 的隐藏必填项（论坛实测 topic/180147）：缺 X-Device-Id 时
     status 直接返回 9004（参数错误）。取值需要是数字串，且**不宜复用**——两者
-    的观测依据见 credential.new_checkin_device_id 的注释。
+    的观测依据见 credential.new_checkin_device_id 的注释。上限与聊天侧统一
+    （TRAE_DEVICE_ID_MAX），签到号同样不越过 2^52-2。
 
     未显式传入时每次生成一个新的数字串；调用方需要同一设备号跨请求一致时
     （如 9074 后原样重试）才自行传入。传入非数字串时回落为新生成值：

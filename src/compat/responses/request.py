@@ -7,17 +7,27 @@
 映射要点：
 - `instructions`（字符串）→ 开头补一条 `system` 消息（空串忽略）
 - `input` 字符串 → 单条 `user`；数组 → 逐项按 `type` 映射
-  （`message` / `function_call` / `function_call_output` / `reasoning`；
+  （`message` / `function_call` / `function_call_output` /
+   `custom_tool_call` / `custom_tool_call_output` / `reasoning`；
    其余 item 类型属 Responses 私有语义，无法无损表达 → 400）
+- 相邻的 assistant 侧 item（`reasoning` / `message(role=assistant)` /
+  `function_call` / `custom_tool_call`）归并为**同一条** assistant 消息：
+  正文合并、`reasoning_content` 拼接、`tool_calls` 按原顺序追加；
+  `user` / `system` / `tool` 项保持分界
+- Codex 的 freeform `custom` 工具（如 `apply_patch`）桥接成只有一个
+  `input: string` 参数的 chat function：入参 JSON 为 `{"input": ...}`，
+  出站按请求里的工具名集合还原回 `custom_tool_call`
 - content part：`input_text`/`text`/`output_text` → chat text；`input_image`
   → chat `image_url`（`image_url` 直传，上游已实测接受 data URL 与 http URL）；
   `input_file` 需服务端文件存储，本网关无此能力 → 400
 - `tools` 的 `{type:"function", name, description, parameters}` → chat
-  `{type:"function", function:{...}}`；`namespace` 只展平默认 `functions` 组；
+  `{type:"function", function:{...}}`；`type:"custom"`（含 `namespace` 内成员）
+  展开为单 `input: string` 参数的 function，工具名记入 `ChatRequest.custom_tools`
+  供出口还原 `custom_tool_call`；`namespace` 只展平默认 `functions` 组；
   `web_search` **不进 chat 工具表**，改由网关自己执行（`web_search_query`
   取出检索词，`api/responses.py` 调 `/v1/tools/search` 同一条能力并把结果
-  作为上下文 + `web_search_call` 条目回填）；其余托管 / freeform 类型仍跳过
-  （`tool_search` / `image_generation` / `file_search` / `custom`）
+  作为上下文 + `web_search_call` 条目回填）；其余托管类型仍跳过
+  （`tool_search` / `image_generation` / `file_search` 等）
 - `reasoning.effort` → 顶层 `reasoning_effort`（出口侧字段名映射）
 - `text.format` → `response_format`（`text`/`json_object` 直通，`json_schema`
   展开成 chat 的嵌套结构；无法表达的形状显式 400）
@@ -33,6 +43,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -56,9 +67,9 @@ logger = logging.getLogger(__name__)
 # 其余项（local_shell_call 等）属 Responses 私有工具族，chat 表达不了。
 _UNSUPPORTED_ITEM_TYPES = (
     "local_shell_call", "local_shell_call_output", "tool_search_call",
-    "tool_search_output", "custom_tool_call", "custom_tool_call_output",
-    "agent_message", "additional_tools", "compaction_trigger",
-    "configuration_update", "context_compaction", "other",
+    "tool_search_output", "agent_message", "additional_tools",
+    "compaction_trigger", "configuration_update", "context_compaction",
+    "other",
 )
 
 # 丢弃即无损 / 无副作用：加密推理内容与压缩检查点对 chat 上游没有意义
@@ -69,6 +80,12 @@ _DROPPED_ITEM_TYPES = ("reasoning", "compaction")
 # 执行**（`web_search_query` + `api/tools.search_web`）。Codex CLI 默认配置
 # 必带 `web_search`，且客户端不会降级重试。
 _WEB_SEARCH_TOOL_TYPES = ("web_search", "web_search_preview")
+
+# custom（freeform）工具桥接成 chat function 时的固定参数说明：模型把整段
+# 自由文本输入放进 `input` 字符串字段，出口再还原成 `custom_tool_call.input`。
+_CUSTOM_TOOL_NOTE = (
+    "Freeform custom tool: put the complete raw text input in the "
+    "`input` string argument.")
 
 
 def _content_part(part: dict[str, Any], where: str) -> dict[str, Any]:
@@ -161,10 +178,39 @@ def _function_call_item(item: dict[str, Any]) -> dict[str, Any]:
     }]}
 
 
+def _custom_tool_call_item(item: dict[str, Any]) -> dict[str, Any]:
+    """Responses `custom_tool_call` → assistant tool_call（桥接后的 function）。
+
+    freeform 输入整体包成 chat function 参数 `{"input": <str>}`；缺失按空串，
+    非字符串显式 400（不能静默把 `123` 变成字符串或丢掉）。
+    """
+    name = item.get("name")
+    if not isinstance(name, str) or not name:
+        raise InvalidRequest("custom_tool_call.name must be a non-empty string")
+    custom_input = item.get("input", "")
+    if not isinstance(custom_input, str):
+        raise InvalidRequest("custom_tool_call.input must be a string")
+    return {"role": "assistant", "content": "", "tool_calls": [{
+        "id": item.get("call_id") or item.get("id") or "call",
+        "type": "function",
+        "function": {"name": name,
+                     "arguments": json.dumps({"input": custom_input})},
+    }]}
+
+
 def _function_call_output_item(item: dict[str, Any]) -> dict[str, Any]:
     call_id = item.get("call_id")
     if not isinstance(call_id, str) or not call_id:
         raise InvalidRequest("function_call_output.call_id must be a non-empty string")
+    text = _function_call_output_value(item.get("output"))
+    return {"role": "tool", "tool_call_id": call_id, "content": text}
+
+
+def _custom_tool_call_output_item(item: dict[str, Any]) -> dict[str, Any]:
+    """Responses `custom_tool_call_output` → chat role=tool（复用 output 映射）。"""
+    call_id = item.get("call_id")
+    if not isinstance(call_id, str) or not call_id:
+        raise InvalidRequest("custom_tool_call_output.call_id must be a non-empty string")
     text = _function_call_output_value(item.get("output"))
     return {"role": "tool", "tool_call_id": call_id, "content": text}
 
@@ -233,63 +279,118 @@ def _map_input_item(item: Any) -> dict[str, Any] | None:
         return _function_call_item(item)
     if kind == "function_call_output":
         return _function_call_output_item(item)
+    if kind == "custom_tool_call":
+        return _custom_tool_call_item(item)
+    if kind == "custom_tool_call_output":
+        return _custom_tool_call_output_item(item)
     raise InvalidRequest(f"unknown input item type {kind!r}")
 
 
-def _map_tools(tools: Any) -> list[dict[str, Any]]:
-    """Responses 工具表 → chat 工具表。
+def _merge_message_content(left: Any, right: Any) -> str | list[dict[str, Any]]:
+    """合并同一 assistant 回合的正文：纯文本仍是字符串，含图保留 part 数组。"""
+    if isinstance(left, str) and isinstance(right, str):
+        return left + right
 
-    **只翻译 chat 表达得了的 function**，其余类型跳过并记 debug（不报错）：
+    def parts(value: Any) -> list[dict[str, Any]]:
+        if isinstance(value, str):
+            return [{"type": "text", "text": value}] if value else []
+        return list(value)
+
+    return parts(left) + parts(right)
+
+
+def _merge_assistant(target: dict[str, Any], incoming: dict[str, Any]) -> None:
+    """把一个 assistant 侧映射结果并入上一条 assistant 消息。
+
+    `content` 按顺序拼接、`reasoning_content` 拼接、`tool_calls` 依次追加。
+    只在两个**相邻** item 之间调用（调用方按 `role == "assistant"` 判定），
+    `user` / `system` / `tool` 消息会自然切断合并。
+    """
+    target["content"] = _merge_message_content(
+        target.get("content", ""), incoming.get("content", ""))
+    reasoning = incoming.get("reasoning_content")
+    if isinstance(reasoning, str) and reasoning:
+        previous = target.get("reasoning_content")
+        target["reasoning_content"] = (
+            previous + reasoning if isinstance(previous, str) else reasoning)
+    tool_calls = incoming.get("tool_calls")
+    if tool_calls:
+        target.setdefault("tool_calls", []).extend(tool_calls)
+
+
+def _append_input_message(messages: list[dict[str, Any]],
+                          mapped: dict[str, Any]) -> None:
+    """把映射后的 chat 消息加入列表；相邻 assistant 项归并到同一条消息。"""
+    if mapped.get("role") == "assistant" and messages \
+            and messages[-1].get("role") == "assistant":
+        _merge_assistant(messages[-1], mapped)
+        return
+    messages.append(mapped)
+
+
+def _map_tools(tools: Any) -> tuple[list[dict[str, Any]], frozenset[str]]:
+    """Responses 工具表 → (chat 工具表, 被桥接的 custom 工具名集合)。
+
+    翻译 chat 表达得了的工具，其余类型跳过并记 debug（不报错）：
 
     * `function`：直译（历史上唯一被接受的类型）。
+    * `custom`：freeform 工具（Codex 的 `apply_patch` 等）桥接成只接受单个
+      `input: string` 参数的 function；工具名记入返回集合，出口据此把模型
+      返回的 tool_call 还原成 `custom_tool_call`（`input` 取回参数）。
     * `namespace`：Codex 0.135+ 对自定义 responses provider **默认下发**
       （Responses-Lite 的 `functions` 组、`multi_agent_v1` 子代理组、MCP 组）。
       **只展平默认命名空间 `functions`**：它等价于无命名空间，成员就是普通
-      function，模型调用时客户端按 `functions` 查到同一个工具。
-      其余命名空间的成员不加前缀、直接丢弃——chat 出口只能给出扁平工具名，
-      而客户端是按 `(namespace, name)` 二元组查登记表的（`registry.rs`
-      `ToolName::new(namespace, name)`）：展平成 `{ns}__{name}` 在客户端看来
-      是一个「默认命名空间里不存在的新工具」，模型一旦调用就是
+      function（`custom` 成员同样桥接），模型调用时客户端按 `functions` 查到
+      同一个工具。其余命名空间的成员不加前缀、直接丢弃——chat 出口只能给出
+      扁平工具名，而客户端是按 `(namespace, name)` 二元组查登记表的
+      （`registry.rs` `ToolName::new(namespace, name)`）：展平成 `{ns}__{name}`
+      在客户端看来是一个「默认命名空间里不存在的新工具」，模型一旦调用就是
       `unsupported call`，比不提供更糟。
     * `web_search` / `web_search_preview`：**托管检索**，不进 chat 工具表。
       本网关已能自己执行检索（`/v1/tools/search`），所以由 `api/responses.py`
       在配额准入后、调上游前取检索词跑一遍（`web_search_query`），命中内容
       插到首条 system 消息并把结果作为 `web_search_call` 条目回填给客户端。
       仍从 chat 工具表跳过：上游没有托管工具语义，透传只会让整轮 400。
-    * 其余（`tool_search` / `image_generation` / `file_search` / `custom` …）：
-      托管工具由**推理服务端**执行，本网关没有该能力；
-      `custom` 是 freeform 工具（`apply_patch` 的 lark 语法），chat 的
-      `function.parameters` 表达不了「整段自由文本」还不破坏 Codex 的
-      `custom_tool_call` 配对。跳过是降级，但 400 会让**整轮请求失败**——
-      Codex 默认配置必带 `web_search`，客户端也不会降级重试（实测 0.135–0.167）。
+    * 其余（`tool_search` / `image_generation` / `file_search` …）：
+      托管工具由**推理服务端**执行，本网关没有该能力；跳过是降级，但 400
+      会让**整轮请求失败**——Codex 默认配置必带 `web_search`，客户端也不会
+      降级重试（实测 0.135–0.167）。
     """
     mapped: list[dict[str, Any]] = []
+    custom_names: set[str] = set()
     seen: set[str] = set()
     for index, tool in enumerate(tools):
         if not isinstance(tool, dict):
             raise InvalidRequest(f"tools[{index}] must be an object")
         kind = tool.get("type")
         if kind == "namespace":
-            for name, function in _namespace_functions(tool, f"tools[{index}]"):
+            for name, function, is_custom in _namespace_functions(
+                    tool, f"tools[{index}]"):
                 if name in seen:
                     continue
                 seen.add(name)
                 mapped.append({"type": "function", "function": function})
+                if is_custom:
+                    custom_names.add(name)
             continue
         if kind in _WEB_SEARCH_TOOL_TYPES:
             logger.debug("responses: %r（tools[%d]）由网关内置检索承接",
                          kind, index)
             continue
-        if kind != "function":
+        if kind not in ("function", "custom"):
             logger.debug("responses: 跳过无法翻译的工具类型 %r（tools[%d]）",
                          kind, index)
             continue
-        function = _function_tool(tool, f"tools[{index}]")
+        is_custom = kind == "custom"
+        function = (_custom_tool(tool, f"tools[{index}]") if is_custom
+                    else _function_tool(tool, f"tools[{index}]"))
         if function["name"] in seen:
             continue
         seen.add(function["name"])
         mapped.append({"type": "function", "function": function})
-    return mapped
+        if is_custom:
+            custom_names.add(function["name"])
+    return mapped, frozenset(custom_names)
 
 
 def web_search_query(body: Any) -> str | None:
@@ -344,18 +445,43 @@ def _function_tool(tool: dict[str, Any], where: str) -> dict[str, Any]:
         function["description"] = tool["description"]
     if isinstance(tool.get("parameters"), dict):
         function["parameters"] = tool["parameters"]
+    if isinstance(tool.get("strict"), bool):
+        function["strict"] = tool["strict"]
+    return function
+
+
+def _custom_tool(tool: dict[str, Any], where: str) -> dict[str, Any]:
+    """`{type:"custom", name, description?, format?}` → 单 `input` 参数 function。"""
+    name = tool.get("name")
+    if not isinstance(name, str) or not name:
+        raise InvalidRequest(f"{where}.name must be a non-empty string")
+    base = tool.get("description")
+    description = (f"{base}\n\n{_CUSTOM_TOOL_NOTE}"
+                   if isinstance(base, str) and base else _CUSTOM_TOOL_NOTE)
+    function: dict[str, Any] = {
+        "name": name,
+        "description": description,
+        "parameters": {
+            "type": "object",
+            "properties": {"input": {"type": "string"}},
+            "required": ["input"],
+        },
+    }
+    if isinstance(tool.get("strict"), bool):
+        function["strict"] = tool["strict"]
     return function
 
 
 def _namespace_functions(tool: dict[str, Any],
-                         where: str) -> list[tuple[str, dict[str, Any]]]:
-    """`namespace` 工具组 → `[(chat 函数名, chat function)]`。
+                         where: str) -> list[tuple[str, dict[str, Any], bool]]:
+    """`namespace` 工具组 → `[(chat 函数名, chat function, 是否 custom)]`。
 
     **只展开默认命名空间 `functions`**；其他命名空间返回空表（调用方据此
     记 debug 日志）。原因见 `_map_tools`：chat 只有扁平名字，客户端却按
     `(namespace, name)` 查登记表，展平名会被当成「不存在的工具」。
 
-    组内只认 `function` 成员；`custom`（freeform）成员跳过。
+    组内认 `function` 与 `custom`（freeform 桥接成单 `input` 参数 function）
+    成员；其余类型跳过。
     """
     namespace = tool.get("name")
     if not isinstance(namespace, str) or not namespace:
@@ -369,17 +495,23 @@ def _namespace_functions(tool: dict[str, Any],
         logger.debug("responses: 跳过非默认命名空间 %r（%s 共 %d 个成员）",
                      namespace, where, len(members))
         return []
-    entries: list[tuple[str, dict[str, Any]]] = []
+    entries: list[tuple[str, dict[str, Any], bool]] = []
     for index, member in enumerate(members):
         member_where = f"{where}.tools[{index}]"
         if not isinstance(member, dict):
             raise InvalidRequest(f"{member_where} must be an object")
-        if member.get("type") != "function":
+        kind = member.get("type")
+        if kind == "function":
+            function = _function_tool(member, member_where)
+            is_custom = False
+        elif kind == "custom":
+            function = _custom_tool(member, member_where)
+            is_custom = True
+        else:
             logger.debug("responses: 跳过命名空间 %r 内的工具类型 %r",
-                         namespace, member.get("type"))
+                         namespace, kind)
             continue
-        function = _function_tool(member, member_where)
-        entries.append((function["name"], function))
+        entries.append((function["name"], function, is_custom))
     return entries
 
 
@@ -421,7 +553,9 @@ def _map_response_format(text_config: dict[str, Any]) -> dict[str, Any] | None:
 def _map_tool_choice(value: Any) -> Any:
     if value is None or isinstance(value, str):
         return value
-    if isinstance(value, dict) and value.get("type") == "function":
+    if isinstance(value, dict) and value.get("type") in ("function", "custom"):
+        # custom 工具在 chat 上游已桥接成同名 function；namespace 默认组内
+        # 的 custom 成员也是按同名引用，都映射成同形状的 chat function choice。
         name = value.get("name")
         if not isinstance(name, str) or not name:
             raise InvalidRequest("tool_choice.name must be a non-empty string")
@@ -478,7 +612,7 @@ def parse_responses_request(body: Any) -> ChatRequest:
         for item in raw_input:
             mapped = _map_input_item(item)
             if mapped is not None:
-                messages.append(mapped)
+                _append_input_message(messages, mapped)
     else:
         raise InvalidRequest("input must be a string or an array")
 
@@ -492,11 +626,12 @@ def parse_responses_request(body: Any) -> ChatRequest:
     # 上游载荷：只有 chat 认识的键才透传，Responses 私有键一律丢弃
     upstream: dict[str, Any] = {"model": model or "", "messages": messages,
                                 "stream": stream}
+    custom_tools: frozenset[str] = frozenset()
     tools = body.get("tools")
     if tools is not None:
         if not isinstance(tools, list):
             raise InvalidRequest("tools must be an array")
-        mapped = _map_tools(tools)
+        mapped, custom_tools = _map_tools(tools)
         if mapped:
             upstream["tools"] = mapped
     for key in ("temperature", "top_p"):
@@ -531,4 +666,4 @@ def parse_responses_request(body: Any) -> ChatRequest:
 
     # ChatRequest.raw 供 executor 使用；Responses 元数据在出口侧重新生成
     return ChatRequest(model=model or "", messages=messages, stream=stream,
-                       raw=upstream)
+                       raw=upstream, custom_tools=custom_tools)

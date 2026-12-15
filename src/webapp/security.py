@@ -12,6 +12,10 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from ..auth.access import client_ip, ip_blocked
+from ..compat.anthropic.response import (
+    anthropic_error_payload,
+    is_anthropic_messages_path,
+)
 from ..compat.openai.errors import error_payload
 from ..config import Settings
 
@@ -144,11 +148,16 @@ async def security_middleware(request: Request, call_next):
     注册方式（app.middleware("http") 装饰器）留在 build_app，因为那是
     FastAPI 的接线细节；返回什么由这里决定。
     """
+    def _error_payload(message: str, code: str, status: int):
+        if is_anthropic_messages_path(request.url.path):
+            return anthropic_error_payload(message, code, status)
+        return error_payload(message, code, status)
+
     host_header = request.headers.get("host", "")
     if not host_allowed(host_header, request.app.state.settings):
         return JSONResponse(status_code=400,
-                            content=error_payload("invalid host header",
-                                                  "invalid_request", 400))
+                            content=_error_payload("invalid host header",
+                                                   "invalid_request", 400))
     # 全站 IP 黑名单：放在鉴权之前（所有路径、含静态资源），撞库 / 扫描来源
     # 连一次鉴权 / PBKDF2 都不该白耗。来源 IP 走与限流 / 审计同一解析口径
     # （受信反代取 XFF 最后条目），否则反代部署下黑名单会退化成「挡代理 IP」。
@@ -162,8 +171,8 @@ async def security_middleware(request: Request, call_next):
                                getattr(settings, "trusted_proxies", "") or ""))
         if ip_blocked(source, blocked):
             return JSONResponse(status_code=403,
-                                content=error_payload("source address is blocked",
-                                                      "ip_blocked", 403))
+                                content=_error_payload("source address is blocked",
+                                                       "ip_blocked", 403))
     # 纯读 content-length 会被 chunked 请求绕过，因此上限在 ASGI 层做
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")

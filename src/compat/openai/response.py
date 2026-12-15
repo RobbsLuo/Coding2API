@@ -123,7 +123,9 @@ class StreamTranslator:
         self.model = model
         self._sent_role = False
         self._tool_index = ToolIndexState()
-        self._finished = False
+        # 挂起的 finish_reason：上游标准流顺序是 FINISH → usage-only chunk
+        # → [DONE]，收尾帧必须等 finish()（上游 EOF）再发，才能带上最终 usage。
+        self._pending_finish: str | None = None
         # 上游 usage 不在收到时就成帧（OpenAI 惯例是收尾帧之后、[DONE] 之前
         # 补一帧 choices 为空的 usage），这里先缓冲 latest 值供统计与收尾帧共用
         self.usage: Usage | None = None
@@ -145,8 +147,7 @@ class StreamTranslator:
             self.usage = event.usage
             return
         if event.kind is EventKind.FINISH:
-            self._finished = True
-            yield from self._close(event.finish_reason or "stop")
+            self._pending_finish = event.finish_reason or "stop"
             return
 
         text = event.content
@@ -175,11 +176,13 @@ class StreamTranslator:
                 _chunk(self.model, {"tool_calls": calls}), ensure_ascii=False))
 
     def finish(self) -> Iterator[bytes]:
-        """上游未发 done 就断流：补一个结束帧，保证客户端不会挂住。"""
-        if self._finished:
-            return  # 上游已发 done，DONE 已随 _close 发出，不能重复
-        # [DONE] 由 _close 统一发出（与 FINISH 路径同源），此处不再补
-        yield from self._close("stop")
+        """流结束：统一发终止帧（挂起的 FINISH 原因，缺省按 stop）。
+
+        上游未发 done 就断流也走这里补一个结束帧，保证客户端不会挂住。
+        """
+        if self.done_sent:
+            return  # DONE 已随 _close 发出，不能重复
+        yield from self._close(self._pending_finish or "stop")
 
     def keepalive(self) -> bytes:
         """SSE 注释帧心跳。

@@ -10,11 +10,22 @@
 
 ### Added
 
-- 出口 `x-ratelimit-*` 的窗口单位收敛并降级：`RateLimitWindow.unit` 由裸 `str` 收窄为 `RateLimitUnit = Literal["requests", "tokens"]`（取值表 `RATE_LIMIT_UNITS`，拼头侧的`_HEADER_SETS` 复用同一组字面量，漂移即导入期断言失败）。拼头改走 `_HEADER_SETS.get(unit)`，未登记的 unit（拼成 `token` / `Tokens` 等）只丢该组头并记一条带原始 unit 值与窗口配额的 warning，状态码与 body 照常返回——此前直接索引字典，KeyError 落在 `http.response.start` 阶段，客户端拿到的是断连/500 而不是「少发一组头」。合法取值的头输出与 `Retry-After`、请求数三件套语义逐字节不变（COD-229）。
+- Responses `custom` 工具桥接：`type:"custom"`（Codex `apply_patch` 等 freeform 工具）展开为单参数 `{input: string}` 的 function，`custom_tool_call` / `custom_tool_call_output` 可入站回放，出口按本请求的 custom 工具名单还原 `custom_tool_call` + `input`（流式补 `response.custom_tool_call_input.delta/.done`，参数畸形时保留原始数据回落 `function_call`）；同时把连续 `reasoning` / assistant 消息 / 工具调用合并成同一条 assistant 回合。此前 custom 工具被跳过、历史 `custom_tool_call` 直接 400，Codex 文件编辑主链路无法多轮。
+- `/v1/messages`（含 `/anthropic/v1/messages`、`count_tokens`）非流式 HTTP 错误改用 Anthropic 信封 `{"type":"error","error":{"type":...,"message":...}}`：鉴权 401、模型/参数 400/404、Key 配额 429（`rate_limit_error` + `Retry-After`）、请求过大 413、暂停/池耗尽 503、未处理 500 统一按路径选择；`/v1/chat/completions`、`/v1/responses` 与管理端点保持 OpenAI 信封。
+- OpenCode Go 额度探测接入 `GET /inference/go/v1/usage`：解析 `rolling` / `weekly` / `monthly` 三窗口，取最紧窗口剩余额度与最早重置时刻；非 2xx、形状不符或异常回落 `probe_failed`，不误判耗尽（端点形状来自官方文档，尚未真号验证）。
+- Anthropic thinking token 统计补齐：入站 Anthropic 上游读取 `output_tokens_details.thinking_tokens` → `Usage.reasoning_tokens`（generic / opencode_go），Anthropic 出口在已知时输出 `output_tokens_details.thinking_tokens`（流式与非流式），OpenAI 出口照旧输出 `reasoning_tokens`。
+- 流式收尾不再丢失仅带 usage 的尾块：三个翻译器（chat / Anthropic / Responses）在收到 FINISH 后先挂起终止帧，等上游 EOF / `finish()` 时再用最新 usage 收尾；修复 `... → finish → usage-only chunk` 序列下 Anthropic/Responses 回 0 usage、OpenAI 缺 usage 帧，以及 opencode_go Anthropic 解析 `message_delta` 时 FINISH 先于 USAGE 导致丢输出 token。
+- Anthropic 原生出站（generic `#anthropic` / opencode_go Anthropic 族）保留 `cache_control`（含 `ttl`）marker、`tool_result` 图片与 marker、assistant `reasoning_content` → thinking 块，仅开头连续 system 提到顶层、mid-session system 保持原位（不再破坏 prompt cache 前缀）；入口 `cache_control` 到 `#anthropic` 出站不再归零。
+
+### Changed
+
+- `RateLimitWindow.unit` 由裸 `str` 收窄为 `RateLimitUnit = Literal["requests", "tokens"]`（取值表 `RATE_LIMIT_UNITS`，拼头侧的`_HEADER_SETS` 复用同一组字面量，漂移即导入期断言失败）。拼头改走 `_HEADER_SETS.get(unit)`，未登记的 unit（拼成 `token` / `Tokens` 等）只丢该组头并记一条带原始 unit 值与窗口配额的 warning，状态码与 body 照常返回——此前直接索引字典，KeyError 落在 `http.response.start` 阶段，客户端拿到的是断连/500 而不是「少发一组头」。合法取值的头输出与 `Retry-After`、请求数三件套语义逐字节不变（COD-229）。
 
 - 出口补 `x-ratelimit-limit-tokens` / `x-ratelimit-remaining-tokens` / `x-ratelimit-reset-tokens`：此前只有请求数三件套，Key 配额里配了 `tpm` / `daily_tokens` 时剩余量算不出来、代码直接不发头，按 token 头展示与退避的 OpenAI 生态客户端与 IDE 插件只能盲撞 429。现在配额窗口快照扩成 `(limit, remaining, reset, unit)`，`tpm` 走分钟窗（与准入同一份事件，含在途 token 估算）、`daily_tokens` 走当日聚合（与 `_check_daily` 同源，同一次快照只查一次库）；两者同配时只发 `tpm` 那组。未配置 token 型配额或聚合失败时仍不发这组头，`Retry-After` 与请求数三件套行为不变，配额判定与 429 语义不动，不改数据库 schema（COD-210）。
 - 出口补 `x-ratelimit-limit-requests` / `x-ratelimit-remaining-requests` / `x-ratelimit-reset-requests`：带 API Key 且该 Key 配额里配了请求数上限时，成功响应（含流式）按 `key_quota` 现读口径给出本窗口上限、剩余与距重置时长（`45s` / `1m30s`，OpenAI 口径）。此前只有 `Retry-After`，OpenAI 生态客户端（`max_retries` 退避、IDE 插件剩余额度展示）只能盲退避。无 Key 的 Playground、配额全关或只配 token/成本/并发的 Key 不发；失败响应不发（`Retry-After` 语义不变）；上游回传的同名头一律剥离（COD-195）。
 - 缓存写入（cache_creation_tokens）不再只落在库里：统计明细的 Token 合并列新增「写入」子列（悬停明细与列头排序都能看到，未上报显示 `—`），总览 Token 卡的提示行在命中之后追加「写入 N」，明细导出 `GET /api/stats/export` 与账单 CSV/JSONL 均在「命中缓存」紧后追加「写入缓存」列（既有列位置不动）。此前该 token 已按 cache_write 单价计入成本，面板与导出却看不到来源，缓存写入抬高账单时无从解释（COD-193）。
+
+- 两个高危清理脚本 `cleanup_orphan_dim.py` / `cleanup_stale_blocked.py` 的 `--help` 补齐「先取生产一致性快照 → 只用快照只读预览 → 人工确认后加 `--apply`」的执行顺序，与 `purge_failure_stats.py` / `cleanup_invalid_stats.py` 口径一致，避免直接对着生产库预览或删除（COD-240）。
 
 ### Changed
 
@@ -26,6 +37,15 @@
 
 ### Fixed
 
+- 国内站出站 CLI 版本随 WorkBuddy Code 5.0（2026-12-15）升级：`CLI_VERSION` `2.107.0 → 2.190.0`，与官方 npm `@tencent-ai/codebuddy-code` 2.19x 对齐；新增 `CODEBUDDY_CLI_VERSION` / `CODEBUDDY_INTL_CLI_VERSION` 覆盖，灰度或回退旧值无需改代码（已用真实国内站账号单号 canary 200，`reasoning/content/usage/finish` 正常）。仅改身份头 `X-IDE-Version` / `User-Agent`，端点、鉴权、请求体不变。
+- CodeBuddy `11101 unsupported content type` 首遇 fail-fast：HTTP 400/流内带该文案时归 `INVALID`（跳过整个渠道、不冷却、不累计，最终 400），不再轮完整池后回 503；普通 `11101 Unmarshal chat params failed` 仍按 `REQUEST` 轮转。
+- CodeArts `InferHub.ModelArts.81011.403` 内容拒答：归为内容拒绝（HTTP 403/流内均回到既有 `content_rejected` 路径：不换号、不冷却、不写账号健康、归因发起者并计入冻结），不再落到 `OTHER` 累计冷却或被 403 判 `DEAD`。
+- CodeArts 图片 base64 字节护栏：单请求 `image_url` / `input_image` 的 base64 总量超过 9.5 MiB 在 `prepare_body` 本地抛 400（提示压缩或减少图片），不发上游、不冷却；流式/非流式路径的 provider `InvalidRequest` 直接透传 400。
+- 首字前同号重开一次（保前缀缓存）：尚未向客户端写出任何帧时，首事件超时或流内可重试 SOFT/NETWORK 错误先固定原凭证重开一次（每链项一次、模型不变），仍失败才冷却换号；已出帧的 idle 超时与 DEAD/内容拒绝/排队等分支不变。
+- CodeBuddy 国际站 CLI 版本 `2.185.0 → 2.190.0`；CN 存在会话 seed 时按（凭证身份, 会话 seed）稳定生成 `X-Conversation-ID`（UUID v1），无 seed 仍随机。
+- `scripts/purge_failure_stats.py` 的参数取值无效不再落进 `no_matches`：`--provider` 不在库内 `DISTINCT provider` 里，或 `--error-type` 不在 `CONTROLLED_ERROR_TYPES` 白名单里（拼错），开库后校验并独立落 `invalid_arg`（exit 2，与 argparse 用法错误同码），不再读成「有数据·无需清理」；空库时同样如此（COD-238）。
+- 非空库的 `no_matches`（exit 0）不再打印「空数据集」说明：此前 `scripts/_common.py` 只要表空就附空库提示，有数据且无匹配时也会带出误导性文案；现在仅在 `empty_dataset` 时打印（COD-239）。
+- TRAE 的 `X-Device-Id` 归一为合法十进制：此前登录回调 / 聊天设备指纹链路可能写入非十进制设备号，上游回 `4011 llm_utils_chat` 限流并连带封号；`client.py` / `callback.py` / `credential.py` 统一走同一归一逻辑（#257）。
 - 线程退出后其 SQLite 连接不再泄漏：`Database` 的线程本地连接登记表改为线程弱引用，并在建新连接时回收已退出线程的连接。`log-persist` 消费者空闲 30s 自行退出、下次写日志再拉起，此前每轮都在新线程里留下一个连接（主库 + WAL 两个 fd）且无人关闭；实测 33h 累积 500 个连接 = 1000 个 fd，打满容器 1024 上限后 `accept()` 报 `EMFILE`、整个服务拒绝新连接，只能重启恢复。修复后稳态最多残留上一轮退出线程的 1 个连接，不随运行时长增长。
 - 明细「写入」（`cache_creation_tokens`）列头排序真正生效：`EVENT_SORT_COLUMNS` 此前没有该键，前端点列头发出的 `sort=cache_creation_tokens` 被静默回落成 `time` 降序，表现为「点了没反应」（与 0.17.0 宣称的「列头排序都能看到」不符）。现按写入 token 真实升/降序排序，非法排序键仍回落 `time` 降序，分页与聚合口径不变（COD-227）。
 - `scripts/purge_failure_stats.py --apply` 把「明细不完整、跳过 REPLACE」的小时写进审计 `detail.skipped_hours`（ISO8601 UTC 升序，无跳过为 `[]`），与 `deleted` / `groups` 同源同事务。提交顺序调整为「删明细 → 算出跳过清单 → 写审计并立即 commit → 重算复用同一份清单」：此前这批小时只留在 stdout，事后核对「汇总为什么没跟着明细变」无据，且 rollup 失败会把仍挂在那条事务里的审计一起回滚（实测 `audit_events` 0 行、`recompute_error` 无处可落）；重算失败仍补 `detail.recompute_error`，已删明细无法还原、既有偏差不回填（COD-200）。
