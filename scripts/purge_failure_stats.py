@@ -94,7 +94,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts._common import (  # noqa: E402
     HOUR_TABLES,
     STATE_EMPTY,
-    STATE_INVALID_ARG,
     audit_detail,
     backup,
     conclusion_state,
@@ -106,8 +105,10 @@ from scripts._common import (  # noqa: E402
     iso_hours,
     partial_hours,
     print_conclusion,
+    report_invalid_args,
     sync_hourly_guarded,
     ts_window,
+    validate_state,
 )
 from src.audit.actions import ACTION_STATS_PURGE_FAILURE  # noqa: E402
 from src.db.conn import Database  # noqa: E402
@@ -213,13 +214,6 @@ def invalid_arg_note(*, provider: str | None, error_type: str | None,
     return "；".join(problems)
 
 
-def _report_invalid_args(note: str) -> int:
-    """参数取值无效的独立结论：不复用 no_matches（巡检按退出码/结论行判断）。"""
-    print(f"参数取值无效：{note}")
-    print("本次未执行任何清理判定，退出码不代表「没有脏数据」——请核对取值拼写")
-    return print_conclusion(STATE_INVALID_ARG)
-
-
 def _open_read_only(db_path: Path) -> Database:
     """判定/预览专用连接，被拒绝的那次运行不留任何写痕迹（COD-225）。
 
@@ -285,7 +279,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="二次确认：--all 执行删除，或 --error-type "
                              "content_rejected（申诉凭证，没有它退出码 2）")
     parser.add_argument("--apply", action="store_true", help="实际删除（默认只预览）")
+    parser.add_argument("--state",
+                        help="校验结论状态取值（四脚本同口径，含 invalid_arg）")
     args = parser.parse_args(argv)
+    if args.state is not None:
+        state_code = validate_state(args.state)
+        if state_code is not None:
+            return state_code
 
     if not (args.all or args.provider or args.error_type or args.days):
         parser.error("必须给出 --provider / --error-type / --days / --all 之一")
@@ -340,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
         return print_conclusion(STATE_EMPTY, note)
     if problems:
         database.close()
-        return _report_invalid_args(problems)
+        return report_invalid_args(problems)
     groups = failure_groups(conn, provider=args.provider,
                             error_type=args.error_type, days=args.days, now=now)
     print(f"目标库: {db_path}")

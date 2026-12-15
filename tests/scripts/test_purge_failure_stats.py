@@ -454,6 +454,25 @@ def test_invalid_arg_note_accepts_valid_values_and_ignores_unset(db, capsys):
                                   known_providers=known) != ""   # 严格全等，不折叠大小写
 
 
+def test_main_state_flag_accepts_legal_and_rejects_bad_values(db, capsys):
+    """四脚本共用 `--state` 校验：合法三态继续，invalid_arg/未知值 exit 2 无 traceback。"""
+    database, collector = db
+    _seed(collector)
+    db_path = Path(database.path)
+    database.close()
+    # 合法三态：不改变默认清理判定
+    assert PURGE.main(["--db", str(db_path), "--provider", "qoder",
+                       "--state", "matches"]) == 4
+    capsys.readouterr()
+    # invalid_arg 与未知取值都走同一 invalid_arg 分支
+    for value in ("invalid_arg", "__no_such_state__"):
+        assert PURGE.main(["--db", str(db_path), "--state", value]) == 2
+        out = capsys.readouterr()
+        assert "结论：参数取值无效（invalid_arg，exit 2）" in out.out
+        assert "Traceback" not in out.out + out.err
+        assert "IndexError" not in out.out + out.err
+
+
 def test_main_preview_is_read_only(db, capsys):
     """预览只读：文件校验和不变、三张 usage 表行数不变、不落备份。"""
     database, collector = db

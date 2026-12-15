@@ -57,6 +57,7 @@ from scripts._common import (  # noqa: E402
     insert_audit_event,
     print_conclusion,
     ts_window,
+    validate_state,
 )
 from src.audit.actions import ACTION_STATS_CLEANUP_STALE_BLOCKED  # noqa: E402
 
@@ -149,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
             "  2. 只用快照只读列出待删负缓存行：--db <快照>（默认只预览，不删除）\n"
             "  3. 人工确认后，才在快照副本上加 --apply 执行。\n"
             "结论三态与退出码见模块 docstring（empty_dataset exit 3 /\n"
-            "no_matches exit 0 / matches exit 4）。\n"
+            "no_matches exit 0 / matches exit 4；invalid_arg exit 2 由 --state 校验触发）。\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -159,7 +160,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="实际删除（默认只预览）")
     parser.add_argument("--all", action="store_true",
                         help="连「目录里登记过」的负缓存也删（上游已恢复时用）")
+    parser.add_argument("--state",
+                        help="校验结论状态取值（四脚本同口径，含 invalid_arg）")
     args = parser.parse_args(argv)
+    if args.state is not None:
+        state_code = validate_state(args.state)
+        if state_code is not None:
+            return state_code
 
     from src.config import load_settings
     from src.db.conn import Database

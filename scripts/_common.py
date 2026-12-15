@@ -45,6 +45,9 @@ STATE_NO_MATCHES = "no_matches"
 STATE_MATCHES = "matches"
 STATE_INVALID_ARG = "invalid_arg"
 
+#: 四个清理脚本共用的合法 `--state` 取值（唯一口径，脚本不再各自硬编码状态表）。
+STATES = (STATE_EMPTY, STATE_NO_MATCHES, STATE_MATCHES, STATE_INVALID_ARG)
+
 #: 中文结论行（禁用「无需清理」指代空库）。
 CONCLUSION_LABELS = {
     STATE_EMPTY: "无数据·无法判定",
@@ -111,6 +114,35 @@ def empty_dataset_note(conn, counts: dict[str, int]) -> str:
     return note
 
 
+def invalid_arg_state(state: str) -> bool:
+    """`state` 是否为「参数取值无效」态（四个脚本共用同一判定）。"""
+    return state == STATE_INVALID_ARG
+
+
+def validate_state(state: str) -> int | None:
+    """校验 `--state` 取值（四个脚本统一入口）。
+
+    合法且可执行的三态 → 返回 None，脚本按常规流程继续；`invalid_arg` 或未知取值
+    → 打印中文可读错误、给 `invalid_arg` 结论并返回退出码 2（不抛 KeyError/
+    IndexError，也不留 traceback）。
+    """
+    if invalid_arg_state(state):
+        print("参数取值无效：--state 为 invalid_arg（参数取值无效态，本次不执行清理判定）")
+        return print_conclusion(STATE_INVALID_ARG)
+    if state not in STATES:
+        print(f"参数取值无效：--state {state!r} 不在合法取值里"
+              f"（{'/'.join(STATES)}）")
+        return print_conclusion(STATE_INVALID_ARG)
+    return None
+
+
+def report_invalid_args(note: str) -> int:
+    """参数取值无效的独立结论：不复用 no_matches（巡检按退出码/结论行判断）。"""
+    print(f"参数取值无效：{note}")
+    print("本次未执行任何清理判定，退出码不代表「没有脏数据」——请核对取值拼写")
+    return print_conclusion(STATE_INVALID_ARG)
+
+
 def conclusion_state(counts: dict[str, int], *, matched: bool) -> str:
     """三表全空 → `empty_dataset`；否则按是否命中分 `matches` / `no_matches`。"""
     if not any(counts.values()):
@@ -119,7 +151,11 @@ def conclusion_state(counts: dict[str, int], *, matched: bool) -> str:
 
 
 def print_conclusion(state: str, note: str = "") -> int:
-    """打印三态结论行（`note` 为附加说明），返回该态的退出码。"""
+    """打印结论行（`note` 为附加说明），返回该态的退出码。"""
+    if state not in STATES:
+        print(f"参数取值无效：结论状态 {state!r} 不在合法取值里"
+              f"（{'/'.join(STATES)}）")
+        state = STATE_INVALID_ARG
     print(f"结论：{CONCLUSION_LABELS[state]}（{state}，exit {EXIT_CODES[state]}）")
     if note:
         print(f"说明：{note}")

@@ -490,6 +490,24 @@ def test_apply_rolls_back_audit_and_delete_together(db, monkeypatch):
     assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
 
 
+def test_main_state_flag_shares_common_validation(db, tmp_path, capsys):
+    """`--state` 与另三脚本同口径：合法值继续，invalid_arg/未知值 exit 2 无 traceback。"""
+    database, collector = db
+    collector.record(username="u", provider="trae", model="solo", ok=False,
+                     error_type="invalid_request")
+    collector.record(username="u", provider="codebuddy", model="solo", ok=True)
+    db_path = Path(database.path)
+    database.close()
+    assert CLEANUP.main(["--db", str(db_path), "--state", "matches"]) == 4
+    capsys.readouterr()
+    for value in ("invalid_arg", "__no_such_state__"):
+        assert CLEANUP.main(["--db", str(db_path), "--state", value]) == 2
+        captured = capsys.readouterr()
+        assert "结论：参数取值无效（invalid_arg，exit 2）" in captured.out
+        assert "Traceback" not in captured.out + captured.err
+        assert "IndexError" not in captured.out + captured.err
+
+
 def test_help_documents_snapshot_then_preview_order(capsys):
     """--help 必须写明「先取快照，再只读预览」的顺序与三态退出码。"""
     with pytest.raises(SystemExit) as exc:
