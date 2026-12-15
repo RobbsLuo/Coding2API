@@ -618,6 +618,17 @@ def test_host_whitelist_rejects_foreign(app):
     assert response.status_code == 400
 
 
+def test_host_whitelist_rejection_on_messages_uses_anthropic_envelope(app):
+    _app, client = app
+    response = client.post("/v1/messages", headers={"Host": "evil.example.com"},
+                           json={"messages": []})
+    assert response.status_code == 400
+    assert response.json() == {
+        "type": "error",
+        "error": {"type": "invalid_request_error",
+                  "message": "invalid host header"}}
+
+
 def test_host_whitelist_allows_default(app):
     _app, client = app
     assert client.get("/health").status_code == 200  # testserver 默认放行
@@ -714,6 +725,19 @@ def test_blocked_ip_applies_to_static_and_v1(tmp_path):
         assert client.get("/", headers=forwarded).status_code == 403
 
 
+def test_blocked_ip_on_messages_uses_anthropic_envelope(tmp_path):
+    app = _blocked_app_via_xff(tmp_path)
+    with TestClient(app) as client:
+        response = client.post("/anthropic/v1/messages",
+                               headers={"X-Forwarded-For": "203.0.113.9"},
+                               json={"messages": []})
+    assert response.status_code == 403
+    assert response.json() == {
+        "type": "error",
+        "error": {"type": "permission_error",
+                  "message": "source address is blocked"}}
+
+
 def test_blocked_ip_peer_with_real_ip(tmp_path):
     """对端地址命中（不需要 XFF）：直接调中间件，用真实 IP 对端。"""
     import asyncio
@@ -734,6 +758,7 @@ def test_blocked_ip_peer_with_real_ip(tmp_path):
         # Host 必须先过白名单，否则先被 400 挡下（这条用例只验黑名单那一层）
         headers = _Headers({"host": "127.0.0.1"})
         client = _Client()
+        url = type("_Url", (), {"path": "/health"})()
 
     async def call_next(_request):
         raise AssertionError("命中黑名单时不该走到下游")
@@ -829,6 +854,7 @@ def test_blocked_ip_falls_back_to_snapshot_without_runtime_settings(tmp_path):
         headers = _Headers({"host": "127.0.0.1",
                             "x-forwarded-for": "203.0.113.9"})
         client = _Client()
+        url = type("_Url", (), {"path": "/health"})()
 
     async def call_next(_request):
         raise AssertionError("快照命中黑名单时不该走到下游")
@@ -864,6 +890,7 @@ def test_blocked_ip_falls_back_to_snapshot_when_runtime_read_fails(tmp_path):
         headers = _Headers({"host": "127.0.0.1",
                             "x-forwarded-for": "203.0.113.9"})
         client = _Client()
+        url = type("_Url", (), {"path": "/health"})()
 
     async def call_next(_request):
         raise AssertionError("回退快照后仍应拦下命中地址")

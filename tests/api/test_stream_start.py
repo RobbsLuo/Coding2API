@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from starlette.responses import JSONResponse, StreamingResponse
@@ -50,6 +51,25 @@ async def test_first_frame_request_error_becomes_400():
     body = response.body.decode()
     assert "invalid_request" in body and "bad tool schema" in body
     assert mark == ["closed"]          # 出口生成器被关闭 → 租约归还
+
+
+async def test_first_frame_request_error_anthropic_envelope():
+    """Anthropic 出口的首帧请求级错误同样 400，但用 Anthropic 错误信封。"""
+    mark: list[str] = []
+    terminal: dict[str, str] = {"code": "invalid_request",
+                                "message": "bad tool schema"}
+    frames = _gen([b'event: error\ndata: {"error": {"type": "invalid_request_error"}}\n\n'],
+                  mark=mark)
+
+    response = await respond_with_stream_start(frames, terminal, anthropic=True)
+
+    assert isinstance(response, JSONResponse)
+    assert response.status_code == 400
+    payload = json.loads(response.body)
+    assert payload == {
+        "type": "error",
+        "error": {"type": "invalid_request_error", "message": "bad tool schema"}}
+    assert mark == ["closed"]
 
 
 async def test_first_frame_content_keeps_200_and_same_frames():

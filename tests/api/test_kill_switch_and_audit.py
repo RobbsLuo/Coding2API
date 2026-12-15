@@ -74,7 +74,10 @@ def test_gateway_pause_blocks_anthropic_entry_too(client):
                           json={"model": "glm-5.2", "max_tokens": 1,
                                 "messages": [{"role": "user", "content": "hi"}]})
     assert blocked.status_code == 503
-    assert blocked.json()["error"]["code"] == "service_paused"
+    # `/v1/messages` 走 Anthropic 信封：没有 OpenAI 的 error.code，类型由 code 映射
+    body = blocked.json()
+    assert body["type"] == "error"
+    assert body["error"]["type"] == "overloaded_error"
 
 
 def test_gateway_pause_state_is_audited_and_logged(client, app, caplog):

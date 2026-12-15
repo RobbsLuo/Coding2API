@@ -28,6 +28,10 @@ import json
 import logging
 from collections.abc import Callable
 
+from ..compat.anthropic.response import (
+    anthropic_error_payload,
+    is_anthropic_messages_path,
+)
 from ..compat.openai.errors import error_payload
 from ..engine.executor import (
     begin_upstream_trace,
@@ -84,9 +88,11 @@ class UpstreamHeadersMiddleware:
                 # 断开」的行为（错误帧由 stream_guarded 收尾，走到这里极少）。
                 raise
             logger.exception("未处理异常：按 internal_error 回 500")
-            body = json.dumps(error_payload("internal server error",
-                                            "internal_error", 500),
-                              ensure_ascii=False).encode("utf-8")
+            message = "internal server error"
+            payload = (anthropic_error_payload(message, "internal_error", 500)
+                       if is_anthropic_messages_path(scope.get("path", ""))
+                       else error_payload(message, "internal_error", 500))
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             await send_with_meta({
                 "type": "http.response.start",
                 "status": 500,

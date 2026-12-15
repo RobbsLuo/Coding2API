@@ -23,6 +23,10 @@ from ..auth.rbac import (
     UnauthorizedError,
 )
 from ..auth.throttle import ThrottledError
+from ..compat.anthropic.response import (
+    anthropic_error_payload,
+    is_anthropic_messages_path,
+)
 from ..compat.openai.errors import error_payload
 from ..compat.openai.request import InvalidRequest, ModelNotFound
 from ..db.crypto import CredentialDecryptError
@@ -42,13 +46,25 @@ logger = logging.getLogger(__name__)
 UPSTREAM_ERROR_STATUS = 502
 
 
+def _is_anthropic_messages(request) -> bool:
+    """当前请求是否走 Anthropic Messages 端点（含别名 / count_tokens）。"""
+    return is_anthropic_messages_path(request.url.path)
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """把全部异常处理器注册到 app（顺序无关，FastAPI 按类型匹配）。"""
 
     def _localized(request, message: str, code: str, status: int):
-        """按请求语言本地化受控文案后构造错误体（COD-43）。"""
+        """按请求语言本地化受控文案后构造错误体（COD-43）。
+
+        Anthropic Messages 端点用 Anthropic 信封（`{"type":"error", ...}`），
+        其余路径（管理端点 / chat / responses）保持 OpenAI 形状不变。
+        """
         language = resolve_language(request.headers.get("accept-language"))
-        return error_payload(localize(message, code, language), code, status)
+        localized = localize(message, code, language)
+        if _is_anthropic_messages(request):
+            return anthropic_error_payload(localized, code, status)
+        return error_payload(localized, code, status)
 
     @app.exception_handler(UnauthorizedError)
     async def _unauthorized(request, _error: UnauthorizedError):

@@ -119,11 +119,17 @@ class ResponsesStreamTranslator:
     """
 
     def __init__(self, model: str, *, response_id: str | None = None,
-                 created_at: int | None = None) -> None:
+                 created_at: int | None = None,
+                 custom_tools: frozenset[str] = frozenset()) -> None:
         self.model = model
         self.response_id = response_id or _id("resp")
         self.created_at = created_at if created_at is not None else int(time.time())
+        # 本次请求经 Responses 入站桥接成 function 的 custom 工具名：同名
+        # tool_call 出口还原为 custom_tool_call + input（其余保持 function_call）。
+        self._custom_tools = frozenset(custom_tools)
         self.usage: Usage | None = None
+        # 挂起的 finish_reason：等 finish()（上游 EOF）再收尾，以带上最终 usage
+        self._pending_finish: str | None = None
         self.done_sent = False
         self._sequence = 0
         self._created = False
@@ -183,13 +189,11 @@ class ResponsesStreamTranslator:
             yield from self._tool_calls(event.tool_calls)
             return
         if event.kind is EventKind.FINISH:
-            yield from self._close(event.finish_reason or "stop")
+            self._pending_finish = event.finish_reason or "stop"
 
     def finish(self) -> Iterator[bytes]:
-        """上游未发终止事件就断流：补一个终止事件，保证客户端不会挂住。"""
-        if self.done_sent:
-            return
-        yield from self._close("stop")
+        """流结束：统一发终止事件（挂起的 FINISH 原因，缺省按 stop）。"""
+        yield from self._close(self._pending_finish or "stop")
 
     @property
     def output_text(self) -> str:

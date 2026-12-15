@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src.config import Settings
@@ -183,7 +184,10 @@ def test_endpoint_rejects_unsupported_block(tmp_path):
         response = client.post("/v1/messages", headers=_auth(app), json=_messages(
             messages=[{"role": "user", "content": [{"type": "image"}]}]))
     assert response.status_code == 400
-    assert response.json()["error"]["code"] == "invalid_request"
+    body = response.json()
+    assert body["type"] == "error"
+    assert body["error"]["type"] == "invalid_request_error"
+    assert "code" not in body["error"]
 
 def test_endpoint_unknown_provider_400(tmp_path):
     app = _app(tmp_path)
@@ -191,7 +195,10 @@ def test_endpoint_unknown_provider_400(tmp_path):
         response = client.post("/v1/messages", headers=_auth(app),
                                json=_messages(model="glm-5.2@nope", stream=True))
     assert response.status_code == 400
-    assert "unknown provider" in response.json()["error"]["message"]
+    body = response.json()
+    assert body["type"] == "error"
+    assert body["error"]["type"] == "invalid_request_error"
+    assert "unknown provider" in body["error"]["message"]
 
 def test_endpoint_no_healthy_credential_503(tmp_path):
     settings = Settings(_env_file=None, APP_SECRET=SECRET, DATA_DIR=str(tmp_path),
@@ -200,7 +207,10 @@ def test_endpoint_no_healthy_credential_503(tmp_path):
     with TestClient(app) as client:
         response = client.post("/v1/messages", headers=_auth(app), json=_messages())
     assert response.status_code == 503
-    assert response.json()["error"]["code"] == "no_healthy_credential"
+    body = response.json()
+    assert body["type"] == "error"
+    assert body["error"]["type"] == "overloaded_error"
+    assert "code" not in body["error"]
 
 def test_endpoint_model_allowlist_blocks(tmp_path):
     app = _app(tmp_path)
@@ -265,7 +275,140 @@ def test_anthropic_prefix_alias_count_tokens(tmp_path):
 def test_anthropic_prefix_alias_requires_api_key(tmp_path):
     app = _app(tmp_path)
     with TestClient(app) as client:
-        assert client.post("/anthropic/v1/messages",
-                           json=_messages()).status_code == 401
-        assert client.post("/anthropic/v1/messages/count_tokens",
-                           json=_messages()).status_code == 401
+        for path in ("/anthropic/v1/messages",
+                     "/anthropic/v1/messages/count_tokens"):
+            response = client.post(path, json=_messages())
+            assert response.status_code == 401
+            assert response.json()["type"] == "error"
+            assert response.json()["error"]["type"] == "authentication_error"
+
+
+_ANTHROPIC_MESSAGE_PATHS = ("/v1/messages", "/anthropic/v1/messages")
+_COUNT_TOKEN_PATHS = ("/v1/messages/count_tokens",
+                      "/anthropic/v1/messages/count_tokens")
+
+
+def _assert_anthropic_error(response, status: int, error_type: str) -> None:
+    assert response.status_code == status
+    body = response.json()
+    assert body["type"] == "error"
+    assert set(body) == {"type", "error"}
+    assert body["error"]["type"] == error_type
+    assert isinstance(body["error"]["message"], str) and body["error"]["message"]
+    assert set(body["error"]) == {"type", "message"}
+
+
+@pytest.mark.parametrize("path", _ANTHROPIC_MESSAGE_PATHS + _COUNT_TOKEN_PATHS)
+def test_anthropic_http_401_uses_anthropic_envelope(tmp_path, path):
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post(path, headers={"x-api-key": "invalid-key"},
+                               json=_messages())
+    _assert_anthropic_error(response, 401, "authentication_error")
+
+
+@pytest.mark.parametrize("path", _ANTHROPIC_MESSAGE_PATHS)
+def test_anthropic_http_400_uses_anthropic_envelope(tmp_path, path):
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post(path, headers=_auth(app), json=_messages(
+            messages=[{"role": "user", "content": [{"type": "image"}]}]))
+    _assert_anthropic_error(response, 400, "invalid_request_error")
+
+
+@pytest.mark.parametrize("path", _COUNT_TOKEN_PATHS)
+def test_anthropic_count_tokens_400_uses_anthropic_envelope(tmp_path, path):
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post(path, headers=_auth(app), json=_messages(
+            messages=[{"role": "user", "content": [{"type": "image"}]}]))
+    _assert_anthropic_error(response, 400, "invalid_request_error")
+
+
+@pytest.mark.parametrize("path", _ANTHROPIC_MESSAGE_PATHS)
+def test_anthropic_http_404_uses_anthropic_envelope(tmp_path, path, monkeypatch):
+    from src.compat.openai.request import ModelNotFound
+    from src.engine.executor import Executor
+
+    async def _missing(_self, *_args, **_kwargs):
+        raise ModelNotFound("model not found: glm-5.2")
+
+    monkeypatch.setattr(Executor, "complete", _missing)
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post(path, headers=_auth(app), json=_messages())
+    _assert_anthropic_error(response, 404, "not_found_error")
+
+
+@pytest.mark.parametrize("path", _ANTHROPIC_MESSAGE_PATHS)
+def test_anthropic_http_429_uses_anthropic_envelope(tmp_path, path):
+    from src.key_quota import KeyQuota
+
+    app = _app(tmp_path)
+    created = app.state.api_keys.create(
+        "root", quota=json.dumps({"max_concurrency": 1}))
+    # 手工占满并发名额，模拟同 Key 的另一在途请求
+    app.state.services.key_quota.admit(created["id"],
+                                       KeyQuota(max_concurrency=1))
+    with TestClient(app) as client:
+        response = client.post(path, headers={"x-api-key": created["api_key"]},
+                               json=_messages())
+    _assert_anthropic_error(response, 429, "rate_limit_error")
+    assert int(response.headers["Retry-After"]) >= 1
+
+
+@pytest.mark.parametrize("path", _ANTHROPIC_MESSAGE_PATHS)
+def test_anthropic_http_503_uses_anthropic_envelope(tmp_path, path, monkeypatch):
+    from src.engine.executor import Executor, NoHealthyCredential
+
+    async def _exhausted(_self, *_args, **_kwargs):
+        raise NoHealthyCredential("all credentials unavailable", retry_after=42)
+
+    monkeypatch.setattr(Executor, "complete", _exhausted)
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post(path, headers=_auth(app), json=_messages())
+    _assert_anthropic_error(response, 503, "overloaded_error")
+    assert response.headers["Retry-After"] == "42"
+
+
+@pytest.mark.parametrize("path", _ANTHROPIC_MESSAGE_PATHS)
+def test_anthropic_http_500_uses_anthropic_envelope(tmp_path, path, monkeypatch):
+    from src.db.crypto import CredentialDecryptError
+
+    async def _boom(_request):
+        raise CredentialDecryptError("credential decryption failed")
+
+    monkeypatch.setattr("src.api.endpoints.read_json_body", _boom)
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post(path, headers=_auth(app), json=_messages())
+    _assert_anthropic_error(response, 500, "api_error")
+
+
+@pytest.mark.parametrize("path", _ANTHROPIC_MESSAGE_PATHS)
+def test_anthropic_http_401_with_query_string_uses_envelope(tmp_path, path):
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post(f"{path}?beta=true", json=_messages())
+    _assert_anthropic_error(response, 401, "authentication_error")
+
+
+def test_chat_completions_keeps_openai_error_envelope(tmp_path):
+    app = _app(tmp_path)
+    token = app.state.api_keys.create("root")["api_key"]
+    with TestClient(app) as client:
+        unauth = client.post("/v1/chat/completions",
+                             json={"messages": [{"role": "user", "content": "hi"}]})
+        invalid = client.post("/v1/chat/completions",
+                              headers={"Authorization": f"Bearer {token}"}, json={})
+    assert unauth.status_code == 401
+    assert unauth.json()["error"] == {
+        "message": "invalid authentication credentials",
+        "type": "api_error", "code": "invalid_api_key", "status": 401}
+    assert invalid.status_code == 400
+    invalid_body = invalid.json()["error"]
+    assert invalid_body["type"] == "api_error"
+    assert invalid_body["code"] == "invalid_request"
+    assert invalid_body["status"] == 400
+    assert "type" not in invalid.json()
