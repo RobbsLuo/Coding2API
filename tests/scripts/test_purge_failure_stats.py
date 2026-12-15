@@ -425,17 +425,22 @@ def test_main_reports_all_invalid_args_at_once(db, capsys):
     assert "--provider 'qoderr'" in out and "--error-type 'rate_limt'" in out
 
 
-def test_main_empty_db_treats_any_value_as_invalid(tmp_path, capsys):
-    """库内 usage_events 空 → 无法证明渠道存在，也走参数取值无效而非 empty_dataset。"""
+def test_main_empty_db_prefers_empty_dataset_over_invalid_arg(tmp_path, capsys):
+    """空库 + `--provider` → 优先 empty_dataset（exit 3），取值问题降级为说明行（COD-247）。"""
     database = Database(tmp_path / "empty.sqlite3")
     apply_schema(database.connect())
     db_path = Path(database.path)
     database.close()
-    assert PURGE.main(["--db", str(db_path), "--provider", "qoder"]) == 2
-    out = capsys.readouterr().out
-    assert "usage_events 无任何数据" in out
-    assert "结论：参数取值无效（invalid_arg，exit 2）" in out
-    assert "empty_dataset" not in out
+    for provider in ("qoder", "qoderr"):
+        assert PURGE.main(["--db", str(db_path), "--provider", provider]) == 3
+        out = capsys.readouterr().out
+        assert "结论：无数据·无法判定（empty_dataset，exit 3）" in out
+        assert "invalid_arg" not in out
+        assert "参数取值无效" not in out
+        assert "usage_events 无任何数据" in out
+        assert f"--provider '{provider}' 不在库内现有渠道里" in out
+        assert "各分组 0 行" in out
+        assert "backup_db.py" in out
 
 
 def test_invalid_arg_note_accepts_valid_values_and_ignores_unset(db, capsys):
