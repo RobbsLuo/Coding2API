@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from src.compat.openai.request import InvalidRequest
@@ -94,6 +96,117 @@ def test_reasoning_and_compaction_without_text_are_dropped():
     ]})
     assert request.raw["messages"] == [{"role": "user", "content": "hi"}]
 
+def test_custom_tool_call_and_output_history():
+    request = parse_responses_request({"input": [
+        {"type": "custom_tool_call", "name": "apply_patch", "call_id": "call_1",
+         "input": "*** Begin Patch\n*** End Patch"},
+        {"type": "custom_tool_call_output", "call_id": "call_1",
+         "output": {"content": "patched"}},
+        {"type": "custom_tool_call_output", "call_id": "call_2", "output": "raw"},
+        {"type": "custom_tool_call_output", "call_id": "call_3",
+         "output": [{"type": "input_text", "text": "arr"}]},
+    ]})
+    message = request.raw["messages"][0]
+    call = message["tool_calls"][0]
+    assert message["role"] == "assistant"
+    assert call["id"] == "call_1"
+    assert call["function"]["name"] == "apply_patch"
+    assert json.loads(call["function"]["arguments"]) == {
+        "input": "*** Begin Patch\n*** End Patch"}
+    assert request.raw["messages"][1] == {
+        "role": "tool", "tool_call_id": "call_1", "content": "patched"}
+    assert request.raw["messages"][2]["content"] == "raw"
+    assert request.raw["messages"][3]["content"] == "arr"
+
+
+def test_custom_tool_call_missing_input_uses_empty_and_id_fallback():
+    request = parse_responses_request({"input": [
+        {"type": "custom_tool_call", "name": "apply_patch", "id": "ctc_9"}]})
+    call = request.raw["messages"][0]["tool_calls"][0]
+    assert call["id"] == "ctc_9"
+    assert json.loads(call["function"]["arguments"]) == {"input": ""}
+
+
+def test_adjacent_function_calls_merge_into_single_assistant_turn():
+    request = parse_responses_request({"input": [
+        {"type": "function_call", "name": "f1", "call_id": "c1",
+         "arguments": "{}"},
+        {"type": "function_call", "name": "f2", "call_id": "c2",
+         "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "c1", "output": "r1"},
+        {"type": "function_call_output", "call_id": "c2", "output": "r2"},
+    ]})
+    messages = request.raw["messages"]
+    assert len(messages) == 3
+    assert [m["role"] for m in messages] == ["assistant", "tool", "tool"]
+    assert [call["id"] for call in messages[0]["tool_calls"]] == ["c1", "c2"]
+
+
+def test_reasoning_assistant_message_and_function_call_merge_into_one_turn():
+    request = parse_responses_request({"input": [
+        {"type": "reasoning", "summary": [{"type": "summary_text", "text": "why"}]},
+        {"type": "message", "role": "assistant",
+         "content": [{"type": "output_text", "text": "thinking"}]},
+        {"type": "function_call", "name": "f", "call_id": "c1", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "c1", "output": "done"},
+        {"type": "message", "role": "user", "content": "next"},
+    ]})
+    messages = request.raw["messages"]
+    assert [m["role"] for m in messages] == ["assistant", "tool", "user"]
+    assert messages[0]["content"] == "thinking"
+    assert messages[0]["reasoning_content"] == "why"
+    assert messages[0]["tool_calls"][0]["id"] == "c1"
+    assert messages[1]["content"] == "done"
+    assert messages[2]["content"] == "next"
+
+
+def test_adjacent_reasoning_and_custom_tool_call_merge():
+    request = parse_responses_request({"input": [
+        {"type": "reasoning", "summary": [{"type": "summary_text", "text": "a"}]},
+        {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "b"}]},
+        {"type": "custom_tool_call", "name": "apply_patch", "call_id": "p1",
+         "input": "patch"},
+        {"type": "custom_tool_call_output", "call_id": "p1", "output": "ok"},
+        {"type": "custom_tool_call", "name": "apply_patch", "call_id": "p2",
+         "input": "patch2"},
+    ]})
+    messages = request.raw["messages"]
+    assert [m["role"] for m in messages] == ["assistant", "tool", "assistant"]
+    assert messages[0]["reasoning_content"] == "ab"
+    assert messages[0]["content"] == ""
+    assert [json.loads(c["function"]["arguments"])["input"]
+            for c in messages[0]["tool_calls"]] == ["patch"]
+    assert messages[2]["tool_calls"][0]["id"] == "p2"
+
+
+def test_adjacent_assistant_text_and_image_content_merge_in_order():
+    request = parse_responses_request({"input": [
+        {"type": "message", "role": "assistant", "content": "look "},
+        {"type": "message", "role": "assistant", "content": [
+            {"type": "input_text", "text": "at"},
+            {"type": "input_image", "image_url": "https://x/y.png"}]},
+        {"type": "message", "role": "assistant", "content": "done"},
+        {"type": "function_call", "name": "f", "call_id": "c1", "arguments": "{}"},
+    ]})
+    message = request.raw["messages"][0]
+    assert message["content"] == [
+        {"type": "text", "text": "look "},
+        {"type": "text", "text": "at"},
+        {"type": "image_url", "image_url": {"url": "https://x/y.png"}},
+        {"type": "text", "text": "done"},
+    ]
+    assert message["tool_calls"][0]["id"] == "c1"
+
+
+def test_custom_tool_choice_maps_to_chat_function():
+    request = parse_responses_request({
+        "input": "hi",
+        "tool_choice": {"type": "custom", "name": "apply_patch"},
+    })
+    assert request.raw["tool_choice"] == {
+        "type": "function", "function": {"name": "apply_patch"}}
+
+
 def test_maps_tools_tool_choice_and_sampling():
     request = parse_responses_request({
         "input": "hi", "temperature": 0.3, "top_p": 0.9,
@@ -161,35 +274,69 @@ def test_namespace_tools_flatten_only_default_functions_group():
         {"type": "namespace", "name": "functions", "tools": [
             {"type": "function", "name": "write_stdin", "description": "d"},
             {"type": "custom", "name": "apply_patch"},
+            {"type": "web_search"},
         ]},
         {"type": "namespace", "name": "multi_agent_v1", "tools": [
             {"type": "function", "name": "send_input",
              "parameters": {"type": "object"}},
+            {"type": "custom", "name": "hidden_custom"},
         ]},
     ]})
     assert request.raw["tools"] == [
         {"type": "function", "function": {"name": "exec_command"}},
         {"type": "function", "function": {"name": "write_stdin",
                                           "description": "d"}},
+        {"type": "function", "function": {
+            "name": "apply_patch",
+            "description": (
+                "Freeform custom tool: put the complete raw text input in "
+                "the `input` string argument."),
+            "parameters": {"type": "object",
+                           "properties": {"input": {"type": "string"}},
+                           "required": ["input"]}}},
     ]
+    # 非默认 namespace 内的 custom 仍丢弃（不登记为已桥接）
+    assert request.custom_tools == frozenset({"apply_patch"})
 
 
-def test_hosted_tools_are_skipped_not_rejected():
-    """`web_search` / `tool_search` / `custom` 是托管或 freeform 工具。
-
-    本网关没有服务端搜索能力，chat 也表达不了 freeform 的「整段自由文本」；
-    跳过是降级，400 会打死整轮（Codex 默认配置必带 `web_search`）。
-    """
+def test_hosted_tools_skipped_while_custom_tool_is_bridged():
+    """托管工具跳过；freeform `custom` 工具桥接成单 `input` 参数 function。"""
     request = parse_responses_request({"input": "hi", "tools": [
         {"type": "web_search"},
         {"type": "tool_search", "execution": "local", "description": "d",
          "parameters": {}},
         {"type": "custom", "name": "apply_patch",
-         "format": {"type": "grammar", "syntax": "lark", "definition": "x"}},
+         "description": "Apply a patch",
+         "format": {"type": "grammar", "syntax": "lark", "definition": "x"},
+         "strict": True},
         {"type": "function", "name": "keep"},
     ]})
-    assert request.raw["tools"] == [{"type": "function",
-                                     "function": {"name": "keep"}}]
+    apply_patch, keep = request.raw["tools"]
+    assert keep == {"type": "function", "function": {"name": "keep"}}
+    function = apply_patch["function"]
+    assert function["name"] == "apply_patch"
+    assert function["description"].startswith("Apply a patch\n\nFreeform custom tool:")
+    assert function["parameters"] == {
+        "type": "object", "properties": {"input": {"type": "string"}},
+        "required": ["input"]}
+    assert function["strict"] is True
+    assert request.custom_tools == frozenset({"apply_patch"})
+
+
+def test_function_tool_strict_passes_through():
+    request = parse_responses_request({"input": "hi", "tools": [
+        {"type": "function", "name": "f", "strict": False},
+        {"type": "function", "name": "g", "strict": "yes"},
+    ]})
+    assert request.raw["tools"][0]["function"]["strict"] is False
+    assert "strict" not in request.raw["tools"][1]["function"]
+    assert request.custom_tools == frozenset()
+
+
+def test_malformed_custom_tool_rejected():
+    with pytest.raises(InvalidRequest, match=r"tools\[0\]\.name"):
+        parse_responses_request(
+            {"input": "hi", "tools": [{"type": "custom"}]})
 
 
 def test_only_hosted_tools_means_no_tools_key():
@@ -305,6 +452,13 @@ def test_stream_flag_flows_through():
     ({"input": [5]}, "input items must be objects"),
     ({"input": [{"type": "local_shell_call"}]}, "local_shell_call"),
     ({"input": [{"type": "custom_tool_call"}]}, "custom_tool_call"),
+    ({"input": [{"type": "custom_tool_call", "name": "apply_patch",
+                 "input": 5}]}, "input must be a string"),
+    ({"input": [{"type": "custom_tool_call_output", "output": "x"}]},
+     "call_id must be a non-empty"),
+    ({"input": [{"type": "custom_tool_call_output", "call_id": "c",
+                 "output": 5}]}, "output must be a string, object or array"),
+    ({"input": "hi", "tool_choice": {"type": "custom"}}, "tool_choice.name"),
     ({"input": [{"type": "nope"}]}, "unknown input item type"),
     ({"input": [{"type": "message", "role": "tool", "content": "x"}]},
      "role 'tool'"),
