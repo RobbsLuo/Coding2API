@@ -24,10 +24,11 @@ jobs:
   backend:
     runs-on: ubuntu-latest
     # 挂死保险丝：无此限一个死循环测试会烧 6 小时（GitHub 默认 360 分钟）。
-    # 25 分钟是实测值 ×2 的余量：本地 arm64 全量 ≈ 12 分钟，ubuntu-latest
-    # 上 13–14 分钟；此前写 15 分钟已在 2026-12-15 的 main 推送里把 backend
-    # 掐在测试步骤上（run 49486430317），一次跑满就是红 main。
-    timeout-minutes: 25
+    # 耗时来源已处理：pytest-xdist `-n auto` 并行后本地 arm64 全量从 ≈12 分钟
+    # 降到 ≈3.8 分钟（10 核），ubuntu-latest 预计 5–6 分钟（含 uv sync）。
+    # 15 分钟是实测整体耗时的约 2.5–3 倍余量（此前 15 分钟不够是因为串行
+    # 13–14 分钟，run 49486430317 在测试步骤被掐断）。
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
@@ -35,7 +36,7 @@ jobs:
       - name: Ruff
         run: uv run ruff check src tests scripts
       - name: 测试与覆盖率（门槛 100%）
-        run: uv run pytest -q --cov=src --cov-report=term --cov-fail-under=100
+        run: uv run pytest -n auto -q --cov=src --cov-report=term --cov-fail-under=100
 
   # 平台门禁必须有真机验证：其余 job 全在 ubuntu-latest，正是 issue #46 的
   # 成因——Windows 上的 `ModuleNotFoundError: No module named 'fcntl'` 在

@@ -66,14 +66,24 @@ async def test_first_frame_content_keeps_200_and_same_frames():
 
 
 async def test_grace_timeout_sends_headers_and_keeps_pending_task(monkeypatch):
-    """宽限期到点：先发头，但**不取消**在途取帧任务（慢首字 40–71s 场景）。"""
+    """宽限期到点：先发头，但**不取消**在途取帧任务（慢首字 40–71s 场景）。
+
+    用 Event 把「首帧晚于宽限」钉成确定事件：固定 sleep 与 grace 计时器在
+    CPU 争抢（xdist 并行）时可能同轮完成，pending 抢先，宽限路径就跑不到，
+    覆盖率会随机漏行。
+    """
     monkeypatch.setattr(streaming_module, "STREAM_START_GRACE_SECONDS", 0.01)
     terminal: dict[str, str] = {}
-    frames = _gen([b"late", b"later"], delay=0.05)
+    gate = asyncio.Event()
 
-    response = await respond_with_stream_start(frames, terminal)
+    async def slow():
+        await gate.wait()
+        yield b"late"
+        yield b"later"
 
+    response = await respond_with_stream_start(slow(), terminal)
     assert isinstance(response, StreamingResponse)
+    gate.set()
     chunks = [chunk async for chunk in response.body_iterator]
     assert chunks == [b"late", b"later"]
 
@@ -104,13 +114,15 @@ async def test_grace_timeout_then_empty_stream_stops_cleanly(monkeypatch):
     """宽限到点后上游也没帧就结束：body 为空，不抛异常。"""
     monkeypatch.setattr(streaming_module, "STREAM_START_GRACE_SECONDS", 0.01)
     terminal: dict[str, str] = {}
+    gate = asyncio.Event()
 
     async def slow_empty():
-        await asyncio.sleep(0.05)
+        await gate.wait()
         if False:                       # pragma: no cover - 生成器占位
             yield b""
 
     response = await respond_with_stream_start(slow_empty(), terminal)
+    gate.set()
 
     chunks = [chunk async for chunk in response.body_iterator]
     assert chunks == []
