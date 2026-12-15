@@ -56,6 +56,7 @@ from scripts._common import (  # noqa: E402
     print_conclusion,
     sync_hourly_guarded,
     ts_window,
+    validate_state,
 )
 from src.audit.actions import ACTION_STATS_CLEANUP_ORPHAN_DIM  # noqa: E402
 from src.db.conn import Database  # noqa: E402
@@ -151,14 +152,20 @@ def main(argv: list[str] | None = None) -> int:
             "  2. 只用快照只读列出孤儿失败分组：--db <快照>（默认只预览，不清理）\n"
             "  3. 人工确认后，才在快照副本上加 --apply 执行（删汇总并由明细重算）。\n"
             "结论三态与退出码见模块 docstring（empty_dataset exit 3 /\n"
-            "no_matches exit 0 / matches exit 4）。\n"
+            "no_matches exit 0 / matches exit 4；invalid_arg exit 2 由 --state 校验触发）。\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--db", help="SQLite 路径（默认 DATA_DIR/coding2api.sqlite3）")
     parser.add_argument("--apply", action="store_true",
                         help="实际清理（默认只预览，先备份再删）")
+    parser.add_argument("--state",
+                        help="校验结论状态取值（四脚本同口径，含 invalid_arg）")
     args = parser.parse_args(argv)
+    if args.state is not None:
+        state_code = validate_state(args.state)
+        if state_code is not None:
+            return state_code
 
     from src.config import load_settings
 

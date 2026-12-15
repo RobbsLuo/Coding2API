@@ -717,13 +717,14 @@ uv run python scripts/purge_failure_stats.py --db <快照副本> --provider qode
 
 判断口径与 `scripts/purge_failure_stats.py --help` 一致：预览出 `usage_events=0 行` / 「各分组 0 行」只记「**空数据集·无法判定**」（`empty_dataset`，exit 3）——本机空库（或仅含 `log_events` 的备份）只是基线证据，既不是「无需清理」，**也不能当作「已清理」的依据**；快照数据补齐后按同一路径重跑。空库时说明行还会附上 `log_events` 行数：若该表有行而三表全空，说明这份库只写过日志、没写过用量（本机库或只含日志的备份），**不是生产数据**，须由部署方在生产上重新取快照。
 
-四个清理脚本进入判断前都会先做一次只读取证，打印所连库的**绝对路径、文件大小、mtime** 与各表行数（三个删明细的脚本看 `usage_events` / `usage_hourly` / `usage_hourly_dim`，`cleanup_stale_blocked.py` 看 `credential_model_cooldowns`），再给一行三态结论：
+四个清理脚本进入判断前都会先做一次只读取证，打印所连库的**绝对路径、文件大小、mtime** 与各表行数（三个删明细的脚本看 `usage_events` / `usage_hourly` / `usage_hourly_dim`，`cleanup_stale_blocked.py` 看 `credential_model_cooldowns`），再给一行结论（四态）：
 
 | 结论行 | state | exit | 含义 |
 | --- | --- | --- | --- |
 | 无数据·无法判定 | `empty_dataset` | 3 | 三表全空，本机空库证明不了任何清理结论（≠ 脚本故障） |
 | 有数据·无需清理 | `no_matches` | 0 | 有数据，本次条件一行未命中 |
 | 有待清理行 | `matches` | 4 | 有数据且有待删行（预览与 `--apply` 均如此） |
+| 参数取值无效 | `invalid_arg` | 2 | 显式 `--state` 取值非法/无效（四脚本同口径，不抛 IndexError） |
 
 `matches` 用独立退出码而非 0：巡检脚本照旧 `set -e` 就能把「有待清理行」当成需要人工确认的状态，同时不会和空库的 3 混起来。空库与无匹配路径一律不写 `audit_events`。
 

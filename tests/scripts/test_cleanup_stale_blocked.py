@@ -363,6 +363,27 @@ def test_apply_keeps_write_mode_contract(db, tmp_path, capsys):
         "PRAGMA journal_mode").fetchone()[0].lower() == "wal"
 
 
+def test_main_state_flag_shares_common_validation(db, tmp_path, capsys):
+    """`--state` 与另三脚本同口径：合法值继续，invalid_arg/未知值 exit 2 无 traceback。"""
+    conn = db.connect()
+    _credential(conn, "codebuddy")
+    _blocked(conn, "cred_codebuddy", "m-stale")
+    conn.commit()
+    _catalog(tmp_path, {"codebuddy": ["other"]})
+    db_path = Path(db.path)
+    db.close()
+    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path),
+                       "--state", "matches"]) == 4
+    capsys.readouterr()
+    for value in ("invalid_arg", "__no_such_state__"):
+        assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path),
+                           "--state", value]) == 2
+        captured = capsys.readouterr()
+        assert "结论：参数取值无效（invalid_arg，exit 2）" in captured.out
+        assert "Traceback" not in captured.out + captured.err
+        assert "IndexError" not in captured.out + captured.err
+
+
 def test_help_documents_snapshot_then_preview_order(capsys):
     """--help 必须写明「先取快照，再只读预览」的顺序并点名 backup_db.py。"""
     with pytest.raises(SystemExit) as exc:

@@ -247,6 +247,25 @@ def test_cleanup_scripts_audit_actions_are_registered():
                 ACTION_STATS_CLEANUP_ORPHAN_DIM}) == 3
 
 
+def test_validate_state_and_print_conclusion_cover_unknown_state(capsys):
+    """`validate_state` 与 `print_conclusion` 覆盖合法 / invalid_arg / 未知取值三分支。"""
+    assert COMMON.invalid_arg_state(COMMON.STATE_INVALID_ARG) is True
+    assert COMMON.invalid_arg_state(COMMON.STATE_MATCHES) is False
+    for legal in (COMMON.STATE_EMPTY, COMMON.STATE_NO_MATCHES, COMMON.STATE_MATCHES):
+        assert COMMON.validate_state(legal) is None
+    assert COMMON.validate_state(COMMON.STATE_INVALID_ARG) == 2
+    assert "invalid_arg" in capsys.readouterr().out
+    assert COMMON.validate_state("__no_such_state__") == 2
+    out = capsys.readouterr().out
+    assert "__no_such_state__" in out and "Traceback" not in out
+    # 未知结论状态不得抛 IndexError/KeyError：中文报错并落 invalid_arg(exit 2)。
+    assert COMMON.print_conclusion("__no_such_state__") == 2
+    out = capsys.readouterr().out
+    assert "参数取值无效" in out and "invalid_arg，exit 2" in out
+    assert COMMON.print_conclusion(COMMON.STATE_MATCHES) == 4
+    assert "有待清理行" in capsys.readouterr().out
+
+
 def test_empty_dataset_note_distinguishes_log_only_db(tmp_path):
     """空库说明要看 `log_events`：只写过日志的库 ≠ 从没写过任何数据的空文件。
 
