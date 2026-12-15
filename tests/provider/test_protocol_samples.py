@@ -112,16 +112,27 @@ def _builtin_providers() -> list[str]:
     return [name for name in KNOWN_PROVIDERS if name != "generic"]
 
 
-def _has_real_samples(directory) -> bool:
-    """目录内至少有一个非隐藏、非空文件才算「有真实样本」。
+#: 视为真实协议报文的白名单后缀；README.md 等文档与缓存文件不算样本。
+SAMPLE_SUFFIXES = frozenset({".sse", ".json"})
 
-    只判 `is_dir()` 会让空目录、0 字节占位、`.gitkeep` / `.DS_Store` 类文件
-    都抬高覆盖计数，与 P2-8「真实协议样本」的目标相悖。
+
+def _has_real_samples(directory) -> bool:
+    """目录内至少有一个非空、后缀为 `.sse` / `.json` 的报文文件才算「有真实样本」。
+
+    只判 `is_dir()` 会让空目录、0 字节占位、`.gitkeep` / `.DS_Store` 类文件都抬高
+    覆盖计数；文档（如 `gemini_cli/README.md`）与 `__pycache__` 等缓存目录里的
+    非报文文件同样不是抓包样本，与 P2-8「真实协议样本」的目标相悖。
     """
     for path in directory.iterdir():
-        if path.name.startswith("."):
+        if path.name.startswith(".") or path.name == "__pycache__":
             continue
-        if path.is_file() and path.stat().st_size > 0:
+        if path.is_dir():
+            if _has_real_samples(path):
+                return True
+            continue
+        if path.suffix not in SAMPLE_SUFFIXES:
+            continue
+        if path.stat().st_size > 0:
             return True
     return False
 
@@ -237,9 +248,39 @@ def test_empty_or_placeholder_fixture_dir_does_not_count(tmp_path):
     (cached / "__pycache__" / "sample.pyc").write_bytes(b"x")
     assert not _has_real_samples(cached), "__pycache__ 下的缓存文件不是样本"
 
+    zero_json = root / "zero_json"
+    zero_json.mkdir()
+    (zero_json / "error-empty.json").write_bytes(b"")
+    assert not _has_real_samples(zero_json), "0 字节 .json 不算样本"
+
     assert _fixture_providers(root) == set(), "占位目录一律不构成覆盖"
     assert coverage_summary(_fixture_providers(root), set(PENDING)) == (
         0, len(_builtin_providers()))
+
+
+def test_docs_and_cache_do_not_count_as_samples(tmp_path):
+    """README-only / 嵌套缓存 / 非白名单后缀都不算样本，非空 .sse / .json 才算。"""
+    root = tmp_path / "fixtures"
+
+    docs_only = root / "docs_only"
+    (docs_only / "__pycache__").mkdir(parents=True)
+    (docs_only / "README.md").write_text("# 只有文档\n", encoding="utf-8")
+    (docs_only / "__pycache__" / "sample.pyc").write_bytes(b"x")
+    (docs_only / "__pycache__" / "sample.sse").write_bytes(b"data: {}\n")
+    (docs_only / "notes.txt").write_text("not a sample", encoding="utf-8")
+    (docs_only / "sub").mkdir()
+    (docs_only / "sub" / "README.md").write_text("nested doc", encoding="utf-8")
+    assert not _has_real_samples(docs_only), "README.md 与非白名单/缓存文件不算样本"
+
+    with_json = root / "with_json"
+    with_json.mkdir()
+    (with_json / "error-param.json").write_text("{\"code\":1}", encoding="utf-8")
+    assert _has_real_samples(with_json), "非空 .json 算样本"
+
+    with_nested_sse = root / "with_nested_sse"
+    (with_nested_sse / "nested").mkdir(parents=True)
+    (with_nested_sse / "nested" / "chat-basic.sse").write_text("data: {}\n", encoding="utf-8")
+    assert _has_real_samples(with_nested_sse), "嵌套目录里的非空 .sse 算样本"
 
 
 def test_every_builtin_provider_is_covered_or_explicitly_pending():
