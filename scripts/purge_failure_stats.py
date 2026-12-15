@@ -64,9 +64,10 @@ content_rejected` 缺 `--yes` 在打开数据库前就拒绝（语义与旧版�
                                             usage_hourly_dim）全空，本机空库证明
                                             不了任何清理结论
     no_matches     有数据·无需清理  exit 0   有数据，本次条件一行未命中（且取值合法）
-    invalid_arg    参数取值无效      exit 2   开库后校验：--provider 不在库内
-        DISTINCT provider 里，或 --error-type 不在 CONTROLLED_ERROR_TYPES
-        白名单里（拼错就是这一类，绝不能读成「已清理」）；库为空时同样如此
+    invalid_arg    参数取值无效      exit 2   开库后（数据集非空）校验：--provider
+        不在库内 DISTINCT provider 里，或 --error-type 不在
+        CONTROLLED_ERROR_TYPES 白名单里（拼错就是这一类，绝不能读成「已清理」）；
+        库为空时优先报 empty_dataset（exit 3），取值问题降级为说明行
     matches        有待清理行      exit 4   有数据且有待删行（预览与执行均如此）
 每次运行先做只读取证：打印所连库绝对路径、文件大小、mtime 与三表行数，再给
 结论行；空库与无匹配路径一律不写 `audit_events`。
@@ -92,6 +93,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts._common import (  # noqa: E402
     HOUR_TABLES,
+    STATE_EMPTY,
+    STATE_INVALID_ARG,
     audit_detail,
     backup,
     conclusion_state,
@@ -187,7 +190,7 @@ def _known_providers(conn) -> set[str]:
     """库内现有渠道（`SELECT DISTINCT provider`），用作 `--provider` 的校验集。
 
     不硬编码渠道名单：上游新增渠道时脚本不会误判为「参数错」；库为空则集合为空，
-    任何取值都判无效——此时无法证明该渠道存在，不能让巡检拿到「清理干净」。
+    此时 main 优先报 empty_dataset（exit 3），取值问题只作说明行保留（COD-247）。
     """
     return {row[0] for row in conn.execute(
         "SELECT DISTINCT provider FROM usage_events")}
@@ -254,7 +257,8 @@ def main(argv: list[str] | None = None) -> int:
             "  no_matches     有数据·无需清理  exit 0  有数据，本次条件一行未命中\n"
             "  invalid_arg    参数取值无效      exit 2  --provider 不在库内\n"
             "      DISTINCT provider 里，或 --error-type 不在白名单\n"
-            "      （CONTROLLED_ERROR_TYPES）里；拼错即此类，不读成「已清理」\n"
+            "      （CONTROLLED_ERROR_TYPES）里；拼错即此类，不读成「已清理」。\n"
+            "      库为空时优先 empty_dataset（exit 3），取值问题只进说明行\n"
             "  matches        有待清理行      exit 4  有数据且有待删行（预览与\n"
             "      --apply 均如此）\n"
             "预览出「各分组 0 行」/「usage_events=0 行」只记为空数据集·无法判定，\n"
@@ -323,6 +327,18 @@ def main(argv: list[str] | None = None) -> int:
     # 逐字同形、同退出码，巡检会把参数打错读成「失败归因已清理干净」。
     problems = invalid_arg_note(provider=args.provider, error_type=args.error_type,
                                 known_providers=_known_providers(conn))
+    # 空库优先 empty_dataset（COD-247）：没取到数据就谈不上「参数打错」，
+    # --provider 的取值问题降级成说明行，退出码仍是 3，巡检才分得清两种状态。
+    if not any(counts.values()):
+        note = empty_dataset_note(conn, counts)
+        if problems:
+            note = f"{note}；{problems}"
+        database.close()
+        print(f"目标库: {db_path}")
+        print(f"时间基准 now={now}（{time.strftime('%Y-%m-%d %H:%M:%S',
+                                                  time.localtime(now))}）")
+        print("各分组 0 行：本次条件没有命中 ok=0 的失败明细")
+        return print_conclusion(STATE_EMPTY, note)
     if problems:
         database.close()
         return report_invalid_args(problems)

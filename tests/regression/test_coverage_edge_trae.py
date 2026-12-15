@@ -48,15 +48,33 @@ def test_normalized_device_id_keeps_legal_decimal():
         device_id=str(TRAE_DEVICE_ID_MAX))) == str(TRAE_DEVICE_ID_MAX)
 
 
-@pytest.mark.parametrize("raw", ["d" * 32, "0", str(TRAE_DEVICE_ID_MAX + 1), ""])
+@pytest.mark.parametrize("raw", [
+    "d" * 32, "0", str(TRAE_DEVICE_ID_MAX + 1), "",
+    # 非 ASCII 数字：isdigit() 为 True，透传进 X-Device-Id 会让 httpx 抛 UnicodeEncodeError
+    "１２３", "٣", "²", "①",
+    # 纯 ASCII 数字但超长：int() 抛 ValueError，按非法回落派生
+    "1" * 5000,
+])
 def test_normalized_device_id_derives_legal_decimal_for_invalid_raw(raw):
     cred = TraeCredential(uid="u1", access_token="tok", device_id=raw)
     first = _normalized_device_id(cred)
-    assert first.isdigit() and 0 < int(first) <= TRAE_DEVICE_ID_MAX
+    assert first.isascii() and first.isdigit() and 0 < int(first) <= TRAE_DEVICE_ID_MAX
     # 同一凭证派生稳定；不同 uid 派生不同设备号
     assert first == _normalized_device_id(cred)
     assert first != _normalized_device_id(TraeCredential(
         uid="u2", access_token="tok", device_id=raw))
+
+
+@pytest.mark.parametrize("raw", ["１２３", "٣", "²", "①", "1" * 5000])
+def test_solo_headers_device_id_is_ascii_so_request_builds(raw):
+    """非法凭证设备号派生后能直接构造 httpx.Request（不再抛 UnicodeEncodeError/ValueError）。"""
+    from src.provider.trae.client import solo_headers
+
+    headers = solo_headers(TraeCredential(uid="u1", access_token="a", device_id=raw))
+    assert headers["X-Device-Id"].isascii() and headers["X-Device-Id"].isdigit()
+    request = httpx.Request("POST", "http://127.0.0.1/chat", headers=headers,
+                            json={"messages": []})
+    assert request.headers["X-Device-Id"] == headers["X-Device-Id"]
 
 
 def test_normalized_device_id_fallback_seeds_and_empty():
