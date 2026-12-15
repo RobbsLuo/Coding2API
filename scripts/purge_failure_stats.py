@@ -94,7 +94,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts._common import (  # noqa: E402
     HOUR_TABLES,
     STATE_EMPTY,
-    STATE_INVALID_ARG,
     audit_detail,
     backup,
     conclusion_state,
