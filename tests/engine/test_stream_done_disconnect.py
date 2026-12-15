@@ -89,3 +89,55 @@ async def test_disconnect_after_done_is_recorded_as_success():
     assert (row["username"], row["provider"], row["credential_id"]) == (
         "alice", "trae", "c1")
     assert (row["input_tokens"], row["output_tokens"]) == (7, 3)
+
+
+class _EarlyDoneSink:
+    """在收到 CONTENT 时就产出 `[DONE]` 的出口替身。
+
+    `FINISH` 延迟到 `finish()` 收尾后，正常流在产出 `[DONE]` 前上游生成器已
+    结束、`save_success` 已落库，`GeneratorExit` 分支只在「出口提前置位
+    done_sent、但上游流尚未耗尽」时可达（例如框架在结束帧前断开）。
+    """
+
+    def __init__(self) -> None:
+        self.usage: Usage | None = None
+        self.done_sent = False
+
+    def translate(self, event: Event):
+        if event.kind is EventKind.USAGE:
+            self.usage = event.usage
+        if event.kind is EventKind.FINISH:
+            self.done_sent = True
+            return iter([b"data: [DONE]\n\n"])
+        return iter(())
+
+    def finish(self):
+        return iter(())
+
+    def error_frame(self, message: str, code: str) -> bytes:  # pragma: no cover - 本用例不调用
+        raise AssertionError("error_frame 不该被调用")
+
+    def keepalive(self) -> bytes:  # pragma: no cover - 本用例不调用
+        raise AssertionError("keepalive 不该被调用")
+
+
+async def test_disconnect_with_done_sent_before_stream_end_is_recorded_as_success():
+    """出口已置位 done_sent 时断开：GeneratorExit 分支仍按成功记账。"""
+    credentials = _Credentials()
+    stats = _Stats()
+    executor = Executor(ExecutorDeps(providers={"trae": _Provider()},
+                                     credentials=credentials,
+                                     scheduler=Scheduler(), stats=stats))
+
+    stream = executor.stream(_request(), username="alice",
+                             translator=_EarlyDoneSink())
+    frame = await anext(stream)
+    assert b"[DONE]" in frame
+    await stream.aclose()
+
+    assert credentials.successes == ["c1"]
+    assert len(stats.rows) == 1
+    row = stats.rows[0]
+    assert row["ok"] is True
+    assert "error_type" not in row
+    assert (row["input_tokens"], row["output_tokens"]) == (7, 3)

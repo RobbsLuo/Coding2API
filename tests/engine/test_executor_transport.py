@@ -111,11 +111,10 @@ def test_is_network_error_includes_proxy_error():
     assert _is_network_error(wrapped) is True
 
 
-async def test_stream_rotates_on_connect_error_without_cooling(repo):
-    """首个凭证 ConnectError（本机 DNS/建连失败）→ 换号成功，但不冷却凭证。
+async def test_stream_reopens_same_credential_on_connect_error_without_cooling(repo):
+    """首个凭证 ConnectError（本机 DNS/建连失败）→ 同号重开成功，不冷却凭证。
 
-    网络故障不是账号的问题；旧行为按 SOFT 冷却，会让一次 DNS 抖动冷却整池
-    健康号（2026-11-05 睡眠唤醒后实测）。仍然换号重试，所以第二个号能成功。
+    网络故障不是账号的问题；重开复用同一号（保前缀缓存），不冷却、不累计。
     """
     credentials, _db = repo
     # 选号在健康度/余额都相同时按 credential_id 兜底排序，先选哪张不固定：
@@ -135,7 +134,7 @@ async def test_stream_rotates_on_connect_error_without_cooling(repo):
     failed = next(c for c in credentials.candidates() if c.credential_id == failed_id)
     assert failed.err_count == 0
     assert failed.cooling_until is None
-    assert provider.tokens[1] != provider.tokens[0]
+    assert provider.tokens[1] == provider.tokens[0]      # 同号重开，不是换号
 
 
 async def test_stream_all_write_timeout_ends_with_no_healthy_credential(repo):
@@ -149,7 +148,8 @@ async def test_stream_all_write_timeout_ends_with_no_healthy_credential(repo):
     frames = [frame async for frame in executor.stream(stream_request())]
     joined = b"".join(frames)
 
-    assert provider.calls == 2
+    # 第一张：原调用 + 同号重开（每链项一次）→ 冷却；第二张直接冷却 → 503
+    assert provider.calls == 3
     assert b"no_healthy_credential" in joined
     assert b"internal_error" not in joined
     assert SSE_DONE not in frames[-1:]
@@ -198,10 +198,11 @@ def test_ssl_error_is_not_httpx_transport_error():
     assert not isinstance(_ssl_record_layer_failure(), httpx.TransportError)
 
 
-async def test_stream_rotates_and_cools_on_ssl_error(repo):
-    """TLS 中断 → 换号重试（不是 internal_error），失败的那张进 SOFT 冷却。"""
+async def test_stream_reopens_same_credential_and_does_not_cool_on_ssl_error(repo):
+    """TLS 中断（未出帧）→ 同号重开重试，不冷却凭证。"""
     credentials, _db = repo
-    ids = {token: add_credential(credentials, token) for token in ("first", "second")}
+    add_credential(credentials, "a")
+    add_credential(credentials, "b")
     executor, provider = build_executor(
         credentials, [[_ssl_record_layer_failure()], TRAE_GOOD])
 
@@ -212,8 +213,8 @@ async def test_stream_rotates_and_cools_on_ssl_error(repo):
     assert frames[-1] == SSE_DONE
     assert b'"hi"' in joined
     assert b"internal_error" not in joined
-    failed_id = ids[provider.tokens[0]]
-    assert cooled_ids(credentials) == {failed_id}
+    assert provider.tokens[1] == provider.tokens[0]
+    assert cooled_ids(credentials) == set()
 
 
 async def test_stream_all_ssl_errors_end_with_no_healthy_credential(repo):
@@ -227,7 +228,8 @@ async def test_stream_all_ssl_errors_end_with_no_healthy_credential(repo):
     frames = [frame async for frame in executor.stream(stream_request())]
     joined = b"".join(frames)
 
-    assert provider.calls == 2
+    # 第一张：原调用 + 同号重开（每链项一次）→ 冷却；第二张直接冷却 → 503
+    assert provider.calls == 3
     assert b"no_healthy_credential" in joined
     assert b"internal_error" not in joined
 

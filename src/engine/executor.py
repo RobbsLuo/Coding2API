@@ -1389,6 +1389,9 @@ class Executor:
                 # 走到第二项及以后 = 本次请求用了 fallback 兼容组：响应头
                 # X-Upstream-Degraded 据此为 true（见 webapp/upstream_headers.py）
                 _note_upstream_degraded()
+            # 「首字前同号重开一次」预算按链项重置：上一链项用掉重开机会，
+            # 不能让下一链项（不同模型）失去自己的保前缀缓存重开。
+            state.reopen_retried = False
             # 每个链项一个「请求 × 模型」候选快照作用域：同模型内的选号 / 等待
             # 续上 / 成因拆解 / 归因复用同一份只读快照，不再逐次全表读库（P2-17）。
             with self._request_scope(attempt.model):
@@ -1590,6 +1593,8 @@ class Executor:
             broke_out = False
             empty_final = False
             queued_wait: float | None = None
+            reopen_pending = False
+            reopen_blocked = False
             try:
                 while True:
                     event = await self._next_event(reader, state, emitted)
@@ -1637,7 +1642,10 @@ class Executor:
                                 queued_wait = plan.wait
                                 broke_out = True
                                 break
+                            # 排队轮次耗尽/已出帧：按原逻辑降级 SOFT，不触发首字前
+                            # 同号重开（否则排队分支优先级被重开抢走，多打一次上游）。
                             kind = ErrKind.SOFT
+                            reopen_blocked = True
                         if kind in REJECT_KINDS:
                             # 推理档位被拒：原号降一档重试一次（不换号、不冷却）。
                             # 上游拒绝的是档位而不是凭证或模型，换号再撞只会
@@ -1679,6 +1687,19 @@ class Executor:
                             last_kind = routing.last_kind
                             broke_out = True
                             break
+                        wrapped_stream_error = UpstreamStreamError(event)
+                        if (not reopen_blocked and _can_reopen_same_account(
+                                wrapped_stream_error, kind, emitted, state)):
+                            state.reopen_retried = True
+                            reopen_pending = True
+                            logger.warning(
+                                "上游 %s 首字前错误（凭证 %s，kind=%s）"
+                                "——同号重开一次（保前缀缓存）",
+                                provider_id, credential_id, kind)
+                            pinned = (credential_id, credential_data)
+                            last_error, last_kind = wrapped_stream_error, kind
+                            broke_out = True
+                            break
                         logger.warning(
                             "上游 %s 流内错误（凭证 %s，kind=%s）: code=%s %s",
                             provider_id, credential_id, kind,
@@ -1686,7 +1707,7 @@ class Executor:
                         attributed = self._note_upstream_error(
                             credential_id, kind, provider_id, target.model, event,
                             username=state.username, started=state.started) or attributed
-                        last_error = UpstreamStreamError(event)
+                        last_error = wrapped_stream_error
                         broke_out = True
                         break
                     if event.kind is EventKind.FINISH:
@@ -1852,6 +1873,18 @@ class Executor:
                         # RESTRICTED / ENDPOINT：跳过整个渠道（见 _route_kind）
                         attributed = routing.attributed
                         last_error, last_kind = routing.last_error, routing.last_kind
+                    elif _can_reopen_same_account(error, kind, emitted, state):
+                        # 首字前链路瞬态：先在**同一凭证**上重开一次（保前缀缓存）。
+                        # 不冷却、不换号、不记失败明细；仍失败才落回下面的常规
+                        # 冷却+换号路径（reopen_retried 已置位，不会再重复）。
+                        state.reopen_retried = True
+                        reopen_pending = True
+                        logger.warning(
+                            "上游 %s 首字前错误（凭证 %s，kind=%s）"
+                            "——同号重开一次（保前缀缓存）",
+                            provider_id, credential_id, kind)
+                        pinned = (credential_id, credential_data)
+                        last_error, last_kind = error, kind
                     else:
                         logger.warning("上游 %s 错误（凭证 %s，kind=%s）: %s",
                                        provider_id, credential_id, kind,
@@ -1877,6 +1910,11 @@ class Executor:
                     yield state.translator.error_frame(message, "invalid_request")
                     return
                 raise ContentRejected(message)
+            if reopen_pending:
+                # 已释放租约并关闭上游流；回到 while 顶部用 pinned 在当前
+                # 凭证上重开，target 保持不变（不换模型），deadline 在重建
+                # reader 时清空（首事件超时重新计时）。
+                continue
             if queued_wait is not None:
                 # 在租约与上游流都释放**之后**才等：等待期间不占并发名额，
                 # 也不让上游连接白挂着。等完回到 while 顶部用 `pinned` 重开。
@@ -3749,6 +3787,29 @@ class Executor:
         """冷却表登记的模型名：用上游原始名（与 provider 实际调用的名字一致）。"""
         return self._upstream_model(provider_id, model)
 
+def _can_reopen_same_account(error: Exception | None, kind: ErrKind | None,
+                             emitted: bool, state: _StreamState) -> bool:
+    """首字前同号重开一次（保前缀缓存）的判定。
+
+    只在尚未向客户端写出任何帧时放行：已出帧绝不能重开（半截输出不可回滚）。
+    每链项只有一次预算（`state.reopen_retried`）。仅认可安全重试的链路瞬态：
+    - `_StreamTimeout` 仅限 `first_event`（尚未出帧重新计时重开；`idle` 属于
+      已出帧语义，绝不放行）；
+    - 其它 SOFT / NETWORK 异常（429 等软失败、传输层瞬态、本机 DNS/连接失败）。
+    内容拒绝 / 无效请求 / 排队 / DEAD / RESTRICTED / ENDPOINT / INVALID 等原有
+    分支优先级在此函数之前，不能误判成同号重开。
+    """
+    if emitted or state.reopen_retried:
+        return False
+    if isinstance(error, InvalidRequest):
+        return False
+    if error is not None and _content_rejection_reason(error) is not None:
+        return False
+    if isinstance(error, _StreamTimeout):
+        return error.phase == "first_event"
+    return kind in (ErrKind.SOFT, ErrKind.NETWORK)
+
+
 @dataclass(slots=True)
 class _StreamState:
     """流式轮换过程中需要跨尝试保留的状态（统计用）。"""
@@ -3778,6 +3839,8 @@ class _StreamState:
     saw_output: bool = False
     # 「收下请求却零输出」已同号重试过（每链项只重试一次，见 `_stream_loop`）
     empty_retried: bool = False
+    # 首字前链路瞬态已同号重开过（每链项只重开一次，与 empty_retried 分开计数）
+    reopen_retried: bool = False
 
     def mark_first_byte(self) -> None:
         if self._first_byte_at is None:

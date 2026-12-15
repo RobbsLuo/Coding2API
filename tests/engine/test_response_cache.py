@@ -292,11 +292,9 @@ async def test_stream_error_response_is_not_cached(repo, key_ctx):
 
 
 async def test_stream_hit_finishes_a_sink_that_does_not_close_on_finish(repo, key_ctx):
-    """命中重放时，若出口的 translate(FINISH) 不自带收尾，`finish()` 必须补上。
+    """命中重放时，即使 translate(FINISH) 只记录挂起状态，`finish()` 也必须补上。
 
-    默认 chat 出口的 `translate(FINISH)` 会顺手写 `[DONE]`（`finish()` 空转），
-    但 `/v1/responses` 这类注入的 sink 由调用方持有、可能只在 `finish()` 收尾；
-    命中重放若漏掉这一层，客户端会一直等终帧。
+    各出口都在 `finish()` 统一收尾；命中重放若漏掉这一层，客户端会一直等终帧。
     """
     executor, streaming = _executor(
         repo, ResponseCache(enabled=True, ttl_seconds=60, max_entries=8), _Collector())
