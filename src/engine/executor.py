@@ -181,12 +181,17 @@ class ContentRejected(InvalidRequest):
     """
 
 
-# 内容拒绝的识别范围：只认 CodeBuddy 的 HTTP 403 + 11128。该码是上游
-# 「渠道/内容风控」（`Illegal API invocation from an unapproved channel`），
-# 400 形态也被它同时使用；这里只在 403 上拦截——403 在 CodeBuddy 分类里
-# 原本会落 DEAD（硬禁用整池号），必须抢在换号/冷却之前。其余渠道的 403
-# （lingxi 归 SOFT 等）没有已核实的内容拒绝语义，保持原分类不动。
-CONTENT_REJECTION_CODES = frozenset({11128})
+# 内容拒绝的识别范围：
+# - CodeBuddy 11128：HTTP 403 + `Illegal API invocation from an unapproved
+#   channel`（400 形态也同码，但只在 403 上拦截——403 在 CodeBuddy 分类里原本
+#   会落 DEAD 硬禁用整池号，必须抢先识别；400 保持原请求级分类）。
+# - CodeArts 81011：内容安全拒答（`InferHub.ModelArts.81011.403`），HTTP 通常
+#   是 403，流内错误事件也会携带该码。
+# 其余渠道的 403（lingxi 归 SOFT 等）没有已核实的内容拒绝语义，保持原分类。
+CONTENT_REJECTION_CODES = frozenset({11128, 81011})
+_CONTENT_REJECTION_CODE_RE = re.compile(
+    r"(?<!\d)(?:" + "|".join(str(code) for code in sorted(CONTENT_REJECTION_CODES))
+    + r")(?!\d)")
 
 
 @dataclass
@@ -1384,6 +1389,9 @@ class Executor:
                 # 走到第二项及以后 = 本次请求用了 fallback 兼容组：响应头
                 # X-Upstream-Degraded 据此为 true（见 webapp/upstream_headers.py）
                 _note_upstream_degraded()
+            # 「首字前同号重开一次」预算按链项重置：上一链项用掉重开机会，
+            # 不能让下一链项（不同模型）失去自己的保前缀缓存重开。
+            state.reopen_retried = False
             # 每个链项一个「请求 × 模型」候选快照作用域：同模型内的选号 / 等待
             # 续上 / 成因拆解 / 归因复用同一份只读快照，不再逐次全表读库（P2-17）。
             with self._request_scope(attempt.model):
@@ -1585,6 +1593,8 @@ class Executor:
             broke_out = False
             empty_final = False
             queued_wait: float | None = None
+            reopen_pending = False
+            reopen_blocked = False
             try:
                 while True:
                     event = await self._next_event(reader, state, emitted)
@@ -1632,7 +1642,10 @@ class Executor:
                                 queued_wait = plan.wait
                                 broke_out = True
                                 break
+                            # 排队轮次耗尽/已出帧：按原逻辑降级 SOFT，不触发首字前
+                            # 同号重开（否则排队分支优先级被重开抢走，多打一次上游）。
                             kind = ErrKind.SOFT
+                            reopen_blocked = True
                         if kind in REJECT_KINDS:
                             # 推理档位被拒：原号降一档重试一次（不换号、不冷却）。
                             # 上游拒绝的是档位而不是凭证或模型，换号再撞只会
@@ -1674,6 +1687,19 @@ class Executor:
                             last_kind = routing.last_kind
                             broke_out = True
                             break
+                        wrapped_stream_error = UpstreamStreamError(event)
+                        if (not reopen_blocked and _can_reopen_same_account(
+                                wrapped_stream_error, kind, emitted, state)):
+                            state.reopen_retried = True
+                            reopen_pending = True
+                            logger.warning(
+                                "上游 %s 首字前错误（凭证 %s，kind=%s）"
+                                "——同号重开一次（保前缀缓存）",
+                                provider_id, credential_id, kind)
+                            pinned = (credential_id, credential_data)
+                            last_error, last_kind = wrapped_stream_error, kind
+                            broke_out = True
+                            break
                         logger.warning(
                             "上游 %s 流内错误（凭证 %s，kind=%s）: code=%s %s",
                             provider_id, credential_id, kind,
@@ -1681,7 +1707,7 @@ class Executor:
                         attributed = self._note_upstream_error(
                             credential_id, kind, provider_id, target.model, event,
                             username=state.username, started=state.started) or attributed
-                        last_error = UpstreamStreamError(event)
+                        last_error = wrapped_stream_error
                         broke_out = True
                         break
                     if event.kind is EventKind.FINISH:
@@ -1694,11 +1720,12 @@ class Executor:
                     # 工具调用 / 用量。此前会落成 `ok=True`（健康度不降、成功率
                     # 虚高），客户端只看到空回复。
                     #
-                    # **必须在把 FINISH 交给 translator 之前判**：`translate(FINISH)`
-                    # 会立刻写出收尾帧与 `[DONE]`（`_close`），之后重试就会对同一
-                    # 个客户端重复发 `[DONE]`。这里不罚号（不是账号的错）、不换号
-                    # （同号重试才能判断是不是偶发），每个链项重试一次；仍空则按
-                    # 失败留痕 `empty_output`（受控统计类型，零冷却）。
+                    # **必须在把 FINISH 交给 translator 之前判**：重试时不能把
+                    # 这次尝试的 FINISH 留给 translator（否则会记录挂起的收尾
+                    # 状态，重试后的响应可能混入上一次的终态语义）。这里不罚号
+                    # （不是账号的错）、不换号（同号重试才能判断是不是偶发），
+                    # 每个链项重试一次；仍空则按失败留痕 `empty_output`（受控统计
+                    # 类型，零冷却）。
                     if (event.kind is EventKind.FINISH and not state.saw_output
                             and not state.empty_retried):
                         state.empty_retried = True
@@ -1738,6 +1765,11 @@ class Executor:
                     if empty_final:
                         self._record_empty_output(
                             target, state, provider_id, credential_id)
+                        # FINISH 现在只记录挂起原因、不立即成帧，仍必须走 finish()
+                        # 给客户端补终态帧，否则会挂住等 [DONE]。
+                        for frame in state.translator.finish():
+                            emitted = True
+                            yield frame
                         return
                     truncated = not state.saw_finish
                     if truncated:
@@ -1758,6 +1790,10 @@ class Executor:
                         yield frame
                     return
             except Exception as error:  # noqa: BLE001 - 统一转为冷却或上抛
+                if isinstance(error, InvalidRequest):
+                    # 渠道出站组装阶段的本地请求校验（如 CodeArts 图片超限）：
+                    # 未发上游、不冷却，直接以原可行动文案 400 收尾。
+                    raise _ModelExhausted(str(error), "invalid_request") from None
                 reason = _content_rejection_reason(error)
                 if reason is not None:
                     # 内容拒绝：不进入任何冷却/换号分支（见 `_record_content_rejection`）。
@@ -1837,6 +1873,18 @@ class Executor:
                         # RESTRICTED / ENDPOINT：跳过整个渠道（见 _route_kind）
                         attributed = routing.attributed
                         last_error, last_kind = routing.last_error, routing.last_kind
+                    elif _can_reopen_same_account(error, kind, emitted, state):
+                        # 首字前链路瞬态：先在**同一凭证**上重开一次（保前缀缓存）。
+                        # 不冷却、不换号、不记失败明细；仍失败才落回下面的常规
+                        # 冷却+换号路径（reopen_retried 已置位，不会再重复）。
+                        state.reopen_retried = True
+                        reopen_pending = True
+                        logger.warning(
+                            "上游 %s 首字前错误（凭证 %s，kind=%s）"
+                            "——同号重开一次（保前缀缓存）",
+                            provider_id, credential_id, kind)
+                        pinned = (credential_id, credential_data)
+                        last_error, last_kind = error, kind
                     else:
                         logger.warning("上游 %s 错误（凭证 %s，kind=%s）: %s",
                                        provider_id, credential_id, kind,
@@ -1862,6 +1910,11 @@ class Executor:
                     yield state.translator.error_frame(message, "invalid_request")
                     return
                 raise ContentRejected(message)
+            if reopen_pending:
+                # 已释放租约并关闭上游流；回到 while 顶部用 pinned 在当前
+                # 凭证上重开，target 保持不变（不换模型），deadline 在重建
+                # reader 时清空（首事件超时重新计时）。
+                continue
             if queued_wait is not None:
                 # 在租约与上游流都释放**之后**才等：等待期间不占并发名额，
                 # 也不让上游连接白挂着。等完回到 while 顶部用 `pinned` 重开。
@@ -2676,6 +2729,10 @@ class Executor:
                     error_message=(f"upstream complete exceeded "
                                    f"{overflow.limit} events")))
             except Exception as error:  # noqa: BLE001
+                if isinstance(error, InvalidRequest):
+                    # 渠道出站组装阶段的本地请求校验（如 CodeArts 图片超限）：
+                    # 不冷却、不记未归类失败，原样上抛 400 由上层保留可行动文案。
+                    raise
                 reason = _content_rejection_reason(error)
                 if reason is not None:
                     # 内容拒绝：不换号、不冷却、不转回退模型（见 `_record_content_rejection`）。
@@ -3730,6 +3787,29 @@ class Executor:
         """冷却表登记的模型名：用上游原始名（与 provider 实际调用的名字一致）。"""
         return self._upstream_model(provider_id, model)
 
+def _can_reopen_same_account(error: Exception | None, kind: ErrKind | None,
+                             emitted: bool, state: _StreamState) -> bool:
+    """首字前同号重开一次（保前缀缓存）的判定。
+
+    只在尚未向客户端写出任何帧时放行：已出帧绝不能重开（半截输出不可回滚）。
+    每链项只有一次预算（`state.reopen_retried`）。仅认可安全重试的链路瞬态：
+    - `_StreamTimeout` 仅限 `first_event`（尚未出帧重新计时重开；`idle` 属于
+      已出帧语义，绝不放行）；
+    - 其它 SOFT / NETWORK 异常（429 等软失败、传输层瞬态、本机 DNS/连接失败）。
+    内容拒绝 / 无效请求 / 排队 / DEAD / RESTRICTED / ENDPOINT / INVALID 等原有
+    分支优先级在此函数之前，不能误判成同号重开。
+    """
+    if emitted or state.reopen_retried:
+        return False
+    if isinstance(error, InvalidRequest):
+        return False
+    if error is not None and _content_rejection_reason(error) is not None:
+        return False
+    if isinstance(error, _StreamTimeout):
+        return error.phase == "first_event"
+    return kind in (ErrKind.SOFT, ErrKind.NETWORK)
+
+
 @dataclass(slots=True)
 class _StreamState:
     """流式轮换过程中需要跨尝试保留的状态（统计用）。"""
@@ -3759,6 +3839,8 @@ class _StreamState:
     saw_output: bool = False
     # 「收下请求却零输出」已同号重试过（每链项只重试一次，见 `_stream_loop`）
     empty_retried: bool = False
+    # 首字前链路瞬态已同号重开过（每链项只重开一次，与 empty_retried 分开计数）
+    reopen_retried: bool = False
 
     def mark_first_byte(self) -> None:
         if self._first_byte_at is None:
@@ -3908,41 +3990,60 @@ _PROTOCOL_VIOLATION_ERRORS: tuple[type[BaseException], ...] = (
 )
 
 
-def _event_content_rejection(event: Event) -> bool:
-    """流内 error 事件是不是可识别的内容拒绝（无 HTTP 状态，按业务码认）。
+def _rejection_codes_in_text(text: str) -> set[int]:
+    """从任意错误文本里提取内容拒绝码（数字边界收紧，避免请求 id 误命中）。"""
+    return {int(match.group(0)) for match in _CONTENT_REJECTION_CODE_RE.finditer(text)}
 
-    与 HTTP 形态的差别：流内没有 403 可供区分，11128 就是上游点名的
-    「渠道/内容风控」；400 形态在 CodeBuddy 里同码同源，一并归内容拒绝。
+
+def _rejection_codes_from_event(event: Event) -> set[int]:
+    """error 事件的业务码（int/字符串）与文案里可能携带的内容拒绝码。"""
+    codes: set[int] = set()
+    error_code = event.error_code
+    if error_code is not None:
+        parsed = _business_code(error_code)
+        if parsed is not None:
+            codes.add(parsed)
+        if isinstance(error_code, str):
+            codes |= _rejection_codes_in_text(error_code)
+    message = event.error_message
+    if isinstance(message, str):
+        codes |= _rejection_codes_in_text(message)
+    return codes
+
+
+def _event_content_rejection(event: Event) -> bool:
+    """流内 error 事件是不是可识别的内容拒绝（无 HTTP 状态，按业务码/文案认）。
+
+    CodeBuddy 11128 由 `error_code` 识别；CodeArts 81011 的 `Event.error_code`
+    为 None，原始业务码（`InferHub.ModelArts.81011.403`）在 `error_message`
+    里，故两处都要看。
     """
-    parsed = _business_code(event.error_code)
-    return parsed is not None and parsed in CONTENT_REJECTION_CODES
+    return bool(_rejection_codes_from_event(event) & CONTENT_REJECTION_CODES)
 
 
 def _content_rejection_reason(error: Exception) -> str | None:
     """错误是否可识别为「上游内容/渠道风控拒绝」；是则返回脱敏标识。
 
-    只认 CodeBuddy 11128：
-    - HTTP 形态必须带 `status == 403`（400 + 11128 也被上游当请求级错误，
-      但语义混杂着普通参数问题，保持原分类）；403 在 CodeBuddy 里原本落
-      `DEAD`，必须抢在硬禁用之前识别。
-    - 流内形态（`UpstreamStreamError.event.error_code`）没有 HTTP 状态，
-      该码本身就是上游点名的拒绝，直接认可。
+    覆盖 CodeBuddy 11128 与 CodeArts 81011：
+    - HTTP 形态必须带 `status == 403`（其余状态保持原分类）；403 在这两家
+      分类里原本会落 `DEAD` 硬禁用，必须抢在硬禁用之前识别。体里的数字码
+      既可能是 `"code": N`，也可能是字符串业务码（`ModelArts.81011.403`）。
+    - 流内形态（`UpstreamStreamError.event`）没有 HTTP 状态，业务码在
+      `error_code` 或 `error_message` 中，直接认可。
 
     其余渠道的 403（lingxi → SOFT 等）没有已核实的内容拒绝语义，返回 None
     保持原分类——宁可漏判让一次普通失败走旧路径，也不误冻结整家渠道。
     """
     event = getattr(error, "event", None)
     codes: set[int] = set()
-    event_code = getattr(event, "error_code", None) if event is not None else None
-    if event_code is not None:
-        parsed = _business_code(event_code)
-        if parsed is not None:
-            codes.add(parsed)
+    if event is not None:
+        codes |= _rejection_codes_from_event(event)
     body = getattr(error, "body", None)
     if isinstance(body, (bytes, bytearray)):
-        codes |= business_codes(body.decode("utf-8", errors="replace"))
+        text = body.decode("utf-8", errors="replace")
+        codes |= business_codes(text) | _rejection_codes_in_text(text)
     elif isinstance(body, str):
-        codes |= business_codes(body)
+        codes |= business_codes(body) | _rejection_codes_in_text(body)
     status = getattr(error, "status", None)
     if status is not None and status != 403:
         return None

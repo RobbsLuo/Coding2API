@@ -295,6 +295,8 @@ def test_record_payload_skips_tool_call_turns():
     turn.attach(_request([{"role": "user", "content": "hi"}]), None)
     turn.record_payload({"id": "resp_1", "output": [
         {"type": "function_call", "name": "f"}] + _text_output("x")})
+    turn.record_payload({"id": "resp_2", "output": [
+        {"type": "custom_tool_call", "name": "apply_patch"}] + _text_output("y")})
     assert repo.puts == []
 
 

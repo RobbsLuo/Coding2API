@@ -34,6 +34,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from ...compat.openai.request import InvalidRequest
 from ...provider import base
 from ...provider.base import (
     ErrKind,
@@ -128,6 +129,72 @@ def request_path(url: str) -> tuple[str, str]:
 # 客户端以为整条渠道不可用（判「参数无效」跳过）。取不到目录时也用这个值：
 # 它同时是全量内置模型的最小与最大值。
 MAX_OUTPUT_TOKENS = 65536
+# 上游请求体上限约 10MB；超过后 gateway 直接 413，请求因图片过大在客户端
+# 看到的是不可行动的 413。这里预留 0.5MB 给 JSON 信封/其它字段，按 **base64
+# 文本字节总量**（含 data URL 里 `base64,` 之后的部分，不是解码后的图片字节）
+# 统计；渠道入站协议（chat / Anthropic / Responses）都已归一成 `image_url`。
+MAX_IMAGE_BASE64_BYTES = int(9.5 * 1024 * 1024)
+
+
+def _image_url_of(part: dict[str, Any]) -> str | None:
+    """记录里的图片地址：归一后的 `image_url`（dict.url）或 Responses 原形。"""
+    kind = part.get("type")
+    raw = part.get("image_url")
+    if kind == "image_url":
+        if not isinstance(raw, dict):
+            return None
+        url = raw.get("url")
+        return url if isinstance(url, str) else None
+    if kind == "input_image":
+        return raw if isinstance(raw, str) else None
+    return None
+
+
+def _base64_data_bytes(url: str) -> int:
+    """data URL 中 base64 段的字节数；http(s) URL 或非法形态计 0。"""
+    header, sep, data = url.partition(",")
+    if not sep:
+        return 0
+    lowered = header.lower()
+    if not lowered.startswith("data:") or ";base64" not in lowered:
+        return 0
+    return len(data.encode("utf-8"))
+
+
+def image_base64_bytes(payload: dict[str, Any]) -> int:
+    """统计载荷中所有图片 data URL 的 base64 文本字节总量（纯函数）。"""
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return 0
+    total = 0
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            url = _image_url_of(part)
+            if url is None:
+                continue
+            total += _base64_data_bytes(url)
+    return total
+
+
+def validate_image_size(payload: dict[str, Any]) -> None:
+    """图片 base64 总量超 9.5 MiB 时本地 400（不发上游、不冷却账号）。
+
+    文案给出可行动动作（压缩图片 / 减少图片数量），避免上游 gateway 的笼统
+    413 让客户端无从下手。
+    """
+    total = image_base64_bytes(payload)
+    if total > MAX_IMAGE_BASE64_BYTES:
+        raise InvalidRequest(
+            f"image payload too large for CodeArts: {total} base64 bytes exceeds "
+            f"{MAX_IMAGE_BASE64_BYTES} bytes (9.5 MiB); compress images or "
+            "reduce the number of images（请压缩图片或减少图片数量）")
 
 
 def prepare_body(payload: dict[str, Any], model: str, *,
@@ -195,6 +262,7 @@ def prepare_body(payload: dict[str, Any], model: str, *,
         value = body.get(key)
         if isinstance(value, int) and not isinstance(value, bool):
             body[key] = min(value, MAX_OUTPUT_TOKENS)
+    validate_image_size(body)
     return body
 
 

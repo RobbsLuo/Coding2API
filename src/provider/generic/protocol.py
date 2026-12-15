@@ -59,15 +59,72 @@ def _int_or_none(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _system_text(content: Any) -> str:
-    """system 消息内容 → 单个字符串（字符串或 text 块数组都接受）。"""
+#: Anthropic thinking 块的占位签名：上游响应的 signature 在兼容层不落库，
+#: 但多轮请求回灌历史 assistant 时必须带 thinking + signature 块。与
+#: `compat/anthropic/response.py` 的 `_THINKING_SIGNATURE` 保持同一字面量。
+_THINKING_SIGNATURE = "coding2api"
+
+
+def _system_blocks(content: Any) -> list[dict[str, Any]]:
+    """system 内容 → Anthropic text 块数组（保留每块的 `cache_control`）。"""
     if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "".join(
-            block["text"] for block in content
-            if isinstance(block, dict) and isinstance(block.get("text"), str))
-    return ""
+        return [{"type": "text", "text": content}] if content else []
+    if not isinstance(content, list):
+        return []
+    blocks: list[dict[str, Any]] = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        text = block.get("text")
+        if not isinstance(text, str):
+            continue
+        marker = block.get("cache_control")
+        if not text and marker is None:
+            continue
+        item: dict[str, Any] = {"type": "text", "text": text}
+        if marker is not None:
+            item["cache_control"] = marker
+        blocks.append(item)
+    return blocks
+
+
+def _system_content(content: Any) -> str | list[dict[str, Any]] | None:
+    """单条 system 内容：无标记折成字符串；有标记保留块数组。"""
+    blocks = _system_blocks(content)
+    if not blocks:
+        return None
+    if any("cache_control" in block for block in blocks):
+        return blocks
+    return "".join(block["text"] for block in blocks)
+
+
+def _combine_system(contents: list[Any]) -> str | list[dict[str, Any]] | None:
+    """开头连续 system 内容合并（无标记仍是换行拼接的字符串）。
+
+    只有非空消息才参与；带 `cache_control` 时保留块数组，消息边界补一个
+    换行 text 块，保持旧行为的文本分隔。
+    """
+    groups = [_system_blocks(content) for content in contents]
+    nonempty = [blocks for blocks in groups if blocks]
+    if not nonempty:
+        return None
+    if any("cache_control" in block for blocks in nonempty for block in blocks):
+        combined: list[dict[str, Any]] = []
+        for blocks in nonempty:
+            if combined:
+                combined.append({"type": "text", "text": "\n"})
+            combined.extend(blocks)
+        return combined
+    return "\n".join("".join(block["text"] for block in blocks) for blocks in nonempty)
+
+
+def _thinking_block(item: dict[str, Any]) -> dict[str, Any] | None:
+    """assistant 的 `reasoning_content` → Anthropic `thinking` 块。"""
+    reasoning = item.get("reasoning_content")
+    if isinstance(reasoning, str) and reasoning:
+        return {"type": "thinking", "thinking": reasoning,
+                "signature": _THINKING_SIGNATURE}
+    return None
 
 
 def _image_block(value: Any) -> dict[str, Any] | None:
@@ -98,14 +155,31 @@ def _content_blocks(content: Any) -> list[dict[str, Any]]:
         if not isinstance(part, dict):
             continue
         kind = part.get("type")
+        marker = part.get("cache_control")
         if kind == "text":
             text = part.get("text")
-            if isinstance(text, str) and text:
-                blocks.append({"type": "text", "text": text})
+            if isinstance(text, str) and (text or marker is not None):
+                block: dict[str, Any] = {"type": "text", "text": text}
+                if marker is not None:
+                    block["cache_control"] = marker
+                blocks.append(block)
         elif kind == "image_url":
             image = _image_block(part.get("image_url"))
             if image is not None:
+                if marker is not None:
+                    image["cache_control"] = marker
                 blocks.append(image)
+    return blocks
+
+
+def _tool_result_content(content: Any) -> str | list[dict[str, Any]]:
+    """tool 消息内容：纯文本保持字符串；含图片/标记时用内容块数组。"""
+    blocks = _content_blocks(content)
+    if not blocks:
+        return ""
+    if all(block["type"] == "text" for block in blocks) and not any(
+            "cache_control" in block for block in blocks):
+        return "".join(block["text"] for block in blocks)
     return blocks
 
 
@@ -139,12 +213,16 @@ def _tool_use_blocks(tool_calls: Any) -> list[dict[str, Any]]:
         name = function.get("name")
         if not isinstance(name, str) or not name:
             continue
-        blocks.append({
+        block: dict[str, Any] = {
             "type": "tool_use",
             "id": str(call.get("id") or "call"),
             "name": name,
             "input": _tool_input(function.get("arguments")),
-        })
+        }
+        marker = call.get("cache_control")
+        if marker is not None:
+            block["cache_control"] = marker
+        blocks.append(block)
     return blocks
 
 
@@ -153,12 +231,23 @@ def _message(item: dict[str, Any]) -> dict[str, Any] | None:
     role = item.get("role")
     if role == "tool":
         tool_id = item.get("tool_call_id")
-        return {"role": "user",
-                "content": [{"type": "tool_result",
-                             "tool_use_id": tool_id if isinstance(tool_id, str) else "",
-                             "content": _system_text(item.get("content"))}]}
+        block: dict[str, Any] = {
+            "type": "tool_result",
+            "tool_use_id": tool_id if isinstance(tool_id, str) else "",
+            "content": _tool_result_content(item.get("content")),
+        }
+        marker = item.get("cache_control")
+        if marker is not None:
+            block["cache_control"] = marker
+        return {"role": "user", "content": [block]}
+    if role == "system":
+        content = _system_content(item.get("content"))
+        return {"role": "system", "content": content} if content is not None else None
     blocks = _content_blocks(item.get("content"))
     if role == "assistant":
+        thinking = _thinking_block(item)
+        if thinking is not None:
+            blocks.insert(0, thinking)
         blocks.extend(_tool_use_blocks(item.get("tool_calls")))
         return {"role": "assistant", "content": blocks} if blocks else None
     return {"role": "user", "content": blocks} if blocks else None
@@ -188,9 +277,16 @@ def _tools(raw: Any) -> list[dict[str, Any]]:
         if isinstance(description, str):
             tool["description"] = description
         schema = function.get("parameters")
+        tool: dict[str, Any] = {"name": name}
+        description = function.get("description")
+        if isinstance(description, str):
+            tool["description"] = description
         tool["input_schema"] = (
             schema if isinstance(schema, dict)
             else {"type": "object", "properties": {}})
+        marker = item.get("cache_control")
+        if marker is not None:
+            tool["cache_control"] = marker
         tools.append(tool)
     return tools
 
@@ -216,20 +312,24 @@ def anthropic_body(payload: dict[str, Any], model: str) -> dict[str, Any]:
     """
     raw_messages = payload.get("messages")
     messages = raw_messages if isinstance(raw_messages, list) else []
-    system_parts: list[str] = []
+    system_parts: list[Any] = []
     mapped: list[dict[str, Any]] = []
+    in_prefix = True
     for item in messages:
         if not isinstance(item, dict):
             continue
-        if item.get("role") == "system":
-            text = _system_text(item.get("content"))
-            if text:
-                system_parts.append(text)
+        role = item.get("role")
+        if role == "system" and in_prefix:
+            system_parts.append(item.get("content"))
             continue
+        if role != "system":
+            in_prefix = False
         message = _message(item)
         if message is None:
             continue
-        if mapped and mapped[-1]["role"] == message["role"]:
+        if (mapped and mapped[-1]["role"] == message["role"]
+                and isinstance(mapped[-1]["content"], list)
+                and isinstance(message["content"], list)):
             # Anthropic 要求 user/assistant 交替：连续的 tool 结果与 user 文本
             # 合并成一条（多个 tool_result 本来就得挤在同一条 user 里）。
             mapped[-1]["content"].extend(message["content"])
@@ -241,8 +341,9 @@ def anthropic_body(payload: dict[str, Any], model: str) -> dict[str, Any]:
         "max_tokens": _max_tokens(payload),
         "stream": True,
     }
-    if system_parts:
-        body["system"] = "\n".join(system_parts)
+    system = _combine_system(system_parts)
+    if system is not None:
+        body["system"] = system
     for key in ("temperature", "top_p"):
         value = payload.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -281,6 +382,7 @@ class AnthropicStreamParser:
         self._output_tokens: int | None = None
         self._cached_tokens: int | None = None
         self._cache_creation_tokens: int | None = None
+        self._reasoning_tokens: int | None = None
         # 按 Anthropic 的 content block index 分槽：并行工具调用会交错下发
         # `start`/`delta`/`stop`，单槽会在后一块 start 时吞掉前一块。
         self._tools: dict[int | None, dict[str, Any]] = {}
@@ -300,6 +402,9 @@ class AnthropicStreamParser:
         output_tokens = _int_or_none(usage.get("output_tokens"))
         cached = _int_or_none(usage.get("cache_read_input_tokens"))
         created = _int_or_none(usage.get("cache_creation_input_tokens"))
+        details = usage.get("output_tokens_details")
+        reasoning = (_int_or_none(details.get("thinking_tokens"))
+                     if isinstance(details, dict) else None)
         if input_tokens is not None:
             self._input_tokens = input_tokens
         if output_tokens is not None:
@@ -308,6 +413,8 @@ class AnthropicStreamParser:
             self._cached_tokens = cached
         if created is not None:
             self._cache_creation_tokens = created
+        if reasoning is not None:
+            self._reasoning_tokens = reasoning
 
     def parse(self, frame: SSEFrame) -> list[Event]:
         """一帧 → 0..N 个事件（坏帧显式抛 `UpstreamProtocolViolation`）。"""
@@ -346,7 +453,8 @@ class AnthropicStreamParser:
             usage = Usage(input_tokens=self._input_tokens,
                           output_tokens=self._output_tokens,
                           cached_tokens=self._cached_tokens,
-                          cache_creation_tokens=self._cache_creation_tokens)
+                          cache_creation_tokens=self._cache_creation_tokens,
+                          reasoning_tokens=self._reasoning_tokens)
             return [Event(kind=EventKind.USAGE, usage=usage),
                     Event(kind=EventKind.FINISH,
                           finish_reason=self._finish if self._finish else "stop")]

@@ -123,6 +123,11 @@ _MODEL_ABSENT_MARKERS = ("002002009", "not registered", "4004.200", "benefit not
 # 判 BLOCKED（MODEL_SCOPED_KINDS）才是正确作用域：只挡 (账号, 模型) 这一格。
 _MODEL_FORBIDDEN_MARKERS = ("TM.000010051", "无权调用该模型",
                             "no right to call", "no permission to call")
+# 内容安全拒答模型输出（实测形如 `InferHub.ModelArts.81011.403 <message>`）。
+# 这是请求内容触发的拒绝，同 body 换任何账号都会命中，必须不冷却、不重试、
+# 归因到发起者（executor 的 `_content_rejection_reason` 优先拦截，记
+# `content_rejected` 并累计冻结；这里的 INVALID 是分类兜底）。
+_CONTENT_REJECTION_CODE = "81011"
 # 「权益/额度耗尽」的业务码判据：仍按子串命中 `1005`（上游真实形态未取得
 # 一手证据，`ChatAgent.00001005` 一类**不能漏**），只把已实测确认属于其它语义
 # 的两类点分码排除在外：
@@ -409,6 +414,9 @@ def classify_error_code(code: str | None) -> ErrKind:
         return ErrKind.CONCURRENCY
     if any(marker in text for marker in _MODEL_THROTTLE_MARKERS):
         return ErrKind.MODEL
+    if _CONTENT_REJECTION_CODE in text:
+        # 内容安全拒答（81011）：不冷却、不重试，由 executor 走内容拒绝记账。
+        return ErrKind.INVALID
     if any(marker in text for marker in _MODEL_CAPABILITY_MARKERS):
         # 模型能力不匹配（带图请求打到非多模态模型）：换同渠道任何一个号
         # 都会回同一条错误，必须跳过整个上游。判 REQUEST 会逐个号去撞，
@@ -467,6 +475,10 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
         # 必须排在下面的 `400 → INVALID` 之前：INVALID 会让每个号各撞一次，
         # 而这里换号同样无用，但作用域只该是这一格模型，不是整条账号。
         return ErrKind.BLOCKED
+    if _CONTENT_REJECTION_CODE in lowered:
+        # 与流内 `classify_error_code` 同判据：内容安全拒答（81011）不冷却、
+        # 不重试，executor 会优先走内容拒绝记账。必须排在 401/403 → DEAD 之前。
+        return ErrKind.INVALID
     if any(m in lowered for m in _MODEL_CAPABILITY_MARKERS):
         # 与流内 `classify_error_code` 同判据：模型能力不匹配（带图请求打到
         # 非多模态模型）换号无用，跳过整个上游；统计记 `model_capability`。

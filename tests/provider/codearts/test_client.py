@@ -9,11 +9,13 @@ import time
 import httpx
 import pytest
 
+from src.compat.openai.request import InvalidRequest
 from src.provider.base import ErrKind, EventKind, UpstreamReloginRequired
 from src.provider.codearts import auth as codearts_auth
 from src.provider.codearts import events as codearts_events
 from src.provider.codearts.client import (
     CREDIT_EXPIRING_WINDOW_SECONDS,
+    MAX_IMAGE_BASE64_BYTES,
     CodeArtsClient,
     UpstreamHTTPError,
     _credit_rate,
@@ -24,6 +26,7 @@ from src.provider.codearts.client import (
     _parse_ratio,
     chat_headers,
     derive_chat_id,
+    image_base64_bytes,
     new_chat_id,
     parse_credits,
     parse_web_credits,
@@ -31,6 +34,7 @@ from src.provider.codearts.client import (
     request_path,
     sdk_date,
     short_headers,
+    validate_image_size,
 )
 from tests.helpers.http import sse_text as _sse
 from tests.provider.codearts._support import client as _client
@@ -958,3 +962,66 @@ async def test_probe_quota_marks_web_cookie_expired_on_login_shapes():
         assert quota.web_cookie_state == "expired"
         assert "福利积分" in [item["name"] for item in quota.packages]
         assert quota.remaining == pytest.approx(15400.0)
+
+
+def test_image_base64_bytes_counts_supported_shapes_and_skips_noise():
+    """只计 data URL 的 base64 段；http URL/非 base64/畸形块一律跳过。"""
+    payload = {"messages": [
+        None,
+        {"role": "user", "content": "text"},
+        {"role": "user", "content": [
+            None,
+            {"type": "text", "text": "hi"},
+            {"type": "image_url", "image_url": "not-a-dict"},
+            {"type": "image_url", "image_url": {"url": 3}},
+            {"type": "image_url", "image_url": {"url": "https://x/a.png"}},
+            {"type": "image_url", "image_url": {"url": "data:image/png,raw"}},
+            {"type": "image_url",
+             "image_url": {"url": "data:image/png;base64,QUJD"}},
+            {"type": "input_image",
+             "image_url": "data:image/jpeg;base64,REVG"},
+            {"type": "input_image", "image_url": 123},
+        ]},
+    ]}
+    assert image_base64_bytes(payload) == len("QUJD") + len("REVG")
+    assert image_base64_bytes({}) == 0
+    one = {"messages": [{"content": [{
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64,WA"}}]}]}
+    assert image_base64_bytes(one) == 2
+
+
+def test_prepare_body_rejects_images_over_9_5_mib_locally():
+    """图片 base64 总量 > 9.5 MiB 在本地 400，不发上游、文案可行动。"""
+    def payload_with(size: int) -> dict:
+        return {"messages": [{"role": "user", "content": [
+            {"type": "image_url",
+             "image_url": {"url": "data:image/png;base64," + "A" * size}}]}]}
+
+    at_limit = payload_with(MAX_IMAGE_BASE64_BYTES)
+    assert image_base64_bytes(at_limit) == MAX_IMAGE_BASE64_BYTES
+    validate_image_size(at_limit)                     # 边界允许
+
+    too_large = payload_with(MAX_IMAGE_BASE64_BYTES + 1)
+    with pytest.raises(InvalidRequest) as caught:
+        prepare_body(too_large, "m", chat_id="c")
+    message = str(caught.value)
+    assert "compress images" in message and "reduce the number of images" in message
+    assert str(MAX_IMAGE_BASE64_BYTES) in message
+
+
+async def test_stream_chat_rejects_oversized_images_without_http_request():
+    """超限图片在 prepare_body 本地 400：不创建/发送任何上游 HTTP 请求。"""
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, text=_sse({"text": "[DONE]"}))
+
+    payload = {"messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {
+            "url": "data:image/png;base64," + "A" * (MAX_IMAGE_BASE64_BYTES + 1)}}]}]}
+    with pytest.raises(InvalidRequest, match="compress images"):
+        [event async for event in _client(handler).stream_chat(
+            _cred(), payload, "m")]
+    assert calls == []

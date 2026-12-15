@@ -298,3 +298,80 @@ def test_content_rejection_reason_bad_event_code_is_ignored():
         event = Event(kind=EventKind.ERROR, error_code="n/a")
 
     assert _content_rejection_reason(_BadEvent()) is None
+
+
+def test_content_rejection_81011_in_http_body_and_event_message():
+    """CodeArts 81011：字符串业务码在 HTTP body / 流内 error_message 都能识别。"""
+    from src.compat.openai.errors import UpstreamStreamError
+
+    class _Body(Exception):
+        status = 403
+        body = b'{"error_code":"InferHub.ModelArts.81011.403","error_msg":"refused"}'
+
+    assert _content_rejection_reason(_Body()) == "code=81011"
+    event = Event(kind=EventKind.ERROR, error_code=None,
+                  error_message="InferHub.ModelArts.81011.403 refused",
+                  error_kind=ErrKind.INVALID)
+    assert _event_content_rejection(event)
+    assert _content_rejection_reason(UpstreamStreamError(event)) == "code=81011"
+    # 普通 403 不误判
+    class _Plain(Exception):
+        status = 403
+        body = b'{"error_code":"InferHub.002002009.404"}'
+
+    assert _content_rejection_reason(_Plain()) is None
+
+
+async def test_codearts_81011_content_rejection_http_and_stream(tmp_path):
+    """81011 走既有内容拒绝：HTTP 403 与流内事件都不冷却、不换号并归因。"""
+    db, credentials, freezes = _open(tmp_path)
+    credentials.add(provider="codearts", credential_data={"ak": "a", "sk": "b"})
+    http_provider = _Scripted("codearts", [UpstreamHTTPError(
+        403, b'{"error_code":"InferHub.ModelArts.81011.403","error_msg":"refused"}')])
+    executor = _executor(credentials, freezes, {"codearts": http_provider}, 0, db)
+    with pytest.raises(ContentRejected):
+        await executor.complete(parse_chat_request(
+            {"model": "glm-5.2@codearts", "messages": [{"role": "user", "content": "x"}]}),
+            username="alice")
+    assert http_provider.calls == 1
+    assert freezes.count(subject="alice", provider="codearts") == 1
+
+    stream_provider = _Scripted("codearts", [Event(
+        kind=EventKind.ERROR, error_code=None,
+        error_message="InferHub.ModelArts.81011.403 refused",
+        error_kind=ErrKind.INVALID)])
+    executor2 = _executor(credentials, freezes, {"codearts": stream_provider}, 0, db)
+    chunks = [c async for c in executor2.stream(parse_chat_request(
+        {"model": "glm-5.2@codearts", "stream": True,
+         "messages": [{"role": "user", "content": "x"}]}), username="alice")]
+    assert b"invalid_request" in chunks[-1]
+    assert stream_provider.calls == 1
+    assert freezes.count(subject="alice", provider="codearts") == 2
+    db.close()
+
+
+async def test_provider_invalid_request_passes_through_without_cooldown(tmp_path):
+    """渠道出站组装抛 InvalidRequest（图片超限）：流式/非流式都原样 400，不冷却。"""
+    import json as _json
+
+    from src.compat.openai.request import InvalidRequest
+
+    class _TooLarge:
+        id = "trae"
+
+        async def stream_chat(self, _credential_data, _payload, _model):
+            raise InvalidRequest("image payload too large; compress images")
+            yield  # pragma: no cover - 生成器形状声明
+
+    db, credentials, freezes = _open(tmp_path)
+    executor = _executor(credentials, freezes, {"trae": _TooLarge()}, 0, db)
+    chunks = [c async for c in executor.stream(_request(stream=True), username="alice")]
+    payload = _json.loads(chunks[0].split(b"\n\n")[0].removeprefix(b"data: "))
+    assert payload["error"]["code"] == "invalid_request"
+    assert "compress images" in payload["error"]["message"]
+
+    with pytest.raises(InvalidRequest, match="compress images"):
+        await executor.complete(_request(), username="alice")
+    candidate = credentials.candidates(providers=["trae"])[0]
+    assert candidate.cooling_until is None and candidate.err_count == 0
+    db.close()

@@ -23,18 +23,19 @@ import json
 
 import pytest
 
-from src.compat.openai.request import parse_chat_request
+from src.compat.openai.request import InvalidRequest, parse_chat_request
 from src.compat.openai.response import StreamTranslator
 from src.engine.executor import (
     Executor,
     ExecutorDeps,
+    _can_reopen_same_account,
     _is_data_event,
     _stream_error_type,
     _StreamState,
     _StreamTimeout,
 )
 from src.engine.scheduler import Scheduler
-from src.provider.base import Event, EventKind, Usage
+from src.provider.base import ErrKind, Event, EventKind, UpstreamHTTPError, Usage
 from tests.helpers.events import GOOD
 
 # 假时钟：`Executor._clock` 指向它，超时判断全读这里，不碰真实单调钟
@@ -223,19 +224,54 @@ class _StallProvider:
     id = "trae"
 
     def __init__(self, *, first: list[Event], later: list[Event] | None = None,
-                 stall_at: tuple[int, ...] = (0,)) -> None:
+                 stall_at: tuple[int, ...] = (0,),
+                 events: dict[int, list[Event]] | None = None) -> None:
         self.first = first
         self.later = later
         self.stall_at = stall_at
+        self.events = events
         self.calls = 0
+        self.tokens: list[str] = []
+        self.models: list[str] = []
 
-    async def stream_chat(self, _credential_data, _payload, _model):
+    async def stream_chat(self, credential_data, _payload, model):
         index = self.calls
         self.calls += 1
-        for event in self.first if index == 0 else (self.later or []):
+        self.tokens.append(credential_data.get("accessToken", ""))
+        self.models.append(model)
+        if self.events is not None:
+            scripted = self.events.get(index, [])
+        else:
+            scripted = self.first if index == 0 else (self.later or [])
+        for event in scripted:
             yield event
         if index in self.stall_at:
             await asyncio.Event().wait()          # 卡住：既不结束也不吐下一帧
+
+
+class _ScriptedProvider:
+    """按调用次数回放 Events / 抛异常，并记录每次实际用的 accessToken。"""
+
+    id = "trae"
+
+    def __init__(self, script: list) -> None:
+        self.script = script
+        self.calls = 0
+        self.tokens: list[str] = []
+
+    async def stream_chat(self, credential_data, _payload, _model):
+        index = min(self.calls, len(self.script) - 1)
+        self.calls += 1
+        self.tokens.append(credential_data.get("accessToken", ""))
+        for item in self.script[index]:
+            if isinstance(item, Exception):
+                raise item
+            yield item
+
+
+class _DeadError(Exception):
+    def kind(self) -> ErrKind:
+        return ErrKind.DEAD
 
 
 def _executor(credentials, provider, **deps) -> Executor:
@@ -280,8 +316,8 @@ def _error_of(frames: list[bytes]) -> dict | None:
     return None
 
 
-async def test_first_event_timeout_rotates_to_second_credential(repo):
-    """第一个凭证永不吐帧 → SOFT 冷却后换号；客户端只收到第二个凭证的内容。"""
+async def test_first_event_timeout_reopens_same_credential_first(repo, caplog):
+    """第一个凭证永不吐帧 → 同号重开一次成功（保前缀缓存），不冷却不换号。"""
     credentials, db = repo
     credentials.add(provider="trae", credential_data={"accessToken": "a"})
     credentials.add(provider="trae", credential_data={"accessToken": "b"})
@@ -290,16 +326,68 @@ async def test_first_event_timeout_rotates_to_second_credential(repo):
                          first_event_timeout_seconds=STALL,
                          short_cooldown_wait_seconds=0)
 
+    with caplog.at_level("WARNING"):
+        frames = await _drain(executor)
+
+    assert _content_of(frames) == "ok"           # 只有重开后的正文
+    assert provider.calls == 2
+    assert provider.tokens == [provider.tokens[0]] * 2   # 同一凭证重开
+    assert provider.models == ["glm-5.2", "glm-5.2"]     # 不换模型
+    assert _error_of(frames) is None
+    assert any("保前缀缓存" in record.getMessage() for record in caplog.records)
+    # 同号重开不冷却、不累计（仍健康）
+    rows = db.connect().execute(
+        "SELECT err_count, cooling_until FROM credentials").fetchall()
+    assert all(row["err_count"] == 0 and row["cooling_until"] is None for row in rows)
+    db.close()
+
+
+async def test_first_event_timeout_reopen_then_fails_cools_and_rotates(repo):
+    """重开仍首事件超时 → 才按原逻辑冷却并换号。"""
+    credentials, db = repo
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    credentials.add(provider="trae", credential_data={"accessToken": "b"})
+    provider = _StallProvider(first=[], stall_at=(0, 1),
+                              events={0: [], 1: [], 2: GOOD})
+    executor = _executor(credentials, provider,
+                         first_event_timeout_seconds=STALL,
+                         short_cooldown_wait_seconds=0)
+
     frames = await _drain(executor)
 
-    assert _content_of(frames) == "ok"           # 只有第二个凭证的正文
-    assert provider.calls == 2
+    assert _content_of(frames) == "ok"           # 换号后的正文
+    assert provider.calls == 3                   # 原号×2（重开） + 新号×1
+    assert provider.tokens[0] == provider.tokens[1]
+    assert provider.tokens[2] != provider.tokens[0]
     assert _error_of(frames) is None
-    # 被换掉的那个凭证进 SOFT 冷却（短冷却、err_count 不累计）
     cooled = db.connect().execute(
         "SELECT err_count, cooling_until FROM credentials "
         "WHERE cooling_until IS NOT NULL").fetchall()
     assert len(cooled) == 1 and cooled[0]["err_count"] == 0
+    db.close()
+
+
+async def test_first_event_timeout_reopen_budget_once_per_chain_item(repo):
+    """重开预算每链项仅一次：用掉后第二个凭证超时直接冷却换号/耗尽。"""
+    credentials, db = repo
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    credentials.add(provider="trae", credential_data={"accessToken": "b"})
+    provider = _StallProvider(first=[], later=[], stall_at=(0, 1, 2))
+    executor = _executor(credentials, provider,
+                         first_event_timeout_seconds=STALL,
+                         short_cooldown_wait_seconds=0)
+
+    frames = await _drain(executor)
+
+    assert provider.calls == 3                   # 第一张重开 1 次，第二张不再重开
+    assert provider.tokens[0] == provider.tokens[1]
+    assert provider.tokens[2] != provider.tokens[0]
+    error = _error_of(frames)
+    assert error is not None and error["code"] == "no_healthy_credential"
+    cooled = db.connect().execute(
+        "SELECT cooling_until FROM credentials "
+        "WHERE cooling_until IS NOT NULL").fetchall()
+    assert len(cooled) == 2
     db.close()
 
 
@@ -323,20 +411,24 @@ async def test_role_only_frames_do_not_switch_to_idle_budget(repo):
 
     frames = await _drain(executor)
 
-    assert _content_of(frames) == "ok"           # 空帧之后仍按首事件超时换号
+    assert _content_of(frames) == "ok"           # 空帧后首事件超时仍按同号重开
     assert provider.calls == 2
+    assert provider.tokens[0] == provider.tokens[1]
     assert _error_of(frames) is None
     db.close()
 
 
 async def test_first_event_timeout_without_candidates_is_503(repo):
-    """唯一凭证首事件超时且无候选 → 受控 503 帧（文案含超时标识）。"""
+    """唯一凭证首事件超时（重开一次仍超时）→ 受控 503 帧，只落一行失败明细。"""
+    from src.stats.collector import StatsCollector
+
     credentials, db = repo
     credentials.add(provider="trae", credential_data={"accessToken": "a"})
-    provider = _StallProvider(first=[])
+    collector = StatsCollector(db)
+    provider = _StallProvider(first=[], stall_at=(0, 1))
     executor = _executor(credentials, provider,
                          first_event_timeout_seconds=STALL,
-                         short_cooldown_wait_seconds=0)
+                         short_cooldown_wait_seconds=0, stats=collector)
 
     frames = await _drain(executor)
 
@@ -344,18 +436,24 @@ async def test_first_event_timeout_without_candidates_is_503(repo):
     assert error is not None
     assert error["code"] == "no_healthy_credential"
     assert "upstream first-event timeout" in error["message"]
-    assert provider.calls == 1
+    assert provider.calls == 2                   # 同号重开一次后才耗尽
+    assert provider.tokens[0] == provider.tokens[1]
+    rows = db.connect().execute(
+        "SELECT error_type FROM usage_events").fetchall()
+    assert len(rows) == 1                        # 一次请求只落一行失败明细
     db.close()
 
 
 async def test_first_event_timeout_cools_account_level(repo):
-    """首事件超时按 SOFT 落库：账号级冷却 + 不累计 err_count（不罚死号）。"""
+    """首事件超时重开仍失败才按 SOFT 落库：账号级冷却 + 不累计 err_count。"""
     credentials, db = repo
     credentials.add(provider="trae", credential_data={"accessToken": "a"})
-    executor = _executor(credentials, _StallProvider(first=[]),
+    provider = _StallProvider(first=[], stall_at=(0, 1))
+    executor = _executor(credentials, provider,
                          first_event_timeout_seconds=STALL,
                          short_cooldown_wait_seconds=0)
     await _drain(executor)
+    assert provider.calls == 2
     row = db.connect().execute(
         "SELECT err_count, cooling_until FROM credentials").fetchone()
     assert row["err_count"] == 0
@@ -493,6 +591,100 @@ async def test_timed_reader_without_timeout_just_awaits():
     reader = _TimedReader(source().__aiter__())
     assert (await reader.next(None)).content == "only"
     await reader.aclose()
+
+
+# ------------------------------------------- 首字前同号重开：边界与判定矩阵
+
+
+async def test_stream_error_event_soft_reopens_same_account_before_emit(repo, caplog):
+    """流内 SOFT 错误且尚未出帧 → 同号重开一次，不冷却、不打印上游正文。"""
+    credentials, db = repo
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    credentials.add(provider="trae", credential_data={"accessToken": "b"})
+    provider = _ScriptedProvider([
+        [Event(kind=EventKind.ERROR, error_code=429,
+               error_message="UPSTREAM_BODY_SECRET", error_kind=ErrKind.SOFT)],
+        GOOD,
+    ])
+    executor = _executor(credentials, provider)
+
+    with caplog.at_level("WARNING"):
+        frames = await _drain(executor)
+
+    assert _content_of(frames) == "ok"
+    assert provider.calls == 2
+    assert provider.tokens == [provider.tokens[0]] * 2
+    assert _error_of(frames) is None
+    assert any("保前缀缓存" in record.getMessage() for record in caplog.records)
+    assert "UPSTREAM_BODY_SECRET" not in caplog.text
+    rows = db.connect().execute(
+        "SELECT err_count, cooling_until FROM credentials").fetchall()
+    assert all(row["err_count"] == 0 and row["cooling_until"] is None for row in rows)
+    db.close()
+
+
+async def test_dead_error_does_not_reopen_same_account(repo):
+    """DEAD 属于硬失败，不触发同号重开，直接按原逻辑禁用并换号。"""
+    credentials, db = repo
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    credentials.add(provider="trae", credential_data={"accessToken": "b"})
+    provider = _ScriptedProvider([[_DeadError("session dead")], GOOD])
+    executor = _executor(credentials, provider)
+
+    frames = await _drain(executor)
+
+    assert _content_of(frames) == "ok"
+    assert provider.calls == 2
+    assert provider.tokens[0] != provider.tokens[1]
+    db.close()
+
+
+async def test_content_rejection_does_not_reopen_same_account(repo):
+    """内容拒绝优先于同号重开：不重开、不换号，直接以 invalid_request 收尾。"""
+    credentials, db = repo
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    credentials.add(provider="trae", credential_data={"accessToken": "b"})
+    provider = _ScriptedProvider([
+        [Event(kind=EventKind.ERROR, error_code=11128,
+               error_message="illegal invocation")],
+        GOOD,
+    ])
+    executor = _executor(credentials, provider)
+
+    frames = await _drain(executor)
+
+    assert provider.calls == 1
+    error = _error_of(frames)
+    assert error is not None and error["code"] == "invalid_request"
+    db.close()
+
+
+def test_can_reopen_same_account_predicate_matrix():
+    """判定函数矩阵：仅未出帧、未用预算、可安全重试的链路瞬态放行。"""
+    state = _state()
+    first = _StreamTimeout(5, "first_event")
+    idle = _StreamTimeout(5, "idle")
+
+    assert _can_reopen_same_account(first, ErrKind.SOFT, False, state) is True
+    assert _can_reopen_same_account(first, ErrKind.SOFT, True, state) is False
+    state.reopen_retried = True
+    assert _can_reopen_same_account(first, ErrKind.SOFT, False, state) is False
+    state.reopen_retried = False
+
+    assert _can_reopen_same_account(idle, ErrKind.SOFT, False, state) is False
+    assert _can_reopen_same_account(
+        RuntimeError("soft"), ErrKind.SOFT, False, state) is True
+    assert _can_reopen_same_account(
+        RuntimeError("net"), ErrKind.NETWORK, False, state) is True
+    assert _can_reopen_same_account(
+        RuntimeError("dead"), ErrKind.DEAD, False, state) is False
+    assert _can_reopen_same_account(
+        RuntimeError("other"), ErrKind.OTHER, False, state) is False
+    assert _can_reopen_same_account(None, None, False, state) is False
+    assert _can_reopen_same_account(
+        InvalidRequest("bad"), ErrKind.SOFT, False, state) is False
+    rejected = UpstreamHTTPError(403, b'{"code":11128}')
+    assert _can_reopen_same_account(rejected, ErrKind.SOFT, False, state) is False
 
 
 # --------------------------------------------------------------- 受控标识口径

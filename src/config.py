@@ -141,6 +141,11 @@ class Settings(BaseSettings):
     # 上游（白名单内的地址才可接收真实 Token）
     codebuddy_api_endpoint: str = _CODEBUDDY_CN
     codebuddy_allowed_endpoints: str = f"{_CODEBUDDY_CN},{_CODEBUDDY_INTL}"
+    # 出站自称的 CodeBuddy CLI 版本（国内站 / 国际站各一项）。WorkBuddy Code
+    # 5.0（2026-12-15）随包 CLI 已到 2.19x；旧值 2.107.0 仍可工作，留作回退。
+    # 只影响 `X-IDE-Version` / `User-Agent` 等身份头，不改端点与鉴权。
+    codebuddy_cli_version: str = "2.190.0"
+    codebuddy_intl_cli_version: str = "2.190.0"
     # CodeBuddy 国际版（www.codebuddy.ai）：与国内站**同协议同账号体系**的独立
     # 渠道。为什么要独立渠道而不是改 CODEBUDDY_API_ENDPOINT 切站点：端点是
     # 进程级单值，切过去会让所有存量国内站凭证立刻打到国际站（403/额度错配）。

@@ -2106,9 +2106,9 @@ async def test_model_rate_failure_does_not_break_request(repo):
 async def test_stream_empty_output_retry_does_not_duplicate_done(repo):
     """重试不得让客户端收到第二次 `[DONE]`。
 
-    `translate(FINISH)` 会立刻写出收尾帧 + `[DONE]`；若在它之后才判零输出并
-    重试，客户端会看到两份收尾（第二份来自重试后的 `finish()`）。判据必须
-    在转发 FINISH **之前**，所以这条用例直接数 `[DONE]` 出现次数。
+    FINISH 只记录挂起的收尾原因，真正成帧在 `finish()`；若把首次零输出的
+    FINISH 交给 translator 再重试，终态状态可能混入重试。判据必须在转发
+    FINISH **之前**，所以这条用例直接数 `[DONE]` 出现次数。
     """
     credentials, _db = repo
     credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"})

@@ -160,6 +160,7 @@ def test_stream_translator_recovers_dsml_and_rewrites_finish():
     t = StreamTranslator("m")
     frames = list(t.translate(Event(kind=EventKind.CONTENT, content="看：" + _LEAK)))
     frames += list(t.translate(Event(kind=EventKind.FINISH, finish_reason="stop")))
+    frames += list(t.finish())
     chunks = _frames(frames)
     deltas = [c["choices"][0]["delta"] for c in chunks if c["choices"]]
     assert deltas[0] == {"role": "assistant", "content": "看："}
@@ -176,6 +177,7 @@ def test_stream_translator_flushes_pending_text_on_finish():
     assert list(t.translate(Event(kind=EventKind.CONTENT,
                                   content="x" + _S + 'invoke name="a"'))) == []
     frames = list(t.translate(Event(kind=EventKind.FINISH, finish_reason="stop")))
+    frames += list(t.finish())
     chunks = _frames(frames)
     assert chunks[0]["choices"][0]["delta"]["content"].startswith("x" + _S)
     assert chunks[0]["choices"][0]["delta"]["role"] == "assistant"
@@ -184,8 +186,10 @@ def test_stream_translator_flushes_pending_text_on_finish():
 def test_stream_translator_keeps_non_stop_finish_reason():
     t = StreamTranslator("m")
     list(t.translate(Event(kind=EventKind.CONTENT, content=_LEAK)))
-    frames = _frames(list(t.translate(Event(kind=EventKind.FINISH,
-                                           finish_reason="length"))))
+    frames = list(t.translate(Event(kind=EventKind.FINISH,
+                                    finish_reason="length")))
+    frames += list(t.finish())
+    frames = _frames(frames)
     assert frames[-1]["choices"][0]["finish_reason"] == "length"
 
 

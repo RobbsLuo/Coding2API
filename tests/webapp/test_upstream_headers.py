@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from src.engine.executor import get_upstream_trace
@@ -16,7 +18,7 @@ def _headers(message) -> dict[bytes, bytes]:
     return {key.lower(): value for key, value in message.get("headers", [])}
 
 
-async def _run(app, *, enabled: bool):
+async def _run(app, *, enabled: bool, path: str = "/v1/chat/completions"):
     sent = []
 
     async def send(message):
@@ -26,8 +28,7 @@ async def _run(app, *, enabled: bool):
         return {"type": "http.request", "body": b"", "more_body": False}
 
     middleware = UpstreamHeadersMiddleware(app, enabled=lambda: enabled)
-    await middleware({"type": "http", "path": "/v1/chat/completions"},
-                     receive, send)
+    await middleware({"type": "http", "path": path}, receive, send)
     return sent
 
 
@@ -76,6 +77,19 @@ async def test_enabled_writes_headers_on_unhandled_500():
     assert headers[ATTEMPTS_HEADER] == b"1"
     assert headers[DEGRADED_HEADER] == b"false"
     assert b"internal_error" in sent[1]["body"]
+
+
+async def test_unhandled_500_on_anthropic_messages_uses_anthropic_envelope():
+    """未处理异常在 /v1/messages 上也用 Anthropic 信封（400/500 形状不分裂）。"""
+    async def app(_scope, _receive, _send):
+        raise RuntimeError("boom")
+
+    sent = await _run(app, enabled=False, path="/v1/messages")
+    assert sent[0]["status"] == 500
+    body = json.loads(sent[1]["body"])
+    assert body == {"type": "error",
+                    "error": {"type": "api_error",
+                              "message": "internal server error"}}
 
 
 async def test_disabled_strips_spoofed_headers_on_all_paths():

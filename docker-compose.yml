@@ -51,6 +51,8 @@ services:
       # 远程部署时必须设为浏览器可达的地址，TRAE 登录回调依赖它
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://127.0.0.1:8000}
       CODEBUDDY_API_ENDPOINT: ${CODEBUDDY_API_ENDPOINT:-https://copilot.tencent.com}
+      # 出站自称 CLI 版本（WorkBuddy Code 5.0 随包 2.19x；回退旧值改这里或 .env）
+      CODEBUDDY_CLI_VERSION: ${CODEBUDDY_CLI_VERSION:-2.190.0}
       DEFAULT_MODEL: ${DEFAULT_MODEL:-deepseek-v4.1-flash}
       # 模型列表黑名单（fnmatch glob，逗号分隔，完全替换语义）
       MODEL_BLOCKLIST: ${MODEL_BLOCKLIST:-custom_model_*,*sub*agent*,summary,browser_use_*,file_search_agent,default,fast,balanced,deep,primary,auto,sagitta,aquila,glm-4.*,glm-5,glm-5-turbo,glm-5.0*,glm-5.1,glm-5v-*,glm-5.2*,glm.5.2*,kimi-k2.*,kimi-k2.5,kimi-k2.6,kimi-k2-thinking,kimi-k3,minimax-m2.5,minimax-m2.7,minimax-m3,deepseek-v3-*,deepseek-v4-*,qwen3.7-*,qwen3-*,qwen3.6*,qwen3-vl-235b,gpt-5.4,gpt-5.5,gpt-5.6*,hy3*,hy4-preview,hunyuan-*,seed-code-pro-*,space-bunny,nemotron-3-*,nemotron-3*,lfm2*,laguna*,north-mini-code,inkling-small,xing4.0-29b-a4,glyph-cluster,openrouter-models-router,deepseek-v4.1-flash-0930,deepseek-v4.1-flash-bnt,glm-5.3-test,glm-5.3-zx,kimi-k3-test-1009,kimi-k3-1019}
@@ -179,6 +181,7 @@ services:
       # CodeBuddy 国际版（独立渠道 codebuddy_intl）的端点与**独立**白名单。
       # 刻意不含国内站主机：两站 Token 由不同网关签发，混发即泄露。
       CODEBUDDY_INTL_API_ENDPOINT: ${CODEBUDDY_INTL_API_ENDPOINT:-https://www.codebuddy.ai}
+      CODEBUDDY_INTL_CLI_VERSION: ${CODEBUDDY_INTL_CLI_VERSION:-2.190.0}
       CODEBUDDY_INTL_ALLOWED_ENDPOINTS: ${CODEBUDDY_INTL_ALLOWED_ENDPOINTS:-https://www.codebuddy.ai}
       # OpenCode Zen 免费层端点与其白名单（Zen 无凭证；白名单仅防误配）
       ZEN_API_ENDPOINT: ${ZEN_API_ENDPOINT:-https://opencode.ai}

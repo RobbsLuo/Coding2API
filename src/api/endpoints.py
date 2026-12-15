@@ -15,6 +15,10 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..auth.access import model_allowed
+from ..compat.anthropic.response import (
+    anthropic_error_payload,
+    is_anthropic_messages_path,
+)
 from ..compat.openai.request import ChatRequest, InvalidRequest
 from ..config import Settings
 from ..engine.compress import estimate_messages
@@ -100,16 +104,22 @@ def estimated_tokens(chat_request: ChatRequest) -> int:
     return int(estimate_messages(chat_request.messages)) + output
 
 
-def quota_exceeded_response(error: QuotaExceeded) -> JSONResponse:
+def quota_exceeded_response(error: QuotaExceeded, *,
+                            anthropic: bool = False) -> JSONResponse:
     """429：`type` 固定为 `quota_exceeded`（客户端据此区分限流与额度耗尽）。
 
     刻意不走 `error_payload`：那个把 `type` 固定成 `api_error`，而这里需要
     让 OpenAI 兼容客户端一眼看出「是 Key 的配额，不是服务故障」。带
     `Retry-After`：当日配额给到下个北京时间 0 点的秒数，速率类给到窗口滑出。
+    Anthropic Messages 出口用 Anthropic 信封（`rate_limit_error`），其余
+    出口保持原有 OpenAI 形状。
     """
+    content = (anthropic_error_payload(str(error), "quota_exceeded", 429)
+               if anthropic else
+               {"error": {"type": "quota_exceeded", "message": str(error)}})
     return JSONResponse(
         status_code=429,
-        content={"error": {"type": "quota_exceeded", "message": str(error)}},
+        content=content,
         headers={"Retry-After": str(error.retry_after)},
     )
 
@@ -145,7 +155,8 @@ async def dispatch_compat(
     try:
         lease = _admit_quota(request, principal, chat_request)
     except QuotaExceeded as error:
-        return quota_exceeded_response(error)
+        return quota_exceeded_response(
+            error, anthropic=is_anthropic_messages_path(request.url.path))
     if before_execute is not None:
         try:
             await before_execute(chat_request)
@@ -180,7 +191,8 @@ async def dispatch_compat(
                                 keepalive_frame=keepalive_frame)
         return await respond_with_stream_start(
             _release_when_done(frames, lease), terminal,
-            media_type="text/event-stream")
+            media_type="text/event-stream",
+            anthropic=is_anthropic_messages_path(request.url.path))
     # 非流式保活（`nonstream_keepalive_seconds`，默认 0 = 关闭）：宽限期内
     # 完成仍是逐字节相同的 JSONResponse，超时才转 chunked 吐空白心跳。
     keepalive = float(getattr(settings, "nonstream_keepalive_seconds", 0) or 0)
@@ -189,7 +201,8 @@ async def dispatch_compat(
             lambda: executor.complete(chat_request, username=principal.username,
                                       provider_binding=binding,
                                       is_disconnected=request.is_disconnected),
-            grace=keepalive, convert=convert, release=lease.release)
+            grace=keepalive, convert=convert, release=lease.release,
+            anthropic=is_anthropic_messages_path(request.url.path))
     try:
         completion = await executor.complete(chat_request, username=principal.username,
                                              provider_binding=binding,
