@@ -289,8 +289,13 @@ def _normalized_device_id(credential: TraeCredential) -> str:
     旧凭证（hex32）与空值按凭证自带的稳定种子派生，保证同一凭证设备号不变。
     """
     raw = (credential.device_id or "").strip()
-    if raw.isdigit() and 0 < int(raw) <= TRAE_DEVICE_ID_MAX:
-        return raw
+    if raw.isascii() and raw.isdigit():
+        try:
+            value = int(raw)
+        except ValueError:  # 超长数字串（如 5000 位）int() 拒绝，按非法回落派生
+            value = 0
+        if 0 < value <= TRAE_DEVICE_ID_MAX:
+            return raw
     seed = (credential.uid or raw or credential.access_token[:32] or "").strip()
     if not seed:
         return ""
