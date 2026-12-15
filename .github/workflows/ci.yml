@@ -23,9 +23,11 @@ defaults:
 jobs:
   backend:
     runs-on: ubuntu-latest
-    # 挂死保险丝：覆盖率全量跑 ≈ 4 分钟，给 15 分钟足够；无此限一个死循环
-    # 测试会烧 6 小时（GitHub 默认 360 分钟）。
-    timeout-minutes: 15
+    # 挂死保险丝：无此限一个死循环测试会烧 6 小时（GitHub 默认 360 分钟）。
+    # 25 分钟是实测值 ×2 的余量：本地 arm64 全量 ≈ 12 分钟，ubuntu-latest
+    # 上 13–14 分钟；此前写 15 分钟已在 2026-12-15 的 main 推送里把 backend
+    # 掐在测试步骤上（run 49486430317），一次跑满就是红 main。
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
