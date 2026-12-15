@@ -404,11 +404,11 @@ async def test_stream_chat_anthropic_frames():
     kinds = [e.kind for e in events]
     assert kinds == [
         EventKind.USAGE, EventKind.TOOL_CALLS, EventKind.CONTENT,
-        EventKind.REASONING, EventKind.TOOL_CALLS, EventKind.FINISH, EventKind.USAGE]
+        EventKind.REASONING, EventKind.TOOL_CALLS, EventKind.USAGE, EventKind.FINISH]
     assert events[0].usage.cached_tokens == 1
     assert events[1].tool_calls[0]["function"]["name"] == "f"
-    assert events[5].finish_reason == "tool_calls"
-    assert events[6].usage.output_tokens == 7
+    assert events[5].usage.output_tokens == 7
+    assert events[6].finish_reason == "tool_calls"
 
 
 async def test_stream_chat_anthropic_error_and_ignored_frames():
@@ -709,12 +709,147 @@ def test_provider_classify_delegates():
     assert provider.classify(401, b"") is ErrKind.DEAD
 
 
-async def test_provider_probe_quota_is_unknown():
-    """无额度接口 → `probe_failed`（绝不返回 total=None 被判「已耗尽」）。"""
-    provider = OpenCodeGoProvider(client=OpenCodeGoClient(host="https://go.test"))
-    quota = await provider.probe_quota({})
-    assert quota.probe_failed is True
-    assert quota.probed_at is not None
+async def test_provider_probe_quota_reads_usage_windows():
+    """`probe_quota` 打 `/inference/go/v1/usage`：Bearer + session，解析三窗口。"""
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == f"{go_client.GO_API_ROOT}{go_client.GO_USAGE_PATH}"
+        assert request.headers["authorization"] == "Bearer sk-go"
+        assert request.headers["x-opencode-session"].startswith("ses_")
+        assert request.headers["accept"] == "*/*"
+        return httpx.Response(200, json={"usage": {
+            "rolling": {"status": "ok", "percent": 30,
+                        "resetsAt": "2026-11-21T15:00:00.000Z"},
+            "weekly": {"status": "ok", "percent": 80,
+                       "resetsAt": "2026-11-23T00:00:00.000Z"},
+            "monthly": {"status": "ok", "percent": 20,
+                        "resetsAt": "2026-12-01T00:00:00.000Z"},
+        }})
+
+    provider = OpenCodeGoProvider(client=_client(handler))
+    quota = await provider.probe_quota({"api_key": "sk-go"})
+    assert quota.probe_failed is False
+    assert quota.remaining == 20.0
+    assert quota.total == 100.0
+    assert [p["name"] for p in quota.packages or []] == [
+        "rolling", "weekly", "monthly"]
+
+
+async def test_provider_probe_quota_degrades_to_unknown():
+    """缺字段 / 非 2xx / 坏 JSON / 传输异常 → `probe_failed`，绝不误判耗尽。"""
+    def missing_field(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"usage": {"rolling": {
+            "status": "ok", "percent": 10,
+            "resetsAt": "2026-11-21T15:00:00.000Z"}}})
+
+    def http_error(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, content=b"subscription required")
+
+    def bad_json(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"not json")
+
+    def transport_error(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down", request=request)
+
+    for handler in (missing_field, http_error, bad_json, transport_error):
+        quota = await OpenCodeGoProvider(client=_client(handler)).probe_quota(
+            {"api_key": "sk-go"})
+        assert quota.probe_failed is True
+        assert quota.probed_at is not None
+
+
+def test_quota_from_usage_maps_percent_windows():
+    body = {"usage": {
+        "rolling": {"status": "ok", "percent": 30,
+                    "resetsAt": "2026-11-21T15:00:00.000Z"},
+        "weekly": {"status": "rate-limited", "percent": 100,
+                   "resetsAt": "2026-11-23T00:00:00.000Z"},
+        "monthly": {"status": "ok", "percent": 50,
+                    "resetsAt": "2026-12-01T00:00:00Z"},
+    }}
+    quota = go_client._quota_from_usage(body, now=123)
+    assert quota.probe_failed is False
+    assert quota.probed_at == 123
+    assert quota.remaining == 0.0
+    assert quota.total == 100.0
+    assert quota.cycle_end == go_client._parse_reset(
+        "2026-11-21T15:00:00.000Z")
+    assert [p["used"] for p in quota.packages or []] == [30.0, 100.0, 50.0]
+
+    # 剩余取最紧窗口（不是第一个）；无时区的 resetsAt 按 UTC 解释
+    naive = {"usage": {
+        "rolling": {"status": "ok", "percent": 30,
+                    "resetsAt": "2026-11-22T00:00:00"},
+        "weekly": {"status": "ok", "percent": 80,
+                   "resetsAt": "2026-11-23T00:00:00"},
+        "monthly": {"status": "ok", "percent": 20,
+                    "resetsAt": "2026-12-01T00:00:00"},
+    }}
+    quota = go_client._quota_from_usage(naive)
+    assert quota.remaining == 20.0
+    assert quota.cycle_end == go_client._parse_reset("2026-11-22T00:00:00")
+
+
+def test_quota_from_usage_rejects_bad_shapes():
+    def window(**overrides):
+        base = {"status": "ok", "percent": 10,
+                "resetsAt": "2026-11-21T15:00:00.000Z"}
+        base.update(overrides)
+        return base
+
+    def payload(**windows):
+        body = {name: window() for name in ("rolling", "weekly", "monthly")}
+        body.update(windows)
+        return {"usage": body}
+
+    bad_bodies = [
+        None, [], {}, {"usage": []},
+        {"usage": {"rolling": window(), "weekly": "nope", "monthly": window()}},
+        payload(rolling=window(percent=True)),
+        payload(rolling=window(percent="10")),
+        payload(rolling=window(percent=float("nan"))),
+        payload(rolling=window(percent=-1)),
+        payload(rolling=window(percent=101)),
+        payload(rolling=window(status="")),
+        payload(rolling=window(status=1)),
+        payload(rolling=window(resetsAt=123)),
+        payload(rolling=window(resetsAt="not-a-date")),
+        {"usage": {"rolling": window(), "weekly": window()}},
+    ]
+    for body in bad_bodies:
+        assert go_client._quota_from_usage(body, now=5).probe_failed is True
+
+
+async def test_fetch_usage_errors_are_protocol_errors():
+    async def fails(handler, exc):
+        with pytest.raises(exc):
+            await _client(handler).fetch_usage("sk-go")
+
+    await fails(lambda _request: httpx.Response(503, content=b"down"),
+                UpstreamHTTPError)
+    await fails(lambda _request: httpx.Response(200, content=b"not json"),
+                UpstreamProtocolViolation)
+    await fails(lambda _request: httpx.Response(200, json=["not", "object"]),
+                UpstreamProtocolViolation)
+
+
+def test_anthropic_events_read_thinking_tokens_and_order_usage_first():
+    from src.engine.sse import SSEFrame
+
+    start = go_client._anthropic_events(SSEFrame(event="", data=json.dumps({
+        "type": "message_start", "message": {"usage": {
+            "input_tokens": 1, "output_tokens": 2,
+            "output_tokens_details": {"thinking_tokens": 3}}}})))
+    assert start[0].usage.reasoning_tokens == 3
+    delta = go_client._anthropic_events(SSEFrame(event="", data=json.dumps({
+        "type": "message_delta", "delta": {"stop_reason": "end_turn"},
+        "usage": {"output_tokens": 7,
+                  "output_tokens_details": {"thinking_tokens": 4}}})))
+    assert [event.kind for event in delta] == [EventKind.USAGE, EventKind.FINISH]
+    assert delta[0].usage.reasoning_tokens == 4
+    bad = go_client._anthropic_events(SSEFrame(event="", data=json.dumps({
+        "type": "message_start", "message": {"usage": {
+            "output_tokens_details": "junk"}}})))
+    assert bad[0].usage.reasoning_tokens is None
 
 
 async def test_provider_stream_chat_passes_key_and_model():
@@ -815,6 +950,88 @@ def test_split_system_drops_empty_system_content():
     ])
     assert system == ""
     assert len(rest) == 1
+
+
+def test_anthropic_body_preserves_markers_mid_system_thinking_and_tool_images():
+    marker = {"type": "ephemeral", "ttl": "1h"}
+    tool_marker = {"type": "ephemeral"}
+    payload = {
+        "messages": [
+            {"role": "system", "content": 42},
+            {"role": "system", "content": [
+                "junk", {"text": 1},
+                {"type": "text", "text": "lead"},
+                {"type": "text", "text": ""},
+            ]},
+            {"role": "system", "content": [
+                {"type": "text", "text": " cached", "cache_control": marker},
+                {"type": "text", "text": ""},
+            ]},
+            {"role": "user", "content": "u1"},
+            {"role": "system", "content": "mid"},
+            {"role": "assistant", "content": "", "reasoning_content": "think",
+             "tool_calls": [{"id": "c1", "function": {
+                 "name": "f", "arguments": "{}"}, "cache_control": marker}]},
+            {"role": "tool", "tool_call_id": "c1", "content": [
+                {"type": "text", "text": "res", "cache_control": marker},
+                {"type": "image_url", "image_url": {
+                    "url": "data:;base64,AAA"}, "cache_control": marker},
+            ], "cache_control": tool_marker},
+            {"role": "tool", "tool_call_id": "c2", "content": [
+                {"type": "text", "text": "plain"}]},
+            {"role": "tool", "tool_call_id": "c3", "content": []},
+            {"role": "system", "content": [
+                {"type": "text", "text": "mid cached", "cache_control": marker}]},
+            {"role": "system", "content": ""},
+            {"role": "user", "content": [
+                "junk", {"type": "audio"},
+                {"type": "text", "text": "look", "cache_control": marker},
+                {"type": "text", "text": "", "cache_control": marker},
+                {"type": "text", "text": ""},
+                {"type": "image_url", "image_url": {"url": "https://x/i.png"},
+                 "cache_control": marker},
+                {"type": "image_url", "image_url": "https://raw/i.png"},
+                {"type": "image_url", "image_url": {}},
+            ]},
+        ],
+        "tools": [{"type": "function", "function": {"name": "f"},
+                   "cache_control": marker}],
+    }
+    body = go_client._anthropic_body(payload, "m")
+    assert body["system"] == [
+        {"type": "text", "text": "lead"},
+        {"type": "text", "text": "\n\n"},
+        {"type": "text", "text": " cached", "cache_control": marker},
+    ]
+    assert body["tools"][0]["cache_control"] == marker
+    messages = body["messages"]
+    assert [m["role"] for m in messages] == [
+        "user", "system", "assistant", "user", "system", "user"]
+    assert messages[1]["content"] == "mid"
+    assert messages[2]["content"] == [
+        {"type": "thinking", "thinking": "think", "signature": "coding2api"},
+        {"type": "tool_use", "id": "c1", "name": "f", "input": {},
+         "cache_control": marker},
+    ]
+    assert messages[3]["content"] == [
+        {"type": "tool_result", "tool_use_id": "c1", "content": [
+            {"type": "text", "text": "res", "cache_control": marker},
+            {"type": "image", "source": {
+                "type": "base64", "media_type": "image/png", "data": "AAA"},
+             "cache_control": marker},
+        ], "cache_control": tool_marker},
+        {"type": "tool_result", "tool_use_id": "c2", "content": "plain"},
+        {"type": "tool_result", "tool_use_id": "c3", "content": ""},
+    ]
+    assert messages[4]["content"] == [
+        {"type": "text", "text": "mid cached", "cache_control": marker}]
+    assert messages[5]["content"] == [
+        {"type": "text", "text": "look", "cache_control": marker},
+        {"type": "text", "text": "", "cache_control": marker},
+        {"type": "image", "source": {"type": "url", "url": "https://x/i.png"},
+         "cache_control": marker},
+        {"type": "image", "source": {"type": "url", "url": "https://raw/i.png"}},
+    ]
 
 
 def test_anthropic_messages_skips_malformed_tool_calls():

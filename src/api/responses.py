@@ -162,7 +162,7 @@ class _SessionTurn:
         """非流式：从 Responses 对象取 id / 正文落库（含工具调用则不落）。"""
         output = payload.get("output") or []
         for item in output:
-            if item.get("type") == "function_call":
+            if item.get("type") in ("function_call", "custom_tool_call"):
                 return
         self._record(payload.get("id"), _assistant_text(output))
 
@@ -237,6 +237,9 @@ def create_router(services: Services) -> APIRouter:
         # 里取（那里拿到的是 `dispatch_compat` 要解析的那份 dict），命中内容由
         # `_inject_instructions` 写回同一份 dict，再交给 `parse_responses_request`。
         search: list[tuple[str, list[dict[str, Any]]]] = []
+        # 解析期记下被桥接的 custom 工具名（放在闭包里而不是 raw：raw 会被
+        # 原样发上游；也避免 apply_key_aliases 重建 ChatRequest 时丢失）。
+        custom_tools: list[frozenset[str]] = []
         turn = _SessionTurn(services.response_sessions, settings, principal)
 
         def parse(body: Any) -> Any:
@@ -244,6 +247,7 @@ def create_router(services: Services) -> APIRouter:
             if query is not None:
                 search.append((query, []))
             chat_request = parse_responses_request(body)
+            custom_tools.append(chat_request.custom_tools)
             # 历史前缀在解析之后拼：本轮增量已是归一化后的 chat messages，
             # 拼起来与「客户端全量重发」走同一条下游链路。
             turn.attach(chat_request,
@@ -269,7 +273,9 @@ def create_router(services: Services) -> APIRouter:
             _inject_instructions(chat_request, query, sources)
 
         def convert(completion: dict[str, Any]) -> dict[str, Any]:
-            payload = completion_to_response(completion, created_at=int(time.time()))
+            payload = completion_to_response(
+                completion, created_at=int(time.time()),
+                custom_tools=custom_tools[0])
             if search:
                 query, sources = search[0]
                 payload["output"].insert(0, {
@@ -283,8 +289,9 @@ def create_router(services: Services) -> APIRouter:
             return payload
 
         def translator_for(model: str) -> Any:
-            return _SearchSink(ResponsesStreamTranslator(model), search[0]
-                               if search else None, turn)
+            translator = ResponsesStreamTranslator(
+                model, custom_tools=custom_tools[0])
+            return _SearchSink(translator, search[0] if search else None, turn)
 
         return await dispatch_compat(
             executor, settings, request, principal,

@@ -10,6 +10,7 @@ from typing import Any
 
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
+from ..compat.anthropic.response import anthropic_error_payload
 from ..compat.openai.errors import error_payload
 from ..engine.sse import SSE_COMMENT
 from ..provider.base import aclose_stream
@@ -122,6 +123,7 @@ async def _after_pending(pending: asyncio.Task[bytes],
 async def respond_with_stream_start(frames: AsyncIterator[bytes],
                                     terminal: dict[str, str],
                                     media_type: str = "text/event-stream",
+                                    *, anthropic: bool = False,
                                     ) -> Response:
     """拉首帧后再发响应头：请求级错误可在头阶段返回 400。
 
@@ -155,9 +157,11 @@ async def respond_with_stream_start(frames: AsyncIterator[bytes],
         return StreamingResponse(b"", media_type=media_type)
     if terminal.get("code") == "invalid_request":
         await aclose_stream(iterator)
-        return JSONResponse(
-            error_payload(terminal.get("message", ""), "invalid_request", 400),
-            status_code=400)
+        message = terminal.get("message", "")
+        content = (anthropic_error_payload(message, "invalid_request", 400)
+                   if anthropic else
+                   error_payload(message, "invalid_request", 400))
+        return JSONResponse(content, status_code=400)
     return StreamingResponse(_first_then(first, iterator), media_type=media_type)
 
 
@@ -172,6 +176,14 @@ LATE_FAILURE_PAYLOAD: dict[str, Any] = {
         "status": 502,
     }
 }
+# Anthropic Messages 出口的同一降级正文：Anthropic 信封（type=error）。
+LATE_FAILURE_ANTHROPIC_PAYLOAD: dict[str, Any] = {
+    "type": "error",
+    "error": {
+        "message": "upstream request failed after the response had started",
+        "type": "api_error",
+    },
+}
 
 
 def _dumps(payload: Any) -> bytes:
@@ -184,7 +196,8 @@ async def respond_with_keepalive(
         work: Callable[[], Awaitable[dict[str, Any]]],
         *, grace: float,
         convert: Callable[[dict[str, Any]], Any] | None = None,
-        release: Callable[[], None] | None = None) -> Response:
+        release: Callable[[], None] | None = None,
+        anthropic: bool = False) -> Response:
     """非流式出口的保活（`nonstream_keepalive_seconds`，默认 0 关闭）。
 
     **宽限期设计**：先等 `grace` 秒。
@@ -220,14 +233,15 @@ async def respond_with_keepalive(
                 release()
         return JSONResponse(convert(completion) if convert else completion)
     return StreamingResponse(
-        _json_frames(task, grace, convert, release),
+        _json_frames(task, grace, convert, release, anthropic=anthropic),
         media_type="application/json",
         headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store"})
 
 
 async def _json_frames(task: asyncio.Task[dict[str, Any]], interval: float,
                        convert: Callable[[dict[str, Any]], Any] | None,
-                       release: Callable[[], None] | None) -> AsyncIterator[bytes]:
+                       release: Callable[[], None] | None,
+                       *, anthropic: bool = False) -> AsyncIterator[bytes]:
     """慢请求的正文生成器：空闲 `interval` 秒就吐一个空白字节。"""
     try:
         while not task.done():
@@ -241,7 +255,9 @@ async def _json_frames(task: asyncio.Task[dict[str, Any]], interval: float,
         except Exception:  # noqa: BLE001 - 已提交 200，只能写进正文
             logger.warning("非流式保活：200 已提交后上游才失败，正文降级为错误体",
                            exc_info=True)
-            yield _dumps(LATE_FAILURE_PAYLOAD)
+            payload = (LATE_FAILURE_ANTHROPIC_PAYLOAD if anthropic
+                       else LATE_FAILURE_PAYLOAD)
+            yield _dumps(payload)
             return
         yield _dumps(convert(completion) if convert else completion)
     finally:

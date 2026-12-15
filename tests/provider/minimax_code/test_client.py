@@ -410,6 +410,47 @@ async def test_stream_chat_requests_adaptive_thinking_for_forced_models():
     assert bodies[-1]["thinking"] == {"type": "disabled"}
 
 
+async def test_stream_chat_shares_protocol_markers_thinking_and_tool_images():
+    """MiniMax 复用 generic.protocol：system/assistant/tool 标记与思考块一致。"""
+    marker = {"type": "ephemeral", "ttl": "1h"}
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, content=_anthropic_stream())
+
+    payload = {"messages": [
+        {"role": "system", "content": [
+            {"type": "text", "text": "sys", "cache_control": marker}]},
+        {"role": "user", "content": "hi"},
+        {"role": "system", "content": "mid"},
+        {"role": "assistant", "content": "", "reasoning_content": "think",
+         "tool_calls": [{"id": "c1", "function": {
+             "name": "f", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": [
+            {"type": "text", "text": "ok", "cache_control": marker},
+            {"type": "image_url", "image_url": {"url": "https://x/i.png"},
+             "cache_control": marker},
+        ]},
+    ]}
+    [event async for event in _client(handler).stream_chat(
+        CRED, payload, "MiniMax-M4")]
+    body = seen[0]
+    assert body["thinking"] == {"type": "adaptive"}
+    assert body["system"] == [
+        {"type": "text", "text": "sys", "cache_control": marker}]
+    assert [m["role"] for m in body["messages"]] == [
+        "user", "system", "assistant", "user"]
+    assert body["messages"][1]["content"] == "mid"
+    assert body["messages"][2]["content"][0] == {
+        "type": "thinking", "thinking": "think", "signature": "coding2api"}
+    assert body["messages"][3]["content"][0]["content"] == [
+        {"type": "text", "text": "ok", "cache_control": marker},
+        {"type": "image", "source": {"type": "url", "url": "https://x/i.png"},
+         "cache_control": marker},
+    ]
+
+
 def test_quota_from_remains_reads_percent_windows():
     """真实响应是 `model_remains[]` 的百分比口径（上游 `readQuotaWindow`）。"""
     body = {"data": {"model_remains": [

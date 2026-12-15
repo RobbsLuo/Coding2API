@@ -5,13 +5,15 @@
 CLI 会话需要的子集：
 
     response.created
-    response.output_item.added        （message / reasoning / function_call）
+    response.output_item.added        （message / reasoning / function_call /
+                                       custom_tool_call）
     response.content_part.added       （output_text）
     response.output_text.delta × N
     response.output_text.done
     response.content_part.done
     response.output_item.done
     response.function_call_arguments.delta / .done
+    response.custom_tool_call_input.delta / .done
     response.reasoning_summary_text.delta / .done
     response.completed | response.incomplete
 
@@ -117,11 +119,17 @@ class ResponsesStreamTranslator:
     """
 
     def __init__(self, model: str, *, response_id: str | None = None,
-                 created_at: int | None = None) -> None:
+                 created_at: int | None = None,
+                 custom_tools: frozenset[str] = frozenset()) -> None:
         self.model = model
         self.response_id = response_id or _id("resp")
         self.created_at = created_at if created_at is not None else int(time.time())
+        # 本次请求经 Responses 入站桥接成 function 的 custom 工具名：同名
+        # tool_call 出口还原为 custom_tool_call + input（其余保持 function_call）。
+        self._custom_tools = frozenset(custom_tools)
         self.usage: Usage | None = None
+        # 挂起的 finish_reason：等 finish()（上游 EOF）再收尾，以带上最终 usage
+        self._pending_finish: str | None = None
         self.done_sent = False
         self._sequence = 0
         self._created = False
@@ -181,13 +189,11 @@ class ResponsesStreamTranslator:
             yield from self._tool_calls(event.tool_calls)
             return
         if event.kind is EventKind.FINISH:
-            yield from self._close(event.finish_reason or "stop")
+            self._pending_finish = event.finish_reason or "stop"
 
     def finish(self) -> Iterator[bytes]:
-        """上游未发终止事件就断流：补一个终止事件，保证客户端不会挂住。"""
-        if self.done_sent:
-            return
-        yield from self._close("stop")
+        """流结束：统一发终止事件（挂起的 FINISH 原因，缺省按 stop）。"""
+        yield from self._close(self._pending_finish or "stop")
 
     @property
     def output_text(self) -> str:
@@ -267,12 +273,20 @@ class ResponsesStreamTranslator:
             slot = self._tool_slots.get(index)
             if slot is None:
                 name = function.get("name") or ""
-                item_id = _id("fc")
+                custom = name in self._custom_tools
+                item_id = _id("ctc" if custom else "fc")
                 call_id = delta.get("id") or _id("call")
-                item = {"id": item_id, "type": "function_call", "call_id": call_id,
-                        "name": name, "arguments": "", "status": "in_progress"}
+                if custom:
+                    item = {"id": item_id, "type": "custom_tool_call",
+                            "call_id": call_id, "name": name, "input": "",
+                            "status": "in_progress"}
+                else:
+                    item = {"id": item_id, "type": "function_call",
+                            "call_id": call_id, "name": name,
+                            "arguments": "", "status": "in_progress"}
                 output_index = self._add_item(item)
-                slot = {"output_index": output_index, "item": item, "args": []}
+                slot = {"output_index": output_index, "item": item,
+                        "args": [], "custom": custom}
                 self._tool_slots[index] = slot
                 yield self._emit("response.output_item.added", {
                     "output_index": output_index, "item": item})
@@ -282,9 +296,10 @@ class ResponsesStreamTranslator:
             fragment = function.get("arguments")
             if isinstance(fragment, str) and fragment:
                 slot["args"].append(fragment)
-                yield self._emit("response.function_call_arguments.delta", {
-                    "output_index": slot["output_index"],
-                    "item_id": slot["item"]["id"], "delta": fragment})
+                if not slot["custom"]:
+                    yield self._emit("response.function_call_arguments.delta", {
+                        "output_index": slot["output_index"],
+                        "item_id": slot["item"]["id"], "delta": fragment})
 
     def _created_event(self) -> Iterator[bytes]:
         self._created = True
@@ -344,6 +359,21 @@ class ResponsesStreamTranslator:
         for slot in self._tool_slots.values():
             item = slot["item"]
             arguments = "".join(slot["args"])
+            if slot["custom"]:
+                # custom 调用的上游参数仍是 JSON 串；还原出自由文本 input。
+                # 参数非法 / 缺 input 时把原始 arguments 当 input（不丢数据，
+                # 流里已经发过 custom_tool_call added，无法再改 item 类型）。
+                extracted = _custom_input_from_arguments(arguments)
+                input_text = extracted if extracted is not None else arguments
+                item["input"] = input_text
+                item["status"] = "completed"
+                yield self._emit("response.custom_tool_call_input.delta", {
+                    "output_index": slot["output_index"],
+                    "item_id": item["id"], "delta": input_text})
+                yield self._emit("response.custom_tool_call_input.done", {
+                    "output_index": slot["output_index"],
+                    "item_id": item["id"], "input": input_text})
+                continue
             item["arguments"] = arguments
             item["status"] = "completed"
             yield self._emit("response.function_call_arguments.done", {
@@ -395,8 +425,30 @@ class ResponsesStreamTranslator:
         yield self._emit("response.failed", {"response": response})
 
 
-def _output_from_message(message: dict[str, Any]) -> list[dict[str, Any]]:
-    """chat 的 assistant message → Responses 的 output item 列表。"""
+def _custom_input_from_arguments(arguments: str) -> str | None:
+    """从桥接后的 function arguments JSON 里取回 custom 的 `input` 字符串。
+
+    非法 JSON / 非对象 / 缺 `input` / `input` 非字符串都返回 None，由调用方
+    按不丢数据原则回落（非流式保留 function_call，流式保留原始 arguments）。
+    """
+    try:
+        parsed = json.loads(arguments)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(parsed, dict) and isinstance(parsed.get("input"), str):
+        return parsed["input"]
+    return None
+
+
+def _output_from_message(
+        message: dict[str, Any], *,
+        custom_tools: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
+    """chat 的 assistant message → Responses 的 output item 列表。
+
+    `custom_tools` 里的工具名对应入站桥接的 custom 工具：把 `input` 从参数
+    JSON 取回并输出 `custom_tool_call`；参数畸形时不丢数据，原样保留
+    `function_call`（arguments 仍是完整原文）。
+    """
     output: list[dict[str, Any]] = []
     reasoning = message.get("reasoning_content")
     if isinstance(reasoning, str) and reasoning:
@@ -410,19 +462,30 @@ def _output_from_message(message: dict[str, Any]) -> list[dict[str, Any]]:
         if not isinstance(call, dict):
             continue
         function = call.get("function") or {}
+        name = function.get("name") or ""
+        arguments = function.get("arguments") or ""
+        call_id = call.get("id") or _id("call")
+        if name in custom_tools:
+            custom_input = _custom_input_from_arguments(arguments)
+            if custom_input is not None:
+                output.append({
+                    "id": _id("ctc"), "type": "custom_tool_call",
+                    "call_id": call_id, "name": name,
+                    "input": custom_input, "status": "completed",
+                })
+                continue
         output.append({
             "id": _id("fc"), "type": "function_call",
-            "call_id": call.get("id") or _id("call"),
-            "name": function.get("name") or "",
-            "arguments": function.get("arguments") or "",
-            "status": "completed",
+            "call_id": call_id, "name": name,
+            "arguments": arguments, "status": "completed",
         })
     return output
 
 
-def completion_to_response(completion: dict[str, Any], *,
-                           response_id: str | None = None,
-                           created_at: int | None = None) -> dict[str, Any]:
+def completion_to_response(
+        completion: dict[str, Any], *, response_id: str | None = None,
+        created_at: int | None = None,
+        custom_tools: frozenset[str] = frozenset()) -> dict[str, Any]:
     """聚合好的 chat.completion → Responses 的 `response` 对象（非流式出口）。
 
     复用 `executor.complete`（同一套选号/重试/统计），只做出口形状转换。
@@ -444,7 +507,7 @@ def completion_to_response(completion: dict[str, Any], *,
                               response_id or _id("resp"),
                               created_at if created_at is not None else int(time.time()),
                               status=status)
-    payload["output"] = _output_from_message(message)
+    payload["output"] = _output_from_message(message, custom_tools=custom_tools)
     payload["usage"] = {
         "input_tokens": prompt if isinstance(prompt, int) else 0,
         "input_tokens_details": {

@@ -5,9 +5,9 @@
 #
 # 提交类型约定（Conventional Commits）：feat / fix / perf / docs / chore / test / refactor。
 changelog:
+  # 只按作者排除 dependabot：若把 `dependencies` 标签也加进 exclude，
+  # 「依赖与构建」这一分类会永远空掉（exclude 的优先级高于 categories）。
   exclude:
-    labels:
-      - dependencies
     authors:
       - dependabot
   categories:
@@ -28,6 +28,6 @@ changelog:
         - dependencies
         - docker
         - github_actions
-    - title: 其他变更
+    - title: 其他
       labels:
         - "*"

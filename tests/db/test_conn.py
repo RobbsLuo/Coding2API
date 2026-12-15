@@ -248,6 +248,41 @@ def test_dead_thread_connection_is_reaped_on_next_connect(tmp_path):
         db.close()
 
 
+def test_dead_thread_connections_stay_bounded_without_new_connect(tmp_path):
+    """多轮 log-persist 消费者退出后残留连接数不累积（稳态最多 1 个）。
+
+    每轮新线程建连接、退出，下一轮建连时回收上一轮；即使最后一轮退出后
+    **不再有任何新建连接**（消费者闲置不再写日志），登记表里也只有主线程 +
+    最后 1 轮这 2 条，不随轮次增长。回收失效（登记表存强引用 / 不再回收）时
+    N 个连接都会留在登记表里且仍可执行 SQL，本用例立即失败。
+    """
+    db = Database(tmp_path / "coding2api.sqlite3", strict_permissions=False)
+    rounds = 5
+    conns: list[sqlite3.Connection] = []
+
+    def worker() -> None:
+        conns.append(db.connect())
+
+    try:
+        main_conn = db.connect()
+        for _ in range(rounds):
+            thread = threading.Thread(target=worker)
+            thread.start()
+            thread.join()
+
+        # 主线程 + 最后一轮退出线程的连接；不随 rounds 增长
+        assert len(db._conns) == 2
+        for dead_conn in conns[:-1]:
+            with pytest.raises(sqlite3.ProgrammingError):
+                dead_conn.execute("SELECT 1")
+        assert main_conn.execute("SELECT 1").fetchone()[0] == 1
+        # 最后一轮退出线程的那个连接是已知边界（设计选择，见 conn.py 注释）：
+        # 它尚未被回收但仍然只有 1 个，不是泄漏。
+        assert conns[-1].execute("SELECT 1").fetchone()[0] == 1
+    finally:
+        db.close()
+
+
 def test_reap_treats_collected_thread_object_as_dead(tmp_path):
     """线程对象已被 GC（弱引用失效）同样按已退出处理，不能漏关。
 

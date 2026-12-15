@@ -241,7 +241,12 @@ async def test_stream_done_disconnect_without_credential(monkeypatch):
 
     monkeypatch.setattr(executor, "_pick", _no_pick)
 
-    stream = executor.stream(_request(), username="alice")
+    # 用 legacy 出口（仍在 translate(FINISH) 内立即发 [DONE]）触发「已发 DONE
+    # 但尚未走正常 EOF 记账」的收尾断开分支；三个主流出口现在延迟到 finish()。
+    from src.compat.legacy.response import LegacyStreamTranslator
+
+    stream = executor.stream(_request(), username="alice",
+                             translator=LegacyStreamTranslator("glm-5.2"))
     while True:
         frame = await anext(stream)
         if b"[DONE]" in frame:

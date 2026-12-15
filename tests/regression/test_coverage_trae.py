@@ -186,7 +186,8 @@ async def test_executor_stream_exhausts_rotation_and_reports(repo):
 
     executor, provider, _credentials = _executor(repo, [[Boom()]])
     chunks = [c async for c in executor.stream(_request(stream=True))]
-    assert provider.calls == 3                        # MAX_ROTATE
+    # MAX_ROTATE=3 次换号 + 第一张凭证首字前同号重开一次（保前缀缓存）
+    assert provider.calls == 4
     assert b"all credentials unavailable" in chunks[-1]
 
 

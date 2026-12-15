@@ -119,9 +119,9 @@ def test_intl_profile_uses_current_cli_versions_and_extra_headers():
     headers = build_headers(
         CodeBuddyCredential(bearer_token="t"), "https://www.codebuddy.ai",
         intl=True, conversation_seed="sess-1", model="deepseek-v4.1-flash")
-    assert headers["User-Agent"] == "CLI/2.185.0 CodeBuddy/2.185.0"
-    assert headers["X-IDE-Version"] == "2.185.0"
-    assert headers["X-Product-Version"] == "2.185.0"
+    assert headers["User-Agent"] == "CLI/2.190.0 CodeBuddy/2.190.0"
+    assert headers["X-IDE-Version"] == "2.190.0"
+    assert headers["X-Product-Version"] == "2.190.0"
     assert headers["x-stainless-package-version"] == "7.39.0"
     assert headers["x-stainless-runtime-version"] == "v26.7.0"
     assert headers["X-Trace-ID"] == headers["X-Request-ID"]
@@ -156,17 +156,56 @@ def test_intl_without_seed_falls_back_to_random_conversation_id():
     assert "X-Model-ID" not in a
 
 
-def test_cn_profile_stays_byte_identical():
-    """国内站正在稳定工作：版本常量与「逐请求随机」的行为都不动。"""
+def test_cn_profile_uses_workbuddy_code_cli_version():
+    """国内站随 WorkBuddy Code 5.0 升级到官方现行 CLI 版本；其余形态不变。"""
     headers = build_headers(CodeBuddyCredential(bearer_token="t"),
                             "https://copilot.tencent.com")
-    assert headers["User-Agent"] == "CLI/2.107.0 CodeBuddy/2.107.0"
+    assert headers["User-Agent"] == "CLI/2.190.0 CodeBuddy/2.190.0"
+    assert headers["X-IDE-Version"] == "2.190.0"
     assert headers["x-stainless-package-version"] == "6.25.0"
     for extra in ("X-Session-ID", "X-Trace-ID", "X-Product-Version", "X-Model-ID"):
         assert extra not in headers
     again = build_headers(CodeBuddyCredential(bearer_token="t"),
                           "https://copilot.tencent.com")
     assert again["X-Conversation-ID"] != headers["X-Conversation-ID"]
+
+
+def test_cli_version_override_supports_canary_and_rollback():
+    """`CODEBUDDY_CLI_VERSION` 覆盖只改自称版本，可灰度也可回退 2.107.0。"""
+    headers = build_headers(CodeBuddyCredential(bearer_token="t"),
+                            "https://copilot.tencent.com",
+                            cli_version="2.107.0")
+    assert headers["User-Agent"] == "CLI/2.107.0 CodeBuddy/2.107.0"
+    assert headers["X-IDE-Version"] == "2.107.0"
+    intl = build_headers(CodeBuddyCredential(bearer_token="t"),
+                         "https://www.codebuddy.ai", intl=True,
+                         cli_version="2.191.1")
+    assert intl["User-Agent"] == "CLI/2.191.1 CodeBuddy/2.191.1"
+    assert intl["X-Product-Version"] == "2.191.1"
+
+
+def test_cn_conversation_id_stable_per_credential_and_session():
+    """国内站：同凭证+同会话稳定（UUID v1），换会话/换凭证都变。"""
+    cred_base = CodeBuddyCredential(bearer_token="t")
+    base = build_headers(cred_base, "https://copilot.tencent.com",
+                         conversation_seed="s1")
+    again = build_headers(cred_base, "https://copilot.tencent.com",
+                          conversation_seed="s1")
+    assert again["X-Conversation-ID"] == base["X-Conversation-ID"]
+    other_session = build_headers(cred_base, "https://copilot.tencent.com",
+                                  conversation_seed="s2")
+    assert other_session["X-Conversation-ID"] != base["X-Conversation-ID"]
+    other_cred = build_headers(CodeBuddyCredential(bearer_token="other"),
+                               "https://copilot.tencent.com",
+                               conversation_seed="s1")
+    assert other_cred["X-Conversation-ID"] != base["X-Conversation-ID"]
+    acct_a = build_headers(
+        CodeBuddyCredential(bearer_token="t", account_uid="a"),
+        "https://copilot.tencent.com", conversation_seed="s1")
+    acct_b = build_headers(
+        CodeBuddyCredential(bearer_token="t", account_uid="b"),
+        "https://copilot.tencent.com", conversation_seed="s1")
+    assert acct_a["X-Conversation-ID"] != acct_b["X-Conversation-ID"]
 
 
 def test_intl_user_id_falls_back_to_jwt_sub():

@@ -197,6 +197,9 @@ class ChatRequest:
     messages: list[dict[str, Any]]
     stream: bool
     raw: dict[str, Any]
+    # Responses 入站桥接成 chat function 的 custom 工具名集合：出口据此把
+    # 同名 tool_call 还原成 custom_tool_call；其他协议/旧调用默认空集合。
+    custom_tools: frozenset[str] = frozenset()
 
 
 # 入站允许的角色集合（OpenAI chat 协议全集）。`developer` 放行：它与 `system`

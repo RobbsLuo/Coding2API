@@ -11,6 +11,10 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
+from ..compat.anthropic.response import (
+    anthropic_error_payload,
+    is_anthropic_messages_path,
+)
 from ..compat.openai.errors import error_payload
 
 # 每个路径前缀对应的 API 错误形状：/v1 走 OpenAI 兼容体，其余走管理台形状。
@@ -54,9 +58,11 @@ def api_not_found(path: str) -> JSONResponse:
     静态资源是 catch-all 路由（返回 index.html），不排除 API 前缀的话，
     客户端拼错端点会拿到 200 + HTML，看起来“调用成功”，极难排查。
     """
-    return JSONResponse(status_code=404,
-                        content=error_payload(f"no such endpoint: /{path}",
-                                              "invalid_request", 404))
+    message = f"no such endpoint: /{path}"
+    content = (anthropic_error_payload(message, "invalid_request", 404)
+               if is_anthropic_messages_path(f"/{path}")
+               else error_payload(message, "invalid_request", 404))
+    return JSONResponse(status_code=404, content=content)
 
 
 def frontend_dist() -> Path | None:

@@ -193,6 +193,17 @@ def test_spa_anthropic_prefix_returns_json_404(tmp_path, monkeypatch):
             assert response.json()["error"]["code"] == "invalid_request"
 
 
+def test_spa_anthropic_messages_path_uses_anthropic_404_envelope(tmp_path, monkeypatch):
+    """Messages 端点错方法/错路径的 404 也用 Anthropic 信封。"""
+    with _spa_client(tmp_path, monkeypatch=monkeypatch) as client:
+        for path in ("/v1/messages", "/anthropic/v1/messages"):
+            response = client.get(path)
+            assert response.status_code == 404, path
+            body = response.json()
+            assert body["type"] == "error", path
+            assert body["error"]["type"] == "invalid_request_error", path
+
+
 def test_spa_rejects_nul_byte_path(tmp_path, monkeypatch):
     """含 NUL 的路径回 JSON 404，而不是 lstat 抛 ValueError 变 500。
 

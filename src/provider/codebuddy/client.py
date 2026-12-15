@@ -248,7 +248,8 @@ def _sanitize_tool_descriptions(tools: Any) -> int:
 def build_headers(credential: CodeBuddyCredential, endpoint: str, *,
                   quota_only: bool = False, intl: bool = False,
                   conversation_seed: str | None = None,
-                  model: str | None = None) -> dict[str, str]:
+                  model: str | None = None,
+                  cli_version: str | None = None) -> dict[str, str]:
     """头构造统一入口：X-Domain 与 Host 由同一 endpoint 派生。
 
     intl=True 走国际站指纹（版本常量、稳定会话 id、官方会话/模型头、JWT uid
@@ -261,6 +262,7 @@ def build_headers(credential: CodeBuddyCredential, endpoint: str, *,
         department_full_name=credential.department_full_name or None,
         quota_only=quota_only, intl=intl,
         conversation_seed=conversation_seed, model=model,
+        cli_version=cli_version,
     )
 
 
@@ -304,6 +306,7 @@ class CodeBuddyClient(LazyClients):
         intl: bool = False,
         gzip_body: bool = False,
         access_cache_path: str | None = None,
+        cli_version: str | None = None,
     ) -> None:
         self.endpoint = endpoint
         self._stream_client = stream_client
@@ -315,6 +318,9 @@ class CodeBuddyClient(LazyClients):
         self.intl = intl
         # 官方 CLI 用 Content-Encoding: gzip 发请求；只在显式开启时压缩
         self.gzip_body = gzip_body
+        # 出站自称的 CLI 版本：None = 用 headers 模块默认（国际站/国内站各一套）。
+        # 部署侧可用 CODEBUDDY_CLI_VERSION 灰度或回退到旧版本号。
+        self.cli_version = cli_version
         # 探活结果落盘缓存（None = 纯进程内，行为与历史一致）
         self._access_store = (
             ModelAccessStore(access_cache_path, MODEL_ACCESS_CACHE_TTL_SECONDS)
@@ -335,7 +341,8 @@ class CodeBuddyClient(LazyClients):
         """按渠道指纹构造请求头；intl 通道补稳定会话 id 与当前模型。"""
         return build_headers(
             credential, self.endpoint, intl=self.intl,
-            conversation_seed=conversation_seed, model=model)
+            conversation_seed=conversation_seed, model=model,
+            cli_version=self.cli_version)
 
     # ------------------------------------------------------------- 聊天流
 
@@ -680,7 +687,7 @@ class CodeBuddyClient(LazyClients):
                          credential: CodeBuddyCredential, *,
                          quota_only: bool = False) -> dict[str, Any]:
         headers = build_headers(credential, self.endpoint, quota_only=quota_only,
-                                intl=self.intl)
+                                intl=self.intl, cli_version=self.cli_version)
         response = await self._short.post(url, json=payload, headers=headers)
         if response.status_code >= 400:
             raise UpstreamHTTPError(response.status_code,

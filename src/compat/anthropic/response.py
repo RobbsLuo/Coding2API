@@ -51,16 +51,70 @@ def _stop_reason(finish_reason: str) -> str:
     }.get(finish_reason, "end_turn")
 
 
+# Anthropic Messages 端点路径（含 `/anthropic` 别名与 count_tokens）：HTTP
+# 错误响应需使用 Anthropic 信封而非 OpenAI 形状。判定逻辑集中在此，handlers
+# / limits / security / upstream_headers / streaming 等路径各层共用。
+_ANTHROPIC_MESSAGES_PATHS = frozenset({
+    "/v1/messages",
+    "/anthropic/v1/messages",
+    "/v1/messages/count_tokens",
+    "/anthropic/v1/messages/count_tokens",
+})
+
+
+def is_anthropic_messages_path(path: str) -> bool:
+    """路径是否命中 Anthropic Messages 端点（容忍尾部斜杠；query 不在 path 内）。"""
+    return path.rstrip("/") in _ANTHROPIC_MESSAGES_PATHS
+
+
+# 本服务错误码 → Anthropic 错误类型（客户端按类型分类）。
+_ERROR_TYPE_BY_CODE: dict[str, str] = {
+    "invalid_request": "invalid_request_error",
+    "invalid_credential": "invalid_request_error",
+    "unsupported_content_encoding": "invalid_request_error",
+    "invalid_request_error": "invalid_request_error",
+    "invalid_api_key": "authentication_error",
+    "authentication_error": "authentication_error",
+    "model_not_found": "not_found_error",
+    "not_found": "not_found_error",
+    "not_found_error": "not_found_error",
+    "no_healthy_credential": "overloaded_error",
+    "service_paused": "overloaded_error",
+    "egress_unavailable": "overloaded_error",
+    "overloaded_error": "overloaded_error",
+    "rate_limited": "rate_limit_error",
+    "rate_limit": "rate_limit_error",
+    "quota_exceeded": "rate_limit_error",
+    "rate_limit_error": "rate_limit_error",
+    "provider_access_frozen": "permission_error",
+    "forbidden": "permission_error",
+    "ip_blocked": "permission_error",
+    "permission_error": "permission_error",
+    "request_too_large": "request_too_large",
+    "internal_error": "api_error",
+    "upstream_unavailable": "api_error",
+    "upstream_error": "api_error",
+    "api_error": "api_error",
+}
+
+
 def _error_type_for(code: str) -> str:
-    """本服务错误码 → Anthropic 错误类型（客户端按类型分类）。"""
-    return {
-        "invalid_request": "invalid_request_error",
-        "no_healthy_credential": "overloaded_error",
-        "internal_error": "api_error",
-    }.get(code, "api_error")
+    """本服务错误码 → Anthropic 错误类型（流内错误帧与 HTTP 信封共用）。"""
+    return _ERROR_TYPE_BY_CODE.get(code, "api_error")
 
 
-def _usage_payload(usage: Usage | None) -> dict[str, int]:
+def anthropic_error_payload(message: str, code: str, status: int) -> dict[str, Any]:
+    """Anthropic HTTP 错误信封：`{"type": "error", "error": {...}}`。
+
+    `status` 与 OpenAI 的 `error_payload` 签名保持对齐；Anthropic 信封本身
+    不携带 status/code 字段，类型由 `code` 映射决定。
+    """
+    del status
+    return {"type": "error",
+            "error": {"type": _error_type_for(code), "message": message}}
+
+
+def _usage_payload(usage: Usage | None) -> dict[str, Any]:
     """Anthropic usage 形状：input_tokens / output_tokens 必填，缓存命中另计。
 
     Anthropic 语义里 input / cache_read / cache_creation 三者互斥（`input_tokens`
@@ -73,7 +127,7 @@ def _usage_payload(usage: Usage | None) -> dict[str, int]:
     if usage is None:
         return {"input_tokens": 0, "output_tokens": 0}
     input_tokens = usage.input_tokens
-    payload: dict[str, int] = {
+    payload: dict[str, Any] = {
         "input_tokens": input_tokens or 0,
         "output_tokens": usage.output_tokens or 0}
     cached = usage.cached_tokens
@@ -90,6 +144,10 @@ def _usage_payload(usage: Usage | None) -> dict[str, int]:
     if created and input_tokens is not None:
         payload["input_tokens"] = max(0, payload["input_tokens"] - created)
         payload["cache_creation_input_tokens"] = created
+    # 思考 token：Anthropic 放在 output_tokens_details.thinking_tokens。上游
+    # 没报（None）就不输出该字段，避免伪造 0 占位。
+    if usage.reasoning_tokens is not None:
+        payload["output_tokens_details"] = {"thinking_tokens": usage.reasoning_tokens}
     return payload
 
 
@@ -100,6 +158,8 @@ class AnthropicStreamTranslator:
         self.model = model
         self.message_id = message_id or _id("msg")
         self.usage: Usage | None = None
+        # 挂起的 finish_reason：等 finish()（上游 EOF）再收尾，以带上最终 usage
+        self._pending_finish: str | None = None
         self.done_sent = False
         self._started = False
         self._next_index = 0
@@ -154,13 +214,11 @@ class AnthropicStreamTranslator:
             yield from self._tool_calls(event.tool_calls)
             return
         if event.kind is EventKind.FINISH:
-            yield from self._close(event.finish_reason or "stop")
+            self._pending_finish = event.finish_reason or "stop"
 
     def finish(self) -> Iterator[bytes]:
-        """上游未发终止事件就断流：补终止帧，保证客户端不会挂住。"""
-        if self.done_sent:
-            return
-        yield from self._close("stop")
+        """流结束：统一发终止帧（挂起的 FINISH 原因，缺省按 stop）。"""
+        yield from self._close(self._pending_finish or "stop")
 
     def keepalive(self) -> bytes:
         """Anthropic 心跳：具名 `ping` 事件（不是 SSE 注释帧）。
@@ -288,15 +346,19 @@ def _int_or_none(value: Any) -> int | None:
 
 
 def _completion_usage(usage: dict[str, Any]) -> Usage:
-    """chat.completion 的 OpenAI 形状 usage → 内部 Usage（含缓存命中）。"""
+    """chat.completion 的 OpenAI 形状 usage → 内部 Usage（含缓存命中/思考）。"""
     details = usage.get("prompt_tokens_details")
     cached = details.get("cached_tokens") if isinstance(details, dict) else None
     created = (details.get("cache_creation_tokens")
                if isinstance(details, dict) else None)
+    completion_details = usage.get("completion_tokens_details")
+    reasoning = (completion_details.get("reasoning_tokens")
+                 if isinstance(completion_details, dict) else None)
     return Usage(input_tokens=_int_or_none(usage.get("prompt_tokens")),
                  output_tokens=_int_or_none(usage.get("completion_tokens")),
                  cached_tokens=_int_or_none(cached),
-                 cache_creation_tokens=_int_or_none(created))
+                 cache_creation_tokens=_int_or_none(created),
+                 reasoning_tokens=_int_or_none(reasoning))
 
 
 def completion_to_message(completion: dict[str, Any], *,

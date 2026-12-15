@@ -51,6 +51,10 @@ def test_classify_body_markers():
     # 请求级错误：不罚号，仍换号（请求体坏 / 渠道风控 / 图片无效）
     (400, b'{"code": 11101}', ErrKind.REQUEST),
     (400, b'{"code": 500, "msg": "Unmarshal chat params failed"}', ErrKind.REQUEST),
+    # 11101 + unsupported content type 是请求内容不支持：首遇 INVALID（跳过上游）
+    (400, (b'{"code": 11101, "msg": "Parse message failed: unsupported content'
+            b' type at index 1: input_audio"}'), ErrKind.INVALID),
+    (400, b'{"code": 11101, "msg": "Unsupported Content Type"}', ErrKind.INVALID),
     # 上下文超限（11115）：处置同请求级错误，统计独立成 CONTEXT
     (400, b'{"code": 11115, "msg": "prompt is too long"}', ErrKind.CONTEXT),
     # 渠道风控（瞬时，窗口内自愈）：曾误落 INVALID → 零重试直接 400，实测误伤
@@ -246,7 +250,7 @@ async def test_stream_chat_intl_gzips_body_and_keeps_conversation_id():
     assert first.headers["x-conversation-id"] == second.headers["x-conversation-id"]
     assert first.headers["x-request-id"] != second.headers["x-request-id"]
     assert first.headers["x-model-id"] == "glm-5.2"
-    assert first.headers["user-agent"].startswith("CLI/2.185.0")
+    assert first.headers["user-agent"].startswith("CLI/2.190.0")
 
 
 async def test_stream_chat_cn_keeps_plain_json_body():

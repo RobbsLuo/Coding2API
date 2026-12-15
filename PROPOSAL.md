@@ -1,6 +1,8 @@
 # Coding2API 设计文档
 
-> 结论：内置渠道（见 `KNOWN_PROVIDERS`，generic 不计入；CodeBuddy 国内 / 国际、TRAE SOLO、OpenCode Zen、OpenCode Go、Kilo、Qoder、CodeArts、OfficeAce、小浣熊、灵犀、GitHub Copilot、Qwen Code、MiniMax Code）与可选通用上游统一为一条 OpenAI 兼容出口，公共凭证池 + 统一模型名 + 自动调度 + 按人用量统计；实现见 [TECHNICAL.md](TECHNICAL.md)，使用与部署见 [README.md](README.md)。
+> 结论：全部内置渠道（见 `KNOWN_PROVIDERS`，generic 不计入；CodeBuddy / WorkBuddy Code 国内 / 国际、TRAE SOLO、OpenCode Zen、OpenCode Go、Kilo、Qoder、CodeArts、OfficeAce、小浣熊、灵犀、GitHub Copilot、Qwen Code、MiniMax Code）与可选通用上游（`generic`，含 `GENERIC_CHANNELS` 多实例）统一为一条 OpenAI 兼容出口，公共凭证池 + 统一模型名 + 自动调度 + 按人用量统计；实现见 [TECHNICAL.md](TECHNICAL.md)，使用与部署见 [README.md](README.md)。
+>
+> 渠道更名：CodeBuddy 于 2026-12-14 官方改名 **WorkBuddy Code**（5.0 于 12-15 发布）；**provider id 不变**，仍为 `codebuddy` / `codebuddy_intl`（DB / 配置向后兼容），下文的 `codebuddy` 即指该渠道。
 
 本文只记仍成立的目标、上游事实、架构与约束。
 
@@ -21,11 +23,11 @@
 
 | 渠道 | 协议 / 鉴权 | 关键约束 |
 |---|---|---|
-| `codebuddy` | `POST /v2/chat/completions`，**仅流式**；设备码认证 | `11140` 账号级风控（换号/重登无效）；`6004` / `14003` 模型级；`11102` / `11158` 负缓存；`11129` schema 拒收；`11115` 上下文超限；`11134` 供应商过载 → QUEUE；`14018` / `1005` 额度耗尽 |
-| `codebuddy_intl` | 同协议、独立账号体系 | 首条必须 system（否则 `400/11128`）；指纹对齐官方 CLI 2.185.0 |
+| `codebuddy` | `POST /v2/chat/completions`，**仅流式**；设备码认证 | `11140` 账号级风控（换号/重登无效）；`6004` / `14003` 模型级；`11102` / `11158` 负缓存；`11129` schema 拒收；`11115` 上下文超限；`11134` 供应商过载 → QUEUE；`14018` / `1005` 额度耗尽；`11101` + `unsupported content type` 首遇即 INVALID（跳过该上游、不冷却、不换号）；出站 CLI 版本 `CODEBUDDY_CLI_VERSION`（默认 2.190.0，可回退 2.107.0） |
+| `codebuddy_intl` | 同协议、独立账号体系 | 首条必须 system（否则 `400/11128`）；出站指纹对齐官方 CLI（`CODEBUDDY_INTL_CLI_VERSION`，默认 2.190.0） |
 | `trae` | `POST /api/agent/v3/llm_utils_chat`，仅流式 | 签到须回查积分到账；`1005` / `4008` → CREDIT；`4001` 参数 / 模型不可用；`4011` 端点级限流（整条通路对调用方限流，零账号惩罚、跳过该渠道）；两键 `max_tokens` 都不生效 |
 | `qoder` | 私有 COSY 签名 + 信封 SSE | 保活帧 `body:"null"` 必须跳过；节点故障包成 400 → MODEL；401 一律 DEAD、403 多数 SOFT |
-| `codearts` | `SDK-HMAC-SHA256` + DPoP | refresh_token 一次性且与 `client_id` + 私钥绑定；并发 3 会话（`TM.00001041`）；`001001020` 非多模态 → CAPABILITY；`TM.000010051` 无模型权限 → (账号,模型) 负缓存；额度＝积分 |
+| `codearts` | `SDK-HMAC-SHA256` + DPoP | refresh_token 一次性且与 `client_id` + 私钥绑定；并发 3 会话（`TM.00001041`）；`001001020` 非多模态 → CAPABILITY；`TM.000010051` 无模型权限 → (账号,模型) 负缓存；`81011` 内容安全拒答 → `content_rejected`（不冷却、不重试）；图片 base64 累计 >9.5 MiB 本地 400；额度＝积分 |
 | `officeace` | 聊天 Basic 不过期 / 控制面 V11+SDK 双签名约 2h | 限流走伪 200；`81004` / `81009` 模型级；`max_tokens` 需改写 |
 | `raccoon` | 标准 OpenAI + 网页会话 JWT | 未知模型静默回落默认 → 双层校验；`429 user_model_rate_limited` → CONCURRENCY；`200108` / `200109` 账号级风控 → RESTRICTED（换号换模型无效）；缺 `x-client-device-id` 回 `100002 params_invalid_error`、会话不可信回 `400 200811 device_bind_required`；聊天不带设备头会被判「非官方客户端」风控 |
 | `lingxi` | WPS `wps_sid` cookie，一次对话三条请求 | 按 run 计费 → 缓存 1h；`usage.total_tokens` 是上下文大小需自算 |
@@ -79,6 +81,8 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 三字段派生：**原代号**（`raw_id`，转发时经别名表换回，永不改动）、**归一键**（合并键 / 对外 id）、**展示名**。`/v1/models` 的 `id` 一律归一键，原代号进 `by_provider.{渠道}.raw_id`；同模型异名由 `MODEL_SYNONYMS` 收敛，只登记人工核实；渠道层另有「只改展示名、不改 raw id」的收敛（CodeArts 只挂 `deepseek-v4.1-flash-1017` → 展示名收敛成 `deepseek-v4.1-flash`，转发仍发 `-1017`）；聚合身份键删掉多余分隔符（`-` / `_` / `.` / 空白）后比较（`hy4flash` = `hy4-flash`、`kimi-k3-1-pro` = `kimi-k3.1-pro`），等价写法都登记进别名表，对外 id 保留原写法；哨兵名（`auto` / `default`）不跨渠道合并。
 
 中性事件层（`EventKind`：`content` / `reasoning` / `tool_calls` / `usage` / `finish` / `error`）之上挂三个出口适配器：OpenAI chat、Responses（Codex CLI）、Anthropic Messages（Claude Code）。**入口语义收口**：`response_format` 只放行 `text` / `json_object` / `json_schema`；Anthropic `cache_control` 默认原样透传，只校验结构，无标记时映射逐字节不变。
+
+三个出口的共性口径：① 错误信封按路径选——`/v1/messages`（含 `/anthropic` 别名）非流式 HTTP 错误回 Anthropic 形状 `{"type":"error","error":{…}}`，其余出口与管理端点保持 OpenAI 信封；② 终止帧在收到 FINISH 后挂起，等上游 EOF / `finish()` 用最新 usage 收尾，`finish` 后才到的仅含 usage 尾块不丢；③ thinking token 由 `output_tokens_details.thinking_tokens` 计入 `Usage.reasoning_tokens`，Anthropic 出口回写 `thinking_tokens`、OpenAI 出口仍输出 `reasoning_tokens`。Responses 侧另有 `custom` 工具（Codex `apply_patch` 等 freeform）桥接为单参数 `{input: string}` 的 function，历史 `custom_tool_call` / `custom_tool_call_output` 可回放、出口按本请求名单还原，连续 `reasoning` / assistant 消息 / 工具调用合并成同一条 assistant 回合。
 
 ### 3.5 数据落库边界
 
@@ -153,8 +157,9 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 
 - **`generic` 多渠道** ✅：`GENERIC_CHANNELS=名字=端点;…` 每个实例一条独立渠道（独立统计/节流/`@名字`/凭证池），渠道目录由 `engine/model_resolver.ProviderCatalog` 在 `build_app` 装配期构造一次（不可变值，注入各消费点）。
 - **Zen 客户端档位**：`ZEN_CLIENT_PROFILE=v2`（复刻官方 2.x 指纹）已实现但默认不切——2026-11-19 上游免费额度耗尽，两档均无法端到端复验，待额度恢复后 A/B。
-- **Responses / Anthropic 出口验证**：仅按官方 SDK 做契约验证，**未经真实 Codex CLI 端到端**。
+- **Responses / Anthropic 出口验证**：契约测试已覆盖 `custom` 工具桥接与 Anthropic 错误信封（见 §3.4），**仍未做真实 Codex CLI / Claude Code 端到端**。
 - **内置检索工具**：CodeBuddy 的 `/agenttool/*` 只在国内站确证挂载（`src/provider/codebuddy/tools.py`，解包官方 CLI 2.185.0 得到）；**是否消耗积分：无法核实**——该端点响应不带 `code`/`usage` 字段、账号积分余额只有每日快照粒度，缺少「单次调用 → 余额变化」的可见性，无法把差额归因到检索。国际站是否同样挂载 `/agenttool/*` 同样无法核实（无国际站可用凭证做 200/404 判别）。Responses 的 `web_search` 已接到本仓内置检索（网关代执行，结果以 `web_search_call` 回填），但**未经真实 Codex CLI 端到端**。
+- **OpenCode Go 额度探测**：已接入 `GET /inference/go/v1/usage`（`rolling` / `weekly` / `monthly` 三窗口取最紧、非 2xx / 形状不符回落 `probe_failed`），**端点形状来自官方文档，尚未真号验证**。
 - **CodeArts 签到之外的活动操作**：未接入。
 - **上游状态聚合**：只做解释不做决策，不进选号 / 熔断（不是缺陷，是边界）。
 
@@ -197,7 +202,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 
 | 渠道 | 本仓 | one-api | new-api | LiteLLM | claude-code-router | 形态 |
 |---|---|---|---|---|---|---|
-| CodeBuddy 国内 / 国际 | ✅ | — | — | — | — | 私有信封 + 设备码 |
+| CodeBuddy / WorkBuddy Code 国内 / 国际 | ✅ | — | — | — | — | 私有信封 + 设备码 |
 | TRAE SOLO | ✅ | — | — | — | — | 私有 + 签到 |
 | OpenCode Zen | ✅ | — | — | — | — | OpenAI 兼容 + 门禁伪装 |
 | OpenCode Go | ✅ | — | — | — | — | 三协议（OpenAI / Anthropic / Gemini）+ 会话头 |

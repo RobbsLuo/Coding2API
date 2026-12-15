@@ -31,6 +31,13 @@ class _Provider:
                  "function": {"name": "f", "arguments": '{"a":1}'}}])
             yield Event(kind=EventKind.FINISH, finish_reason="tool_calls")
             return
+        if self.scenario == "custom":
+            yield Event(kind=EventKind.TOOL_CALLS, tool_calls=[
+                {"index": 0, "id": "call_p", "type": "function",
+                 "function": {"name": "apply_patch",
+                              "arguments": json.dumps({"input": "*** Patch"})}}])
+            yield Event(kind=EventKind.FINISH, finish_reason="tool_calls")
+            return
         yield Event(kind=EventKind.CONTENT, content="hi there")
         yield Event(kind=EventKind.USAGE,
                     usage=Usage(input_tokens=2, output_tokens=3))
@@ -119,6 +126,83 @@ def test_endpoint_tool_call_stream(tmp_path):
     item = json.loads([line[6:] for line in response.text.split("\n")
                        if line.startswith("data: ") and '"function_call"' in line][0])
     assert item["item"]["name"] == "f"
+
+def test_endpoint_custom_tool_stream_round_trip(tmp_path):
+    provider = _Provider("custom")
+    app = _app(tmp_path, provider)
+    with TestClient(app) as client:
+        response = client.post("/v1/responses", headers=_auth(app), json={
+            "model": "glm-5.2@codebuddy", "input": "patch it", "stream": True,
+            "tools": [{"type": "custom", "name": "apply_patch",
+                       "description": "apply patch"}],
+        })
+    assert response.status_code == 200
+    text = response.text
+    assert "response.custom_tool_call_input.delta" in text
+    assert "response.custom_tool_call_input.done" in text
+    assert "response.function_call_arguments" not in text
+    added = [json.loads(line[6:]) for line in text.split("\n")
+             if line.startswith("data: ") and "output_item.added" in line][0]
+    assert added["item"]["type"] == "custom_tool_call"
+    assert added["item"]["input"] == ""
+    completed = [json.loads(line[6:]) for line in text.split("\n")
+                 if line.startswith("data: ") and "response.completed" in line][0]
+    item = completed["response"]["output"][0]
+    assert item["type"] == "custom_tool_call"
+    assert item["call_id"] == "call_p"
+    assert item["input"] == "*** Patch"
+    bridged = provider.last_payload["tools"][0]["function"]
+    assert bridged["name"] == "apply_patch"
+    assert bridged["parameters"] == {
+        "type": "object", "properties": {"input": {"type": "string"}},
+        "required": ["input"]}
+
+
+def test_endpoint_custom_tool_non_stream_round_trip(tmp_path):
+    provider = _Provider("custom")
+    app = _app(tmp_path, provider)
+    with TestClient(app) as client:
+        response = client.post("/v1/responses", headers=_auth(app), json={
+            "model": "glm-5.2@codebuddy", "input": "patch it",
+            "tools": [{"type": "custom", "name": "apply_patch"}],
+        })
+    assert response.status_code == 200
+    item = response.json()["output"][0]
+    assert item["type"] == "custom_tool_call"
+    assert item["call_id"] == "call_p"
+    assert item["name"] == "apply_patch"
+    assert item["input"] == "*** Patch"
+    assert provider.last_payload["tools"][0]["function"]["name"] == "apply_patch"
+
+
+def test_endpoint_replays_upstream_custom_history_and_merges_assistant_items(
+        tmp_path):
+    provider = _Provider()
+    app = _app(tmp_path, provider)
+    with TestClient(app) as client:
+        response = client.post("/v1/responses", headers=_auth(app), json={
+            "model": "glm-5.2@codebuddy",
+            "input": [
+                {"type": "reasoning",
+                 "summary": [{"type": "summary_text", "text": "why"}]},
+                {"type": "custom_tool_call", "name": "apply_patch",
+                 "call_id": "call_p", "input": "*** Patch"},
+                {"type": "custom_tool_call_output", "call_id": "call_p",
+                 "output": "ok"},
+                {"type": "message", "role": "user", "content": "next"},
+            ],
+            "tools": [{"type": "custom", "name": "apply_patch"}],
+        })
+    assert response.status_code == 200
+    messages = provider.last_payload["messages"]
+    assert [m["role"] for m in messages] == ["assistant", "tool", "user"]
+    assert messages[0]["reasoning_content"] == "why"
+    assert messages[0]["tool_calls"][0]["function"]["name"] == "apply_patch"
+    assert json.loads(messages[0]["tool_calls"][0]["function"]["arguments"]) == {
+        "input": "*** Patch"}
+    assert messages[1] == {"role": "tool", "tool_call_id": "call_p",
+                           "content": "ok"}
+
 
 def test_endpoint_unsupported_param_400(tmp_path):
     app = _app(tmp_path)

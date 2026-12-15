@@ -13,6 +13,7 @@ from ...engine.sse import SSEFrame
 from ...provider.base import (
     ErrKind,
     Event,
+    EventKind,
     UpstreamProtocolViolation,  # noqa: F401 - credential/client 经本模块导入
     Usage,
     body_hint,
@@ -24,12 +25,14 @@ from ..openai_chunk import openai_event, openai_events, payload_of, usage_from_o
 def parse_frame(frame: SSEFrame) -> Event | None:
     """单帧 → 中立事件；[DONE] 与无 delta 的帧返回 None。"""
     payload = payload_of(frame, "CodeBuddy")
-    return None if payload is None else openai_event(payload, usage=_usage)
+    if payload is None:
+        return None
+    return openai_event(payload, error_event=_error_event, usage=_usage)
 
 
 def parse_all_events(frame: SSEFrame) -> list[Event]:
     """一帧拆成多个事件：带 usage 的收尾帧同时给出 finish_reason 与 usage。"""
-    return openai_events(frame, "CodeBuddy", usage=_usage)
+    return openai_events(frame, "CodeBuddy", error_event=_error_event, usage=_usage)
 
 
 def _usage(raw: dict[str, Any]) -> Usage:
@@ -86,6 +89,13 @@ _FORBIDDEN_REQUEST_CODES = frozenset({11128})
 # 动作是「精简上下文 / 换长窗口模型」（实测 2026-11-02 23:32 国际站）。
 _CONTEXT_OVERFLOW_CODE = 11115
 _BAD_PARAMS_PHRASE = "unmarshal chat params failed"
+# 11101 混合两种语义：畸形请求体（`Unmarshal chat params failed`）与
+# 「不支持的内容 part」（`Parse message failed: unsupported content type at
+# index N: input_audio`）。后者由请求内容决定，同 body 换任意账号都得到同一个
+# 400，必须首遇即判 INVALID（跳过整家上游、不冷却、不重试换号）；普通 11101
+# 仍保持 REQUEST 轮转语义。
+_UNSUPPORTED_CONTENT_CODE = 11101
+_UNSUPPORTED_CONTENT_PHRASE = "unsupported content type"
 # 供应商过载（`"code":11134`）：整家上游暂时吃不下请求，与**账号**无关。
 # 2026-11-07 `misakano7545/workbuddy2api-panel` 实测：15 分钟内 6 个不同账号
 # 同时命中，且上游同时回 `retry_after`/`retry_policy.retry_after` 引导晚点再来。
@@ -138,7 +148,8 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
     * 400 + 11101/11128/11135 → 请求级错误：不罚号，但仍换号
     * 400 其他 → 请求无效（模型不存在等），不冷却凭证
     """
-    codes = business_codes(body.decode("utf-8", errors="replace"))
+    text = body.decode("utf-8", errors="replace")
+    codes = business_codes(text)
     if status == 402 or _CREDITS_EXHAUSTED_CODE in codes:
         return ErrKind.CREDIT
     if _PLAN_EXHAUSTED_CODE in codes:
@@ -182,6 +193,11 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
             # 上下文超限：处置同请求级错误（不罚号、仍换号），统计单独成类
             # （见 `_CONTEXT_OVERFLOW_CODE`）。
             return ErrKind.CONTEXT
+        if (_UNSUPPORTED_CONTENT_CODE in codes
+                and _UNSUPPORTED_CONTENT_PHRASE in text.lower()):
+            # 不支持的内容 part：同 body 换任何账号都会回同一条 400，
+            # 跳过整家上游、不冷却、不重试换号。
+            return ErrKind.INVALID
         if (codes & _REQUEST_LEVEL_CODES
                 or _BAD_PARAMS_PHRASE in body_hint(body).lower()):
             # 发给上游的 body 有问题：换号也大概率一样，但不罚号（仍轮转试一次）
@@ -204,6 +220,38 @@ def _is_account_restricted(body: bytes) -> bool:
         return True
     lowered = text.lower()
     return any(phrase in lowered for phrase in _ACCOUNT_RESTRICTED_PHRASES)
+
+
+def classify_error_code(code: int | None, message: str = "") -> ErrKind:
+    """流内错误信封的码 + 文案分类（与 HTTP 400 路径同口径）。
+
+    11101 + `unsupported content type` 是请求内容不支持 → INVALID（首遇 400）；
+    其余请求级码（11101 畸形参数 / 11128 风控 / 11135 坏图）保持 REQUEST 轮转。
+    图片格式（11133）与上下文超限（11115）维持各自的独立统计类别。
+    """
+    if code is None:
+        return ErrKind.OTHER
+    if code == _UNSUPPORTED_CONTENT_CODE and _UNSUPPORTED_CONTENT_PHRASE in message.lower():
+        return ErrKind.INVALID
+    if code in _REQUEST_LEVEL_CODES:
+        return ErrKind.REQUEST
+    if code == _IMAGE_FORMAT_CODE:
+        return ErrKind.IMAGE_FORMAT
+    if code == _CONTEXT_OVERFLOW_CODE:
+        return ErrKind.CONTEXT
+    return ErrKind.OTHER
+
+
+def _error_event(error: dict[str, Any]) -> Event:
+    """流内 `{"error": {...}}` 信封 → 中立 ERROR 事件。"""
+    raw_code = error.get("code")
+    code = (raw_code if isinstance(raw_code, int) and not isinstance(raw_code, bool)
+            else None)
+    message = " ".join(
+        str(error.get(key)) for key in ("message", "msg")
+        if isinstance(error.get(key), str) and error.get(key)).strip()
+    return Event(kind=EventKind.ERROR, error_code=code, error_message=message,
+                 error_kind=classify_error_code(code, message))
 
 
 def disabled_reason(body: bytes = b"") -> str:

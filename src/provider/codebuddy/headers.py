@@ -22,7 +22,11 @@ from ..base import header_model_name
 CN_ENDPOINT = "https://copilot.tencent.com"
 INTL_ENDPOINT = "https://www.codebuddy.ai"
 
-CLI_VERSION = "2.107.0"
+# 国内站 CLI 版本：与官方 npm `@tencent-ai/codebuddy-code` 对齐（2026-12-15
+# latest 2.191.1 / WorkBuddy Code 5.0 随包 CLI 2.19x）。历史上 2.107.0 稳定
+# 两年，但 5.0 起官方客户端身份整体换代，旧版本号长期钉死更易被当自动化特征。
+# 可用 `CODEBUDDY_CLI_VERSION` 覆盖（部署侧灰度/回退到 2.107.0 无需改代码）。
+CLI_VERSION = "2.190.0"
 OPENAI_JS_PACKAGE_VERSION = "6.25.0"
 NODE_RUNTIME_VERSION = "v24.11.1"
 
@@ -32,10 +36,10 @@ NODE_RUNTIME_VERSION = "v24.11.1"
 # PanRouter 的 intl executor 原文：a handful of static headers, one IDE/version
 # string forever, huge repeated payloads）。这里取官方 2.17x 实测值，只作用于
 # 国际站，出问题可单独回退。
-# 2026-11-18 对齐官方 npm latest（`@tencent-ai/codebuddy-code` 2.185.0，直查
-# registry 核实）；解包确认 X-IDE-Version / X-Client-Version / X-Product-Version
-# 常量名未变，只是值随包版本注入。回退只需把本常量改回 2.178.0。
-INTL_CLI_VERSION = "2.185.0"
+# 2026-12-14 对齐官方 npm latest（`@tencent-ai/codebuddy-code` 2.190.0）；
+# 解包确认 X-IDE-Version / X-Client-Version / X-Product-Version 常量名未变，
+# 只是值随包版本注入。回退只需把本常量改回 2.185.0。
+INTL_CLI_VERSION = "2.190.0"
 INTL_OPENAI_JS_PACKAGE_VERSION = "7.39.0"
 INTL_NODE_RUNTIME_VERSION = "v26.7.0"
 EP_CHAT = "/v2/chat/completions"
@@ -152,6 +156,7 @@ def generate_headers(
     intl: bool = False,
     conversation_seed: str | None = None,
     model: str | None = None,
+    cli_version: str | None = None,
 ) -> dict[str, str]:
     """构造上游请求头。
 
@@ -163,14 +168,20 @@ def generate_headers(
     国内站传 False，逐字节保持历史形态。
     """
     host = domain or host_of(endpoint)
-    cli_version = INTL_CLI_VERSION if intl else CLI_VERSION
+    cli_version = cli_version or (INTL_CLI_VERSION if intl else CLI_VERSION)
     sdk_version = (INTL_OPENAI_JS_PACKAGE_VERSION if intl
                    else OPENAI_JS_PACKAGE_VERSION)
     node_version = INTL_NODE_RUNTIME_VERSION if intl else NODE_RUNTIME_VERSION
     request_id = uuid.uuid4().hex
-    # 国际站：同一会话稳定（官方 CLI 用 v1），国内站保持逐请求随机
-    conversation_id = (conversation_uuid(conversation_seed) if intl and conversation_seed
-                       else str(uuid.uuid4()))
+    # 国际站：同一会话稳定（官方 CLI 用 v1）；国内站同一凭证+同一会话也稳定，
+    # 无会话 seed 时保持逐请求随机。
+    identity = account_uid or user_id or bearer_token
+    if conversation_seed and intl:
+        conversation_id = conversation_uuid(conversation_seed)
+    elif conversation_seed:
+        conversation_id = conversation_uuid(f"cn:{identity}:{conversation_seed}")
+    else:
+        conversation_id = str(uuid.uuid4())
     headers = {
         "Authorization": f"Bearer {bearer_token}",
         "Content-Type": "application/json",
