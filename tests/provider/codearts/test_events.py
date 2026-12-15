@@ -382,3 +382,19 @@ def test_parse_line_attaches_upstream_reported_model():
     # 不报模型时保持 None
     plain = codearts_events.parse_line('{"text": "hi"}', snapshot)
     assert plain[0].model is None
+
+
+def test_events_content_rejection_81011_is_invalid_not_dead():
+    """ModelArts.81011 内容安全拒答：流内/HTTP 都判 INVALID，不落 403 DEAD。"""
+    body = (b'{"error_code":"InferHub.ModelArts.81011.403",'
+            b'"error_msg":"content rejected by safety policy"}')
+    assert codearts_events.classify_error_code(
+        "InferHub.ModelArts.81011.403") is ErrKind.INVALID
+    assert codearts_events.classify_status(403, body) is ErrKind.INVALID
+    events = codearts_events.parse_line(
+        json.dumps({"error_code": "InferHub.ModelArts.81011.403",
+                    "error_msg": "content rejected by safety policy"}),
+        codearts_events.TextSnapshot())
+    assert events[0].kind is EventKind.ERROR
+    assert events[0].error_kind is ErrKind.INVALID
+    assert events[0].error_message.startswith("InferHub.ModelArts.81011.403")

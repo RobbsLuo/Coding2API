@@ -181,12 +181,17 @@ class ContentRejected(InvalidRequest):
     """
 
 
-# 内容拒绝的识别范围：只认 CodeBuddy 的 HTTP 403 + 11128。该码是上游
-# 「渠道/内容风控」（`Illegal API invocation from an unapproved channel`），
-# 400 形态也被它同时使用；这里只在 403 上拦截——403 在 CodeBuddy 分类里
-# 原本会落 DEAD（硬禁用整池号），必须抢在换号/冷却之前。其余渠道的 403
-# （lingxi 归 SOFT 等）没有已核实的内容拒绝语义，保持原分类不动。
-CONTENT_REJECTION_CODES = frozenset({11128})
+# 内容拒绝的识别范围：
+# - CodeBuddy 11128：HTTP 403 + `Illegal API invocation from an unapproved
+#   channel`（400 形态也同码，但只在 403 上拦截——403 在 CodeBuddy 分类里原本
+#   会落 DEAD 硬禁用整池号，必须抢先识别；400 保持原请求级分类）。
+# - CodeArts 81011：内容安全拒答（`InferHub.ModelArts.81011.403`），HTTP 通常
+#   是 403，流内错误事件也会携带该码。
+# 其余渠道的 403（lingxi 归 SOFT 等）没有已核实的内容拒绝语义，保持原分类。
+CONTENT_REJECTION_CODES = frozenset({11128, 81011})
+_CONTENT_REJECTION_CODE_RE = re.compile(
+    r"(?<!\d)(?:" + "|".join(str(code) for code in sorted(CONTENT_REJECTION_CODES))
+    + r")(?!\d)")
 
 
 @dataclass
@@ -1764,6 +1769,10 @@ class Executor:
                         yield frame
                     return
             except Exception as error:  # noqa: BLE001 - 统一转为冷却或上抛
+                if isinstance(error, InvalidRequest):
+                    # 渠道出站组装阶段的本地请求校验（如 CodeArts 图片超限）：
+                    # 未发上游、不冷却，直接以原可行动文案 400 收尾。
+                    raise _ModelExhausted(str(error), "invalid_request") from None
                 reason = _content_rejection_reason(error)
                 if reason is not None:
                     # 内容拒绝：不进入任何冷却/换号分支（见 `_record_content_rejection`）。
@@ -2682,6 +2691,10 @@ class Executor:
                     error_message=(f"upstream complete exceeded "
                                    f"{overflow.limit} events")))
             except Exception as error:  # noqa: BLE001
+                if isinstance(error, InvalidRequest):
+                    # 渠道出站组装阶段的本地请求校验（如 CodeArts 图片超限）：
+                    # 不冷却、不记未归类失败，原样上抛 400 由上层保留可行动文案。
+                    raise
                 reason = _content_rejection_reason(error)
                 if reason is not None:
                     # 内容拒绝：不换号、不冷却、不转回退模型（见 `_record_content_rejection`）。
@@ -3914,41 +3927,60 @@ _PROTOCOL_VIOLATION_ERRORS: tuple[type[BaseException], ...] = (
 )
 
 
-def _event_content_rejection(event: Event) -> bool:
-    """流内 error 事件是不是可识别的内容拒绝（无 HTTP 状态，按业务码认）。
+def _rejection_codes_in_text(text: str) -> set[int]:
+    """从任意错误文本里提取内容拒绝码（数字边界收紧，避免请求 id 误命中）。"""
+    return {int(match.group(0)) for match in _CONTENT_REJECTION_CODE_RE.finditer(text)}
 
-    与 HTTP 形态的差别：流内没有 403 可供区分，11128 就是上游点名的
-    「渠道/内容风控」；400 形态在 CodeBuddy 里同码同源，一并归内容拒绝。
+
+def _rejection_codes_from_event(event: Event) -> set[int]:
+    """error 事件的业务码（int/字符串）与文案里可能携带的内容拒绝码。"""
+    codes: set[int] = set()
+    error_code = event.error_code
+    if error_code is not None:
+        parsed = _business_code(error_code)
+        if parsed is not None:
+            codes.add(parsed)
+        if isinstance(error_code, str):
+            codes |= _rejection_codes_in_text(error_code)
+    message = event.error_message
+    if isinstance(message, str):
+        codes |= _rejection_codes_in_text(message)
+    return codes
+
+
+def _event_content_rejection(event: Event) -> bool:
+    """流内 error 事件是不是可识别的内容拒绝（无 HTTP 状态，按业务码/文案认）。
+
+    CodeBuddy 11128 由 `error_code` 识别；CodeArts 81011 的 `Event.error_code`
+    为 None，原始业务码（`InferHub.ModelArts.81011.403`）在 `error_message`
+    里，故两处都要看。
     """
-    parsed = _business_code(event.error_code)
-    return parsed is not None and parsed in CONTENT_REJECTION_CODES
+    return bool(_rejection_codes_from_event(event) & CONTENT_REJECTION_CODES)
 
 
 def _content_rejection_reason(error: Exception) -> str | None:
     """错误是否可识别为「上游内容/渠道风控拒绝」；是则返回脱敏标识。
 
-    只认 CodeBuddy 11128：
-    - HTTP 形态必须带 `status == 403`（400 + 11128 也被上游当请求级错误，
-      但语义混杂着普通参数问题，保持原分类）；403 在 CodeBuddy 里原本落
-      `DEAD`，必须抢在硬禁用之前识别。
-    - 流内形态（`UpstreamStreamError.event.error_code`）没有 HTTP 状态，
-      该码本身就是上游点名的拒绝，直接认可。
+    覆盖 CodeBuddy 11128 与 CodeArts 81011：
+    - HTTP 形态必须带 `status == 403`（其余状态保持原分类）；403 在这两家
+      分类里原本会落 `DEAD` 硬禁用，必须抢在硬禁用之前识别。体里的数字码
+      既可能是 `"code": N`，也可能是字符串业务码（`ModelArts.81011.403`）。
+    - 流内形态（`UpstreamStreamError.event`）没有 HTTP 状态，业务码在
+      `error_code` 或 `error_message` 中，直接认可。
 
     其余渠道的 403（lingxi → SOFT 等）没有已核实的内容拒绝语义，返回 None
     保持原分类——宁可漏判让一次普通失败走旧路径，也不误冻结整家渠道。
     """
     event = getattr(error, "event", None)
     codes: set[int] = set()
-    event_code = getattr(event, "error_code", None) if event is not None else None
-    if event_code is not None:
-        parsed = _business_code(event_code)
-        if parsed is not None:
-            codes.add(parsed)
+    if event is not None:
+        codes |= _rejection_codes_from_event(event)
     body = getattr(error, "body", None)
     if isinstance(body, (bytes, bytearray)):
-        codes |= business_codes(body.decode("utf-8", errors="replace"))
+        text = body.decode("utf-8", errors="replace")
+        codes |= business_codes(text) | _rejection_codes_in_text(text)
     elif isinstance(body, str):
-        codes |= business_codes(body)
+        codes |= business_codes(body) | _rejection_codes_in_text(body)
     status = getattr(error, "status", None)
     if status is not None and status != 403:
         return None

@@ -372,3 +372,46 @@ def test_bare_11140_substring_is_not_account_restricted():
     assert cb_events.disabled_reason(body) == ""
     # 数字 token 必须整个相等（`"code":111401` 不是 11140）
     assert cb_events.classify_status(403, b'{"code":111401}') is ErrKind.DEAD
+
+
+def test_classify_11101_unsupported_content_type_is_invalid():
+    """11101 两种形态：不支持的内容 part → INVALID；畸形请求体仍 REQUEST。"""
+    body = (b'{"code": 11101, "msg": "Parse message failed: unsupported content '
+            b'type at index 0: input_audio"}')
+    assert cb_events.classify_status(400, body) is ErrKind.INVALID
+    assert cb_events.classify_status(
+        400, b'{"code": 11101, "msg": "Unmarshal chat params failed"}'
+    ) is ErrKind.REQUEST
+    assert cb_events.classify_error_code(
+        11101, "Parse message failed: unsupported content type at index 0"
+    ) is ErrKind.INVALID
+    assert cb_events.classify_error_code(
+        11101, "Unmarshal chat params failed") is ErrKind.REQUEST
+    assert cb_events.classify_error_code(11133) is ErrKind.IMAGE_FORMAT
+    assert cb_events.classify_error_code(11115) is ErrKind.CONTEXT
+    assert cb_events.classify_error_code(None) is ErrKind.OTHER
+    assert cb_events.classify_error_code(41291) is ErrKind.OTHER
+
+
+def test_stream_error_envelope_is_classified():
+    """流内 `{"error": {...}}` 信封产出 ERROR 事件，11101 文案决定是否 INVALID。"""
+    unsupported = cb_events.SSEFrame(
+        event="", data=json.dumps({"error": {
+            "code": 11101,
+            "msg": "Parse message failed: unsupported content type at index 0"}}))
+    event = cb_events.parse_frame(unsupported)
+    assert event is not None and event.kind is EventKind.ERROR
+    assert event.error_code == 11101 and event.error_kind is ErrKind.INVALID
+    assert "unsupported content type" in event.error_message
+
+    ordinary = cb_events.SSEFrame(
+        event="", data=json.dumps({"error": {
+            "code": 11101, "message": "Unmarshal chat params failed"}}))
+    events = cb_events.parse_all_events(ordinary)
+    assert len(events) == 1 and events[0].error_kind is ErrKind.REQUEST
+    assert events[0].error_message == "Unmarshal chat params failed"
+
+    no_code = cb_events.parse_frame(cb_events.SSEFrame(
+        event="", data=json.dumps({"error": {"code": True}})))
+    assert no_code is not None and no_code.error_code is None
+    assert no_code.error_kind is ErrKind.OTHER and no_code.error_message == ""
