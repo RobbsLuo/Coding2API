@@ -280,18 +280,23 @@ def main(argv: list[str] | None = None) -> int:
                              "content_rejected（申诉凭证，没有它退出码 2）")
     parser.add_argument("--apply", action="store_true", help="实际删除（默认只预览）")
     parser.add_argument("--state",
-                        help="仅用于 CI/巡检自检结论态映射（四脚本同口径，含 invalid_arg），"
-                             "不参与数据筛选，也不触发开库")
+                        help="仅用于 CI/巡检自检结论态映射（四脚本同口径）：可选 "
+                             "empty_dataset / no_matches / matches / invalid_arg，"
+                             "其它取值报 invalid_arg（exit 2）；与库内数据筛选无关，"
+                             "但取值校验排在筛选参数必填校验之后")
     args = parser.parse_args(argv)
-    if args.state is not None:
-        state_code = validate_state(args.state)
-        if state_code is not None:
-            return state_code
 
+    # 顺序即语义（COD-260）：先查「筛选参数给了没」，再查 `--state` 取值。
+    # 反过来的话，`--state matches` 但一个筛选参数都没给，会退出 2 + invalid_arg
+    # 结论行，与「--state 拼错」逐字同形，巡检读日志分不清是哪一类参数问题。
     if not (args.all or args.provider or args.error_type or args.days):
         parser.error("必须给出 --provider / --error-type / --days / --all 之一")
     if args.days is not None and args.days <= 0:
         parser.error("--days 必须为正整数")
+    if args.state is not None:
+        state_code = validate_state(args.state)
+        if state_code is not None:
+            return state_code
     if args.all and (args.provider or args.error_type or args.days):
         # --all 写着「无条件删全部」，叠加收窄条件会静默只删一部分
         parser.error("--all 不能与 --provider / --error-type / --days 叠加")

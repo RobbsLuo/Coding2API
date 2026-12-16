@@ -122,18 +122,16 @@ def invalid_arg_state(state: str) -> bool:
 def validate_state(state: str) -> int | None:
     """校验 `--state` 取值（四个脚本统一入口）。
 
-    合法且可执行的三态 → 返回 None，脚本按常规流程继续；`invalid_arg` 或未知取值
-    → 打印中文可读错误、给 `invalid_arg` 结论并返回退出码 2（不抛 KeyError/
-    IndexError，也不留 traceback）。
+    合法且可执行的三态 → 返回 None，脚本按常规流程继续；`invalid_arg` 与其它未知
+    取值走同一条路径（都只是「不在合法取值里」，不再分两套文案）——打印中文可读
+    错误、给 `invalid_arg` 结论并返回退出码 2（不抛 KeyError/IndexError，也不留
+    traceback）。
     """
-    if invalid_arg_state(state):
-        print("参数取值无效：--state 为 invalid_arg（参数取值无效态，本次不执行清理判定）")
-        return print_conclusion(STATE_INVALID_ARG)
-    if state not in STATES:
-        print(f"参数取值无效：--state {state!r} 不在合法取值里"
-              f"（{'/'.join(STATES)}）")
-        return print_conclusion(STATE_INVALID_ARG)
-    return None
+    if state in STATES and state != STATE_INVALID_ARG:
+        return None
+    legal = "/".join(s for s in STATES if s != STATE_INVALID_ARG)
+    print(f"参数取值无效：--state {state!r} 不在合法取值里（{legal}）")
+    return print_conclusion(STATE_INVALID_ARG)
 
 
 def report_invalid_args(note: str) -> int:
