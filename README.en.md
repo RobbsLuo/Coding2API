@@ -669,7 +669,7 @@ The authoritative list is `src/config.py`; every item is passed through `docker-
 | `CODEARTS_CHAT_MIN_INTERVAL` | `5` | CodeArts throttle; hot-reloadable |
 | `CODEARTS_MAX_CONCURRENCY` | `3` | Per-account in-flight cap; `0` disables; hot-reloadable |
 | `CODEARTS_REQUEST_WINDOW_SECONDS` | `60` | CodeArts per-account sliding window; `0` disables; hot-reloadable |
-| `CODEBUDDY_SANITIZE_CHANNEL_MARKERS` | `true` | Replace outbound text matching client-spoofing fingerprints (upstream 11128 guard) |
+| `CODEBUDDY_SANITIZE_CHANNEL_MARKERS` | `true` | Replace client-spoofing fingerprints and neutralize third-party agent identity/tool-guidance text in outbound message/tool text (upstream 11128 guard) |
 | `REFRESH_SKEW_HOURS` | `24` | Pre-refresh window before expiry; short-lived channels cap it themselves |
 | `TOKEN_EXPIRY_WARNING_SECONDS` | `3600` | Expiry warning threshold; `≤0` disables. Display only |
 | `PACER_MIN_SECONDS` / `PACER_MAX_SECONDS` | `5` / `20` | Global pacing random wait range |

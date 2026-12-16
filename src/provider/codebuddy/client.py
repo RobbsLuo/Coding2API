@@ -12,6 +12,7 @@ import gzip
 import hashlib
 import json
 import logging
+import re
 import time
 import weakref
 from collections.abc import AsyncIterator
@@ -99,6 +100,26 @@ CHANNEL_MARKERS: tuple[str, ...] = (
 )
 _CHANNEL_MARKER_STANDIN = "[external-client-identity]"
 
+# 国内站 11128 还会按「指令文本指纹」识别第三方 agent 框架（2026-12-15/16
+# DeepSeek Harness / DSH 真机复现）：系统提示里的 DSH 文件工具指导段会被整单拒。
+# 强特征用于判定「整段是 DSH 部署指令」；空行分段后把命中强/弱特征的指导段
+# 整段摘掉，保留 persona 与其余段落，避免误伤普通系统提示词。上游按原文措辞
+# （不区分大小写）匹配，这里按 (anchor, extra) 短语对判断。
+_DSH_TOOL_STRONG_MARKERS: tuple[tuple[str, str], ...] = (
+    ("tokens prefixed with", "are paths the user explicitly referenced"),
+    ("non-zero exits are reported as", "[exit code: n]"),
+    ("use the read tool", "not shell commands like cat"),
+    ("prefer apply_patch over separate edit calls", ""),
+    ("use the glob tool", "not shell find"),
+    ("use the grep tool", "not shell grep"),
+)
+_DSH_TOOL_WEAK_MARKERS: tuple[tuple[str, str], ...] = (
+    ("read an existing file before overwriting it with write", ""),
+    ("read a file before editing it unless you just created", ""),
+)
+# DSH 身份声明：大小写 / 连字符变体都会触发（DeepSeek Harness、deepseek-harness）。
+_DSH_IDENTITY_RE = re.compile(r"deepseek[-\s]+harness", re.IGNORECASE)
+
 # 缺省首条 system 的占位正文。国际站网关**硬性要求** messages[0] 是
 # system prompt，否则整单 400 / 11128 `first message is not system prompt`
 # （2026-10-12 用真实国际站凭证实测：无 system → 400，同请求前置下面这句
@@ -168,9 +189,45 @@ def _clean_history_tool_calls(body: dict[str, Any]) -> None:
     ]
 
 
+def _matches_dsh_marker(paragraph_lower: str,
+                        markers: tuple[tuple[str, str], ...]) -> bool:
+    """段落（已小写）是否命中 (anchor, extra) 短语对；extra 为空只看 anchor。"""
+    for anchor, extra in markers:
+        if anchor in paragraph_lower and (not extra or extra in paragraph_lower):
+            return True
+    return False
+
+
+def _strip_dsh_tool_guidance(text: str) -> tuple[str, int]:
+    """摘掉 DSH 文件工具指导段：返回（新文本, 摘掉段数）。
+
+    仅当同一文本至少命中一条强特征时才动手（整条 system 即 DSH 部署指令）；
+    命中后把强/弱特征段落都摘掉，保留 persona 与其余段落。摘完成空则不动，
+    避免把 system prompt 整条清空。
+    """
+    normalized = text.replace("\r\n", "\n")
+    paragraphs = normalized.split("\n\n")
+    if not any(_matches_dsh_marker(p.lower(), _DSH_TOOL_STRONG_MARKERS)
+               for p in paragraphs):
+        return text, 0
+    kept: list[str] = []
+    for paragraph in paragraphs:
+        lower = paragraph.lower()
+        if (_matches_dsh_marker(lower, _DSH_TOOL_STRONG_MARKERS)
+                or _matches_dsh_marker(lower, _DSH_TOOL_WEAK_MARKERS)):
+            continue
+        kept.append(paragraph)
+    cleaned = "\n\n".join(kept).strip()
+    if not cleaned:
+        return text, 0
+    return cleaned, len(paragraphs) - len(kept)
+
+
 def _neutralize_text(text: str) -> tuple[str, int]:
     """单段正文的中和：返回（替换后文本, 命中处数）。"""
-    hits = 0
+    text, hits = _strip_dsh_tool_guidance(text)
+    text, identity_hits = _DSH_IDENTITY_RE.subn(_CHANNEL_MARKER_STANDIN, text)
+    hits += identity_hits
     for marker in CHANNEL_MARKERS:
         if marker in text:
             hits += text.count(marker)
@@ -187,6 +244,10 @@ def sanitize_channel_markers(body: dict[str, Any]) -> int:
     见 TECHNICAL.md §3.2）。content 为文本块列表（{"type": "text", ...}）
     时逐块处理——块形态指纹同样触发（2026-09-21 直证）。只改写出站副本，
     客户端会话历史保持原样。返回替换处数（用于日志与测试）。
+
+    除厂商身份串，国内站还会拦第三方 agent 的身份声明（DeepSeek Harness）
+    与文件工具指导段（2026-12-16 DSH 真机复现）：前者大小写不敏感替换，
+    后者按空行整段摘掉。
 
     除 message 正文，`tools[].function.description` 也是同一类指纹的高发区
     （客户端把「你是 Claude Code…」写进工具说明）：不洗的话，只要客户端带

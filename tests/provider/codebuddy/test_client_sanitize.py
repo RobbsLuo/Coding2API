@@ -136,3 +136,92 @@ def test_sanitize_channel_markers_tolerates_bad_tools_shape():
 
     assert sanitize_channel_markers({"messages": [], "tools": "nope"}) == 0
     assert sanitize_channel_markers({"messages": [], "tools": [5, None]}) == 0
+
+
+def test_sanitize_strips_dsh_tool_guidance_paragraphs():
+    """DSH 部署指令里的文件工具指导段整段摘掉（2026-12-16 CN 11128 真机复现）。
+
+    强特征命中才动手；强/弱特征段落一起摘，persona 与其余段落保留；
+    缺 extra 的强特征短语（如单独一句 Use the read tool only.）不误判。
+    """
+    from src.provider.codebuddy.client import sanitize_channel_markers
+
+    system = "\r\n\r\n".join([
+        "You are a coding agent powered by the test model.",
+        "Tokens prefixed with @ are paths the user explicitly referenced. "
+        "Relative paths resolve from the workspace root.",
+        "Use the read tool - not shell commands like cat, sed, head, or tail - "
+        "to inspect text files. Use offset and limit.",
+        "Read an existing file before overwriting it with write and prefer edit.",
+        "Use the read tool only.",
+        "Prefer apply_patch over separate edit calls for multi-file changes.",
+        "Use the glob tool - not shell find - to discover files.",
+        "Use the grep tool - not shell grep or rg - to search.",
+        "Non-zero exits are reported as `[exit code: N]`; investigate first.",
+        "Read a file before editing it unless you just created or edited it in this session.",
+        "Track every background job id you start.",
+    ])
+    body = {"messages": [
+        {"role": "system", "content": system},
+        {"role": "user", "content": "Use the read tool - not shell commands like cat"},
+    ]}
+    assert sanitize_channel_markers(body) == 8
+    out = body["messages"][0]["content"]
+    assert "You are a coding agent powered by the test model." in out
+    assert "Use the read tool only." in out
+    assert "Track every background job id you start." in out
+    assert "Tokens prefixed with @" not in out
+    assert "not shell commands like cat" not in out
+    assert "Read an existing file" not in out
+    assert "Prefer apply_patch" not in out
+    assert "Use the glob tool" not in out
+    assert "Use the grep tool" not in out
+    assert "Non-zero exits" not in out
+    assert "Read a file before editing" not in out
+    assert body["messages"][1]["content"] == "Use the read tool - not shell commands like cat"
+
+
+def test_sanitize_keeps_dsh_guidance_without_strong_marker():
+    """只有弱特征、没有强特征时不当成 DSH 部署指令，原样放行。"""
+    from src.provider.codebuddy.client import sanitize_channel_markers
+
+    weak = "Read an existing file before overwriting it with write and prefer edit."
+    body = {"messages": [{"role": "system", "content": weak}]}
+    assert sanitize_channel_markers(body) == 0
+    assert body["messages"][0]["content"] == weak
+
+
+def test_sanitize_does_not_clear_system_prompt_when_all_guidance():
+    """整条 system 都是 DSH 指导段时摘完成空 → 回落原文，不清空 system。"""
+    from src.provider.codebuddy.client import sanitize_channel_markers
+
+    only = "Prefer apply_patch over separate edit calls for multi-file changes."
+    body = {"messages": [{"role": "system", "content": only}]}
+    assert sanitize_channel_markers(body) == 0
+    assert body["messages"][0]["content"] == only
+
+
+def test_sanitize_neutralizes_deepseek_harness_identity():
+    """DSH 身份声明大小写 / 空格 / 连字符变体都替换；user 与 parameters 不动。"""
+    from src.provider.codebuddy.client import sanitize_channel_markers
+
+    body = {
+        "messages": [
+            {"role": "system", "content": "You are powered by DeepSeek Harness."},
+            {"role": "assistant", "content": [
+                {"type": "text", "text": "DEEPSEEK HARNESS / deepseek-harness"},
+            ]},
+            {"role": "user", "content": "DeepSeek Harness"},
+        ],
+        "tools": [{"type": "function", "function": {
+            "name": "f", "description": "Follows deepseek harness rules",
+            "parameters": {"type": "object", "description": "DeepSeek Harness"}}}],
+    }
+    assert sanitize_channel_markers(body) == 4
+    assert body["messages"][0]["content"] == "You are powered by [external-client-identity]."
+    assert body["messages"][1]["content"][0]["text"] == (
+        "[external-client-identity] / [external-client-identity]")
+    assert body["messages"][2]["content"] == "DeepSeek Harness"
+    function = body["tools"][0]["function"]
+    assert function["description"] == "Follows [external-client-identity] rules"
+    assert function["parameters"]["description"] == "DeepSeek Harness"
