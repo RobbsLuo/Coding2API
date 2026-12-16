@@ -455,7 +455,8 @@ def test_invalid_arg_note_accepts_valid_values_and_ignores_unset(db, capsys):
 
 
 def test_main_state_flag_accepts_legal_and_rejects_bad_values(db, capsys):
-    """四脚本共用 `--state` 校验：合法三态继续，invalid_arg/未知值 exit 2 无 traceback。"""
+    """`--state` 校验（_common.validate_state）：合法三态继续，invalid_arg/未知值
+    走同一条路径 exit 2，无 traceback。筛选参数齐全，故校验能执行到。"""
     database, collector = db
     _seed(collector)
     db_path = Path(database.path)
@@ -1310,10 +1311,15 @@ def test_help_documents_three_states_and_snapshot_only_path(capsys):
     assert "已清理" in out
     assert "不得当作" in out
     assert "直连生产库" in out
+    # 不可逆副作用必须在预览阶段可见（清的是明细、改的是成功率历史）。
+    assert "注意：删除会永久改写小时汇总与成功率历史" in out
+    assert "救援数（failures−rescued）不可恢复" in out
     for phrase in ("仅用于 CI/巡检自检结论态映射", "empty_dataset",
                    "no_matches", "invalid_arg",
                    "取值校验排在筛选参数必填校验之后"):
         assert phrase in out
+    # 本脚本有筛选参数必填校验，不再宣称与其余三个脚本完全同口径。
+    assert "四脚本同口径" not in out
 
 
 def test_readme_documents_snapshot_only_inspection_path():
@@ -1333,9 +1339,15 @@ def test_readme_documents_snapshot_only_inspection_path():
     assert "不参与数据筛选" in section and "不触发开库" in section
     # COD-260：不再声称「不触发参数校验」，明说取值校验排在必填校验之后。
     assert "取值校验排在筛选参数必填校验之后" in section
+    # 该顺序仅 purge 成立：其余三脚本无筛选参数必填校验，措辞不得扩成四脚本同口径。
+    assert "**仅 `purge_failure_stats.py`** 有筛选参数必填校验" in section
+    assert "其余三脚本无此必填校验" in section
     assert "不触发参数校验" not in section
     # 明确禁止直连生产库。
     assert "不直连生产库" in section
+    # 与 --help 同一口径措辞：删除的不可逆统计后果。
+    assert "注意：删除会永久改写小时汇总与成功率历史" in section
+    assert "救援数（failures−rescued）不可恢复" in section
 
 
 @pytest.mark.parametrize("flags", [["--provider", "qoder"], ["--days", "7"]])

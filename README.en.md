@@ -587,6 +587,7 @@ The authoritative list is `src/config.py`; every item is passed through `docker-
 | `MODEL_FALLBACK_GROUPS` | `""` | Cross-channel fallback groups: `name=member1,member2;…`. Empty = disabled |
 | `ALLOWED_HOSTS` | empty | Host allowlist (DNS rebinding defense) |
 | `ALLOW_TEST_HOST` | `false` | Allow `testserver`, tests only |
+| `CORS_ALLOW_ORIGINS` | empty | Cross-origin allowed origins (comma-separated full origins, e.g. `https://chat.example.com`). Empty = CORS fully off (default). When set, only exactly matching origins get `Access-Control-Allow-Origin` (no `*`, no subdomain wildcards); OPTIONS preflight is answered 204 by the middleware before authentication, real requests keep their auth and 4xx/5xx responses carry the header too |
 | `TRUST_PROXY` | `false` | Trust `X-Forwarded-For`; only behind exactly one trusted proxy |
 | `TRUSTED_PROXIES` | empty | With `TRUST_PROXY=true`, only parse XFF from peers in this list (IP/CIDR, comma-separated); empty = any peer |
 | `REQUIRE_TRUSTED_PROXIES` | `false` | When `true`, `TRUST_PROXY=true` with an empty/unparsable list makes startup fail. Default `false` keeps existing "empty list" deployments working; doctor still reports a WARN |

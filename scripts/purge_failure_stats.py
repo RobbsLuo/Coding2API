@@ -249,6 +249,8 @@ def main(argv: list[str] | None = None) -> int:
             "  2. 只用快照只读预览：--db <快照> [--provider ...]，按 provider /\n"
             "     model / error_type 分组给出行数与最早/最晚时间\n"
             "  3. 人工确认后，才在快照副本上加 --apply 执行\n"
+            "\n"
+            "注意：删除会永久改写小时汇总与成功率历史、救援数（failures−rescued）不可恢复。\n"
             "结论三态与退出码：\n"
             "  empty_dataset  无数据·无法判定  exit 3  三表（usage_events /\n"
             "      usage_hourly / usage_hourly_dim）全空，本机空库证明不了任何清理\n"
@@ -280,10 +282,11 @@ def main(argv: list[str] | None = None) -> int:
                              "content_rejected（申诉凭证，没有它退出码 2）")
     parser.add_argument("--apply", action="store_true", help="实际删除（默认只预览）")
     parser.add_argument("--state",
-                        help="仅用于 CI/巡检自检结论态映射（四脚本同口径）：可选 "
-                             "empty_dataset / no_matches / matches / invalid_arg，"
-                             "其它取值报 invalid_arg（exit 2）；与库内数据筛选无关，"
-                             "但取值校验排在筛选参数必填校验之后")
+                        help="仅用于 CI/巡检自检结论态映射（本脚本另有筛选参数必填"
+                             "校验）：可选 empty_dataset / no_matches / matches / "
+                             "invalid_arg，其它取值报 invalid_arg（exit 2）；与库内"
+                             "数据筛选无关、不触发开库，但取值校验排在筛选参数必填"
+                             "校验之后——缺筛选参数先报用法错误")
     args = parser.parse_args(argv)
 
     # 顺序即语义（COD-260）：先查「筛选参数给了没」，再查 `--state` 取值。
