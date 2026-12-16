@@ -70,10 +70,16 @@ MODEL_SYNONYMS: dict[str, tuple[str, str]] = {
     # 右侧取其余渠道已在用的写法（CodeArts 的 `glm-5.3` 等）。
     "glm-5-3": ("glm-5.3", "GLM 5.3"),
     "glm-5-3-flash": ("glm-5.3-flash", "GLM 5.3 Flash"),
-    # `1017` 是快照日期、不是模型身份：小浣熊的这个档位就是 DeepSeek V4.1 Flash
-    # 本身（与 CodeArts 的 `deepseek-v4.1-flash` 同倍率 0.18x）。不收敛会让同一
-    # 模型多出一条 `deepseek-v4.1-flash-1017` 的对外条目。
+    # `1017` / `1214` 是快照日期、不是模型身份：小浣熊的这个档位就是 DeepSeek
+    # V4.1 Flash 本身（与 CodeArts 的 `deepseek-v4.1-flash` 同倍率 0.18x）。不收敛
+    # 会让同一模型多出一条 `deepseek-v4.1-flash-1017` / `-1214` 的对外条目
+    # （zen 免费档上游名 `DeepSeek V4.1 Flash 1214 Free` 也落在这里）。
+    # 点号 / 连字符两种写法都登记：上游两种拼法都在用。
     "deepseek-v4-1-flash-1017": ("deepseek-v4.1-flash",
+                                 "DeepSeek V4.1 Flash"),
+    "deepseek-v4-1-flash-1214": ("deepseek-v4.1-flash",
+                                 "DeepSeek V4.1 Flash"),
+    "deepseek-v4.1-flash-1214": ("deepseek-v4.1-flash",
                                  "DeepSeek V4.1 Flash"),
     "sensenova-6-8-flash": ("sensenova-6.8-flash", "Sensenova 6.8 Flash"),
     "sensenova-6-8-flash-lite": ("sensenova-6.8-flash-lite",

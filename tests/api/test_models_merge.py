@@ -648,6 +648,61 @@ def test_models_name_merge_cross_channel_via_normalized_key(tmp_path):
     assert aliases["kilo"]["kilo-auto"] == "kilo-auto/free"
     assert aliases["kilo"]["kilo-auto/free"] == "kilo-auto/free"
 
+
+def test_models_deepseek_1214_snapshot_merges_into_generic_entry(tmp_path):
+    """快照日 `-1214` 与 `-1017` 同口径：并入通用 `deepseek-v4.1-flash` 一条。
+
+    上游目录（2026-12-16 快照）：Zen 免费档名 `DeepSeek V4.1 Flash 1214 Free`、
+    小浣熊挂 `sn-deepseek-v4-1-flash-1214`；CodeArts / CB / TRAE 都叫
+    `deepseek-v4.1-flash`。不收敛会多出两条对外条目、把同一模型拆成多套统计；
+    raw id 必须保留（上游只认带快照日的那条）。
+    """
+    settings = Settings(_env_file=None, APP_SECRET=SECRET, DATA_DIR=str(tmp_path),
+                        MODEL_BLOCKLIST="")
+
+    class Stub:
+        def __init__(self, pid: str, models):
+            self.id = pid
+            self._models = models
+
+        async def list_models(self, _data):
+            return list(self._models)
+
+        def import_credential(self, raw):  # pragma: no cover - 未使用
+            return raw
+
+    from src.provider.base import Model
+
+    app = build_app(settings, providers={
+        "codebuddy": Stub("codebuddy", [Model(id="deepseek-v4.1-flash",
+                                             name="DeepSeek-V4.1-Flash")]),
+        "raccoon": Stub("raccoon", [Model(id="sn-deepseek-v4-1-flash-1214",
+                                         name="sn-deepseek-v4-1-flash-1214")]),
+        "zen": Stub("zen", [Model(id="deepseek-v4.1-flash-free",
+                                  name="DeepSeek V4.1 Flash 1214 Free")]),
+    })
+    for provider_id in ("codebuddy", "raccoon", "zen"):
+        app.state.credentials.add(provider=provider_id, credential_data={"t": "x"})
+    key = app.state.api_keys.create("root")["api_key"]
+    with TestClient(app) as client:
+        data = client.get("/v1/models", headers={
+            "Authorization": f"Bearer {key}"}).json()["data"]
+
+    assert [m["id"] for m in data] == ["deepseek-v4.1-flash"]
+    entry = data[0]
+    assert entry["providers"] == ["codebuddy", "raccoon", "zen"]
+    assert entry["name"] == "DeepSeek V4.1 Flash"
+    assert entry["by_provider"]["raccoon"]["raw_id"] == \
+        "sn-deepseek-v4-1-flash-1214"
+    assert entry["by_provider"]["zen"]["raw_id"] == "deepseek-v4.1-flash-free"
+    aliases = app.state.services.model_aliases
+    assert aliases["raccoon"]["deepseek-v4.1-flash"] == \
+        "sn-deepseek-v4-1-flash-1214"
+    assert aliases["raccoon"]["deepseek-v4.1-flash-1214"] == \
+        "sn-deepseek-v4-1-flash-1214"
+    assert aliases["zen"]["deepseek-v4.1-flash-1214"] == "deepseek-v4.1-flash-free"
+    assert aliases["zen"]["deepseek-v4.1-flash"] == "deepseek-v4.1-flash-free"
+
 def test_models_sentinel_names_not_merged_across_channels(tmp_path):
     """哨兵名（`auto` / `default`）不跨渠道合并，各自单列。
 

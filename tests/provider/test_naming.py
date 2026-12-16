@@ -363,6 +363,29 @@ class TestCrossChannelAlignment:
         assert normalize_model_key("sn-deepseek-v4-1-flash-1017") == \
             normalize_model_key("deepseek-v4.1-flash")
 
+    def test_synonym_table_collapses_deepseek_1214_snapshot(self):
+        """`1214` 与 `1017` 同属快照日尾缀：小浣熊 / Zen 的 1214 档就是 V4.1 Flash。
+
+        上游目录（2026-12-16 快照）：小浣熊挂 `sn-deepseek-v4-1-flash-1214`，
+        Zen 免费档名 `DeepSeek V4.1 Flash 1214 Free`。点号与连字符两种写法都
+        登记，归一键与展示名都收敛到 `deepseek-v4.1-flash` / `DeepSeek V4.1 Flash`。
+        """
+        assert normalize_model_key("deepseek-v4.1-flash-1214") == \
+            "deepseek-v4.1-flash"
+        assert normalize_model_key("deepseek-v4-1-flash-1214") == \
+            "deepseek-v4.1-flash"
+        assert normalize_model_key("sn-deepseek-v4-1-flash-1214") == \
+            "deepseek-v4.1-flash"
+        assert normalize_model_key("DeepSeek V4.1 Flash 1214 Free") == \
+            "deepseek-v4.1-flash"
+        assert display_model_name("deepseek-v4.1-flash-1214") == \
+            "DeepSeek V4.1 Flash"
+        assert display_model_name("sn-deepseek-v4-1-flash-1214") == \
+            "DeepSeek V4.1 Flash"
+        # 聚合身份键也一致，跨渠道合并成同一条
+        assert aggregation_key("deepseek-v4.1-flash-1214") == \
+            aggregation_key("deepseek-v4.1-flash")
+
     def test_raccoon_sn_prefix_is_stripped_generically(self):
         """小浣熊**所有**模型都去 `sn-` 前缀，未登记同义词的也去。
 
@@ -408,5 +431,6 @@ def test_minimax_code_short_name_collapses_to_vendor_prefixed_key():
     assert synonym_aliases_for("minimax-m3") == {"m3"}
     assert synonym_aliases_for("minimax-m4") == {"m4"}
     assert synonym_aliases_for("deepseek-v4.1-flash") == {
-        "deepseek-flash", "deepseek-v4-1-flash-1017"}
+        "deepseek-flash", "deepseek-v4-1-flash-1017",
+        "deepseek-v4-1-flash-1214", "deepseek-v4.1-flash-1214"}
     assert synonym_aliases_for("qwen3.8-max") == frozenset()
