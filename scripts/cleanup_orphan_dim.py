@@ -160,7 +160,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--apply", action="store_true",
                         help="实际清理（默认只预览，先备份再删）")
     parser.add_argument("--state",
-                        help="校验结论状态取值（四脚本同口径，含 invalid_arg）")
+                        help="仅用于 CI/巡检自检结论态映射（四脚本同口径，含 invalid_arg），"
+                             "不参与数据筛选，也不触发开库")
     args = parser.parse_args(argv)
     if args.state is not None:
         state_code = validate_state(args.state)

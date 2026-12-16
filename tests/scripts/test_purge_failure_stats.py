@@ -1282,6 +1282,8 @@ def test_help_documents_three_states_and_snapshot_only_path(capsys):
     assert "已清理" in out
     assert "不得当作" in out
     assert "直连生产库" in out
+    for phrase in ("仅用于 CI/巡检自检结论态映射", "不参与数据筛选", "不触发开库"):
+        assert phrase in out
 
 
 def test_readme_documents_snapshot_only_inspection_path():
@@ -1297,6 +1299,8 @@ def test_readme_documents_snapshot_only_inspection_path():
         assert token in section
     assert "empty_dataset" in section and "exit 3" in section
     assert "不能当作「已清理」的依据" in section
+    assert "`--state` 仅用于 CI/巡检自检结论态映射" in section
+    assert "不参与数据筛选" in section and "不触发开库" in section
     # 明确禁止直连生产库。
     assert "不直连生产库" in section
 
