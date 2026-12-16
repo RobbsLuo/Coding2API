@@ -455,7 +455,8 @@ def test_invalid_arg_note_accepts_valid_values_and_ignores_unset(db, capsys):
 
 
 def test_main_state_flag_accepts_legal_and_rejects_bad_values(db, capsys):
-    """四脚本共用 `--state` 校验：合法三态继续，invalid_arg/未知值 exit 2 无 traceback。"""
+    """`--state` 校验（_common.validate_state）：合法三态继续，invalid_arg/未知值
+    走同一条路径 exit 2，无 traceback。筛选参数齐全，故校验能执行到。"""
     database, collector = db
     _seed(collector)
     db_path = Path(database.path)
@@ -464,13 +465,41 @@ def test_main_state_flag_accepts_legal_and_rejects_bad_values(db, capsys):
     assert PURGE.main(["--db", str(db_path), "--provider", "qoder",
                        "--state", "matches"]) == 4
     capsys.readouterr()
-    # invalid_arg 与未知取值都走同一 invalid_arg 分支
+    # invalid_arg 与未知取值走同一条路径（只有单一实现）
     for value in ("invalid_arg", "__no_such_state__"):
-        assert PURGE.main(["--db", str(db_path), "--state", value]) == 2
+        assert PURGE.main(["--db", str(db_path), "--provider", "qoder",
+                           "--state", value]) == 2
         out = capsys.readouterr()
         assert "结论：参数取值无效（invalid_arg，exit 2）" in out.out
         assert "Traceback" not in out.out + out.err
         assert "IndexError" not in out.out + out.err
+
+
+def test_main_missing_filter_reported_before_state_validation(db, capsys):
+    """COD-260：缺筛选参数的结论不得被 `--state` 的 invalid_arg 盖掉。"""
+    database, _collector = db
+    db_path = Path(database.path)
+    database.close()
+    # ① 缺筛选参数 + `--state` 合法：报缺参数，不是 invalid_arg 结论行
+    with pytest.raises(SystemExit) as excinfo:
+        PURGE.main(["--db", str(db_path), "--state", "matches"])
+    assert excinfo.value.code == 2
+    err = capsys.readouterr().err
+    assert "必须给出 --provider / --error-type / --days / --all 之一" in err
+    assert "invalid_arg" not in err
+    # ② 缺筛选参数 + `--state` 也非法：错误优先指向缺失的筛选参数
+    with pytest.raises(SystemExit) as excinfo:
+        PURGE.main(["--db", str(db_path), "--state", "__bad__"])
+    assert excinfo.value.code == 2
+    err = capsys.readouterr().err
+    assert "必须给出 --provider / --error-type / --days / --all 之一" in err
+    assert "__bad__" not in err
+    # ③ 筛选参数齐全 + `--state` 非法：此时才落 invalid_arg 结论（exit 2）
+    assert PURGE.main(["--db", str(db_path), "--provider", "qoder",
+                       "--state", "__bad__"]) == 2
+    out = capsys.readouterr().out
+    assert "结论：参数取值无效（invalid_arg，exit 2）" in out
+    assert "__bad__" in out
 
 
 def test_main_preview_is_read_only(db, capsys):
@@ -1285,8 +1314,12 @@ def test_help_documents_three_states_and_snapshot_only_path(capsys):
     # 不可逆副作用必须在预览阶段可见（清的是明细、改的是成功率历史）。
     assert "注意：删除会永久改写小时汇总与成功率历史" in out
     assert "救援数（failures−rescued）不可恢复" in out
-    for phrase in ("仅用于 CI/巡检自检结论态映射", "不参与数据筛选", "不触发开库"):
+    for phrase in ("仅用于 CI/巡检自检结论态映射", "empty_dataset",
+                   "no_matches", "invalid_arg",
+                   "取值校验排在筛选参数必填校验之后"):
         assert phrase in out
+    # 本脚本有筛选参数必填校验，不再宣称与其余三个脚本完全同口径。
+    assert "四脚本同口径" not in out
 
 
 def test_readme_documents_snapshot_only_inspection_path():
@@ -1304,6 +1337,12 @@ def test_readme_documents_snapshot_only_inspection_path():
     assert "不能当作「已清理」的依据" in section
     assert "`--state` 仅用于 CI/巡检自检结论态映射" in section
     assert "不参与数据筛选" in section and "不触发开库" in section
+    # COD-260：不再声称「不触发参数校验」，明说取值校验排在必填校验之后。
+    assert "取值校验排在筛选参数必填校验之后" in section
+    # 该顺序仅 purge 成立：其余三脚本无筛选参数必填校验，措辞不得扩成四脚本同口径。
+    assert "**仅 `purge_failure_stats.py`** 有筛选参数必填校验" in section
+    assert "其余三脚本无此必填校验" in section
+    assert "不触发参数校验" not in section
     # 明确禁止直连生产库。
     assert "不直连生产库" in section
     # 与 --help 同一口径措辞：删除的不可逆统计后果。
