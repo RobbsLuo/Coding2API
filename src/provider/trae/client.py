@@ -283,19 +283,29 @@ def _fill_estimated_credit(event: Event, model: str) -> None:
         usage.credit_estimated = True
 
 
+def _is_legal_device_id(raw: str | None) -> bool:
+    """设备号合法性单一真源：纯 ASCII 十进制、int() 可解析且 <= 2^52-2。
+
+    聊天（_normalized_device_id）与签到（ug_headers）共用，避免口径漂移：
+    全角/阿拉伯数字等 isdigit() 为 True 的字符透传进请求头会抛 UnicodeEncodeError。
+    """
+    if not raw or not raw.isascii() or not raw.isdigit():
+        return False
+    try:
+        value = int(raw)
+    except ValueError:  # 超长数字串（如 5000 位）int() 拒绝，按非法处理
+        return False
+    return 0 < value <= TRAE_DEVICE_ID_MAX
+
+
 def _normalized_device_id(credential: TraeCredential) -> str:
     """X-Device-Id 必须是纯十进制且 <= 2^52-2，否则 Trae CN 聊天恒回 4011。
 
     旧凭证（hex32）与空值按凭证自带的稳定种子派生，保证同一凭证设备号不变。
     """
     raw = (credential.device_id or "").strip()
-    if raw.isascii() and raw.isdigit():
-        try:
-            value = int(raw)
-        except ValueError:  # 超长数字串（如 5000 位）int() 拒绝，按非法回落派生
-            value = 0
-        if 0 < value <= TRAE_DEVICE_ID_MAX:
-            return raw
+    if _is_legal_device_id(raw):
+        return raw
     seed = (credential.uid or raw or credential.access_token[:32] or "").strip()
     if not seed:
         return ""
@@ -356,7 +366,7 @@ def ug_headers(credential: TraeCredential, *, device_id: str = "") -> dict[str, 
     # machine_id 保持登录时那一对（它不是签到的校验项，换掉反而可能与登录态不匹配）
     if credential.machine_id:
         headers["X-Machine-Id"] = credential.machine_id
-    effective = device_id if device_id.isdigit() else new_checkin_device_id()
+    effective = device_id if _is_legal_device_id(device_id) else new_checkin_device_id()
     headers["X-Device-Id"] = effective
     if credential.uid:
         headers["X-Uid"] = credential.uid
