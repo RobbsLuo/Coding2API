@@ -114,8 +114,37 @@ def test_ug_headers_carry_region_and_auth():
     # 显式传入数字串时以传入值为准（同一轮 status/claim 必须配对使用同一个）
     assert ug_headers(TraeCredential(access_token="a", uid="u"),
                       device_id="123")["X-Device-Id"] == "123"
-    # 非数字串（如凭证自带的 hex32 device_id）不直接透传，回落为新生成值：
-    # 拿登录 URL 的 hex32 调 claim 会得到 9074
+    assert ug_headers(TraeCredential(access_token="a", uid="u"),
+                      device_id="123456")["X-Device-Id"] == "123456"
+
+
+@pytest.mark.parametrize("raw", [
+    # 非 ASCII 数字：isdigit() 为 True，透传会让 httpx 抛 UnicodeEncodeError
+    "１２３", "٣", "²", "①",
+    # 空值 / 非数字 / 越界 / int() 不可解析：统一回落为新生成值
+    "", None, "d" * 32, "0", str(TRAE_DEVICE_ID_MAX + 1), "1" * 5000,
+])
+def test_ug_headers_falls_back_for_non_ascii_or_illegal_device_id(raw):
+    """显式 device_id 与聊天侧同口径校验，非法时必须回退且能构造合法请求头。"""
+    from src.provider.trae.client import ug_headers
+
+    headers = ug_headers(TraeCredential(access_token="a", uid="u"), device_id=raw)
+    effective = headers["X-Device-Id"]
+    assert effective != raw
+    assert effective.isascii() and effective.isdigit()
+    assert 0 < int(effective) <= TRAE_DEVICE_ID_MAX
+    request = httpx.Request("POST", "http://127.0.0.1/checkin", headers=headers,
+                            json={})
+    assert request.headers["X-Device-Id"] == effective
+
+
+def test_ug_headers_hex_device_id_fallback():
+    """非数字串（如凭证自带的 hex32 device_id）不直接透传，回落为新生成值。
+
+    拿登录 URL 的 hex32 调 claim 会得到 9074。
+    """
+    from src.provider.trae.client import ug_headers
+
     fallback = ug_headers(TraeCredential(access_token="a", uid="u",
                                          device_id="d" * 32))["X-Device-Id"]
     assert fallback != "d" * 32 and fallback.isdigit() and len(fallback) == 16
