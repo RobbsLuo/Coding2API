@@ -195,7 +195,7 @@ from .webapp.log_buffer import LogBuffer, detach_root_handler, sync_root_handler
 from .webapp.logging import configure_logging
 from .webapp.rate_limit_headers import RateLimitHeadersMiddleware
 from .webapp.request_id import RequestIdMiddleware
-from .webapp.security import host_allowed, security_middleware
+from .webapp.security import cors_middleware, host_allowed, security_middleware
 from .webapp.upstream_headers import UpstreamHeadersMiddleware
 
 logger = logging.getLogger(__name__)
@@ -1401,6 +1401,10 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     # Host 白名单（防 DNS rebinding）+ 安全响应头；请求体上限由 ASGI 中间件处理
     # （纯读 content-length 会被 chunked 请求绕过）。
     app.middleware("http")(security_middleware)
+    # CORS 在 security 的**外层**（后注册 = 更外层）：预检要在 Host / 黑名单 / 鉴权
+    # 之前就应答，且 security 造的 400/403 也要带上 CORS 头，前端才能读错误体。
+    # 白名单为空时纯透传，行为与引入前一致。
+    app.middleware("http")(cors_middleware)
 
     register_exception_handlers(app)
 

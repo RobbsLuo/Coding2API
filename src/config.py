@@ -130,6 +130,14 @@ class Settings(BaseSettings):
     # 宁可放过也不能因为一条脏数据把全站挡在门外。
     blocked_ips: str = ""
 
+    # 跨源（CORS）允许来源白名单（逗号分隔的完整 Origin，如
+    # `https://chat.example.com`）。**默认空 = 完全不放开**，行为与引入 CORS 前
+    # 一致（不带任何 `Access-Control-Allow-Origin`）。非空时只对**精确命中**的
+    # 来源回显该 Origin（不使用 `*`：通配与带凭证的请求冲突，也会把管理台
+    # 暴露给任意网页）。不支持子域通配，需要子域就逐条列出。
+    # 由 `webapp.security.cors_middleware` 消费，覆盖 `/v1/*` 与管理台 API。
+    cors_allow_origins: str = ""
+
     # 是否把「TRUST_PROXY=true 但 TRUSTED_PROXIES 为空」当成启动失败。
     # 环境变量 `REQUIRE_TRUSTED_PROXIES`。
     # **默认 false = 保持旧行为**：存量部署大量是「前恰好一层受信反代 + 名单
@@ -962,6 +970,18 @@ class Settings(BaseSettings):
     @cached_property
     def blocklist_patterns(self) -> tuple[str, ...]:
         return tuple(p.strip() for p in self.model_blocklist.split(",") if p.strip())
+
+    @cached_property
+    def cors_origins(self) -> tuple[str, ...]:
+        """CORS 允许来源（去空白、去尾斜杠，保留 scheme/主机/端口的原样）。
+
+        空串 / 全是空白项 = 空元组 = 不放开 CORS。
+        """
+        return tuple(
+            o.strip().rstrip("/")
+            for o in self.cors_allow_origins.split(",")
+            if o.strip()
+        )
 
     @cached_property
     def trae_identities(self) -> frozenset[int] | None:
