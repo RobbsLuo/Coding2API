@@ -161,6 +161,8 @@ services:
       # 才会真正进容器；漏透传会让 .env 里的设置静默失效（无任何报错）。
       # Host 白名单（防 DNS rebinding）；空 = 本地回环 + PUBLIC_BASE_URL 主机
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      # 跨源（CORS）允许来源（逗号分隔完整 Origin）；空 = 完全不放开（默认）
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-}
       # 额外放行 TestClient 的 Host `testserver`；仅测试用，生产保持 false
       ALLOW_TEST_HOST: ${ALLOW_TEST_HOST:-false}
       # 是否采信 X-Forwarded-For 判定来源 IP（API Key 的 allowed_ips 用）。

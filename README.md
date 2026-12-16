@@ -656,6 +656,7 @@ uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqli
 | `MODEL_FALLBACK_GROUPS` | `""` | 跨渠道 fallback 组：`组名=成员1,成员2;…`。留空不启用 |
 | `ALLOWED_HOSTS` | 空 | Host 白名单，防 DNS rebinding |
 | `ALLOW_TEST_HOST` | `false` | 放行 `testserver`，仅测试用 |
+| `CORS_ALLOW_ORIGINS` | 空 | 跨源允许来源（逗号分隔的完整 Origin，如 `https://chat.example.com`）。空 = 完全不放开 CORS（默认）。非空时只对精确命中的来源回显 `Access-Control-Allow-Origin`（不用 `*`、不支持子域通配），OPTIONS 预检由中间件直接 204 应答、不进入鉴权，实际请求照常鉴权且 4xx/5xx 同样带头 |
 | `TRUST_PROXY` | `false` | 是否采信 `X-Forwarded-For`；仅「前恰好一层受信反代」时开 |
 | `TRUSTED_PROXIES` | 空 | `TRUST_PROXY=true` 时只对名单内（IP/CIDR，逗号分隔）的对端解析 XFF；留空 = 任意对端 |
 | `REQUIRE_TRUSTED_PROXIES` | `false` | 置 `true` 后「`TRUST_PROXY=true` 且名单为空/写坏」直接启动失败。默认 `false` 是为了不打断存量「名单留空」的部署，只由 doctor 给 WARN 提示 |
