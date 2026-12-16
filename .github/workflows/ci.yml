@@ -24,10 +24,12 @@ jobs:
   backend:
     runs-on: ubuntu-latest
     # 挂死保险丝：无此限一个死循环测试会烧 6 小时（GitHub 默认 360 分钟）。
-    # 耗时来源已处理：pytest-xdist `-n auto` 并行后本地 arm64 全量从 ≈12 分钟
-    # 降到 ≈3.8 分钟（10 核），ubuntu-latest 预计 5–6 分钟（含 uv sync）。
-    # 15 分钟是实测整体耗时的约 2.5–3 倍余量（此前 15 分钟不够是因为串行
-    # 13–14 分钟，run 49486430317 在测试步骤被掐断）。
+    # 耗时依据是 GitHub runner（ubuntu-latest，4 vCPU，`-n auto` 只开 4 worker）
+    # 上的实测值，不是本地 arm64 10 核的推算值：
+    #   run 49697161650：job 总 6 分 06 秒，其中「测试与覆盖率」步骤 5 分 54 秒
+    #   run 49694229260：job 总 5 分 12 秒，测试步骤 5 分 02 秒
+    # 15 分钟 = 实测最慢 job 6 分钟 + 9 分钟余量（≥2.4 倍），覆盖率步骤偶发变慢
+    # 也不会撞线。历史：串行时测试步骤 13–14 分钟，run 49486430317 被掐断。
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
