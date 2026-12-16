@@ -249,6 +249,8 @@ def main(argv: list[str] | None = None) -> int:
             "  2. 只用快照只读预览：--db <快照> [--provider ...]，按 provider /\n"
             "     model / error_type 分组给出行数与最早/最晚时间\n"
             "  3. 人工确认后，才在快照副本上加 --apply 执行\n"
+            "\n"
+            "注意：删除会永久改写小时汇总与成功率历史、救援数（failures−rescued）不可恢复。\n"
             "结论三态与退出码：\n"
             "  empty_dataset  无数据·无法判定  exit 3  三表（usage_events /\n"
             "      usage_hourly / usage_hourly_dim）全空，本机空库证明不了任何清理\n"

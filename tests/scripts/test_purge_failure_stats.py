@@ -1282,6 +1282,9 @@ def test_help_documents_three_states_and_snapshot_only_path(capsys):
     assert "已清理" in out
     assert "不得当作" in out
     assert "直连生产库" in out
+    # 不可逆副作用必须在预览阶段可见（清的是明细、改的是成功率历史）。
+    assert "注意：删除会永久改写小时汇总与成功率历史" in out
+    assert "救援数（failures−rescued）不可恢复" in out
     for phrase in ("仅用于 CI/巡检自检结论态映射", "不参与数据筛选", "不触发开库"):
         assert phrase in out
 
@@ -1303,6 +1306,9 @@ def test_readme_documents_snapshot_only_inspection_path():
     assert "不参与数据筛选" in section and "不触发开库" in section
     # 明确禁止直连生产库。
     assert "不直连生产库" in section
+    # 与 --help 同一口径措辞：删除的不可逆统计后果。
+    assert "注意：删除会永久改写小时汇总与成功率历史" in section
+    assert "救援数（failures−rescued）不可恢复" in section
 
 
 @pytest.mark.parametrize("flags", [["--provider", "qoder"], ["--days", "7"]])
