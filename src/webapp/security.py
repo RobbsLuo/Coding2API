@@ -222,10 +222,8 @@ def cors_origin_for(request: Request) -> str:
 
 
 def apply_cors_headers(response, origin: str):
-    """给响应补 CORS 头（origin 空则原样返回）。成功的与 4xx/5xx 一视同仁，
+    """给响应补 CORS 头（调用方已保证 origin 非空）。成功的与 4xx/5xx 一视同仁，
     前端才能读到错误体。"""
-    if not origin:
-        return response
     response.headers.setdefault("Access-Control-Allow-Origin", origin)
     # 响应随 Origin 变化：告诉缓存别把 A 站点的响应喂给 B 站点
     response.headers.setdefault("Vary", "Origin")
