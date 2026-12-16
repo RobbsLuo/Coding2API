@@ -517,3 +517,5 @@ def test_help_documents_snapshot_then_preview_order(capsys):
     assert "先取快照，再只读预览" in out
     assert "backup_db.py" in out
     assert "empty_dataset exit 3" in out
+    for phrase in ("仅用于 CI/巡检自检结论态映射", "不参与数据筛选", "不触发开库"):
+        assert phrase in out

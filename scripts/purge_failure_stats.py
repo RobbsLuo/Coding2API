@@ -249,6 +249,7 @@ def main(argv: list[str] | None = None) -> int:
             "  2. 只用快照只读预览：--db <快照> [--provider ...]，按 provider /\n"
             "     model / error_type 分组给出行数与最早/最晚时间\n"
             "  3. 人工确认后，才在快照副本上加 --apply 执行\n"
+            "\n"
             "注意：删除会永久改写小时汇总与成功率历史、救援数（failures−rescued）不可恢复。\n"
             "结论三态与退出码：\n"
             "  empty_dataset  无数据·无法判定  exit 3  三表（usage_events /\n"
@@ -281,7 +282,8 @@ def main(argv: list[str] | None = None) -> int:
                              "content_rejected（申诉凭证，没有它退出码 2）")
     parser.add_argument("--apply", action="store_true", help="实际删除（默认只预览）")
     parser.add_argument("--state",
-                        help="校验结论状态取值（四脚本同口径，含 invalid_arg）")
+                        help="仅用于 CI/巡检自检结论态映射（四脚本同口径，含 invalid_arg），"
+                             "不参与数据筛选，也不触发开库")
     args = parser.parse_args(argv)
     if args.state is not None:
         state_code = validate_state(args.state)
