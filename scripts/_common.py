@@ -114,11 +114,6 @@ def empty_dataset_note(conn, counts: dict[str, int]) -> str:
     return note
 
 
-def invalid_arg_state(state: str) -> bool:
-    """`state` 是否为「参数取值无效」态（四个脚本共用同一判定）。"""
-    return state == STATE_INVALID_ARG
-
-
 def validate_state(state: str) -> int | None:
     """校验 `--state` 取值（四个脚本统一入口）。
 

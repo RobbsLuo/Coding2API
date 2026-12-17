@@ -249,8 +249,6 @@ def test_cleanup_scripts_audit_actions_are_registered():
 
 def test_validate_state_and_print_conclusion_cover_unknown_state(capsys):
     """`validate_state` 与 `print_conclusion` 覆盖合法 / invalid_arg / 未知取值三分支。"""
-    assert COMMON.invalid_arg_state(COMMON.STATE_INVALID_ARG) is True
-    assert COMMON.invalid_arg_state(COMMON.STATE_MATCHES) is False
     for legal in (COMMON.STATE_EMPTY, COMMON.STATE_NO_MATCHES, COMMON.STATE_MATCHES):
         assert COMMON.validate_state(legal) is None
     assert COMMON.validate_state(COMMON.STATE_INVALID_ARG) == 2
