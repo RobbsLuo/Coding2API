@@ -1620,11 +1620,17 @@ class Executor:
             queued_wait: float | None = None
             reopen_pending = False
             reopen_blocked = False
+            # 覆盖表解析提前到事件循环外：同一请求内 model / effort 与覆盖表
+            # 都不会变，循环内直接复用解析结果（COD-286）。effort 用上面算好的
+            # **实际出站档位**（COD-287），不是客户端原始 reasoning_effort。
+            # 出帧态的生效 idle 窗口提前算好：覆盖表解析只此一次，循环内零
+            # json.loads（COD-286）；首事件窗口在 `_next_event` 里照旧现读。
+            idle_windows = self._idle_windows(target.model, outbound_effort)
             try:
                 while True:
                     event = await self._next_event(
                         reader, state, emitted, model=target.model,
-                        effort=outbound_effort)
+                        effort=outbound_effort, idle=idle_windows[1])
                     if event is None:
                         break                       # 上游正常结束
                     if hide_reasoning and event.kind is EventKind.REASONING:
@@ -1989,9 +1995,27 @@ class Executor:
                                "no_healthy_credential")
                 return
 
+    def _idle_windows(self, model: str | None,
+                      effort: str | None) -> tuple[float, float]:
+        """提前算好两态（未出帧 / 已出帧）的生效窗口：`(first, idle)`。
+
+        未出帧用 `first_event_timeout_seconds`；已出帧用覆盖表命中值（
+        `model|effort` → `model`）否则回落全局 `stream_idle_timeout_seconds`。
+        覆盖表在这里解析一次，`_next_event` 循环内不再解析（COD-286）。
+        """
+        first = float(live(self._deps.first_event_timeout_seconds)() or 0)
+        idle = float(live(self._deps.stream_idle_timeout_seconds)() or 0)
+        overrides = live(self._deps.model_idle_timeout_overrides)() or {}
+        if overrides:
+            from .idle_timeout import resolve_idle_timeout
+
+            idle = float(resolve_idle_timeout(overrides, model, effort, idle))
+        return first, idle
+
     async def _next_event(self, reader: _TimedReader, state: _StreamState,
                           emitted: bool, model: str | None = None,
-                          effort: str | None = None) -> Event | None:
+                          effort: str | None = None,
+                          idle: float | None = None) -> Event | None:
         """取下一个上游事件，按出帧状态施加首事件/空闲超时（A1）。
 
         返回 None 表示上游流正常结束；超时抛 `_StreamTimeout`，由外层
@@ -2009,14 +2033,11 @@ class Executor:
         重新计首事件」，故每次进入新凭证时由 `_stream_loop` 重置）。
         """
         first = float(live(self._deps.first_event_timeout_seconds)() or 0)
-        idle = float(live(self._deps.stream_idle_timeout_seconds)() or 0)
-        if self._deps.model_idle_timeout_overrides is not None:
-            overrides = live(self._deps.model_idle_timeout_overrides)() or {}
-            if overrides:
-                from .idle_timeout import resolve_idle_timeout
-
-                idle = float(resolve_idle_timeout(overrides, model, effort, idle))
-        timeout = idle if emitted else first
+        resolved_idle = idle
+        if resolved_idle is None:
+            # 直接调用（未走 `_stream_loop` 提前解析）时的兜底：现算一次。
+            resolved_idle = self._idle_windows(model, effort)[1]
+        timeout = resolved_idle if emitted else first
         phase = "idle" if emitted else "first_event"
         remaining = None
         if timeout > 0:

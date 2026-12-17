@@ -8,9 +8,14 @@
 
 ## [Unreleased]
 
+### Performance
+
+- 流式响应不再逐帧解析按模型空闲超时覆盖表（COD-286）：`MODEL_IDLE_TIMEOUT_SECONDS` 的 `json.loads` + 归一化 + 校验从 `executor._next_event`（每个上游事件都调一次）移到进入流式循环之前，同一请求内只算一次首事件 / 空闲两态窗口；`RuntimeSettings.model_idle_timeout_overrides` 按原始 JSON 文本缓存解析结果，文本变了（热更）立即重解析。命中优先级（`model|effort` → `model` → 全局）、默认值与上限不变，热更只对后续请求生效。
+
 ### Fixed
 
 - 流式异常 `finish_reason` 不再记成功（COD-272）：上游以 `finish_reason=error` / `network_error`（大小写与空白归一化）结束时，此前只要见过 FINISH 就落 `ok=True`，污染成功率与可用性统计；现在按失败记账（`ok=False` + 受控枚举 `upstream_error`），冷却成本取最小值 S（不冷却凭证、不延长冷却到期时间、不降健康度档位），不新增重试/换号逻辑，`truncated` 与未知 `finish_reason` 口径不变，非流式路径不动。
+- CodeBuddy 裸 5xx 归 `UPSTREAM_SERVER`（COD-271）：CodeBuddy 返回裸 HTTP 500/502/503（响应无业务码）时，此前按 `OTHER` 累计冷却并记账号健康，无谓地把整个账号踢下线；现在判为 `UPSTREAM_SERVER`，零冷却、零累计、不调 `note_error`、仅在池内换号。带业务码的 5xx 与流内 ErrServer 保持原分类不变。
 
 ### Added
 
