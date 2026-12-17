@@ -48,6 +48,17 @@ def test_classify_body_markers():
     (400, b'{"code": 11158, "msg": "model [gpt-6-luna] is not allowed for user '
           b'type [personal_free_user]"}', ErrKind.BLOCKED),
     (404, b'{"code": 11158}', ErrKind.BLOCKED),
+    # 「模型不存在」（出图/视频场景实测 14401 ErrModelMissing）：同 11102 负缓存
+    (400, b'{"code": 14401, "msg": "model not found"}', ErrKind.BLOCKED),
+    (404, b'{"code": 14401}', ErrKind.BLOCKED),
+    (400, b'{"code": "14401"}', ErrKind.BLOCKED),
+    (400, b'{"code": 0, "data": {"code": 14401}}', ErrKind.BLOCKED),
+    # 紧凑子串不误判：144010 不是 14401 → 仍按 400 兜底 INVALID
+    (400, b'{"code": 144010}', ErrKind.INVALID),
+    (400, b'{"code": 144011}', ErrKind.INVALID),
+    # 14401 不是鉴权/限流：403 仍是凭据失效、429 仍是账号级软限流
+    (403, b'{"code": 14401}', ErrKind.DEAD),
+    (429, b'{"code": 14401}', ErrKind.SOFT),
     # 请求级错误：不罚号，仍换号（请求体坏 / 渠道风控 / 图片无效）
     (400, b'{"code": 11101}', ErrKind.REQUEST),
     (400, b'{"code": 500, "msg": "Unmarshal chat params failed"}', ErrKind.REQUEST),
@@ -78,6 +89,7 @@ def test_classify_body_markers():
     (400, b'{"trace": 1110201}', ErrKind.INVALID),
     (400, b'{"code": 111020}', ErrKind.INVALID),
     (400, b'{"code": 111580}', ErrKind.INVALID),
+    # 14401 与 11102/11158 同为模型不可用，不落 400 其他（INVALID）
     # 嵌套信封：业务码在内层，按集合成员判断不漏
     (400, b'{"code": 0, "data": {"code": 11102}}', ErrKind.BLOCKED),
     # 字符串形态的业务码（2026-11-02 上游已这么发）

@@ -16,10 +16,13 @@ import pytest
 from src.provider.base import Model
 from src.provider.codebuddy.client import (
     _MODEL_ACCESS_CACHE,
+    CodeBuddyClient,
     CodeBuddyCredential,
     CodeBuddyProvider,
 )
+from src.provider.codebuddy.headers import CN_ENDPOINT, INTL_ENDPOINT
 from src.provider.codebuddy.intl import CodeBuddyIntlProvider
+from tests.helpers.http import provider_client
 from tests.provider.codebuddy._support import client as _client
 
 
@@ -270,3 +273,97 @@ async def test_probe_result_persists_and_survives_restart(tmp_path):
     kept_again = await second.filter_available_models(
         credential, _models("ok", "denied"))
     assert [model.id for model in kept_again] == ["ok"]
+
+
+# --------------------------------------------- 14401 模型不存在（负缓存 / 隐藏）
+
+async def test_probe_14401_drops_model_like_11102():
+    """14401 ErrModelMissing 与 11102/11158 同判不可用；相邻码与鉴权/限流保留。"""
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model_id = _body(request)["model"]
+        calls.append(model_id)
+        if model_id == "gone":
+            return httpx.Response(400, json={"code": 14401, "msg": "model not found"})
+        if model_id == "near":
+            return httpx.Response(400, json={"code": 144010})
+        if model_id == "auth":
+            return httpx.Response(401, json={"code": 1001})
+        if model_id == "limited":
+            return httpx.Response(429, json={"code": 14003})
+        return httpx.Response(200, content=b"data: {}\n\n")
+
+    client = _client(handler)
+    models = _models("ok", "gone", "near", "auth", "limited")
+    kept = await client.filter_available_models(
+        CodeBuddyCredential(bearer_token="t"), models)
+
+    # 只有 14401 被剔除；144010 相邻码、401 鉴权、429 限流都不算模型不存在
+    assert [model.id for model in kept] == ["ok", "near", "auth", "limited"]
+    assert sorted(calls) == sorted(model.id for model in models)
+
+
+async def test_probe_14401_hides_only_current_realm_account():
+    """隐藏按 realm（endpoint）+ 账号隔离：另一 realm 的同名模型照常保留。"""
+    def handler(request: httpx.Request) -> httpx.Response:
+        if _body(request)["model"] == "gone":
+            return httpx.Response(400, json={"code": 14401})
+        return httpx.Response(200, content=b"data: {}\n\n")
+
+    cn = provider_client(CodeBuddyClient, handler, endpoint=CN_ENDPOINT)
+    intl = provider_client(CodeBuddyClient, handler, endpoint=INTL_ENDPOINT)
+    credential = CodeBuddyCredential(bearer_token="t", nickname="acct")
+    models = _models("ok", "gone")
+
+    assert [m.id for m in await cn.filter_available_models(credential, models)] \
+        == ["ok"]
+    # 另一个 realm 的探活缓存独立，同名模型仍保留
+    assert [m.id for m in await intl.filter_available_models(credential, models)] \
+        == ["ok"]
+    assert ("acct", CN_ENDPOINT) in _MODEL_ACCESS_CACHE
+    assert ("acct", INTL_ENDPOINT) in _MODEL_ACCESS_CACHE
+    # 同 realm 另一个账号不受影响（按账号隔离）
+    other = CodeBuddyCredential(bearer_token="t2", nickname="acct-2")
+    assert [m.id for m in await cn.filter_available_models(other, models)] \
+        == ["ok"]
+    assert ("acct-2", CN_ENDPOINT) in _MODEL_ACCESS_CACHE
+
+
+async def test_probe_14401_hides_for_ttl_then_recovers(monkeypatch):
+    """14401 隐藏只在 TTL（6h）内生效；过期后重新探活，模型恢复出现。"""
+    from src.provider.codebuddy import client as cb_client  # noqa: PLC0415 - 取模块以 monkeypatch time
+
+    now = [1000.0]
+    monkeypatch.setattr(cb_client.time, "time", lambda: now[0])
+    calls: list[str] = []
+    recovered = [False]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model_id = _body(request)["model"]
+        calls.append(model_id)
+        if model_id == "gone" and not recovered[0]:
+            return httpx.Response(400, json={"code": 14401})
+        return httpx.Response(200, content=b"data: {}\n\n")
+
+    client = _client(handler)
+    credential = CodeBuddyCredential(bearer_token="t", nickname="acct")
+    models = _models("ok", "gone")
+
+    kept = await client.filter_available_models(credential, models)
+    assert [m.id for m in kept] == ["ok"]
+
+    # TTL 内命中缓存，不再打上游，模型仍隐藏
+    calls.clear()
+    now[0] += cb_client.MODEL_ACCESS_CACHE_TTL_SECONDS - 1
+    kept = await client.filter_available_models(credential, models)
+    assert [m.id for m in kept] == ["ok"]
+    assert calls == []
+
+    # TTL 到期后重新探活；上游已恢复（200）→ 模型回到列表
+    now[0] += 2
+    recovered[0] = True
+    calls.clear()
+    kept = await client.filter_available_models(credential, models)
+    assert [m.id for m in kept] == ["ok", "gone"]
+    assert sorted(calls) == ["gone", "ok"]
