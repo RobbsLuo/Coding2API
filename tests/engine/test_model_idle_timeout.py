@@ -16,8 +16,10 @@ from src.engine.idle_timeout import (
     resolve_idle_timeout,
 )
 from src.engine.scheduler import Scheduler
+from src.provider.base import Event, EventKind
 from src.runtime_settings import InvalidSetting, RuntimeSettings
 from tests.helpers.constants import SECRET
+from tests.helpers.providers import ScriptedProvider
 
 _CLOCK = {"now": 1000.0}
 
@@ -182,6 +184,92 @@ async def test_next_event_uses_model_override_and_falls_back():
     with pytest.raises(_StreamTimeout):
         await executor2._next_event(reader, state, True, model="m", effort="high")
     assert reader.timeouts == [30]
+
+
+def test_runtime_overrides_cached_by_raw_text():
+    """COD-286：覆盖表按原始文本缓存，同一文本只解析一次；文本变了再解析。"""
+    from src.engine import idle_timeout
+
+    runtime = RuntimeSettings(_base(), _MemoryStore())
+    runtime.set("model_idle_timeout_seconds", '{"slow": 300}')
+    calls = {"n": 0}
+    real = idle_timeout.parse_model_idle_timeouts
+
+    def counted(raw, **kwargs):
+        calls["n"] += 1
+        return real(raw, **kwargs)
+
+    idle_timeout.parse_model_idle_timeouts = counted
+    try:
+        def reads(n: int) -> int:
+            """连读 n 次，返回期间新增的解析次数。"""
+            before = calls["n"]
+            for _ in range(n):
+                assert isinstance(runtime.model_idle_timeout_overrides, dict)
+            return calls["n"] - before
+
+        assert reads(1) == 1                    # 首次读取解析一次
+        assert reads(5) == 0                    # 同一文本零重解析
+        runtime.set("model_idle_timeout_seconds", '{"m|high": 600}')
+        assert runtime.model_idle_timeout_overrides == {"m|high": 600.0}
+        assert reads(5) == 0                    # 新文本已缓存，不再重复解析
+        runtime.set("model_idle_timeout_seconds", "")
+        assert runtime.model_idle_timeout_overrides == {}
+        assert reads(3) == 0                    # 清空后的空表同样复用
+    finally:
+        idle_timeout.parse_model_idle_timeouts = real
+
+
+async def test_stream_parses_overrides_once_per_request(repo):
+    """COD-286：流式处理 N 个事件时覆盖表只解析一次（不随帧数增长）。
+
+    流内每帧都调 `_next_event`；修复前每次调用都重新 `live(overrides)()`
+    → `json.loads` 整张表。这里把注入的 callable 本身计数（等价于解析次数），
+    断言 9 帧只取 1 次，且命中值真的生效。
+    """
+    from src.compat.openai.request import parse_chat_request
+
+    credentials, db = repo
+
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    events = [Event(kind=EventKind.CONTENT, content=f"c{i}") for i in range(8)]
+    events.append(Event(kind=EventKind.FINISH, finish_reason="stop"))
+    provider = ScriptedProvider([events])
+
+    calls = {"n": 0}
+    overrides = {"glm-5.2|high": 600.0, "glm-5.2": 120.0}
+
+    def overrides_reader():
+        calls["n"] += 1
+        return overrides
+
+    executor = Executor(ExecutorDeps(
+        providers={"trae": provider}, credentials=credentials,
+        scheduler=Scheduler(), default_model="glm-5.2",
+        model_idle_timeout_overrides=overrides_reader,
+        stream_idle_timeout_seconds=30,
+        first_event_timeout_seconds=5))
+    request = parse_chat_request({
+        "messages": [{"role": "user", "content": "hi"}],
+        "model": "glm-5.2", "stream": True, "reasoning_effort": "high"})
+    frames = [f async for f in executor.stream(request, username="alice")]
+    assert calls["n"] == 1                       # 9 帧只取 1 次
+    assert b"c0" in b"".join(frames)
+    db.close()
+
+
+def test_idle_windows_precompute_two_states():
+    """`_idle_windows`：两态窗口一次算好；未命中回落全局。"""
+    executor = _unit_executor(
+        first_event_timeout_seconds=5,
+        stream_idle_timeout_seconds=30,
+        model_idle_timeout_overrides=lambda: {"m|high": 600.0, "m": 120.0})
+    assert executor._idle_windows("m", "high") == (5.0, 600.0)
+    assert executor._idle_windows("m", "low") == (5.0, 120.0)
+    assert executor._idle_windows("other", "high") == (5.0, 30.0)
+    empty = _unit_executor(first_event_timeout_seconds=5,
+                           stream_idle_timeout_seconds=30)
+    assert empty._idle_windows("m", "high") == (5.0, 30.0)
 
 
 def test_admin_settings_api_save_modify_clear(tmp_path):

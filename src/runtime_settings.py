@@ -817,6 +817,10 @@ class RuntimeSettings:
         self._base = base
         self._store = store
         self._overrides: dict[str, str] = {}
+        # 覆盖表解析缓存：键是 MODEL_IDLE_TIMEOUT_SECONDS 的原始文本、值是
+        # 解析结果。文本变了就重解析（热更立即生效），没变则零开销复用。
+        self._idle_overrides_raw: str | None = None
+        self._idle_overrides_cache: dict[str, float] = {}
         self.reload()
         # env 提供的 webhook 地址同样要过校验：否则 .env 里的
         # `ALERT_WEBHOOK_URL=file:///etc/passwd`（或内网地址）会绕过
@@ -991,10 +995,20 @@ class RuntimeSettings:
 
     @property
     def model_idle_timeout_overrides(self) -> dict[str, float]:
-        """按模型覆盖表（宽容解析，脏项已忽略并记 warning）。"""
-        from .engine.idle_timeout import parse_model_idle_timeouts
+        """按模型覆盖表（宽容解析，脏项已忽略并记 warning）。
 
-        return parse_model_idle_timeouts(self.model_idle_timeout_seconds)
+        结果按原始 JSON 文本缓存：同一份文本只解析一次；热更改文本后下一次
+        读取立刻重解析（不按时间 TTL，不做请求中途的额外刷新）。
+        """
+        raw = self._overrides.get("model_idle_timeout_seconds")
+        if raw is None:
+            raw = str(getattr(self._base, "model_idle_timeout_seconds", "") or "")
+        if raw != self._idle_overrides_raw:
+            from .engine.idle_timeout import parse_model_idle_timeouts
+
+            self._idle_overrides_cache = parse_model_idle_timeouts(raw)
+            self._idle_overrides_raw = raw
+        return self._idle_overrides_cache
 
     @property
     def short_cooldown_wait_seconds(self) -> float:
