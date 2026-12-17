@@ -127,6 +127,18 @@ TRAE_DEVICE_ID_MAX = (1 << 52) - 2
 _DEVICE_ID_MIN = 10 ** 15
 
 
+def _random_device_id() -> str:
+    """在 [TRAE_DEVICE_ID_MIN, TRAE_DEVICE_ID_MAX] 内生成十进制设备号。"""
+    value = secrets.randbelow(TRAE_DEVICE_ID_MAX - _DEVICE_ID_MIN + 1) + _DEVICE_ID_MIN
+    # 按构造不可达：randbelow 的上界正是区间长度，value 必落在 [MIN, MAX]。
+    # 保留防御兜底（不能写成 assert：-O / PYTHONOPTIMIZE 会把断言剥掉）。
+    if not 0 < value <= TRAE_DEVICE_ID_MAX:
+        raise RuntimeError(
+            f"设备号生成越界（按构造不可达，生成逻辑出错）：{value}"
+        )
+    return str(value)
+
+
 def new_checkin_device_id() -> str:
     """生成一个全新的签到设备 ID：16 位十进制且 <= TRAE_DEVICE_ID_MAX。
 
@@ -136,11 +148,9 @@ def new_checkin_device_id() -> str:
     上限与聊天侧统一（见 TRAE_DEVICE_ID_MAX 注释）：签到端不校验该上限的
     反证不存在，宁可让签到号也落在安全区间，避免周期性撞 9074/9004 难归因。
     """
-    device_id = str(secrets.randbelow(TRAE_DEVICE_ID_MAX - _DEVICE_ID_MIN + 1) + _DEVICE_ID_MIN)
-    assert 0 < int(device_id) <= TRAE_DEVICE_ID_MAX  # 单一上限：越界即生成逻辑出错
-    return device_id
+    return _random_device_id()
 
 
 def new_device_id() -> str:
     """生成合法登录设备号：16 位十进制且 <= TRAE_DEVICE_ID_MAX。"""
-    return str(secrets.randbelow(TRAE_DEVICE_ID_MAX - _DEVICE_ID_MIN + 1) + _DEVICE_ID_MIN)
+    return _random_device_id()

@@ -150,3 +150,16 @@ def test_new_device_id_is_bounded_16_digit_decimal():
     assert len(ids) == 50
     assert all(i.isdigit() and len(i) == 16 for i in ids)
     assert all(0 < int(i) <= TRAE_DEVICE_ID_MAX for i in ids)
+
+
+def test_random_device_id_out_of_range_guard(monkeypatch):
+    """防御兜底：越界按构造不可达，但 monkeypatch 越界值必须显式抛 RuntimeError（-O 下也有效）。"""
+    import pytest
+
+    from src.provider.trae import credential
+
+    monkeypatch.setattr(credential.secrets, "randbelow", lambda n: n)
+    with pytest.raises(RuntimeError, match="按构造不可达"):
+        credential.new_checkin_device_id()
+    with pytest.raises(RuntimeError, match="按构造不可达"):
+        credential.new_device_id()
