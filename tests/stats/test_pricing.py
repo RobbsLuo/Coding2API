@@ -81,9 +81,9 @@ def test_estimate_cost_usd_channel_variants_use_base_model_price():
     """渠道分发代号（OfficeAce 的 `-0930`、CodeBuddy 国际站的 `-sg`）按同一个
     `deepseek-v4.1-flash` 刊例价算，不再显示 `—`。
 
-    价表里没有这两个 id，靠 `model_match` 的显式等价规则命中基础模型；
-    `-1017` 快照尾缀由 `MODEL_SYNONYMS` 统一收敛（与 `-1214` 同口径），故也
-    按基础模型刊例价计费。
+    价表里没有这两个 id，靠 `model_match` 的显式等价规则命中基础模型；另一个
+    方向的反例是 OpenRouter 的 `-1017` 快照——它有自己的价位，**不能**被剥尾
+    归到基础模型上。
     """
     table = {"deepseek-v4.1-flash": (0.03552, 0.12, 0.03552)}
     base = estimate_cost_usd(table, "deepseek-v4.1-flash", input_tokens=1000,
@@ -92,7 +92,7 @@ def test_estimate_cost_usd_channel_variants_use_base_model_price():
         assert estimate_cost_usd(table, model, input_tokens=1000, output_tokens=100,
                                  cached_tokens=0) == base
     assert estimate_cost_usd(table, "deepseek-v4.1-flash-1017", input_tokens=1000,
-                             output_tokens=100, cached_tokens=0) == base
+                             output_tokens=100, cached_tokens=0) is None
 
 
 def test_to_cny_falls_back_on_invalid_rate():

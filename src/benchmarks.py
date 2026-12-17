@@ -259,9 +259,7 @@ def build_benchmark_table(raw: Any) -> BenchmarkTable:
     OpenRouter 会把浮动别名钉在旧快照上、并且对同一快照只发布一个评测变体
     （实测 `deepseek/deepseek-v4.1-flash` 标 `Non-reasoning` 24.7，而
     `-1017` 标 `Max` 39.5）。本项目转发时推理默认开着，与 Max 同口径，故按
-    `canonical_slug` 的日期取同族最新一条；显式带日期戳的 id 仍用自己的分
-    （**未登记进 `MODEL_SYNONYMS` 的那些**——已登记的如 `-1017` / `-1214` 快照
-    日归一成同一模型键，与浮动别名同一条）。
+    `canonical_slug` 的日期取同族最新一条；显式带日期戳的 id 仍用自己的分。
     `source_model` 一律指向真正提供分数的上游 id，溯源不失真。
     """
     scored: list[tuple[Mapping[str, Any], BenchmarkRecord,

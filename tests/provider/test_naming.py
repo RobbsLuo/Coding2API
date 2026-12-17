@@ -345,30 +345,18 @@ class TestCrossChannelAlignment:
         """小浣熊的连字符版本号 / 快照日期收敛到其余渠道的写法。
 
         `sn-` 前缀由 `_strip_noise` 通用剥掉（不依赖本表），这里验证剩下的
-        「版本号用连字符（`5-3`）而非点号（`5.3`）」与快照日期两种异名。
-        其中 `sn-deepseek-v4-1-flash-1017` 的 `1017` 是**快照日期**、不是模型
-        身份——它就是 DeepSeek V4.1 Flash 本身（与 CodeArts 同倍率 0.18x），
-        故收敛到 `deepseek-v4.1-flash` 而不是带 `-1017` 的键。
+        「版本号用连字符（`5-3`）而非点号（`5.3`）」与 `1214` 快照日期两种异名。
+        `1017` 不在此列：它是另一个价位的快照（见
+        `test_snapshot_1017_is_not_collapsed_into_base_price`），带日期的 1017
+        键保持原样。
         """
         assert normalize_model_key("sn-glm-5-3") == "glm-5.3"
         assert normalize_model_key("sn-glm-5-3") == normalize_model_key("glm-5.3")
         assert display_model_name("sn-glm-5-3") == "GLM 5.3"
         assert normalize_model_key("sn-sensenova-6-8-flash") == "sensenova-6.8-flash"
-        # 快照日期不是身份：1017 档收敛到不带日期的规范键。点号 / 连字符两种
-        # 写法都收敛（1017 曾只登记连字符写法，带点写法会漏一条对外条目）。
+        # 未登记的快照日期不进规范表：`sn-` 剥掉后带日期那条原样保留
         assert normalize_model_key("sn-deepseek-v4-1-flash-1017") == \
-            "deepseek-v4.1-flash"
-        assert normalize_model_key("deepseek-v4.1-flash-1017") == \
-            normalize_model_key("deepseek-v4-1-flash-1017")
-        assert normalize_model_key("sn-deepseek-v4.1-flash-1017") == \
-            "deepseek-v4.1-flash"
-        assert display_model_name("deepseek-v4.1-flash-1017") == \
-            "DeepSeek V4.1 Flash"
-        assert display_model_name("sn-deepseek-v4-1-flash-1017") == \
-            "DeepSeek V4.1 Flash"
-        # 收敛后与 CodeArts 的同名模型是同一键（合并成一条对外条目）
-        assert normalize_model_key("sn-deepseek-v4-1-flash-1017") == \
-            normalize_model_key("deepseek-v4.1-flash")
+            "deepseek-v4-1-flash-1017"
 
     def test_synonym_table_collapses_deepseek_1214_snapshot(self):
         """`1214` 与 `1017` 同属快照日尾缀：小浣熊 / Zen 的 1214 档就是 V4.1 Flash。
@@ -394,6 +382,35 @@ class TestCrossChannelAlignment:
         # 聚合身份键也一致，跨渠道合并成同一条
         assert aggregation_key("deepseek-v4.1-flash-1214") == \
             aggregation_key("deepseek-v4.1-flash")
+
+    def test_snapshot_1017_is_not_collapsed_into_base_price(self):
+        """`1017` 不能登记进 `MODEL_SYNONYMS`：它是另一个价位的快照。
+
+        OpenRouter 的 `deepseek-v4.1-flash-1017` 自带价位（0.15 / 0.6 USD，
+        对浮动别名的 0.035 / 0.12），登记会把钱算少 ~4.3x（同口径见
+        `src/model_match._ALIAS_RULES` 与 `src/config.py` 黑名单注释）。巡检
+        issue 里的「自有渠道名带点写法会多出一条」由 CodeArts 的展示名别名
+        （`provider/codearts/client.py` 的 `_DISPLAY_NAME_ALIASES`，按去分隔符
+        查表，天然覆盖两种写法）收敛，不走归一键。
+        """
+        # 归一键保持带日期，价表 / 能力分才能按快照那条查（不被并进基础刊例价）
+        assert normalize_model_key("deepseek-v4.1-flash-1017") == \
+            "deepseek-v4.1-flash-1017"
+        assert normalize_model_key("deepseek-v4-1-flash-1017") == \
+            "deepseek-v4-1-flash-1017"
+        assert "deepseek-v4.1-flash-1017" not in MODEL_SYNONYMS
+        # 点号 / 连字符两种写法在匹配键上仍然是同一条（价表 / 能力分两路对得上）
+        from src.model_match import match_keys
+        assert match_keys("deepseek-v4.1-flash-1017") == \
+            match_keys("deepseek-v4-1-flash-1017")
+        assert "deepseek-v4.1-flash" not in match_keys("deepseek-v4.1-flash-1017")
+        # CodeArts 自带目录的 `DeepSeek-V4.1-Flash-1017` 展示名收敛靠去分隔符
+        # 查表（`provider/codearts/client.py` 的 `_DISPLAY_NAME_ALIASES`），
+        # 与归一键无关：两种写法各有自己的归一键。
+        # 聚合身份键把两种写法压成同一条（`v4.1` / `v4-1` 相等），故点号 / 连字符
+        # 在聚合与匹配层面都不分家；带日期那条的归一键自己保留（价位不混）。
+        assert aggregation_key("deepseek-v4.1-flash-1017") == \
+            aggregation_key("deepseek-v4-1-flash-1017")
 
     def test_raccoon_sn_prefix_is_stripped_generically(self):
         """小浣熊**所有**模型都去 `sn-` 前缀，未登记同义词的也去。
@@ -440,7 +457,6 @@ def test_minimax_code_short_name_collapses_to_vendor_prefixed_key():
     assert synonym_aliases_for("minimax-m3") == {"m3"}
     assert synonym_aliases_for("minimax-m4") == {"m4"}
     assert synonym_aliases_for("deepseek-v4.1-flash") == {
-        "deepseek-flash", "deepseek-v4-1-flash-1017",
-        "deepseek-v4.1-flash-1017", "deepseek-v4-1-flash-1214",
+        "deepseek-flash", "deepseek-v4-1-flash-1214",
         "deepseek-v4.1-flash-1214"}
     assert synonym_aliases_for("qwen3.8-max") == frozenset()
