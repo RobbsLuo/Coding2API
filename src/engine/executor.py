@@ -119,6 +119,13 @@ DEAD_QUOTA_PROBE_TTL_SECONDS = 60.0
 # 平时为 NULL，命中时填这个受控字符串供统计页/明细/导出筛选（见
 # `stats/collector.CONTROLLED_ERROR_TYPES`）。
 CACHE_HIT_ERROR_TYPE = "cache_hit"
+# 流式收尾时上游上报的「异常 finish_reason」名单（COD-272）：上游把这类
+# 终止原因当正常结束发出来，但语义上是失败（workbuddy2api-panel 12-16 已
+# 把它们补进异常名单）。命中时按失败记账（ok=False + upstream_error），
+# 冷却成本取最小值 S（零冷却：不 save_error、不降健康度、不换号）。
+# 比较前做小写与去空白归一化；未知取值维持现状记成功，避免误伤上游新增
+# 的正常枚举。truncated 口径不变。
+ABNORMAL_FINISH_REASONS = frozenset({"error", "network_error"})
 # 与账号无关、但会触发换号的失败：换号成功后**不把会话粘性搬到新号**。
 # 上游前缀缓存按账号隔离（`misakano7545/workbuddy2api-panel` 实测换号后
 # 命中 97–99% → 0–12%），而这些错误下一轮大概率不再出现，搬走等于白丢缓存。
@@ -1589,6 +1596,7 @@ class Executor:
             state.deadline = None
             # 终态标记按尝试重置：上一次尝试的 FINISH 不能替这一次背书
             state.saw_finish = False
+            state.finish_reason = None
             state.saw_output = False
             broke_out = False
             empty_final = False
@@ -1712,6 +1720,7 @@ class Executor:
                         break
                     if event.kind is EventKind.FINISH:
                         state.saw_finish = True
+                        state.finish_reason = event.finish_reason
                     if event.kind is EventKind.CONTENT and event.content:
                         state.content_chars += len(event.content)
                     if _empty_output(event):
@@ -1772,6 +1781,7 @@ class Executor:
                             yield frame
                         return
                     truncated = not state.saw_finish
+                    abnormal_finish = _abnormal_finish_reason(state.finish_reason)
                     if truncated:
                         # 连接正常结束但没走到终态事件：响应不完整，但上游没报错，
                         # 凭证照常算健康（不冷却、不换号），只在统计里留痕。
@@ -1779,11 +1789,17 @@ class Executor:
                             "上游 %s 流未走到终态即结束（凭证 %s，模型 %s）"
                             "——按截断记账，不冷却凭证",
                             provider_id, credential_id, target.model)
+                    elif abnormal_finish:
+                        # 异常 finish_reason：按失败记账，零冷却（成本 S）。
+                        # 不冷却凭证、不换号，只让统计反映真实异常结束。
+                        logger.warning(
+                            "上游 %s 以异常 finish_reason=%s 结束（凭证 %s，模型 %s）"
+                            "——按失败记账，不冷却凭证",
+                            provider_id, state.finish_reason, credential_id, target.model)
                     self._record_success(target, state, provider_id, credential_id,
                                          truncated=truncated)
-                    # 缓存写回：只存完整成功响应（截断的没有终态帧，`is_cacheable`
-                    # 会拒掉；这里再显式跳过，语义更直白）。
-                    if not truncated:
+                    # 缓存写回：只存完整成功响应（截断/异常结束不缓存）。
+                    if not truncated and not abnormal_finish:
                         self._cache_put(cache_key_value, recorded_events)
                     for frame in state.translator.finish():
                         emitted = True
@@ -2204,14 +2220,19 @@ class Executor:
                         truncated: bool = False) -> None:
         state.recorded = True
         usage = state.translator.usage
+        abnormal_finish = _abnormal_finish_reason(state.finish_reason)
         fields: dict[str, Any] = {}
         if truncated:
-            # 只有截断才带 error_type：正常成功保持「无该键」（统计落库为 NULL），
-            # 与历史上成功行的形状一致。
+            # 只有截断/异常结束才带 error_type：正常成功保持「无该键」
+            # （统计落库为 NULL），与历史上成功行的形状一致。
             fields["error_type"] = "truncated_stream"
+        elif abnormal_finish:
+            # 异常 finish_reason：复用受控枚举 upstream_error（影响面限于
+            # 执行器记账，不动前端枚举），按失败落账。
+            fields["error_type"] = "upstream_error"
         self._deps.record(
             username=state.username, provider=provider_id, credential_id=credential_id,
-            model=target.model, ok=not truncated,
+            model=target.model, ok=not (truncated or abnormal_finish),
             **fields,
             **_usage_fields(usage),
             ttfb_ms=state.ttfb_ms(), latency_ms=_elapsed_ms(state.started))
@@ -3832,6 +3853,9 @@ class _StreamState:
     # 本次尝试是否见过终态事件（FINISH）：正常结束必须见过；没见过说明上游
     # 连接正常关闭但响应不完整（见 `_record_success` 的 truncated 口径）
     saw_finish: bool = False
+    # 本次尝试 FINISH 事件携带的 finish_reason（原始值，按尝试重置）；
+    # `_abnormal_finish_reason` 据此判定异常结束（见 ABNORMAL_FINISH_REASONS）
+    finish_reason: str | None = None
     # 上游自报的模型名（首个带 model 的事件）：只用于「静默替换」观测
     observed_model: str | None = None
     # 本次尝试是否产出过任何非空输出（正文 / 思考 / 工具调用 / 用量）。
@@ -4065,6 +4089,12 @@ def _last_usage(events: list[Event]) -> Usage | None:
     """事件流里最后一个 usage（收尾帧才有真值；与成功路径同一口径）。"""
     return next((event.usage for event in reversed(events)
                  if event.kind is EventKind.USAGE and event.usage is not None), None)
+
+
+def _abnormal_finish_reason(reason: str | None) -> bool:
+    """finish_reason 是否命中异常名单（小写 + 去空白归一化后比较）。"""
+    return (reason is not None
+            and reason.strip().lower() in ABNORMAL_FINISH_REASONS)
 
 
 def _empty_output(event: Event) -> bool:

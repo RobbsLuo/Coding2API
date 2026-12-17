@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 流式异常 `finish_reason` 不再记成功（COD-272）：上游以 `finish_reason=error` / `network_error`（大小写与空白归一化）结束时，此前只要见过 FINISH 就落 `ok=True`，污染成功率与可用性统计；现在按失败记账（`ok=False` + 受控枚举 `upstream_error`），冷却成本取最小值 S（不冷却凭证、不延长冷却到期时间、不降健康度档位），不新增重试/换号逻辑，`truncated` 与未知 `finish_reason` 口径不变，非流式路径不动。
+
 ### Added
 
 - Responses `custom` 工具桥接：`type:"custom"`（Codex `apply_patch` 等 freeform 工具）展开为单参数 `{input: string}` 的 function，`custom_tool_call` / `custom_tool_call_output` 可入站回放，出口按本请求的 custom 工具名单还原 `custom_tool_call` + `input`（流式补 `response.custom_tool_call_input.delta/.done`，参数畸形时保留原始数据回落 `function_call`）；同时把连续 `reasoning` / assistant 消息 / 工具调用合并成同一条 assistant 回合。此前 custom 工具被跳过、历史 `custom_tool_call` 直接 400，Codex 文件编辑主链路无法多轮。
