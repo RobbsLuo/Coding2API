@@ -106,13 +106,16 @@ export const PROVIDER_ORDER: BuiltinProvider[] = [
  * 支持每日签到的渠道（与后端能力探测同口径：provider 上有 `checkin` /
  * `checkin_scope` 才会被签到任务跑到）。
  *
- * Zen / Kilo 最薄，没有签到接口；CodeBuddy 国际站上游活动为空
- * （`active: false`，后端把 `checkin*` 三项置 None）。其余渠道都接了签到。
+ * Zen / Kilo 最薄，没有签到接口；CodeBuddy 国际站自 COD-269 起恢复
+ * （上游 5.12.5 实测 `checkin-activity-status` 回 `active: true`、
+ * `daily-checkin` 回 `credit: 25`，2026-12-17 复核，后端继承国内站签到实现）。
+ * 其余渠道都接了签到。
  * 集中在这里而不是在页面里写死：组头汇总、行内按钮、批量操作都按同一份
  * 判定，否则会出现「组头算它是未签、行内却没有签到按钮」的错配。
  */
 export const CHECKIN_PROVIDERS: ReadonlySet<string> = new Set([
   "codebuddy",
+  "codebuddy_intl",
   "trae",
   "qoder",
   "codearts",

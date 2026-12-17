@@ -553,7 +553,7 @@ describe("CredentialsPage", () => {
     mockFetch({
       "/checkin-events": { events: [] },
       "/api/credentials": listBody([
-        makeCredential({ id: "cred_1", provider: "codebuddy_intl" }),
+        makeCredential({ id: "cred_1", provider: "zen" }),
         makeCredential({ id: "cred_2", provider: "codebuddy" }),
       ]),
     });
@@ -561,7 +561,7 @@ describe("CredentialsPage", () => {
     await settle();
     await expandCredentialGroups();
 
-    // codebuddy_intl 渠道侧无签到活动 → 不提供入口
+    // zen 无签到接口 → 不提供入口
     await userEvent.click(screen.getByTestId("actions-cred_1"));
     expect(screen.queryByRole("menuitem", { name: "签到记录" })).not.toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
@@ -569,6 +569,35 @@ describe("CredentialsPage", () => {
     await userEvent.click(screen.getByTestId("actions-cred_2"));
     await userEvent.click(screen.getByRole("menuitem", { name: "签到记录" }));
     expect(await screen.findByTestId("checkin-drawer-empty")).toBeInTheDocument();
+  });
+
+  it("CodeBuddy 国际签到入口与结果：显示上游返回的积分", async () => {
+    // COD-269：上游 5.12.5 实测开放（active=true / credit=25），
+    // 国际版凭证必须能看到签到入口并展示上游返回的 credit（不写死 25）。
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/checkin")) {
+          return jsonResponse({
+            ok: true, credit: 25, code: 0, message: "",
+            already_checked_in: false,
+            status: { active: true, streak_days: 3 },
+          });
+        }
+        return jsonResponse(listBody([
+          makeCredential({ id: "ci", provider: "codebuddy_intl" }),
+        ]));
+      }),
+    );
+
+    renderPage(<CredentialsPage />, ADMIN);
+    await settle();
+    await expandCredentialGroups();
+    await userEvent.click(screen.getByTestId("checkin-ci"));
+    const notice = await screen.findByTestId("credentials-notice");
+    expect(notice).toHaveTextContent("25");
+    expect(notice).toHaveTextContent("连续 3 天");
   });
 
   it("额度列不再显示「探测于」时间戳", async () => {

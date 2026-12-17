@@ -282,7 +282,7 @@ class Provider(Protocol):
 独立渠道而非切 `CODEBUDDY_API_ENDPOINT`（进程级单值，会让存量国内凭证打到国际站）；同协议 → `CodeBuddyIntlProvider` 是数据类子类，只覆渠道 id 与三项能力。
 
 - **唯一行为差异：首条 system 强制注入**：要求 `messages[0]` 是 system，否则 400 + `11128`；`ensure_leading_system` 不覆盖 / 不重排，补 `DEFAULT_LEADING_SYSTEM`。
-- **指纹**：`X-Conversation-ID` 由 `conversation_seed` 派生 UUID v1；版本常量对齐官方现行 CLI（`INTL_CLI_VERSION`，2026-12-14 为 2.190.0，`CODEBUDDY_INTL_CLI_VERSION` 可覆盖）；补 `X-Session-ID` / `X-Model-ID` / `X-Trace-ID` / `X-Product-Version`，值不明的头不发；`X-User-Id` 回退 JWT `sub`；请求体 gzip（仅 intl）；探活结果落盘 `{data_dir}/codebuddy-model-access.json`（TTL 6h）。**11140 无客户端解**（只能申诉）；能力边界：签到渠道级缺席（`checkin*` 置 None）、成长中心未验证（`growth=None`）、活跃上报 `/v2/report` 可用。`CODEBUDDY_INTL_ALLOWED_ENDPOINTS` 默认只有国际站，填国内站启动即 `ValueError`；`CODEBUDDY_INTL_CHAT_MIN_INTERVAL`（默认 5s）独立 pacer。
+- **指纹**：`X-Conversation-ID` 由 `conversation_seed` 派生 UUID v1；版本常量对齐官方现行 CLI（`INTL_CLI_VERSION`，2026-12-14 为 2.190.0，`CODEBUDDY_INTL_CLI_VERSION` 可覆盖）；补 `X-Session-ID` / `X-Model-ID` / `X-Trace-ID` / `X-Product-Version`，值不明的头不发；`X-User-Id` 回退 JWT `sub`；请求体 gzip（仅 intl）；探活结果落盘 `{data_dir}/codebuddy-model-access.json`（TTL 6h）。**11140 无客户端解**（只能申诉）；能力边界：签到已启用（上游 5.12.5 实测 `active=true` / `credit=25`，2026-12-17 复核，沿用国内站实现；此前 2026-10-12 探针回 `active: false` 的结论已推翻）、成长中心未验证（`growth=None`）、活跃上报 `/v2/report` 可用。`CODEBUDDY_INTL_ALLOWED_ENDPOINTS` 默认只有国际站，填国内站启动即 `ValueError`；`CODEBUDDY_INTL_CHAT_MIN_INTERVAL`（默认 5s）独立 pacer。
 
 ### 5.6 OfficeAce（`officeace`）
 
