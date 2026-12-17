@@ -229,6 +229,13 @@ def _resp(**headers) -> Response:
     return Response(content=b"", headers=headers)
 
 
+def test_existing_acao_header_is_overwritten():
+    """内层/上游残留的 ACAO 必须被受信 Origin 覆盖，只留单个值。"""
+    response = apply_cors_headers(
+        _resp(**{"access-control-allow-origin": "https://evil.example"}), ALLOWED)
+    assert response.headers.getlist("access-control-allow-origin") == [ALLOWED]
+
+
 def test_vary_written_when_absent():
     response = apply_cors_headers(_resp(), ALLOWED)
     assert response.headers["vary"] == "Origin"

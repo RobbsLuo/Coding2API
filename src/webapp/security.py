@@ -225,8 +225,12 @@ def cors_origin_for(request: Request) -> str:
 
 def apply_cors_headers(response, origin: str):
     """给响应补 CORS 头（调用方已保证 origin 非空）。成功的与 4xx/5xx 一视同仁，
-    前端才能读到错误体。"""
-    response.headers.setdefault("Access-Control-Allow-Origin", origin)
+    前端才能读到错误体。
+
+    ``Access-Control-Allow-Origin`` 由本函数全权拥有：显式覆盖响应上已有的值
+    （上游透传或内层中间件残留），保证单值；不做多值合并，调用方无需预先清理。
+    """
+    response.headers["Access-Control-Allow-Origin"] = origin
     # 响应随 Origin 变化：告诉缓存别把 A 站点的响应喂给 B 站点。
     # 已有 Vary（上游透传 / 压缩层加的 Accept-Encoding）时按逗号追加，不能整值覆盖。
     vary = (response.headers.get("vary") or "").strip()
