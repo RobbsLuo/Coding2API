@@ -192,11 +192,13 @@ async def security_middleware(request: Request, call_next):
 
 # ---------------------------------------------------------------- CORS
 
-# 允许的请求方法：覆盖 `/v1/*`（POST/GET）与管理台（读写 + DELETE）。
+# 允许的请求方法：跨源用途只针对 `/v1/*`（POST/GET）；管理台 API 只同源访问。
 CORS_ALLOW_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
 # 允许的请求头：鉴权头 + JSON/多段 + OpenAI/Anthropic SDK 常见的可选头。
 # 用显式清单而不是回显 `Access-Control-Request-Headers`：回显等于对白名单来源
-# 放开任意自定义头，而 CSRF 的口径依赖「浏览器无法跨源设置自定义头」这条前提。
+# 放开任意自定义头。注意放行自定义头 **不等于** 防跨源写——头被白名单放行后请求
+# 仍会到达服务端；跨源写防护靠同源 Cookie（SameSite）与 CSRF 校验承担，与 CORS
+# 头无关。本白名单只服务 `/v1/*` 的 Bearer / X-Api-Key 调用。
 CORS_ALLOW_HEADERS = (
     "Authorization, Content-Type, Accept, Accept-Language, Content-Language, "
     "X-Requested-With, X-Api-Key, X-Stainless-Lang, X-Stainless-Package-Version, "
@@ -225,8 +227,15 @@ def apply_cors_headers(response, origin: str):
     """给响应补 CORS 头（调用方已保证 origin 非空）。成功的与 4xx/5xx 一视同仁，
     前端才能读到错误体。"""
     response.headers.setdefault("Access-Control-Allow-Origin", origin)
-    # 响应随 Origin 变化：告诉缓存别把 A 站点的响应喂给 B 站点
-    response.headers.setdefault("Vary", "Origin")
+    # 响应随 Origin 变化：告诉缓存别把 A 站点的响应喂给 B 站点。
+    # 已有 Vary（上游透传 / 压缩层加的 Accept-Encoding）时按逗号追加，不能整值覆盖。
+    vary = (response.headers.get("vary") or "").strip()
+    if not vary:
+        response.headers["Vary"] = "Origin"
+    elif vary != "*":
+        items = [item.strip().lower() for item in vary.split(",")]
+        if "origin" not in items:
+            response.headers["Vary"] = f"{vary}, Origin"
     return response
 
 
@@ -238,6 +247,8 @@ async def cors_middleware(request: Request, call_next):
       白名单外的 Origin 原样透传给路由（最终 405 / 401），**不放行**。
     - 实际请求把 `Access-Control-Allow-Origin` 补在响应上；4xx/5xx 同样补。
     - `CORS_ALLOW_ORIGINS` 为空时本中间件是纯透传，行为与引入前完全一致。
+    - 不发送 `Access-Control-Allow-Credentials`：跨源只支持 `/v1/*` 的
+      Bearer / X-Api-Key 认证，管理台 API 的 Cookie 鉴权仅限同源。
     """
     origin = cors_origin_for(request)
     if not origin:
