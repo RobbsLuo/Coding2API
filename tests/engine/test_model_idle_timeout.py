@@ -114,6 +114,8 @@ def test_non_string_key_rejected_and_accepted_in_dict_mode():
 def test_resolve_priority_and_normalization():
     overrides = {"m|high": 600.0, "m": 120.0}
     assert resolve_idle_timeout(overrides, "M@trae", " HIGH ", 30) == 600
+    # 未归一的 `model@provider` 也会剥掉 @渠道 后匹配（无 effort 走 model 键）
+    assert resolve_idle_timeout(overrides, "m@trae", None, 30) == 120
     assert resolve_idle_timeout(overrides, "m", "low", 30) == 120
     assert resolve_idle_timeout(overrides, "m", None, 30) == 120
     assert resolve_idle_timeout(overrides, "other", "high", 30) == 30

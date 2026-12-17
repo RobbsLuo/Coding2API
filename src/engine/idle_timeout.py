@@ -95,10 +95,16 @@ def format_model_idle_timeouts(mapping: dict[str, float]) -> str:
 
 def resolve_idle_timeout(overrides: dict[str, float], model: str | None,
                          effort: str | None, global_value: float) -> float:
-    """按 `model|effort` → `model` → 全局值解析生效的空闲超时（秒）。"""
+    """按 `model|effort` → `model` → 全局值解析生效的空闲超时（秒）。
+
+    真实调用路径传入的是路由后的规范名（`target.model`，已去 `@渠道`），但本函数
+    亦容忍未归一的 `model@provider` 入参：剥掉 `@` 后的渠道部分再匹配配置，避免
+    调用方漏归一导致匹配不到（防御，与 `model_resolver.resolve` 的剥离口径一致）。
+    """
     if not overrides:
         return global_value
     normalized_model = (model or "").strip().lower()
+    # 容忍未归一的 `model@provider`：按最后一个 `@` 剥离渠道，保留模型名。
     if "@" in normalized_model:
         normalized_model = normalized_model.rpartition("@")[0].strip()
     normalized_effort = effort.strip().lower() if isinstance(effort, str) else ""
