@@ -173,6 +173,8 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
     HotSetting("model_idle_timeout_seconds", str, "按模型覆盖流式空闲超时",
                "JSON 对象文本，键为 `model` 或 `model|effort`，值为正数秒（≤ 3600）；"
                "`model|effort` 优先于 `model`，都未命中回落全局流式空闲超时。"
+               "effort 维度取**上游实际出站档位**（渠道档位映射改写后、客户端未给时"
+               "为渠道默认档），不是客户端原始值。"
                "默认空（不启用），行为与全局单值一致。",
                group="stream_thinking"),
     HotSetting("short_cooldown_wait_seconds", float, "短冷却等待上限（秒）",
