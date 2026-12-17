@@ -36,12 +36,13 @@ def test_match_keys_drops_stacked_suffix_once():
 def test_match_keys_maps_deepseek_flash_channel_codes():
     """渠道分发代号归到同一刊例价：`-0930`（快照日）/ `-sg`（国际站区域）。
 
-    只登记这两个 id，**不做通用日期 / 区域剥尾**——OpenRouter 的
-    `deepseek-v4.1-flash-1017` 是另一个价位的快照，剥尾会把两套价格混成一个。
+    这两条靠显式等价规则登记；`-1017` 快照尾缀由 `MODEL_SYNONYMS` 统一收敛
+    （与 `-1214` 同口径，点号 / 连字符两种写法都算），故这里也已归到基础模型。
+    分发口径尾缀（`-batch`）不做通用剥尾。
     """
     assert "deepseek-v4.1-flash" in match_keys("deepseek-v4.1-flash-0930")
     assert "deepseek-v4.1-flash" in match_keys("deepseek-v4.1-flash-sg")
-    assert "deepseek-v4.1-flash" not in match_keys("deepseek-v4.1-flash-1017")
+    assert "deepseek-v4.1-flash" in match_keys("deepseek-v4.1-flash-1017")
     assert "deepseek-v4.1-flash" not in match_keys("deepseek-v4.1-flash-batch")
 
 

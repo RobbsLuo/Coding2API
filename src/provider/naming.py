@@ -74,8 +74,11 @@ MODEL_SYNONYMS: dict[str, tuple[str, str]] = {
     # V4.1 Flash 本身（与 CodeArts 的 `deepseek-v4.1-flash` 同倍率 0.18x）。不收敛
     # 会让同一模型多出一条 `deepseek-v4.1-flash-1017` / `-1214` 的对外条目
     # （zen 免费档上游名 `DeepSeek V4.1 Flash 1214 Free` 也落在这里）。
-    # 点号 / 连字符两种写法都登记：上游两种拼法都在用。
+    # 点号 / 连字符两种写法都登记：上游两种拼法都在用（`1017` / `1214` 两个
+    # 快照档都必须成对，否则带点写法会漏一条对外条目）。
     "deepseek-v4-1-flash-1017": ("deepseek-v4.1-flash",
+                                 "DeepSeek V4.1 Flash"),
+    "deepseek-v4.1-flash-1017": ("deepseek-v4.1-flash",
                                  "DeepSeek V4.1 Flash"),
     "deepseek-v4-1-flash-1214": ("deepseek-v4.1-flash",
                                  "DeepSeek V4.1 Flash"),
