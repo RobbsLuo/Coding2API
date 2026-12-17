@@ -323,6 +323,7 @@ services:
       STREAM_USAGE_INCLUDE: ${STREAM_USAGE_INCLUDE:-true}
       # 流式空闲超时（秒）：已出帧后长时间无数据只能以错误帧收尾；0 关闭（推荐 300）
       STREAM_IDLE_TIMEOUT_SECONDS: ${STREAM_IDLE_TIMEOUT_SECONDS:-0}
+      MODEL_IDLE_TIMEOUT_SECONDS: ${MODEL_IDLE_TIMEOUT_SECONDS:-}
       # 短冷却「等待续上」（秒）：全池都在短冷却时最多等这么久再取一次；0 关闭
       SHORT_COOLDOWN_WAIT_SECONDS: ${SHORT_COOLDOWN_WAIT_SECONDS:-0}
       # 非流式出口保活（秒）：N 秒内没聚合完就转 chunked 吐空白心跳；0 关闭

@@ -170,6 +170,11 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
                "**已出帧**后上游长时间不再吐数据时断流并以错误帧收尾——半截输出"
                "不可回滚，换号会把两个账号的内容拼给客户端。0 = 关闭（推荐 300）。",
                minimum=0.0, group="stream_thinking"),
+    HotSetting("model_idle_timeout_seconds", str, "按模型覆盖流式空闲超时",
+               "JSON 对象文本，键为 `model` 或 `model|effort`，值为正数秒（≤ 3600）；"
+               "`model|effort` 优先于 `model`，都未命中回落全局流式空闲超时。"
+               "默认空（不启用），行为与全局单值一致。",
+               group="stream_thinking"),
     HotSetting("short_cooldown_wait_seconds", float, "短冷却等待上限（秒）",
                "全池都在短冷却、没有任何立即可用候选时，最短剩余冷却不超过该值"
                "则等待后续上（而非直接 503）。本轮轮换试过的号同样参与，等到的"
@@ -638,6 +643,13 @@ def _coerce(spec: HotSetting, raw: Any) -> Any:
     # 写入更难排查。
     if spec.key == "model_tier_rules":
         _validate_tier_rules(value)
+    if spec.key == "model_idle_timeout_seconds":
+        from .engine.idle_timeout import format_model_idle_timeouts, parse_model_idle_timeouts
+
+        try:
+            value = format_model_idle_timeouts(parse_model_idle_timeouts(value, strict=True))
+        except ValueError as error:
+            raise InvalidSetting(str(error)) from error
     return value
 
 
@@ -966,6 +978,17 @@ class RuntimeSettings:
     @property
     def stream_idle_timeout_seconds(self) -> float:
         return float(self.get("stream_idle_timeout_seconds"))
+
+    @property
+    def model_idle_timeout_seconds(self) -> str:
+        return str(self.get("model_idle_timeout_seconds"))
+
+    @property
+    def model_idle_timeout_overrides(self) -> dict[str, float]:
+        """按模型覆盖表（宽容解析，脏项已忽略并记 warning）。"""
+        from .engine.idle_timeout import parse_model_idle_timeouts
+
+        return parse_model_idle_timeouts(self.model_idle_timeout_seconds)
 
     @property
     def short_cooldown_wait_seconds(self) -> float:

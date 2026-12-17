@@ -1,0 +1,219 @@
+"""COD-276：按 model / effort 覆盖流式空闲超时。"""
+
+from __future__ import annotations
+
+import json
+import logging
+
+import pytest
+
+from src.compat.openai.response import StreamTranslator
+from src.config import Settings
+from src.engine.executor import Executor, ExecutorDeps, _StreamState, _StreamTimeout
+from src.engine.idle_timeout import (
+    format_model_idle_timeouts,
+    parse_model_idle_timeouts,
+    resolve_idle_timeout,
+)
+from src.engine.scheduler import Scheduler
+from src.runtime_settings import InvalidSetting, RuntimeSettings
+from tests.helpers.constants import SECRET
+
+_CLOCK = {"now": 1000.0}
+
+
+class _MemoryStore:
+    def __init__(self, initial=None):
+        self.rows = dict(initial or {})
+
+    def load(self):
+        return dict(self.rows)
+
+    def set(self, key, value, now=None):
+        self.rows[key] = value
+
+    def delete(self, key):
+        self.rows.pop(key, None)
+
+
+class _FakeReader:
+    def __init__(self, script):
+        self._script = list(script)
+        self.timeouts = []
+
+    async def next(self, timeout):
+        self.timeouts.append(timeout)
+        item = self._script.pop(0)
+        if item is TimeoutError:
+            raise TimeoutError
+        return item
+
+
+def _base():
+    return Settings(_env_file=None, APP_SECRET=SECRET, DATA_DIR="./data")
+
+
+def _unit_executor(**deps):
+    executor = Executor(ExecutorDeps(providers={}, credentials=None,
+                                     scheduler=Scheduler(), **deps))
+    executor._clock = lambda: _CLOCK["now"]
+    return executor
+
+
+def _state():
+    return _StreamState(translator=StreamTranslator("m"), started=0.0, username="u")
+
+
+# ------------------------------------------------------------ 纯解析与匹配
+
+def test_parse_valid_and_format_sorted():
+    parsed = parse_model_idle_timeouts('{"M|HIGH": 600, "m": 120}', strict=True)
+    assert parsed == {"m|high": 600.0, "m": 120.0}
+    assert format_model_idle_timeouts(parsed) == '{"m": 120.0, "m|high": 600.0}'
+
+
+@pytest.mark.parametrize("raw", [
+    "not json",
+    "[1, 2]",
+    '{"": 10}',
+    '{"   ": 10}',
+    '{"m|": 10}',
+    '{"|high": 10}',
+    '{"m|a|b": 10}',
+    '{"m": 0}',
+    '{"m": -1}',
+    '{"m": 3601}',
+    '{"m": true}',
+    '{"m": "10"}',
+])
+def test_strict_rejects_bad_entries(raw):
+    with pytest.raises(ValueError):
+        parse_model_idle_timeouts(raw, strict=True)
+
+
+def test_lenient_ignores_bad_entries_and_logs(caplog):
+    raw = '{"good": 10, "bad": 0, "": 5}'
+    with caplog.at_level(logging.WARNING):
+        parsed = parse_model_idle_timeouts(raw)
+    assert parsed == {"good": 10.0}
+    assert any("忽略非法" in record.getMessage() for record in caplog.records)
+
+
+def test_lenient_bad_json_and_non_object_return_empty(caplog):
+    with caplog.at_level(logging.WARNING):
+        assert parse_model_idle_timeouts("not json") == {}
+        assert parse_model_idle_timeouts("[1]") == {}
+    assert sum("忽略非法" in record.getMessage() for record in caplog.records) >= 2
+
+
+def test_non_string_key_rejected_and_accepted_in_dict_mode():
+    with pytest.raises(ValueError, match="键必须是字符串"):
+        parse_model_idle_timeouts({1: 5}, strict=True)
+
+
+def test_resolve_priority_and_normalization():
+    overrides = {"m|high": 600.0, "m": 120.0}
+    assert resolve_idle_timeout(overrides, "M@trae", " HIGH ", 30) == 600
+    assert resolve_idle_timeout(overrides, "m", "low", 30) == 120
+    assert resolve_idle_timeout(overrides, "m", None, 30) == 120
+    assert resolve_idle_timeout(overrides, "other", "high", 30) == 30
+    assert resolve_idle_timeout({}, "m", "high", 30) == 30
+    # 无 effort 时只匹配 model 键；model 为空直接回落全局
+    assert resolve_idle_timeout(overrides, "", "high", 30) == 30
+
+
+# ------------------------------------------------------------ 运行时配置
+
+def test_runtime_roundtrip_and_clear():
+    runtime = RuntimeSettings(_base(), _MemoryStore())
+    assert runtime.model_idle_timeout_seconds == ""
+    assert runtime.model_idle_timeout_overrides == {}
+    runtime.set("model_idle_timeout_seconds", '{"slow-model": 300}')
+    assert runtime.model_idle_timeout_overrides == {"slow-model": 300.0}
+    assert json.loads(runtime.model_idle_timeout_seconds) == {"slow-model": 300.0}
+    runtime.set("model_idle_timeout_seconds", '{"m|high": 600, "m": 120}')
+    assert runtime.model_idle_timeout_overrides == {"m|high": 600.0, "m": 120.0}
+    runtime.set("model_idle_timeout_seconds", "")
+    assert runtime.model_idle_timeout_seconds == ""
+    assert runtime.model_idle_timeout_overrides == {}
+
+
+def test_runtime_rejects_invalid_values():
+    runtime = RuntimeSettings(_base(), _MemoryStore())
+    for bad in ('{"m": 0}', '{"m": 3601}', '{"": 5}', "not json"):
+        with pytest.raises(InvalidSetting):
+            runtime.set("model_idle_timeout_seconds", bad)
+
+
+def test_dirty_stored_value_ignored_on_load(caplog):
+    store = _MemoryStore({"model_idle_timeout_seconds": '{"ok": 30, "bad": -1}'})
+    with caplog.at_level(logging.WARNING):
+        runtime = RuntimeSettings(_base(), store)
+    assert runtime.model_idle_timeout_overrides == {}
+    assert any("忽略非法的运行时配置" in r.getMessage() for r in caplog.records)
+
+
+# ------------------------------------------------------------ 执行器超时选择
+
+async def test_next_event_uses_model_override_and_falls_back():
+    _CLOCK["now"] = 1000.0
+    overrides = {"m|high": 600.0, "m": 120.0}
+    executor = _unit_executor(
+        first_event_timeout_seconds=5,
+        stream_idle_timeout_seconds=30,
+        model_idle_timeout_overrides=lambda: overrides)
+    state = _state()
+    reader = _FakeReader([TimeoutError])
+    with pytest.raises(_StreamTimeout) as caught:
+        await executor._next_event(reader, state, True, model="m", effort="high")
+    assert caught.value.phase == "idle" and reader.timeouts == [600]
+    # 未命中 → 回落全局 30
+    _CLOCK["now"] = 1000.0
+    state = _state()
+    reader = _FakeReader([TimeoutError])
+    with pytest.raises(_StreamTimeout):
+        await executor._next_event(reader, state, True, model="other", effort=None)
+    assert reader.timeouts == [30]
+    # 无 overrides 时也走全局
+    _CLOCK["now"] = 1000.0
+    executor2 = _unit_executor(stream_idle_timeout_seconds=30)
+    state = _state()
+    reader = _FakeReader([TimeoutError])
+    with pytest.raises(_StreamTimeout):
+        await executor2._next_event(reader, state, True, model="m", effort="high")
+    assert reader.timeouts == [30]
+
+
+def test_admin_settings_api_save_modify_clear(tmp_path):
+    """管理端保存 / 修改 / 清空覆盖表后下一请求即按新值生效。"""
+    from fastapi.testclient import TestClient
+
+    from src.main import build_app
+    from tests.helpers.auth import isolated_settings, set_session_cookie
+
+    app = build_app(isolated_settings(tmp_path))
+    with TestClient(app) as client:
+        set_session_cookie(client, "root")
+        saved = client.put("/api/settings",
+                           json={"values": {"model_idle_timeout_seconds": '{"slow": 300}'}})
+        assert saved.status_code == 200
+        row = next(item for item in saved.json()["settings"]
+                   if item["key"] == "model_idle_timeout_seconds")
+        assert row["overridden"] is True and json.loads(row["value"]) == {"slow": 300.0}
+        runtime = app.state.runtime_settings
+        assert runtime.model_idle_timeout_overrides == {"slow": 300.0}
+
+        changed = client.put("/api/settings",
+                             json={"values": {"model_idle_timeout_seconds": '{"m|high": 600}'}})
+        assert changed.status_code == 200
+        assert runtime.model_idle_timeout_overrides == {"m|high": 600.0}
+
+        rejected = client.put("/api/settings",
+                              json={"values": {"model_idle_timeout_seconds": '{"m": 3601}'}})
+        assert rejected.status_code == 400
+        assert runtime.model_idle_timeout_overrides == {"m|high": 600.0}
+
+        cleared = client.put("/api/settings",
+                             json={"values": {"model_idle_timeout_seconds": None}})
+        assert cleared.status_code == 200
+        assert runtime.model_idle_timeout_overrides == {}

@@ -967,6 +967,8 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                                          runtime.stream_first_event_timeout_seconds),
                                      stream_idle_timeout_seconds=lambda: (
                                          runtime.stream_idle_timeout_seconds),
+                                     model_idle_timeout_overrides=lambda: (
+                                         runtime.model_idle_timeout_overrides),
                                      # A4 短冷却「等待续上」（默认 0=关）：全池都在
                                      # 短冷却时等最近的一个到期，而不是直接 503
                                      short_cooldown_wait_seconds=lambda: (

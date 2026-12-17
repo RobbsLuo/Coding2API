@@ -10,6 +10,7 @@
 
 ### Added
 
+- 流式空闲超时可按 `model` / `model|effort` 覆盖：新增热更项 `MODEL_IDLE_TIMEOUT_SECONDS`（JSON 对象，值正数秒 ≤3600，`model|effort` 优先于 `model`，未命中回落全局 `STREAM_IDLE_TIMEOUT_SECONDS`），配置解析见 `src/engine/idle_timeout.py`，管理端设置页以 JSON 文本编辑并校验回显；写入非法值整体拒绝并返回可读错误，存量脏数据加载时忽略并告警；默认空表行为与改动前一致（COD-276）。
 - Responses `custom` 工具桥接：`type:"custom"`（Codex `apply_patch` 等 freeform 工具）展开为单参数 `{input: string}` 的 function，`custom_tool_call` / `custom_tool_call_output` 可入站回放，出口按本请求的 custom 工具名单还原 `custom_tool_call` + `input`（流式补 `response.custom_tool_call_input.delta/.done`，参数畸形时保留原始数据回落 `function_call`）；同时把连续 `reasoning` / assistant 消息 / 工具调用合并成同一条 assistant 回合。此前 custom 工具被跳过、历史 `custom_tool_call` 直接 400，Codex 文件编辑主链路无法多轮。
 - `/v1/messages`（含 `/anthropic/v1/messages`、`count_tokens`）非流式 HTTP 错误改用 Anthropic 信封 `{"type":"error","error":{"type":...,"message":...}}`：鉴权 401、模型/参数 400/404、Key 配额 429（`rate_limit_error` + `Retry-After`）、请求过大 413、暂停/池耗尽 503、未处理 500 统一按路径选择；`/v1/chat/completions`、`/v1/responses` 与管理端点保持 OpenAI 信封。
 - OpenCode Go 额度探测接入 `GET /inference/go/v1/usage`：解析 `rolling` / `weekly` / `monthly` 三窗口，取最紧窗口剩余额度与最早重置时刻；非 2xx、形状不符或异常回落 `probe_failed`，不误判耗尽（端点形状来自官方文档，尚未真号验证）。
