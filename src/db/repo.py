@@ -1375,6 +1375,20 @@ class CredentialRepository:
                             "token_expires_at": expires_at})
         return out
 
+    def expiry_ladders(self) -> list[dict[str, Any]]:
+        """列出未硬禁用凭证的到期阶梯（`credit_expiring` 告警数据源）。
+
+        直接返回 `quota_expiry_ladder` 原文（`_ladder_value` 容错解析），
+        窗口过滤与聚合交给纯函数 `evaluate_alerts`，便于测试边界。
+        """
+        rows = self._db.connect().execute(
+            "SELECT id, provider, nickname, quota_expiry_ladder FROM credentials "
+            "WHERE disabled = 0").fetchall()
+        return [{"id": row["id"], "provider": row["provider"],
+                 "nickname": row["nickname"] or "",
+                 "quota_expiry_ladder": _ladder_value(row["quota_expiry_ladder"])}
+                for row in rows]
+
 
 class ApiKeyRepository:
     #: 管理台可增量编辑的列；顺序与审计 detail 的字段顺序一致（`db.key_update`）。

@@ -531,7 +531,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 
 ### 运维告警
 
-九类规则 → `alert_events`（`/alerts`，admin-only）：
+十类规则 → `alert_events`（`/alerts`，admin-only）：
 
 | 规则 | 触发条件 |
 |---|---|
@@ -544,9 +544,11 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 | `budget` | 当月成本达 `ALERT_BUDGET_CNY` 的某一档，只报最高档，100% 为 critical |
 | `channel_dead` | 统计窗内某渠道请求数达阈值且**一次都没成功**（抓「整条渠道挂了」，不被 fallback 稀释） |
 | `checkin_failing` | 同一凭证最近连续 N 轮签到都失败（补「任务跑成功、上游业务返回失败」的盲区） |
+| `credit_expiring` | `quota_expiry_ladder` 中到期时间落在 `QUOTA_EXPIRY_WINDOW_SECONDS` 内且剩余 > 0 的额度包，按「凭证 + 到期档位」聚合；已过期 / 剩余为 0 / 阶梯或窗口未配置时不报 |
 
 - **静默窗**：同一 `(规则, 对象)` 窗口内只落库 / 推送一次。**对象展示**：`alert_events.scope` 存去重用的内部标识（`pool` / 任务 key / 凭证 id / 渠道 key）。管理台「对象」列按规则换成可读名——凭证类联查 `credentials` 取当前昵称并带渠道（`045920（灵犀）`），已删除则显示短 id +「凭证已删除」；任务告警取任务名；渠道告警取渠道展示名。
 - **签到失败只看活凭证**：`checkin_failing` 只统计 `enabled=1` 且未硬禁用的凭证——暂停/禁用的号签到任务直接跳过，事件里那段失败会一直停着，不过滤会让告警每轮命中且永不恢复。
+- **到期额度去重**：`credit_expiring` 的 `scope` 为 `<凭证 id>:<到期 epoch>`，复用现有静默窗与落库状态：同一档位重复评估 / 重启后不重发，进入下一档位（新到期 epoch 进入窗口）时再推一次。
 - **迟滞**：连续命中 N 轮才告警，连续未命中 M 轮才确认恢复；恢复时给该 `(规则, 对象)` 全部未恢复行写 `resolved_at` 并外推 `status="resolved"`。
 - **多出口与自愈**：通用 Webhook（完整 JSON + 签名）+ 飞书机器人 + Slack Incoming Webhook 可同时配，任一失败不影响其它但整体记未投递；迟滞计数进程内维护、「哪些未恢复」从库重建，人工「标记恢复」需 admin + CSRF + 审计，保留期同明细（`RETENTION_DAYS`）。
 
