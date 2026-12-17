@@ -8,12 +8,12 @@ import type { MessageKey } from "../../i18n/messages";
  *
  * CodeArts 已接入 `/v1/ops/delivery`（此前「上游没有签到接口」的结论
  * 已推翻）。能力清单见 `CHECKIN_PROVIDERS`：CodeBuddy 国际站（`codebuddy_intl`）
- * **不支持**（上游 `/billing/meter/checkin-activity-status` 回 `active: false`
- * 且活动字段全空，后端把该渠道的 `checkin*` 置 None）；Zen / Kilo 无签到接口。
+ * **支持**（上游 5.12.5 起 `checkin-activity-status` 回 `active: true`，
+ * 2026-12-17 复核，后端继承国内站签到实现）；Zen / Kilo 无签到接口。
  * 这里同步隐藏按钮与组头汇总，避免给一个必然失败的出口 / 一个永远 0/N 的仪表。
  */
 export function supportsCheckin(provider: string): boolean {
-  // 能力清单与后端同源（Zen / Kilo 无签到接口、国际站上游无活动），
+  // 能力清单与后端同源（Zen / Kilo 无签到接口），
   // 集中定义在 `api/providers.ts`，组头汇总与行内按钮共用一份判定。
   return CHECKIN_PROVIDERS.has(provider);
 }

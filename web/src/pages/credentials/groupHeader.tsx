@@ -106,7 +106,7 @@ export function CredentialGroupHeader({
   // viewer：去掉选择与操作两列 = 5。
   const columnCount = canWrite ? 7 : 5;
   // 今日签到：分母是「该签的号」（暂停 / 硬禁用已由聚合跳过）。
-  // 渠道本就不支持签到（Zen / Kilo / 国际站）时整块不渲染——
+  // 渠道本就不支持签到（Zen / Kilo）时整块不渲染——
   // 永远 0/N 的仪表会被读成「这些号今天漏签了」。
   const checkin = group.checkin;
   const checkinTotal = checkin.done + checkin.failed + checkin.pending;

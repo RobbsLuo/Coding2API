@@ -22,22 +22,30 @@ system prompt，否则整单 400 / 11128 `first message is not system prompt`
   判据见 TECHNICAL §5.5：匿名请求命中这些路径返回网关 401（路由已注册），
   而未注册路径返回应用层 JSON 404（`/billing/meter/daily-checkin` 实测 401，
   `/billing/nope` 实测 404，两者可区分）。
-- 签到 / 成长中心 / 活跃上报 —— **全部关闭**。
-  - 成长中心：国际站网关把整个 `/v2/activity/*` 前缀挂在认证插件后面（实测
-    `/v2/activity/nope` 也返回 401 而非 404），因此 401 无法证明子路由存在；
-    而成长中心含抽奖 / 连登兑换 / 盲盒等**不可逆**动作，在未验证的端点上
-    盲跑会真实消耗账号权益。
-  - 活跃上报：**启用**。活跃上报打的 `/v2/report` 与成长中心**不是同一路径**
-    ——2026-10-12 实测国际站 `/v2/report` 带凭证回 `200 {"code":0}`，而同批
-    探针里 `/v2/report-nope` 回应用层 `404 Route Not Found`，两者可区分，
-    即端点真实存在且接受上报。（早先「国际站无活跃上报」的判断只探过
-    `/v2/activity/*` 前缀，没探过 `/v2/report`，属探针覆盖不全。）
+- 成长中心 —— **关闭**（`growth = None`）：国际站网关把整个 `/v2/activity/*`
+  前缀挂在认证插件后面（实测 `/v2/activity/nope` 也返回 401 而非 404），因此
+  401 无法证明子路由存在；而成长中心含抽奖 / 连登兑换 / 盲盒等**不可逆**动作，
+  在未验证的端点上盲跑会真实消耗账号权益。
+- 活跃上报 —— **启用**：打的 `/v2/report` 与成长中心**不是同一路径**
+  ——2026-10-12 实测国际站 `/v2/report` 带凭证回 `200 {"code":0}`，而同批
+  探针里 `/v2/report-nope` 回应用层 `404 Route Not Found`，两者可区分，
+  即端点真实存在且接受上报。（早先「国际站无活跃上报」的判断只探过
+  `/v2/activity/*` 前缀，没探过 `/v2/report`，属探针覆盖不全。）
+- 签到 / 成长中心 / 活跃上报的历史口径：2026-10-12 匿名/真号探针曾见
+  `/billing/meter/checkin-activity-status` 回 `active: false` 且活动字段全空，
+  据此把 `checkin` / `checkin_scope` / `checkin_status` 置 `None`。
+  **2026-12-16 上游实测已推翻该结论**（misakano7545/workbuddy2api-panel 12-16
+  提交）：国际版 **5.12.5** 起 `checkin-activity-status` 回 `active: true`、
+  `daily-checkin` 回 `credit: 25`（国内/国际同一套路径与协议，上游已去掉
+  global 提前返回）。**本仓复核日期 2026-12-17**：本地凭证池无可用国际站凭证，
+  未做二次真号复核，沿用上游实测依据恢复三项签到能力；积分一律以上游返回的
+  `credit` 为准，不在本地写死。上游若再回 `active: false` / `code=10001`
+  「签到活动未开启或已过期」，按既有失败链路处理（不重试刷量、保留可读原因）。
 
-  处置：`growth` / `checkin` / `checkin_scope` / `checkin_status` 置 `None`——
-  任务层与 API 层都用 `getattr(provider, ..., None)` / `hasattr(provider, ...)`
-  探测能力，置 `None` 即自动跳过，**无需在任务层加渠道分支**；管理台的
-  「签到」「成长中心」按钮按 `supportsCheckin()` / `provider === "codebuddy"`
-  判定，对本渠道天然不出现。
+  处置：仅 `growth` 置 `None`——任务层与 API 层都用 `getattr(provider, ..., None)`
+  / `hasattr(provider, ...)` 探测能力，置 `None` 即自动跳过，**无需在任务层加
+  渠道分支**；管理台「成长中心」按钮按 `provider === "codebuddy"` 判定，对本
+  渠道天然不出现；签到入口与国内站同源（`CHECKIN_PROVIDERS`）。
 """
 
 from __future__ import annotations
@@ -74,12 +82,10 @@ class CodeBuddyIntlProvider(CodeBuddyProvider):
         return await self.client.filter_available_models(
             self.credential_from(credential_data), models)
 
-    # 下面几项刻意覆盖父类方法为 None（不是删方法）：调用方一律用
+    # 刻意覆盖父类方法为 None（不是删方法）：调用方一律用
     # `getattr(provider, "growth", None)` 之类探测能力，置 None 就是
     # 「本渠道没有该能力」，无需在任务层加渠道分支。
+    # 签到三项（checkin / checkin_scope / checkin_status）自 COD-269 起
+    # 直接继承国内站实现：上游 5.12.5 已实测开放（2026-12-16 active=true /
+    # daily-checkin credit=25），2026-12-17 复核恢复。
     growth = None
-    # 签到三项（后台任务用 checkin_scope 探测，管理台用 checkin /
-    # checkin_status 探测），渠道侧无此活动，一并关闭。
-    checkin = None
-    checkin_scope = None
-    checkin_status = None

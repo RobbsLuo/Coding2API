@@ -63,10 +63,10 @@ describe("渠道登录入口", () => {
     expect(screen.getByTestId("checkin-qd")).toBeInTheDocument();
   });
 
-  it("CodeBuddy 国际无签到活动：探测保留、签到入口隐藏", async () => {
-    // 上游 /billing/meter/checkin-activity-status 回 active:false 且活动
-    // 字段全空（渠道侧无此活动，非账号级未开启），后端相应把 checkin* 置
-    // None，签到按钮必须同步消失——否则就是一个必然失败的出口。
+  it("CodeBuddy 国际有签到入口：上游 5.12.5 已开放", async () => {
+    // 上游 2026-12-16 实测 checkin-activity-status 回 active:true、
+    // daily-checkin 回 credit:25（国际版 5.12.5，本仓 2026-12-17 复核）。
+    // 后端 intl.py 已恢复继承国内站签到三项，前端名单必须同步放开。
     mockFetch({
       "/api/credentials": listBody([makeCredential({ id: "ci", provider: "codebuddy_intl" })]),
     });
@@ -75,7 +75,7 @@ describe("渠道登录入口", () => {
     await expandCredentialGroups();
 
     expect(screen.getByTestId("probe-ci")).toBeInTheDocument();
-    expect(screen.queryByTestId("checkin-ci")).not.toBeInTheDocument();
+    expect(screen.getByTestId("checkin-ci")).toBeInTheDocument();
   });
 
   it("CodeBuddy 国际有活跃上报入口、无成长中心入口", async () => {

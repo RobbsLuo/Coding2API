@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CHECKIN_PROVIDERS,
   FALLBACK_CHART_COLOR,
   PROVIDER_ABBR,
   PROVIDER_CHART_COLOR,
@@ -39,6 +40,15 @@ describe("渠道展示元数据", () => {
     expect(providerRank("groq")).toBe(PROVIDER_ORDER.length);
     // 空名字不崩（后端已挡，这里只是不让渲染层抛错）
     expect(providerAbbr("")).toBe("");
+  });
+
+  it("CHECKIN_PROVIDERS 含 CodeBuddy 国际站（上游 5.12.5 已开放签到）", () => {
+    // COD-269：国际站三项签到能力已恢复，前端名单必须同步；
+    // Zen / Kilo 仍无签到接口。
+    expect(CHECKIN_PROVIDERS.has("codebuddy_intl")).toBe(true);
+    expect(CHECKIN_PROVIDERS.has("codebuddy")).toBe(true);
+    expect(CHECKIN_PROVIDERS.has("zen")).toBe(false);
+    expect(CHECKIN_PROVIDERS.has("kilo")).toBe(false);
   });
 
   it("每个已知渠道都有标签、缩写与专属配色（三者对齐）", () => {

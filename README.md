@@ -175,7 +175,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 
 ### CodeBuddy / WorkBuddy Code 国际（`codebuddy_intl`）
 
-[www.codebuddy.ai](https://www.codebuddy.ai)（provider id 仍为 `codebuddy_intl`），同国内站协议，但两套独立账号体系 → 独立渠道。登录链路同国内版（设备码）。不合并原因：`CODEBUDDY_API_ENDPOINT` 是进程级单值，切过去会让存量国内站凭证打到国际站。**白名单刻意互不含**（填国内站地址 → 启动报错）。能力差异：聊天、模型列表、额度探测、刷新、活跃上报全启用；**签到、成长中心未启用**。模型列表按套餐探活（`11158` / `11102` / `14401` 剔除，`429` / 5xx / 超时保留，按账号缓存 6 小时）。两站共有模型在 `/v1/models` 一条挂两渠道，`-x` / `-sg` 这类真不同的各占一条。出站 CLI 版本由 `CODEBUDDY_INTL_CLI_VERSION` 控制（默认 2.190.0）。
+[www.codebuddy.ai](https://www.codebuddy.ai)（provider id 仍为 `codebuddy_intl`），同国内站协议，但两套独立账号体系 → 独立渠道。登录链路同国内版（设备码）。不合并原因：`CODEBUDDY_API_ENDPOINT` 是进程级单值，切过去会让存量国内站凭证打到国际站。**白名单刻意互不含**（填国内站地址 → 启动报错）。能力差异：聊天、模型列表、额度探测、刷新、活跃上报、签到全启用（上游 5.12.5 实测 `checkin-activity-status` 回 `active: true`、`daily-checkin` 回 `credit: 25`，2026-12-17 复核；积分一律以上游返回的 `credit` 为准）；**成长中心未启用**。模型列表按套餐探活（`11158` / `11102` / `14401` 剔除，`429` / 5xx / 超时保留，按账号缓存 6 小时）。两站共有模型在 `/v1/models` 一条挂两渠道，`-x` / `-sg` 这类真不同的各占一条。出站 CLI 版本由 `CODEBUDDY_INTL_CLI_VERSION` 控制（默认 2.190.0）。
 
 ### OpenCode Zen（`zen`）
 
