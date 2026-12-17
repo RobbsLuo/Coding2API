@@ -1405,10 +1405,8 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     # Host 白名单（防 DNS rebinding）+ 安全响应头；请求体上限由 ASGI 中间件处理
     # （纯读 content-length 会被 chunked 请求绕过）。
     app.middleware("http")(security_middleware)
-    # CORS 在 security 的**外层**（后注册 = 更外层）：预检要在 Host / 黑名单 / 鉴权
-    # 之前就应答，且 security 造的 400/403 也要带上 CORS 头，前端才能读错误体。
-    # 白名单为空时纯透传，行为与引入前一致。
-    app.middleware("http")(cors_middleware)
+    # CORS 不在这里注册：它必须是**最外层**（连 BodySizeLimit 自造的 413 也要带
+    # 头），所以放到下面所有 add_middleware 之后。
 
     register_exception_handlers(app)
 
@@ -1507,9 +1505,14 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     # 无快照（Playground / 配额全关）不发，并剥离上游同名头。
     app.add_middleware(RateLimitHeadersMiddleware)
     # 请求 ID 必须比 BodySizeLimitMiddleware 更外层：请求体超限时后者自己造
-    # 413 响应（不经过更内层的 security），只有最外层才能保证**任何**响应
+    # 413 响应（不经过更内层的 security），只有比它更外层才能保证**任何**响应
     # （含 413 / Host 校验 400）都带上 X-Request-ID。
     app.add_middleware(RequestIdMiddleware)
+    # CORS 必须是最外层（最后一个 add_middleware）：预检要在 Host / 黑名单 /
+    # 鉴权之前应答，且 BodySizeLimit 自造的 413、security 造的 400/403 都要带上
+    # CORS 头，前端才能读错误体（与 webapp/security.py 的承诺一致）。
+    # 白名单为空时纯透传，行为与引入前一致。
+    app.middleware("http")(cors_middleware)
     # 日志缓冲挂到 root（幂等）：只在 `log_buffer_lines > 0` 时挂，关闭时摘掉；
     # 与 `_RootHandler`（stdout/stderr）并存，不改变既有落盘行为。放在最后
     # 是为了让上面所有装配期的日志也能进缓冲（首个快照更有用）。
