@@ -313,3 +313,63 @@ def test_evaluate_checkin_fails_below_threshold_or_rule_off():
     assert _no_alerts(checkin_failures=rows, checkin_fail_min_streak=3) == []
     # 规则关闭（阈值 0）→ 即使调用方误传数据也不报
     assert _no_alerts(checkin_failures=rows, checkin_fail_min_streak=0) == []
+
+
+# --------------------------------------------------------- credit_expiring
+def test_evaluate_credit_expiring_aggregates_by_tier_and_payload():
+    now = 1000
+    ladder = [(now + 3600, 100.0), (now + 3600, 50.0), (now + 7200, 200.0)]
+    alerts = _no_alerts(
+        credit_expiries=[{"id": "cred_a", "provider": "codebuddy",
+                          "nickname": "主账号", "quota_expiry_ladder": ladder}],
+        credit_expiry_window_seconds=36 * 3600, now=now)
+    assert [a.rule for a in alerts] == ["credit_expiring", "credit_expiring"]
+    first, second = alerts
+    assert first.severity == SEVERITY_WARNING
+    assert first.scope == f"cred_a:{now + 3600}"
+    assert first.detail["credential_id"] == "cred_a"
+    assert first.detail["provider"] == "codebuddy"
+    assert first.detail["expires_at"] == now + 3600
+    assert first.detail["remaining"] == 150.0
+    assert len(first.detail["entries"]) == 2
+    assert "主账号" in first.message and "150" in first.message
+    assert first.public_message().count("主账号") == 0
+    assert first.pii == ("主账号",)
+    assert second.scope == f"cred_a:{now + 7200}"
+    assert second.detail["remaining"] == 200.0
+
+
+def test_evaluate_credit_expiring_skips_expired_zero_and_empty_ladder():
+    now = 1000
+    rows = [
+        {"id": "cred_a", "provider": "trae", "nickname": "",
+         "quota_expiry_ladder": [
+             (now - 10, 500.0),          # 已过期
+             (now, 500.0),               # 恰在 now：不算窗口内
+             (now + 3600, 0.0),          # 剩余为 0
+             (now + 36 * 3600 + 1, 9.0), # 窗口外
+         ]},
+        {"id": "cred_b", "provider": "trae", "nickname": "",
+         "quota_expiry_ladder": None},
+        {"id": "cred_c", "provider": "trae", "nickname": "",
+         "quota_expiry_ladder": []},
+    ]
+    assert _no_alerts(credit_expiries=rows,
+                      credit_expiry_window_seconds=36 * 3600, now=now) == []
+
+
+def test_evaluate_credit_expiring_window_boundary_and_disabled():
+    now = 1000
+    ladder = [(now + 3600, 10.0)]
+    rows = [{"id": "cred_a", "provider": "trae", "nickname": "n",
+             "quota_expiry_ladder": ladder}]
+    # 恰在窗口上界：命中（now < expiring_at <= now + window）
+    hit = _no_alerts(credit_expiries=rows,
+                     credit_expiry_window_seconds=3600, now=now)
+    assert len(hit) == 1 and hit[0].scope == f"cred_a:{now + 3600}"
+    # 窗口 ≤ 0 或未传：规则关闭
+    assert _no_alerts(credit_expiries=rows,
+                      credit_expiry_window_seconds=0, now=now) == []
+    assert _no_alerts(credit_expiries=rows, now=now) == []
+    assert _no_alerts(credit_expiries=None,
+                      credit_expiry_window_seconds=3600, now=now) == []

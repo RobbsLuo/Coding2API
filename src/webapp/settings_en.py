@@ -117,6 +117,7 @@ EN_LABELS: dict[str, str] = {
     "response_cache_ttl_seconds": "Response cache TTL (s)",
     "response_cache_max_entries": "Response cache capacity (entries)",
     "privacy_rules": "Outbound privacy redaction rules",
+    "privacy_placeholder_roundtrip": "Placeholder round-trip restore",
     "metrics_enabled": "Prometheus metrics endpoint",
     "request_log_enabled": "Per-request structured log",
     "expose_upstream_headers": "Upstream attempt response headers",
@@ -509,6 +510,12 @@ EN_DESCRIPTIONS: dict[str, str] = {
                      "descriptions); request.raw is untouched and nothing is restored. Tool "
                      "call arguments and JSON schemas are left alone. Empty = off (default, "
                      "byte for byte unchanged). When on, upstream and clients see placeholders.",
+    "privacy_placeholder_roundtrip": "Works with the outbound redaction rules: "
+                                    "replace matches with `{{KIND_xxxx}}` placeholders on the "
+                                    "way out and restore them in response content, reasoning and "
+                                    "tool_calls.arguments (including streamed chunks) from a "
+                                    "per-request map capped at 8192 entries (overflow falls back "
+                                    "to one-way redaction). Off by default; inert without rules.",
     "metrics_enabled": "Whether `GET /metrics` is exposed (Prometheus text format: request, "
                        "token, pool and failure counters). **Unauthenticated**, same data as "
                        "/healthz; high-cardinality labels are not used (no credential ids or "

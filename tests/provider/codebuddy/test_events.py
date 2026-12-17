@@ -389,6 +389,12 @@ def test_classify_11101_unsupported_content_type_is_invalid():
         11101, "Unmarshal chat params failed") is ErrKind.REQUEST
     assert cb_events.classify_error_code(11133) is ErrKind.IMAGE_FORMAT
     assert cb_events.classify_error_code(11115) is ErrKind.CONTEXT
+    # 模型不存在（11102/11158/14401）统一落 BLOCKED 负缓存；相邻码不误判
+    assert cb_events.classify_error_code(11102) is ErrKind.BLOCKED
+    assert cb_events.classify_error_code(11158) is ErrKind.BLOCKED
+    assert cb_events.classify_error_code(14401) is ErrKind.BLOCKED
+    assert cb_events.classify_error_code(144010) is ErrKind.OTHER
+    assert cb_events.classify_error_code(14400) is ErrKind.OTHER
     assert cb_events.classify_error_code(None) is ErrKind.OTHER
     assert cb_events.classify_error_code(41291) is ErrKind.OTHER
 
@@ -415,3 +421,14 @@ def test_stream_error_envelope_is_classified():
         event="", data=json.dumps({"error": {"code": True}})))
     assert no_code is not None and no_code.error_code is None
     assert no_code.error_kind is ErrKind.OTHER and no_code.error_message == ""
+
+
+def test_stream_error_envelope_14401_is_blocked():
+    """流内 14401（模型不存在）与 11102/11158 同判 BLOCKED。"""
+    frame = cb_events.SSEFrame(
+        event="", data=json.dumps({"error": {
+            "code": 14401, "msg": "model not found"}}))
+    event = cb_events.parse_frame(frame)
+    assert event is not None and event.kind is EventKind.ERROR
+    assert event.error_code == 14401 and event.error_kind is ErrKind.BLOCKED
+    assert event.error_message == "model not found"

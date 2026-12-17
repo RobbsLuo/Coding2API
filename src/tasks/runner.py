@@ -723,6 +723,8 @@ def build_runner(credentials, providers: dict, stats_collector, config,
                           pool_ready_min=lambda: config.alert_pool_ready_min,
                           task_failures=lambda: config.alert_task_failures,
                           token_expiry_hours=lambda: config.alert_token_expiry_hours,
+                          credit_expiry_window_seconds=(
+                              lambda: config.quota_expiry_window_seconds),
                           error_rate_threshold=lambda: config.alert_error_rate_threshold,
                           error_rate_min_requests=lambda: config.alert_error_rate_min_requests,
                           error_rate_window_minutes=lambda: config.alert_error_rate_window_minutes,
