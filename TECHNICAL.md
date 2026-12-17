@@ -59,6 +59,7 @@ class Usage:
 | `DEAD` | session 失效 | 硬禁用 `disabled=1`；额度证据成立时先降级 `CREDIT` |
 | `RESTRICTED` | 风控 `11140` | 账号级 2h 起指数冷却，封顶 7 天；当前请求不再换号 |
 | `OTHER` | 其他 4xx/5xx | 累计，连续 3 次 → 10m |
+| `UPSTREAM_SERVER` | 裸 5xx 无业务码（CodeBuddy 500/502/503） | 零动作：不冷却、不累计，仅换号 |
 | `INVALID` | 请求无效 / 上游无此模型 | 不冷却，跳过该上游；全拒 → 400 |
 | `MODEL` | `429+6004` | 只冷却 `(凭证, 模型)`，10m 起翻倍封顶 2h |
 | `CONCURRENCY` | 并发 / 频率打满 | 只冷却 `(凭证, 模型)`：首枪 60s，同链翻倍，封顶 5m / 30m |
@@ -71,7 +72,7 @@ class Usage:
 | `ENDPOINT` | 端点级限流 `4011` | 零动作（不冷却、不累计），命中即跳过整个渠道 |
 | `QUEUE` | `isQueued` / `RESOURCE_LIMIT` | 等 `retryAfterSeconds` 后原号重开 |
 
-`MODEL_SCOPED_KINDS = {MODEL, BLOCKED, CONCURRENCY}` 只写 `credential_model_cooldowns`；`NO_PENALTY_KINDS = {REQUEST, CONTEXT, NETWORK, ENDPOINT}`。账号级冷却出现 → 清该凭证模型级条目。
+`MODEL_SCOPED_KINDS = {MODEL, BLOCKED, CONCURRENCY}` 只写 `credential_model_cooldowns`；`NO_PENALTY_KINDS = {REQUEST, CONTEXT, IMAGE_FORMAT, NETWORK, UPSTREAM_PROTOCOL, ENDPOINT, UPSTREAM_SERVER}`。账号级冷却出现 → 清该凭证模型级条目。
 
 | 上游信号 | CB | TRAE | Kilo | ErrKind |
 |---|---|---|---|---|
@@ -87,7 +88,7 @@ class Usage:
 | 上下文超限 | 400 + `11115` | — | — | CONTEXT |
 | 限流 / 不存在 | 429 / 404 | 429 / 404 | — | SOFT |
 | 会话失效 | 401/403 | 401 | — | DEAD |
-| 服务端错误 | 5xx | 5xx | 500 | OTHER |
+| 服务端错误 | 5xx（500/502/503 无业务码 → UPSTREAM_SERVER；带码仍 OTHER） | 5xx | 500 | OTHER |
 | 端点级限流 | — | `code:4011`（HTTP 200 流内 / 非 2xx 信封） | — | ENDPOINT |
 | 请求自身无效 | 400 | 400（含 4001） | 400/404/422 | INVALID |
 
@@ -316,7 +317,7 @@ WPS 账号 cookie + 一次对话三条请求。凭据接受整段 Cookie / 裸 `
 
 - 端点 `https://copilot.tencent.com`；`POST /v2/chat/completions` **只支持流式**（非流式本地聚合）。头 `Authorization` + `X-User-Id` + `X-Domain` + `X-Enterprise-Id` + `X-Department-Info`（部门名 UTF-8 百分号编码）。设备码认证：`POST /v2/plugin/auth/state?platform=CLI` → 轮询 `POST /v2/plugin/auth/token?state=`；账号切换 `/v2/plugin/login/account`、`/v2/plugin/accounts`。
 - 额度：个人版 `POST /v2/billing/meter/get-user-resource`（`CycleCapacity*Precise`）；企业版 `POST /v2/billing/meter/get-enterprise-user-usage`（`credit` 已用、`limitNum` 总额）。签到 `POST /billing/meter/daily-checkin`。成长中心 `/v2/activity/growth`：只读 `buddy/travel/status|config`、`tasks`、`streak`、`redeem/summary`、`lottery/chances`、`buddy/quota`、`energy`；写入 `claim|depart`、`tasks/accept`、`/tasks/{code}/claim`、`makeup-cards/use`、`redeem`、`lottery/draw`、`buddy/open`。五态 `accept_status`，接单 body 复数数组，`*_granted` 实发。
-- OAuth 路径可能不回填 `account_uid`/`user_id` → 同账号隔离回落 `credential_id`；活跃上报 `POST /v2/report`（默认关），`userId` 缺失回 200 `code:0` 但静默丢弃。错误码：`6004` / `14003` 模型级；`11102` / `11158` 无此模型 / 套餐不允许（负缓存）；`11129` 工具 schema 拒收；`14018` 积分耗尽；`1005` 权益耗尽；`11140` 账号风控；`11101/11115/11128/11133/11135` 请求级（`11133` 统计单列 `image_format`）。`6004` 不给 `Retry-After`，恢复时刻只在 `msg` 正文。
+- OAuth 路径可能不回填 `account_uid`/`user_id` → 同账号隔离回落 `credential_id`；活跃上报 `POST /v2/report`（默认关），`userId` 缺失回 200 `code:0` 但静默丢弃。错误码：`6004` / `14003` 模型级；`11102` / `11158` 无此模型 / 套餐不允许（负缓存）；`11129` 工具 schema 拒收；`14018` 积分耗尽；`1005` 权益耗尽；`11140` 账号风控；`11101/11115/11128/11133/11135` 请求级（`11133` 统计单列 `image_format`）。裸 HTTP 500/502/503（响应无业务码）归 `UPSTREAM_SERVER`：零冷却、不累计、不调 `note_error`、仅换号；带业务码的 5xx 与流内 ErrServer 保持原分类。`6004` 不给 `Retry-After`，恢复时刻只在 `msg` 正文。
 - **`11101` 按文案分流**（`events.classify_error_code` 与 HTTP 路径同口径）：带 `unsupported content type` 的是「请求里含上游不支持的内容 part」→ `INVALID`，**首遇即 `_skip_provider` 跳过整条渠道**、不冷却、不累计，最终 400；普通 `11101` + `Unmarshal chat params failed` 仍是 `REQUEST`（换号轮转一次）。此前两者同码，内容类型不支持会把整池号轮一遍再回 503，客户端只能得出「上游都挂了」的错误结论。
 - **出站自称的 CLI 版本可配**：`CLI_VERSION`（国内站，2026-12-15 起 `2.190.0`，随 WorkBuddy Code 5.0）与 `INTL_CLI_VERSION`（国际站 `2.190.0`）是模块默认值，部署侧用 `CODEBUDDY_CLI_VERSION` / `CODEBUDDY_INTL_CLI_VERSION` 覆盖，经 `build_headers(cli_version=…)` → `generate_headers` 只改 `X-IDE-Version` / `X-Client-Version` / `X-Product-Version` / UA 这几个身份头，端点、鉴权与请求体不变；灰度或回退到 `2.107.0` 无需改代码。国内站在有 `conversation_seed` 时按「凭证身份 + seed」稳定派生 `X-Conversation-ID`（UUID v1），无 seed 仍逐请求随机。
 

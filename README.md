@@ -171,7 +171,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 
 ### CodeBuddy / WorkBuddy Code 国内（`codebuddy`）
 
-[copilot.tencent.com](https://copilot.tencent.com)（CodeBuddy 已更名 WorkBuddy Code，provider id 仍为 `codebuddy`），需真实账号，设备码登录（或粘 `{"token":"..."}`）。上游 `POST /v2/chat/completions` **仅流式**；内置检索（`/v1/tools/search` + `/v1/fetch`）只在国内 / 国际两条渠道实现；成长中心仅此渠道。签到、额度探测、活跃上报、token 预刷新齐全。出站自称 CLI 版本由 `CODEBUDDY_CLI_VERSION` 控制（默认 2.190.0，可回退 2.107.0）。`11128` 正文风控、`11140` 账号风控、`6004` / `11102` / `11158` 模型级、`11115` 上下文超限；`11101` + `unsupported content type` 首遇即判 INVALID（跳过该上游、不冷却、不换号）。完整分类见 [TECHNICAL.md §5.9](TECHNICAL.md)。
+[copilot.tencent.com](https://copilot.tencent.com)（CodeBuddy 已更名 WorkBuddy Code，provider id 仍为 `codebuddy`），需真实账号，设备码登录（或粘 `{"token":"..."}`）。上游 `POST /v2/chat/completions` **仅流式**；内置检索（`/v1/tools/search` + `/v1/fetch`）只在国内 / 国际两条渠道实现；成长中心仅此渠道。签到、额度探测、活跃上报、token 预刷新齐全。出站自称 CLI 版本由 `CODEBUDDY_CLI_VERSION` 控制（默认 2.190.0，可回退 2.107.0）。`11128` 正文风控、`11140` 账号风控、`6004` / `11102` / `11158` 模型级、`11115` 上下文超限；`11101` + `unsupported content type` 首遇即判 INVALID（跳过该上游、不冷却、不换号）；裸 HTTP 500/502/503（无业务码）仅换号、不记账号健康（`UPSTREAM_SERVER`）。完整分类见 [TECHNICAL.md §5.9](TECHNICAL.md)。
 
 ### CodeBuddy / WorkBuddy Code 国际（`codebuddy_intl`）
 

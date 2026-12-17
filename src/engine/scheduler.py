@@ -538,6 +538,8 @@ class Scheduler:
         UPSTREAM_PROTOCOL → 零动作：上游响应不符合协议（非 JSON / 形状不符 /
                             SSE 帧超限 / 会话票据失效），坏的是这一路响应而不是
                             账号，换号重试；留痕由 executor 落 `usage_events`
+        UPSTREAM_SERVER → 零动作：裸上游 5xx（无业务码，CodeBuddy 500/502/503），
+                            不是账号的问题，只换号、不冷却、不累计
         QUEUE   → 零动作：上游只是排队，等 `retryAfterSeconds` 后原号重开；
                            写冷却会让「等 5 秒」变成「锁 60 秒并换号」
 
