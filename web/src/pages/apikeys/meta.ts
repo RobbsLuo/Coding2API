@@ -2,12 +2,15 @@ import { PROVIDER_LABEL, PROVIDER_ORDER, providerLabel } from "../../api/provide
 import { tr } from "../../i18n";
 
 /**
- * 渠道绑定的下拉选项：值与后端 `provider_catalog()` 对齐，空串 = 自动。
+ * 渠道绑定的多选项：值与后端 `provider_catalog()` 对齐，空串 = 自动。
  *
  * `providers` 来自 `GET /api/api-keys` 的响应（内置渠道 + 本部署的通用上游
  * 实例）。传空 = 只用内置渠道（老后端 / 首次渲染前的兜底），行为与放开
  * 动态渠道之前一致。顺序：内置渠道按 `PROVIDER_ORDER` 的展示顺序在前，
  * 动态渠道按后端下发顺序追加在后。
+ *
+ * 返回**含** `{ value: "" }` 的「自动」占位项（老单选下拉/展示复用）；多选
+ * 控件应 `filter((o) => o.value !== "")` 后再渲染各渠道勾选框。
  */
 export function providerBindingOptions(
   providers: readonly string[] = [],
@@ -21,15 +24,33 @@ export function providerBindingOptions(
   ];
 }
 
-/** 列表里展示绑定渠道：空串 → 「自动」。 */
+/** 仅「真实渠道」的选项（去掉 "" 自动项），供多选控件渲染勾选框。 */
+export function providerBindingChoices(
+  providers: readonly string[] = [],
+): { value: string; label: string }[] {
+  return providerBindingOptions(providers).filter((option) => option.value !== "");
+}
+
+/** 绑定文本（逗号分隔渠道）→ 已选渠道数组；空串 = 未限定（自动）。 */
+export function bindingSelection(binding: string | null | undefined): string[] {
+  if (!binding) return [];
+  return binding
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+/** 列表里展示绑定渠道：空串 → 「自动」，多渠道用 `, ` 连接各自的展示名。 */
 export function providerBindingLabel(
   binding: string | null | undefined,
   providers: readonly string[] = [],
 ): string {
-  if (!binding) return tr("自动");
-  return (
-    providerBindingOptions(providers).find((o) => o.value === binding)?.label ?? binding
-  );
+  const selected = bindingSelection(binding);
+  if (selected.length === 0) return tr("自动");
+  const options = providerBindingOptions(providers);
+  return selected
+    .map((value) => options.find((option) => option.value === value)?.label ?? value)
+    .join(", ");
 }
 
 /** `datetime-local` 值（本地时区的 `YYYY-MM-DDTHH:mm`）→ epoch 秒；空串 = 永不过期。 */

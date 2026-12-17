@@ -102,4 +102,26 @@ describe("providerBindingOptions（API Key 渠道绑定）", () => {
     expect(providerBindingLabel("groq")).toBe("groq");
     expect(providerBindingLabel(null)).toBe("自动");
   });
+
+  it("多渠道绑定：按展示名用逗号连接，空串仍为「自动」", async () => {
+    const { providerBindingLabel } = await import("../../pages/apikeys/meta");
+    expect(providerBindingLabel("trae,codebuddy")).toBe("TRAE, CodeBuddy");
+    expect(providerBindingLabel("groq,trae", ["groq"])).toBe("groq, TRAE");
+    expect(providerBindingLabel("")).toBe("自动");
+  });
+
+  it("bindingSelection：空串 → []，逗号拆分去空白", async () => {
+    const { bindingSelection } = await import("../../pages/apikeys/meta");
+    expect(bindingSelection("")).toEqual([]);
+    expect(bindingSelection(null)).toEqual([]);
+    expect(bindingSelection(" trae , codebuddy ")).toEqual(["trae", "codebuddy"]);
+  });
+
+  it("providerBindingChoices：去掉空的「自动」项，只留真实渠道", async () => {
+    const { providerBindingChoices } = await import("../../pages/apikeys/meta");
+    const choices = providerBindingChoices(["groq"]);
+    expect(choices.some((o) => o.value === "")).toBe(false);
+    expect(choices.at(-1)).toEqual({ value: "groq", label: "groq" });
+    expect(choices).toHaveLength(PROVIDER_ORDER.length + 1);
+  });
 });

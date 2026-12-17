@@ -152,6 +152,24 @@ def test_tier_target_keeps_tier_when_binding_matches(repo):
     db.close()
 
 
+def test_tier_target_available_when_one_of_multi_binding_serves(repo, caplog):
+    """多选绑定含档位目标所在渠道 → 保留档位并收窄到该渠道（allowed 过滤分支）。"""
+    credentials, db = repo
+    _add(credentials, "codebuddy", "cb")
+    _add(credentials, "trae", "tr")
+    # 目录证明廉价模型挂在 codebuddy；Key 绑定 codebuddy,trae 覆盖了它
+    executor = _executor({"codebuddy": ScriptedProvider("codebuddy"),
+                          "trae": ScriptedProvider("trae")},
+                         credentials,
+                         lambda: parse_tier_rules("background:512=glm-4.6-flash"),
+                         {"codebuddy": {"glm-4.6-flash": "glm-4.6-flash"},
+                          "trae": {"glm-5.2": "glm-5.2"}})
+    target = executor.resolve_target(_small_request(), "codebuddy,trae")
+    assert target.model == "glm-4.6-flash"
+    assert target.providers == ("codebuddy",)
+    db.close()
+
+
 def test_tier_rule_with_forced_provider_resolves_that_provider(repo):
     credentials, db = repo
     _add(credentials, "trae", "tr")

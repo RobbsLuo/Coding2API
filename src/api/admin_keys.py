@@ -32,16 +32,27 @@ USAGE_WINDOWS: dict[str, int] = {"today": 1, "7d": 7, "30d": 30}
 
 
 def _parse_binding(raw: object, catalog: ProviderCatalog | None = None) -> str:
-    """校验渠道绑定：空 = 自动；否则必须是本 app 的已装配渠道。"""
-    binding = str(raw or "").strip().lower()
+    """校验渠道绑定：空 = 自动（全部渠道）；否则是逗号分隔的渠道白名单。
+
+    多选语义：可以只放行若干渠道（`trae,codebuddy`），也可借此排除不需要的
+    渠道（放行其余）——空串是「不限定」的退化情形。每个渠道名都必须是本 app
+    已装配的渠道（内置 + 本部署的通用实例），重复项去重、顺序保留首次出现。
+    """
+    text = str(raw or "").strip()
     # 用所属 app 的 catalog 而非内置常量：`GENERIC_CHANNELS` 配的实例也是
     # 合法绑定目标，拿内置常量校验会把它们判成「未知渠道」；而进程级登记表
     # 会让先建的 app 认领后建 app 的实例。
     catalog = catalog if catalog is not None else ProviderCatalog()
-    if binding and binding not in catalog:
-        raise InvalidRequest(
-            f"provider_binding must be empty or one of {', '.join(catalog.names)}")
-    return binding
+    names: list[str] = []
+    for chunk in text.split(","):
+        name = chunk.strip().lower()
+        if not name or name in names:
+            continue
+        if name not in catalog:
+            raise InvalidRequest(
+                f"provider_binding must be empty or one of {', '.join(catalog.names)}")
+        names.append(name)
+    return ",".join(names)
 
 
 def _parse_allowed_ips(raw: object) -> str:

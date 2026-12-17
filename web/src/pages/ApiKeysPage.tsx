@@ -24,7 +24,6 @@ import {
   Notice,
   Panel,
   QueryErrorState,
-  Select,
   Table,
   TableBody,
   TableHead,
@@ -34,7 +33,8 @@ import {
 import { AnthropicEntry, OpenAIEntry } from "./apikeys/clientEntry";
 import { CcSwitchImportButtons } from "./apikeys/ccSwitch";
 import { KeyRow } from "./apikeys/KeyRow";
-import { expiresAtInput, parseExpiresAt, providerBindingOptions } from "./apikeys/meta";
+import { expiresAtInput, parseExpiresAt } from "./apikeys/meta";
+import { ProviderBindingPicker } from "./apikeys/binding";
 import { QuotaFields, QuotaSection } from "./apikeys/quota";
 import { CopyButton } from "./apikeys/shared";
 
@@ -61,8 +61,6 @@ export function ApiKeysPage() {
   const [usageWindow, setUsageWindow] = useState<ApiKeyWindow>("today");
   const { data, isLoading, isError, error: queryError, refetch, isFetching } = useApiKeys(
     undefined, sort, order, pageSize, page * pageSize, usageWindow);
-  // 可绑定渠道由后端下发（内置 + 通用上游实例）：前端不能穷举动态渠道
-  const bindingOptions = providerBindingOptions(data?.providers ?? []);
   const client = useQueryClient();
   // 换排序 = 换数据集：回到第一页，避免停在越界页码上（空白）
   const toggleSort = (columnKey: string) => {
@@ -464,19 +462,16 @@ export function ApiKeysPage() {
                     onChange={(event) => setName(event.target.value)}
                   />
                 </Field>
-                <Field label={tr("渠道绑定")} htmlFor="key-binding-select">
-                  <Select
-                    id="key-binding-select"
+                <Field
+                  label={tr("渠道绑定")}
+                  hint={tr("可多选：勾选后仅这些渠道生效；不勾选为自动（全部渠道）。")}
+                >
+                  <ProviderBindingPicker
                     value={binding}
-                    data-testid="key-binding"
-                    onChange={(event) => setBinding(event.target.value)}
-                  >
-                    {bindingOptions.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </Select>
+                    onChange={setBinding}
+                    providers={data?.providers ?? []}
+                    idPrefix="key-binding"
+                  />
                 </Field>
                 <Field label={tr("来源 IP 白名单（逗号分隔 IP/CIDR，留空不限制）")} htmlFor="key-allowed-ips-input">
                   <Input
@@ -645,19 +640,16 @@ export function ApiKeysPage() {
                   onChange={(event) => setEditName(event.target.value)}
                 />
               </Field>
-              <Field label={tr("渠道绑定")} htmlFor="edit-key-binding-select">
-                <Select
-                  id="edit-key-binding-select"
+              <Field
+                label={tr("渠道绑定")}
+                hint={tr("可多选：勾选后仅这些渠道生效；不勾选为自动（全部渠道）。")}
+              >
+                <ProviderBindingPicker
                   value={editBinding}
-                  data-testid="edit-key-binding"
-                  onChange={(event) => setEditBinding(event.target.value)}
-                >
-                  {bindingOptions.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </Select>
+                  onChange={setEditBinding}
+                  providers={data?.providers ?? []}
+                  idPrefix="edit-key-binding"
+                />
               </Field>
               <Field label={tr("来源 IP 白名单（逗号分隔 IP/CIDR，留空不限制）")}
                      htmlFor="edit-key-allowed-ips-input">
