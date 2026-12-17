@@ -307,3 +307,69 @@ def test_admin_settings_api_save_modify_clear(tmp_path):
                              json={"values": {"model_idle_timeout_seconds": None}})
         assert cleared.status_code == 200
         assert runtime.model_idle_timeout_overrides == {}
+
+
+# ------------------------------------------- COD-287：effort 键取实际出站档位
+
+class _ProviderDefaultMedium:
+    default_reasoning_effort = "medium"
+
+
+class _ProviderNoDefault:
+    default_reasoning_effort = "   "
+
+
+def _executor_with(providers, **deps):
+    executor = Executor(ExecutorDeps(providers=providers, credentials=None,
+                                     scheduler=Scheduler(), **deps))
+    executor._clock = lambda: _CLOCK["now"]
+    return executor
+
+
+def test_outbound_effort_takes_mapped_payload_value():
+    """渠道把 high 改成 max：键按 max 命中，high 不再命中。"""
+    executor = _executor_with({"p": _ProviderDefaultMedium()},
+                              reasoning_effort_map="p=high:max")
+    payload = executor._map_effort("p", {"reasoning_effort": "high"})
+    effort = executor._outbound_effort("p", payload)
+    assert effort == "max"
+    overrides = {"m|max": 600.0, "m|high": 1.0}
+    assert resolve_idle_timeout(overrides, "m", effort, 30) == 600
+    assert resolve_idle_timeout(overrides, "m", "high", 30) == 1
+
+
+def test_outbound_effort_falls_back_to_channel_default():
+    """客户端未给档位：取渠道默认档，`model|<默认档>` 可命中。"""
+    executor = _executor_with({"p": _ProviderDefaultMedium()})
+    effort = executor._outbound_effort("p", {})
+    assert effort == "medium"
+    overrides = {"m|medium": 600.0, "m": 120.0}
+    assert resolve_idle_timeout(overrides, "m", effort, 30) == 600
+    # 客户端显式值为空串同样按「未给」处理
+    assert executor._outbound_effort("p", {"reasoning_effort": "  "}) == "medium"
+
+
+def test_outbound_effort_none_without_any_effort():
+    """渠道未声明默认档 / 渠道对象缺失 → 无 effort，回落 model 键与全局。"""
+    overrides = {"m|medium": 600.0, "m": 120.0}
+    for providers in ({}, {"p": _ProviderNoDefault()}, {"p": object()}):
+        executor = _executor_with(providers)
+        effort = executor._outbound_effort("p", {})
+        assert effort is None
+        assert resolve_idle_timeout(overrides, "m", effort, 30) == 120
+        assert resolve_idle_timeout({}, "m", effort, 30) == 30
+    # 无渠道 id 时同样按「无默认档」处理
+    assert _executor_with({"p": _ProviderDefaultMedium()})._outbound_effort(None, {}) is None
+
+
+def test_outbound_effort_explicit_value_wins_over_default():
+    executor = _executor_with({"p": _ProviderDefaultMedium()})
+    assert executor._outbound_effort("p", {"reasoning_effort": "low"}) == "low"
+    # 非字符串显式值不算给了档位
+    assert executor._outbound_effort("p", {"reasoning_effort": 3}) == "medium"
+    # 映射目标 none 删除键之后按渠道默认档补全（与 provider setdefault 同口径）
+    stripped = _executor_with({"p": _ProviderDefaultMedium()},
+                              reasoning_effort_map="p=high:none")
+    payload = stripped._map_effort("p", {"reasoning_effort": "high"})
+    assert "reasoning_effort" not in payload
+    assert stripped._outbound_effort("p", payload) == "medium"

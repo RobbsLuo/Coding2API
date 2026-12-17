@@ -1581,6 +1581,10 @@ class Executor:
             payload = sanitize_tool_patterns(payload, channel=provider_id or "-")
             # 客户端侧提示键（store / prompt_cache_retention）上游不认，出站前剥掉
             payload = strip_client_hint_fields(payload, channel=provider_id or "-")
+            # 空闲超时的 `model|effort` 键取**实际出站档位**（渠道 map 改写 + 渠道
+            # 默认档补全），不是客户端原始值——否则运维照日志里的实际档位配键
+            # 会静默不命中。见 `_outbound_effort`。
+            outbound_effort = self._outbound_effort(provider_id, payload)
             # 图片 mime 白名单（CodeBuddy 11133）：上游不收的格式在出站前拦下，
             # 直接 400 说清，不发一次必被拒的请求、也不污染凭证健康度。
             image_error = self._unsupported_image_error(payload, provider_id)
@@ -1617,16 +1621,16 @@ class Executor:
             reopen_pending = False
             reopen_blocked = False
             # 覆盖表解析提前到事件循环外：同一请求内 model / effort 与覆盖表
-            # 都不会变，循环内直接复用解析结果（COD-286）。
-            raw_effort = request.raw.get("reasoning_effort")
-            effort = raw_effort if isinstance(raw_effort, str) else None
+            # 都不会变，循环内直接复用解析结果（COD-286）。effort 用上面算好的
+            # **实际出站档位**（COD-287），不是客户端原始 reasoning_effort。
             # 出帧态的生效 idle 窗口提前算好：覆盖表解析只此一次，循环内零
             # json.loads（COD-286）；首事件窗口在 `_next_event` 里照旧现读。
-            idle_windows = self._idle_windows(target.model, effort)
+            idle_windows = self._idle_windows(target.model, outbound_effort)
             try:
                 while True:
                     event = await self._next_event(
-                        reader, state, emitted, idle=idle_windows[1])
+                        reader, state, emitted, model=target.model,
+                        effort=outbound_effort, idle=idle_windows[1])
                     if event is None:
                         break                       # 上游正常结束
                     if hide_reasoning and event.kind is EventKind.REASONING:
@@ -2198,6 +2202,22 @@ class Executor:
         else:
             updated["reasoning_effort"] = mapped
         return updated
+
+    def _outbound_effort(self, provider_id: str | None,
+                         payload: dict[str, Any]) -> str | None:
+        """出站**实际**档位：渠道 map 改写后的值，缺省用渠道声明的默认档。
+
+        与 provider 侧 `setdefault` 同口径：客户端显式值优先，未给时才取
+        `default_reasoning_effort`（只读声明，不改载荷——请求体构造仍在
+        provider 内部）。两者都没有 → None：不参与 `model|effort` 键匹配，
+        回落 `model` 键与全局空闲超时。
+        """
+        effort = payload.get("reasoning_effort")
+        if isinstance(effort, str) and effort.strip():
+            return effort
+        provider = self._deps.providers.get(provider_id or "")
+        default = getattr(provider, "default_reasoning_effort", None)
+        return default if isinstance(default, str) and default.strip() else None
 
     def _check_model_substitution(self, requested: str, observed: str,
                                   provider_id: str, credential_id: str) -> None:

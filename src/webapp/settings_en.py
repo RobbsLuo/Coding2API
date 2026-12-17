@@ -214,7 +214,10 @@ EN_DESCRIPTIONS: dict[str, str] = {
     "model_idle_timeout_seconds": "JSON object mapping `model` or `model|effort` to a "
                                   "positive number of seconds (<= 3600); `model|effort` "
                                   "wins over `model`, and unmatched requests fall back to "
-                                  "the global stream idle timeout. Empty = disabled "
+                                  "the global stream idle timeout. The effort dimension is the "
+                                  "effective outbound effort (after the channel effort map, "
+                                  "and the channel default when the client gives none), not "
+                                  "the raw client value. Empty = disabled "
                                   "(unchanged behaviour).",
     "short_cooldown_wait_seconds": "When the whole pool is in short cooldown and no credential "
                                    "is immediately available, wait for the earliest cooldown "

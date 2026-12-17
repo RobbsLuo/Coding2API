@@ -17,7 +17,7 @@ import time
 import weakref
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
     from .activity import ActivityResult
@@ -129,6 +129,11 @@ _DSH_IDENTITY_RE = re.compile(r"deepseek[-\s]+harness", re.IGNORECASE)
 # 正文刻意取中性最小句：不带任何厂商指纹（否则撞 11128 内容风控），
 # 不覆盖客户端自带的 system（已有则不注入，见 `_ensure_leading_system`）。
 DEFAULT_LEADING_SYSTEM = "You are a helpful assistant."
+
+# 客户端未给 `reasoning_effort` 时出站补的默认档（见 CodeBuddyProvider
+# `.default_reasoning_effort`：executor 据此对齐 `model|effort` 超时键，
+# 两处必须同源，否则键与实际出站档位再次脱节）。
+DEFAULT_REASONING_EFFORT = "medium"
 
 
 def ensure_leading_system(body: dict[str, Any]) -> bool:
@@ -448,7 +453,7 @@ class CodeBuddyClient(LazyClients):
         # （非官方 CLI 客户端不发该字段，官方 CLI 69/71 份真实 dump 都带）。
         # 补缺省即恢复独立思考通道；客户端显式值不覆盖——与参考实现
         # codebuddy2api「白名单模型强制 max」不同，那是改写客户端意图。
-        body.setdefault("reasoning_effort", "medium")
+        body.setdefault("reasoning_effort", DEFAULT_REASONING_EFFORT)
         stream_options = body.get("stream_options")
         body["stream_options"] = {
             **(stream_options if isinstance(stream_options, dict) else {}),
@@ -716,7 +721,7 @@ class CodeBuddyClient(LazyClients):
             "max_tokens": 1,
             "stream": True,
             "enable_thinking": True,
-            "reasoning_effort": "medium",
+            "reasoning_effort": DEFAULT_REASONING_EFFORT,
             "stream_options": {"include_usage": True},
         }
         try:
@@ -966,6 +971,11 @@ class CodeBuddyProvider:
     pacer: Any | None = None
 
     id: str = "codebuddy"
+
+    # 出站补的默认档（客户端未显式给 `reasoning_effort` 时，见
+    # `DEFAULT_REASONING_EFFORT` 的 setdefault）。executor 读这个声明来对齐
+    # `model|effort` 空闲超时键，不解析渠道内部请求体。
+    default_reasoning_effort: ClassVar[str] = DEFAULT_REASONING_EFFORT
 
     # 上游接受的图片 mime（出站前拦截，见 `events.IMAGE_MIME_WHITELIST`）。
     # 声明为渠道能力而不是写死在 executor：国际站与本渠道共用同一份上游协议，
