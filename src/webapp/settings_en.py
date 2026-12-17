@@ -32,6 +32,7 @@ EN_LABELS: dict[str, str] = {
     "stream_first_event_timeout_seconds": "Stream first-event timeout (s)",
     "stream_usage_include": "Inject stream usage",
     "stream_idle_timeout_seconds": "Stream idle timeout (s)",
+    "model_idle_timeout_seconds": "Per-model stream idle timeout overrides",
     "short_cooldown_wait_seconds": "Short cooldown wait limit (s)",
     "nonstream_keepalive_seconds": "Non-streaming keepalive (s)",
     "quota_expiry_window_seconds": "Credit expiry primary window (s)",
@@ -210,6 +211,11 @@ EN_DESCRIPTIONS: dict[str, str] = {
                                    "error frame when upstream stops sending: partial output "
                                    "cannot be rolled back, rotating would splice two accounts "
                                    "into one answer. 0 = off (300 recommended).",
+    "model_idle_timeout_seconds": "JSON object mapping `model` or `model|effort` to a "
+                                  "positive number of seconds (<= 3600); `model|effort` "
+                                  "wins over `model`, and unmatched requests fall back to "
+                                  "the global stream idle timeout. Empty = disabled "
+                                  "(unchanged behaviour).",
     "short_cooldown_wait_seconds": "When the whole pool is in short cooldown and no credential "
                                    "is immediately available, wait for the earliest cooldown "
                                    "if it is within this many seconds instead of failing with "

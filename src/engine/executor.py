@@ -473,6 +473,9 @@ class ExecutorDeps:
     # 流式空闲超时（秒）：**已出帧**后上游长时间不再吐数据，只能以错误帧收尾
     # （半截输出不可回滚）。≤0 关闭（默认）。标量或零参 callable（热更）
     stream_idle_timeout_seconds: Any = 0
+    # 按 model / model|effort 覆盖的流式空闲超时映射（空 dict = 不启用）。
+    # 标量或零参 callable（热更），见 engine/idle_timeout.py。
+    model_idle_timeout_overrides: Any | None = None
     # 短冷却「等待续上」（秒）：全池都在短冷却、没有任何立即可用候选时，若
     # 最短的剩余冷却 ≤ 该值则等它到期后重取一次（而不是直接 503）。等待期间
     # 不占在途租约，也不消耗轮换预算。≤0 关闭（默认）。标量或零参 callable
@@ -1615,7 +1618,10 @@ class Executor:
             reopen_blocked = False
             try:
                 while True:
-                    event = await self._next_event(reader, state, emitted)
+                    effort = request.raw.get("reasoning_effort")
+                    event = await self._next_event(
+                        reader, state, emitted, model=target.model,
+                        effort=effort if isinstance(effort, str) else None)
                     if event is None:
                         break                       # 上游正常结束
                     if hide_reasoning and event.kind is EventKind.REASONING:
@@ -1981,7 +1987,8 @@ class Executor:
                 return
 
     async def _next_event(self, reader: _TimedReader, state: _StreamState,
-                          emitted: bool) -> Event | None:
+                          emitted: bool, model: str | None = None,
+                          effort: str | None = None) -> Event | None:
         """取下一个上游事件，按出帧状态施加首事件/空闲超时（A1）。
 
         返回 None 表示上游流正常结束；超时抛 `_StreamTimeout`，由外层
@@ -2000,6 +2007,12 @@ class Executor:
         """
         first = float(live(self._deps.first_event_timeout_seconds)() or 0)
         idle = float(live(self._deps.stream_idle_timeout_seconds)() or 0)
+        if self._deps.model_idle_timeout_overrides is not None:
+            overrides = live(self._deps.model_idle_timeout_overrides)() or {}
+            if overrides:
+                from .idle_timeout import resolve_idle_timeout
+
+                idle = float(resolve_idle_timeout(overrides, model, effort, idle))
         timeout = idle if emitted else first
         phase = "idle" if emitted else "first_event"
         remaining = None

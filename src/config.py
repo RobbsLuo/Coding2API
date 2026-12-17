@@ -635,6 +635,11 @@ class Settings(BaseSettings):
     # （半截输出不可回滚，换号会把两个账号的内容拼给客户端）。默认 0 = 关闭，
     # 推荐 300。可热更。
     stream_idle_timeout_seconds: float = 0
+    # 按 model / model|effort 覆盖流式空闲超时（JSON 对象文本，默认 {} 不启用）。
+    # 键为路由后的规范模型名（可带 |effort），值为 0–3600 之间的正数秒；
+    # 命中优先 model|effort，其次 model，都未命中回落 stream_idle_timeout_seconds。
+    # 可热更。
+    model_idle_timeout_seconds: str = ""
     # 流式 usage 注入：对 OpenAI 兼容渠道在出站前补
     # `stream_options.include_usage=true`。上游只在该字段存在时才在末帧回
     # usage（raccoon 实测：没有就完全没有），缺失会让成本/配额统计整列 NULL。
