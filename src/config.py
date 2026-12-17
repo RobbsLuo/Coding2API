@@ -983,9 +983,11 @@ class Settings(BaseSettings):
         空串 / 全是空白项 = 空元组 = 不放开 CORS。
         """
         return tuple(
-            o.strip().rstrip("/")
-            for o in self.cors_allow_origins.split(",")
-            if o.strip()
+            dict.fromkeys(
+                o.strip().rstrip("/")
+                for o in self.cors_allow_origins.split(",")
+                if o.strip()
+            )
         )
 
     @cached_property

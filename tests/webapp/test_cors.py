@@ -158,6 +158,23 @@ def test_origins_parsed_trimmed_and_deduped_shape():
     assert settings.cors_origins == ("https://a.example", "https://b.example")
 
 
+def test_origins_duplicates_dropped_keeping_first_order():
+    settings = Settings(
+        _env_file=None,
+        APP_SECRET=SECRET,
+        CORS_ALLOW_ORIGINS=(
+            " https://a.example , ,https://a.example , https://b.example ,"
+            " https://a.example/ ,   , https://b.example "
+        ),
+    )
+    assert settings.cors_origins == ("https://a.example", "https://b.example")
+
+
+def test_origins_blank_only_is_empty():
+    settings = Settings(_env_file=None, APP_SECRET=SECRET, CORS_ALLOW_ORIGINS=" , ,   ,")
+    assert settings.cors_origins == ()
+
+
 def test_multi_origin_list_allows_each(tmp_path):
     with _client(tmp_path, "https://a.example,https://b.example") as client:
         for origin in ("https://a.example", "https://b.example"):
