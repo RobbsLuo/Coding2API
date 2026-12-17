@@ -131,6 +131,11 @@ class ErrKind(StrEnum):
     # 零动作不等于零记录：与 REQUEST/CONTEXT 同为零惩罚，但统计必须单独成类，
     # 让运维一眼看出是「渠道响应异常」而非自己参数写错。
     UPSTREAM_PROTOCOL = "upstream_protocol"
+    # 裸上游 5xx（响应无业务码，CodeBuddy 500/502/503）：上游服务端瞬时故障，
+    # 不是这个号的额度/状态/请求问题（workbuddy2api-panel 12-16 口径）。
+    # 与 REQUEST/CONTEXT 同为**零动作**（不冷却、不累计、只换号），但统计与
+    # 日志单独可辨：归 OTHER 会连续 3 次把健康号冷却 10m。
+    UPSTREAM_SERVER = "upstream_server"
 
 
 # 冷却作用域是「(凭证, 模型)」而非整个凭证的错误类别。
@@ -150,6 +155,7 @@ MODEL_SCOPED_KINDS = frozenset({ErrKind.MODEL, ErrKind.BLOCKED, ErrKind.CONCURRE
 NO_PENALTY_KINDS = frozenset({
     ErrKind.REQUEST, ErrKind.CONTEXT, ErrKind.IMAGE_FORMAT,
     ErrKind.NETWORK, ErrKind.UPSTREAM_PROTOCOL, ErrKind.ENDPOINT,
+    ErrKind.UPSTREAM_SERVER,
 })
 
 # 「这次请求形态上游不接受」→ 换号无用，跳过整个上游。EXECUTOR 对这两类都

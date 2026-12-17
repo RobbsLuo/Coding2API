@@ -374,6 +374,20 @@ def test_bare_11140_substring_is_not_account_restricted():
     assert cb_events.classify_status(403, b'{"code":111401}') is ErrKind.DEAD
 
 
+def test_classify_bare_5xx_is_upstream_server():
+    """COD-271：无业务码的 500/502/503 → UPSTREAM_SERVER（仅换号，不记健康）。"""
+    for status in (500, 502, 503):
+        assert (cb_events.classify_status(status, b"Internal Server Error")
+                is ErrKind.UPSTREAM_SERVER)
+        assert cb_events.classify_status(status) is ErrKind.UPSTREAM_SERVER
+    # 带业务码的 5xx 与 504 保持原分类
+    assert cb_events.classify_status(500, b'{"code": 9999}') is ErrKind.OTHER
+    assert cb_events.classify_status(500, b'{"code": 11134}') is ErrKind.QUEUE
+    assert cb_events.classify_status(504, b"gateway timeout") is ErrKind.OTHER
+    # 流内无码信封（ErrServer）保持 OTHER
+    assert cb_events.classify_error_code(None) is ErrKind.OTHER
+
+
 def test_classify_11101_unsupported_content_type_is_invalid():
     """11101 两种形态：不支持的内容 part → INVALID；畸形请求体仍 REQUEST。"""
     body = (b'{"code": 11101, "msg": "Parse message failed: unsupported content '

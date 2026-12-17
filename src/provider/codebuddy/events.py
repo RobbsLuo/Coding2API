@@ -149,6 +149,7 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
     * 400 + 11133 → 带图请求被拒（统计单独成 IMAGE_FORMAT，处置同请求级）
     * 400 + 11101/11128/11135 → 请求级错误：不罚号，但仍换号
     * 400 其他 → 请求无效（模型不存在等），不冷却凭证
+    * 500/502/503 且无业务码 → 上游裸 5xx（仅换号，不记账号健康）
     """
     text = body.decode("utf-8", errors="replace")
     codes = business_codes(text)
@@ -206,6 +207,11 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
             return ErrKind.REQUEST
         # 请求无效（如模型不存在）是客户端错误，冷却凭证只会误伤健康凭证
         return ErrKind.INVALID
+    if status in (500, 502, 503) and not codes:
+        # 裸 5xx（响应无业务码）：上游服务端瞬时故障，只换号不记账号健康
+        # （归 OTHER 会连续 3 次把健康号冷却 10m）；带业务码的 5xx 与流内
+        # ErrServer 信封仍走既有分类，不在此列。
+        return ErrKind.UPSTREAM_SERVER
     return ErrKind.OTHER
 
 
