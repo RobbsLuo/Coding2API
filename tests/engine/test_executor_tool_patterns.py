@@ -102,3 +102,70 @@ async def test_complete_payload_drops_bad_pattern(repo):
     assert provider.payloads[0]["tools"][0]["function"]["parameters"]["properties"] == {
         "q": {"type": "string"}, "n": {"type": "integer"}}
     assert _cooled(credentials) == set()
+
+
+# ---- COD-273：出站 chat 体剥离 store / prompt_cache_retention ----
+
+def _hint_request(*, stream: bool, with_hints: bool):
+    body: dict = {"messages": [{"role": "user", "content": "hi"}]}
+    if stream:
+        body["stream"] = True
+    if with_hints:
+        body["store"] = True
+        body["prompt_cache_retention"] = "24h"
+    return parse_chat_request(body)
+
+
+async def test_stream_payload_strips_client_hint_fields(repo):
+    credentials, _db = repo
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    executor, provider = _build(credentials)
+
+    frames = [frame async for frame in executor.stream(
+        _hint_request(stream=True, with_hints=True))]
+
+    assert frames[-1] == SSE_DONE
+    payload = provider.payloads[0]
+    assert "store" not in payload
+    assert "prompt_cache_retention" not in payload
+    assert payload["messages"] == [{"role": "user", "content": "hi"}]
+    assert payload["stream"] is True
+
+
+async def test_complete_payload_strips_client_hint_fields(repo):
+    credentials, _db = repo
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    executor, provider = _build(credentials)
+
+    await executor.complete(_hint_request(stream=False, with_hints=True))
+
+    payload = provider.payloads[0]
+    assert "store" not in payload
+    assert "prompt_cache_retention" not in payload
+    assert payload["messages"] == [{"role": "user", "content": "hi"}]
+
+
+async def test_stream_payload_unchanged_without_hint_fields(repo):
+    credentials, _db = repo
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    executor, provider = _build(credentials)
+
+    frames = [frame async for frame in executor.stream(
+        _hint_request(stream=True, with_hints=False))]
+
+    assert frames[-1] == SSE_DONE
+    assert provider.payloads[0] == {
+        "model": "glm-5.2",
+        "messages": [{"role": "user", "content": "hi"}], "stream": True}
+
+
+async def test_complete_payload_unchanged_without_hint_fields(repo):
+    credentials, _db = repo
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    executor, provider = _build(credentials)
+
+    await executor.complete(_hint_request(stream=False, with_hints=False))
+
+    assert provider.payloads[0] == {
+        "model": "glm-5.2",
+        "messages": [{"role": "user", "content": "hi"}]}
