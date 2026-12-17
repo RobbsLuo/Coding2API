@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.responses import Response
 
 from src.config import Settings
 from src.main import build_app
+from src.webapp.security import apply_cors_headers
 from tests.helpers.constants import SECRET
 
 ALLOWED = "https://a.example"
@@ -213,3 +215,43 @@ def test_scheme_and_port_must_match_exactly(tmp_path):
         for origin in ("http://a.example", "https://a.example:8443"):
             response = client.get("/health", headers={"Origin": origin})
             assert "access-control-allow-origin" not in response.headers
+
+
+# ------------------------------------------------------------ Vary 追加（幂等）
+
+
+def _resp(**headers) -> Response:
+    return Response(content=b"", headers=headers)
+
+
+def test_vary_written_when_absent():
+    response = apply_cors_headers(_resp(), ALLOWED)
+    assert response.headers["vary"] == "Origin"
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_blank_vary_treated_as_unset(blank):
+    response = apply_cors_headers(_resp(vary=blank), ALLOWED)
+    assert response.headers["vary"] == "Origin"
+
+
+def test_vary_existing_value_appends_origin():
+    response = apply_cors_headers(_resp(vary="Accept-Encoding"), ALLOWED)
+    assert response.headers["vary"] == "Accept-Encoding, Origin"
+
+
+@pytest.mark.parametrize("existing", ["Origin", "origin", "ORIGIN"])
+def test_vary_already_has_origin_not_duplicated(existing):
+    response = apply_cors_headers(_resp(vary=existing), ALLOWED)
+    assert response.headers["vary"] == existing
+    assert response.headers["vary"].lower().count("origin") == 1
+
+
+def test_vary_origin_among_others_not_duplicated():
+    response = apply_cors_headers(_resp(vary="Accept-Encoding, origin"), ALLOWED)
+    assert response.headers["vary"] == "Accept-Encoding, origin"
+
+
+def test_vary_star_kept_unchanged():
+    response = apply_cors_headers(_resp(vary="*"), ALLOWED)
+    assert response.headers["vary"] == "*"
