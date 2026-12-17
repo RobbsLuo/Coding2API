@@ -115,6 +115,25 @@ def test_success_response_gets_origin_header(cors):
     assert response.headers["access-control-allow-origin"] == ALLOWED
 
 
+def test_body_limit_413_gets_origin_header(cors):
+    """BodySizeLimit 自造的 413 也要带 CORS 头（CORS 必须是最外层）。
+
+    超限的 413 不经过更内层的 security / 路由，只有 CORS 在最外层才补得上头；
+    否则浏览器读不到超限错误体。错误信封与状态码不变。
+    """
+    payload = b'{"username": "root", "password": "' + b"x" * (8 * 1024) + b'"}'
+    response = cors.post(
+        "/api/auth/login",
+        content=payload,
+        headers={"Origin": ALLOWED, "Content-Type": "application/json"},
+    )
+    assert response.status_code == 413
+    assert response.headers["access-control-allow-origin"] == ALLOWED
+    assert response.headers["vary"] == "Origin"
+    assert response.json()["error"]["message"] == (
+        f"request body {len(payload)} bytes exceeds limit 8192 bytes")
+
+
 # ------------------------------------------------------------ 白名单外
 
 
