@@ -413,7 +413,7 @@ ERR_THRESHOLD = 3
 
 **不可续期标记**（`credentials.refreshable`）：NULL = 未判定 / 可续期，1 = 结构性不可续期。派生逻辑在 `db/repo.py::_refreshable_flag`：**只在有到期时间时**判定，凭证 JSON 里 `refresh_token` / `wps_sid` / `access_token` 任一存在即算可续期，否则记 1。三个写入口（`add` / `merge_login_credential` / `save_credential_data`）都重算；读路径对老库 NULL 行按需从密文派生一次。与 `disabled_reason` 那类「刷新令牌已失效」分开：前者结构性、重试无意义，后者票据被消费。
 
-`PRIVACY_RULES`（默认空 = 关）：压缩 / 档位映射之后、发上游之前对请求体副本打码；规则 `url_credentials` / `email` / `cn_mobile` / `private_ip`。只处理 `messages[].content` 文本与 `tools[].function.description`；`request.raw`、`tool_calls.arguments`、JSON Schema 不动。占位符单向、不还原；规则名错误一律忽略。
+`PRIVACY_RULES`（默认空 = 关）：压缩 / 档位映射之后、发上游之前对请求体副本打码；规则 `url_credentials` / `email` / `cn_mobile` / `private_ip`。只处理 `messages[].content` 文本与 `tools[].function.description`；`request.raw`、`tool_calls.arguments`、JSON Schema 不动。规则名错误一律忽略。`PRIVACY_PLACEHOLDER_ROUNDTRIP`（默认关，需同时配置规则）开启后命中替换为 `{{KIND_xxxx}}`，响应 content / reasoning / tool_calls.arguments（含流式跨 chunk）按请求级映射表还原；映射表上限 8192 条，超限回落单向脱敏，开启期间响应缓存禁用。
 
 ## 7. 请求时序（chat completions 主链路）
 

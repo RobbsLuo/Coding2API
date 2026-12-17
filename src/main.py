@@ -987,6 +987,8 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                                      force_disable_thinking=lambda: runtime.force_disable_thinking,
                                      reasoning_effort_map=lambda: runtime.reasoning_effort_map,
                                      privacy_rules=lambda: runtime.privacy_rules,
+                                     privacy_placeholder_roundtrip=lambda: (
+                                         runtime.privacy_placeholder_roundtrip),
                                      # 精确响应缓存（默认关）：三个参数都是零参
                                      # callable，管理台改完下一个请求即生效
                                      response_cache=ResponseCache(

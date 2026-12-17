@@ -523,6 +523,10 @@ class ExecutorDeps:
     # messages 正文与 tools 描述，`request.raw` / `tool_calls` 参数 / JSON schema
     # 都不动（见 src/engine/privacy.py）。零参 callable 时每次请求现读（热更）。
     privacy_rules: Any | None = None
+    # 出站脱敏占位符往返（默认关，需同时配置 privacy_rules）：开启后出站命中
+    # 替换为 `{{KIND_xxxx}}`，响应 content / reasoning / tool_calls.arguments
+    # （含流式跨 chunk）按请求级映射表还原；映射表上限 8192，超限回落单向脱敏。
+    privacy_placeholder_roundtrip: Any = False
     # 访问冻结仓储（`db/repo.py` 的 AccessFreezeRepository）：内容拒绝按
     # (发起者, 渠道) 计数 / 冻结。None = 不启用（向后兼容，行为与旧版一致）。
     access_freezes: Any | None = None
@@ -1560,7 +1564,7 @@ class Executor:
             # 跨渠道接受的档位不同）。返回值可能是新 dict，不改 `request.raw`
             payload = self._map_effort(provider_id, payload)
             payload = self._clamp_effort(payload, effort_cap)
-            payload = self._redact_payload(payload, provider_id)
+            payload, restore_table = self._redact_payload(payload, provider_id)
             # 坏 pattern 会让上游把整个 tools 数组否掉（全渠道失败）：最后一刻
             # 丢掉该字段，放在诊断之前才反映上游真正看到的体
             payload = sanitize_tool_patterns(payload, channel=provider_id or "-")
@@ -1579,9 +1583,12 @@ class Executor:
             # 节流名额归还（pacer.release 在其 finally 里）会推迟到 GC。
             # 轮换重试每次都要重新 wait_turn，泄漏累积到 max_concurrency 后
             # 新请求永久阻塞——「用了三次就限制」。见 aclose_stream 注释。
-            iterator = self._stream_source(
+            source = self._stream_source(
                 provider_id, credential_data, payload, target.model,
-                credential_id).__aiter__()
+                credential_id)
+            if restore_table is not None:
+                source = privacy.restore_stream(source, restore_table)
+            iterator = source.__aiter__()
             # 在途登记放在创建迭代器之后、`try` 之前：选号到此全同步，不会与
             # 并发请求交错超额；释放统一走下面的 finally，覆盖成功/轮换/断开。
             self._lease(credential_id)
@@ -2071,25 +2078,32 @@ class Executor:
             f"{', '.join(sorted(allowed))}")
 
     def _redact_payload(self, payload: dict[str, Any],
-                        provider_id: str | None) -> dict[str, Any]:
-        """出站隐私脱敏（默认关）：返回副本，绝不改 `request.raw`。
+                        provider_id: str | None
+                        ) -> tuple[dict[str, Any], privacy.PlaceholderTable | None]:
+        """出站隐私脱敏（默认关）：返回 (副本, 还原映射表或 None)，不改原文。
 
         放在压缩/档位映射之后：这两步都可能换掉 dict 引用；脱敏必须作用于
         **最终要发出去的那份**。`request.raw` 是会话粘性指纹与续写的输入，
-        改它会静默改变选号与续写行为。
+        改它会静默改变选号与续写行为。占位符往返开启时返回请求级映射表，
+        响应侧据此还原；映射表不落盘、不进日志。
 
         命中数只进 debug 日志：每个请求一行 info 会把日志刷满，而无命中时
         连 debug 都不打（零开销是默认关的一部分）。
         """
         if self._deps.privacy_rules is None:
-            return payload
+            return payload, None
         raw_rules = live(self._deps.privacy_rules)()
         if not raw_rules:
-            return payload
-        redacted, hits = privacy.redact_payload(payload, raw_rules)
+            return payload, None
+        table = privacy.PlaceholderTable() if self._privacy_roundtrip() else None
+        redacted, hits = privacy.redact_payload(payload, raw_rules, table=table)
         if hits:
             logger.debug("出站隐私脱敏 %d 处（上游 %s）", hits, provider_id)
-        return redacted
+        return redacted, table
+
+    def _privacy_roundtrip(self) -> bool:
+        """占位符往返开关（热更，默认关）。"""
+        return bool(live(self._deps.privacy_placeholder_roundtrip)())
 
     def _debug_prefix(self, credential_id: str, provider_id: str | None,
                       model: str, payload: dict[str, Any]) -> None:
@@ -2605,7 +2619,7 @@ class Executor:
             payload = self._with_stream_usage(payload, provider_id, False)
             payload = self._map_effort(provider_id, payload)
             payload = self._clamp_effort(payload, effort_cap)
-            payload = self._redact_payload(payload, provider_id)
+            payload, restore_table = self._redact_payload(payload, provider_id)
             payload = sanitize_tool_patterns(payload, channel=provider_id or "-")
             image_error = self._unsupported_image_error(payload, provider_id)
             if image_error is not None:
@@ -2618,9 +2632,12 @@ class Executor:
             saw_output = False
             # 与 _stream_loop 同理：显式关闭上游流，让节流名额在每次尝试
             # 结束时同步归还，不依赖 GC 的 asyncgen finalize
-            iterator = self._stream_source(
+            source = self._stream_source(
                 provider_id, credential_data, payload, target.model,
-                credential_id).__aiter__()
+                credential_id)
+            if restore_table is not None:
+                source = privacy.restore_stream(source, restore_table)
+            iterator = source.__aiter__()
             # 与 _stream_loop 同理：在途登记 + finally 释放（含超时/断开）
             self._lease(credential_id)
             queued_wait: float | None = None
@@ -2949,7 +2966,7 @@ class Executor:
     def _cache_key(self, request: ChatRequest) -> str | None:
         """当前请求的缓存键；缓存未装配 / 关闭 / 无 Key 归属时返回 None。"""
         cache = self._deps.response_cache
-        if cache is None or not cache.active():
+        if cache is None or not cache.active() or self._privacy_roundtrip():
             return None
         return cache_key(request, get_api_key_id())
 
