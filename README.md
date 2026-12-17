@@ -317,6 +317,7 @@ codex -c "model_providers.coding2api={ name='coding2api', base_url='http://127.0
 
 - **`response_format`**：只放行 `{"type":"text"}`、`{"type":"json_object"}`、`{"type":"json_schema","json_schema":{name, schema, description?, strict?}}`，畸形 / 未知 → 400。Responses `text.format` 共用这段。
 - **`messages[].role` 白名单**：只放行 `system` / `user` / `assistant` / `tool` / `developer`，其余入口就地 400（`messages[i].role must be one of ...`），不发上游、不冷却、不记失败。`developer` 放行后由各渠道出站归一为 `system`（`provider.base.normalize_developer_role`）。非字符串 `role` 保留 `role must be a string`。
+- **出站剥离客户端侧提示键**：chat 出站体顶层固定剥离 `store` / `prompt_cache_retention`（上游不认；嵌套对象内同名字段不动），仅 debug 记被剥键名、不记值。Responses 出口的 `store` 校验不变。
 - **入站压缩**：支持 `Content-Encoding: gzip`（不少客户端与反向代理默认压缩请求体），读取层就地流式解压，并按**解压后**明文量判 16MB / 8KB 上限。`br` / `zstd` 等其余编码回 `415 unsupported_content_encoding` 并说明支持范围；坏 gzip 交给 JSON 解析按 400 处理。
 
 ### Anthropic Messages API（Claude Code）

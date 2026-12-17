@@ -819,6 +819,30 @@ def sanitize_tool_patterns(payload: dict[str, Any], *,
     return {**payload, "tools": cleaned_tools}
 
 
+# 客户端侧提示字段：上游不认（workbuddy2api-panel 2026-12-16 明确出站剔除），
+# 留着会被部分上游当未知参数拒收。只剥顶层，嵌套对象内同名字段不动。
+CLIENT_HINT_FIELDS = ("store", "prompt_cache_retention")
+
+
+def strip_client_hint_fields(payload: dict[str, Any], *,
+                             channel: str = "-") -> dict[str, Any]:
+    """出站前剥掉 chat 体顶层的客户端侧提示字段（`store` / `prompt_cache_retention`）。
+
+    未命中时返回**原对象**（出站体与改动前逐字段一致，零拷贝）；命中时返回
+    副本，不改 `request.raw`（会话粘性指纹与续写读它）。日志只记被剥的键名，
+    不记值。
+    """
+    removed = [key for key in CLIENT_HINT_FIELDS if key in payload]
+    if not removed:
+        return payload
+    updated = dict(payload)
+    for key in removed:
+        updated.pop(key, None)
+    logging.getLogger(__name__).debug(
+        "出站剥离客户端侧提示字段 %s（上游 %s）", ",".join(removed), channel)
+    return updated
+
+
 async def aclose_stream(stream: Any) -> None:
     """关闭上游事件流，让 provider 的 `finally`（节流名额归还）**同步**执行。
 
