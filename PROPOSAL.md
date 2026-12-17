@@ -23,7 +23,7 @@
 
 | 渠道 | 协议 / 鉴权 | 关键约束 |
 |---|---|---|
-| `codebuddy` | `POST /v2/chat/completions`，**仅流式**；设备码认证 | `11140` 账号级风控（换号/重登无效）；`6004` / `14003` 模型级；`11102` / `11158` 负缓存；`11129` schema 拒收；`11115` 上下文超限；`11134` 供应商过载 → QUEUE；`14018` / `1005` 额度耗尽；`11101` + `unsupported content type` 首遇即 INVALID（跳过该上游、不冷却、不换号）；出站 CLI 版本 `CODEBUDDY_CLI_VERSION`（默认 2.190.0，可回退 2.107.0） |
+| `codebuddy` | `POST /v2/chat/completions`，**仅流式**；设备码认证 | `11140` 账号级风控（换号/重登无效）；`6004` / `14003` 模型级；`11102` / `11158` / `14401` 负缓存；`11129` schema 拒收；`11115` 上下文超限；`11134` 供应商过载 → QUEUE；`14018` / `1005` 额度耗尽；`11101` + `unsupported content type` 首遇即 INVALID（跳过该上游、不冷却、不换号）；出站 CLI 版本 `CODEBUDDY_CLI_VERSION`（默认 2.190.0，可回退 2.107.0） |
 | `codebuddy_intl` | 同协议、独立账号体系 | 首条必须 system（否则 `400/11128`）；出站指纹对齐官方 CLI（`CODEBUDDY_INTL_CLI_VERSION`，默认 2.190.0） |
 | `trae` | `POST /api/agent/v3/llm_utils_chat`，仅流式 | 签到须回查积分到账；`1005` / `4008` → CREDIT；`4001` 参数 / 模型不可用；`4011` 端点级限流（整条通路对调用方限流，零账号惩罚、跳过该渠道）；两键 `max_tokens` 都不生效 |
 | `qoder` | 私有 COSY 签名 + 信封 SSE | 保活帧 `body:"null"` 必须跳过；节点故障包成 400 → MODEL；401 一律 DEAD、403 多数 SOFT |
