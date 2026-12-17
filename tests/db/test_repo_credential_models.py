@@ -317,6 +317,21 @@ def test_refreshable_none_when_refresh_token_present(repo):
     assert row["refreshable"] is None
 
 
+def test_refreshable_none_when_camelcase_refresh_token_present(repo):
+    """TRAE / CodeBuddy 落库用驼峰 refreshToken，也必须判为可续期。
+
+    回归：v42 初版只认 snake_case 的 refresh_token，TRAE 凭证（有 JWT exp
+    但刷新凭据是驼峰键）被误标成结构性不可续期。
+    """
+    credentials, _db = repo
+    credential_id = credentials.add(
+        provider="trae",
+        credential_data={"accessToken": "jwt", "uid": "u1",
+                         "refreshToken": "r", "expires_at": 2_000_000_000})
+    row = next(item for item in credentials.list_all() if item["id"] == credential_id)
+    assert row["refreshable"] is None
+
+
 def test_refreshable_one_when_expiring_without_refresh_credential(repo):
     """有到期时间、却一个刷新凭据都没有 → 结构性不可续期（1）。"""
     credentials, _db = repo

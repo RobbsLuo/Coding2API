@@ -152,7 +152,12 @@ def _refreshable_flag(credential_data: dict[str, Any]) -> int | None:
     issued_at, expires_at = credential_token_times(credential_data)
     if expires_at <= 0:
         return None
-    for key in ("refresh_token", "wps_sid", "access_token"):
+    # 刷新凭据在不同渠道有两种命名风格：OAuth 系落库多写 snake_case
+    # （refresh_token），TRAE / CodeBuddy 的 import_credential → to_dict()
+    # 落的是驼峰 refreshToken。两种都算有刷新凭据，否则 TRAE 凭证会被
+    # 误标成「不可续期」（有 JWT exp、却没匹配到 snake_case 键）。
+    # 注意不要加 accessToken：bearer-only 手工 token 也有它，会被误判可续期。
+    for key in ("refresh_token", "refreshToken", "wps_sid", "access_token"):
         value = credential_data.get(key)
         if isinstance(value, str) and value.strip():
             return None
