@@ -780,7 +780,8 @@ _DISPLAY_NAME_ALIASES: dict[str, str] = {
 }
 # 查表用去分隔符形式：上游写 `v4.1` / `v4-1` 两种拼法都归到同一条，不必为每种
 # 写法各登记一次。刻意**不**走 `aggregation_key`——它会先过 `MODEL_SYNONYMS`
-# （`deepseek-v4-1-flash-1017` 已被收敛成 `deepseek-v4.1-flash`，快照日丢了）。
+# （`deepseek-v4-1-flash-1017` 已被收敛成 `deepseek-v4.1-flash`，快照日丢了），
+# 这里只按去分隔符的原始 id 查表，保留 CodeArts 自己这条 raw id 的展示名口径。
 _DISPLAY_NAME_ALIAS_INDEX: dict[str, str] = {
     naming.separator_free(alias): canonical
     for alias, canonical in _DISPLAY_NAME_ALIASES.items()}

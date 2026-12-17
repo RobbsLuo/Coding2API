@@ -6,6 +6,8 @@
 全 free 路径）、上游已给的可读名。
 """
 
+import re
+
 from src.provider.naming import (
     MODEL_SYNONYMS,
     aggregation_key,
@@ -394,6 +396,29 @@ class TestCrossChannelAlignment:
         # 聚合身份键也一致，跨渠道合并成同一条
         assert aggregation_key("deepseek-v4.1-flash-1214") == \
             aggregation_key("deepseek-v4.1-flash")
+
+    def test_dated_synonym_entries_are_registered_in_both_spellings(self):
+        """带快照日期的异名条目必须点号 / 连字符两种写法成对登记。
+
+        `MODEL_SYNONYMS` 的注释声明「点号 / 连字符两种写法都登记」（上游两种
+        拼法都在用）。只登记一种时另一种写法不会命中表，归一键带着快照日漏
+        出去、对外多出一条同模型条目（`1017` 曾只登记连字符写法，`1214` 两种
+        都全）。遍历全表防回归：任一带日期的条目缺对称写法，本用例即失败。
+        """
+        dated = [alias for alias in MODEL_SYNONYMS
+                 if re.search(r"-\d{4}$", alias)]
+        # 至少覆盖已知的 1017 / 1214 两个快照档，避免断言空转
+        assert {"deepseek-v4-1-flash-1017", "deepseek-v4-1-flash-1214"} <= \
+            set(dated)
+        for alias in dated:
+            version = re.search(r"\d+([.-])\d+", alias)
+            assert version is not None, alias
+            # 版本号分隔符取反：点号 ↔ 连字符，得到同一模型的另一写法
+            swapped = (alias[:version.start()] + version.group(0).replace(
+                version.group(1), "-" if version.group(1) == "." else ".")
+                + alias[version.end():])
+            assert swapped in MODEL_SYNONYMS, (alias, swapped)
+            assert MODEL_SYNONYMS[swapped] == MODEL_SYNONYMS[alias]
 
     def test_raccoon_sn_prefix_is_stripped_generically(self):
         """小浣熊**所有**模型都去 `sn-` 前缀，未登记同义词的也去。
