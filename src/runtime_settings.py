@@ -516,6 +516,12 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
     HotSetting("response_cache_max_entries", int, "响应缓存容量（条）",
                "进程内最多保留的缓存条目数（LRU 淘汰最久未用的）。0 = 不缓存。",
                minimum=0, maximum=100000, group="gateway_control"),
+    HotSetting("privacy_placeholder_roundtrip", bool, "占位符往返还原",
+               "配合出站隐私脱敏规则使用：开启后命中片段替换为 `{{KIND_xxxx}}` "
+               "占位符再发上游，响应 content / reasoning / tool_calls.arguments "
+               "（含流式跨 chunk）按请求级映射表还原原值。映射表每请求独立、上限 "
+               "8192 条，超限回落单向脱敏文案。默认关；规则为空时不生效。",
+               group="privacy"),
     HotSetting("privacy_rules", str, "出站隐私脱敏规则",
                "逗号/空格分隔：`url_credentials` / `email` / `cn_mobile` / "
                "`private_ip`。只改**出站副本**（messages 正文与 tools 描述），"
@@ -1351,6 +1357,10 @@ class RuntimeSettings:
     @property
     def privacy_rules(self) -> str:
         return str(self.get("privacy_rules"))
+
+    @property
+    def privacy_placeholder_roundtrip(self) -> bool:
+        return bool(self.get("privacy_placeholder_roundtrip"))
 
     @property
     def request_log_enabled(self) -> bool:

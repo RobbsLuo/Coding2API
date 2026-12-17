@@ -621,6 +621,7 @@ def test_every_hot_setting_is_read_lazily_not_baked_at_startup(admin_app):
         "conversation_sticky_seconds": 99,
         "model_blocklist": "foo*",
         "privacy_rules": "email,cn_mobile",
+        "privacy_placeholder_roundtrip": True,
     }})
 
     # Executor 侧：默认模型每次请求现读
@@ -659,6 +660,9 @@ def test_every_hot_setting_is_read_lazily_not_baked_at_startup(admin_app):
     assert runner._upstream_status_interval == 11 * 60  # noqa: SLF001
     # 出站隐私脱敏：装配传的是 lambda，改完下一请求即生效
     assert deps.privacy_rules() == "email,cn_mobile"
+    # 占位符往返开关同样走 lambda 热更
+    assert runtime.privacy_placeholder_roundtrip is True
+    assert deps.privacy_placeholder_roundtrip() is True
     # 模型黑名单基于生效值重算（不是 Settings 的 cached_property）
     assert runtime.blocklist_patterns == ("foo*",)
     assert app.state.services.settings.blocklist_patterns == ("foo*",)

@@ -179,6 +179,98 @@ async def test_stream_without_finish_frame_records_truncated_stream(repo):
     # 客户端仍收到 [DONE] 收尾帧
     assert b"[DONE]" in b"".join(frames)
 
+@pytest.mark.parametrize("reason", ["error", "network_error", " Network_Error "])
+async def test_stream_abnormal_finish_reason_records_failure_zero_cooldown(repo, reason):
+    """COD-272：finish_reason 命中异常名单 → 失败记账、零冷却（成本 S）。"""
+    credentials, _db = repo
+    credential_id = credentials.add(provider="codebuddy",
+                                    credential_data={"bearer_token": "t"})
+    # 请求前带健康度档位，断言异常结束后与请求前一致
+    credentials.save_quota(credential_id, Quota(
+        remaining=80, total=100, probed_at=int(time.time())))
+    before = next(c for c in credentials.candidates()
+                  if c.credential_id == credential_id)
+    collector = RecordingCollector()
+    executor = _exec_with_stats(repo, [[
+        Event(kind=EventKind.CONTENT, content="hi"),
+        Event(kind=EventKind.USAGE, usage=Usage(11, 22, 3)),
+        Event(kind=EventKind.FINISH, finish_reason=reason),
+    ]], collector)
+
+    from src.compat.openai.request import parse_chat_request
+
+    frames = [frame async for frame in executor.stream(parse_chat_request(
+        {"messages": [{"role": "user", "content": "hi"}], "stream": True}),
+        username="alice")]
+
+    event = collector.events[-1]
+    assert event["ok"] is False and event["error_type"] == "upstream_error"
+    # tokens 照记（上游可能已真实计费）
+    assert event["input_tokens"] == 11 and event["output_tokens"] == 22
+    after = next(c for c in credentials.candidates()
+                 if c.credential_id == credential_id)
+    assert after.cooling_until == before.cooling_until
+    assert after.health == before.health
+    assert b"[DONE]" in b"".join(frames)
+
+
+async def test_stream_abnormal_finish_counts_as_failure_in_stats(repo):
+    """COD-272：异常 finish_reason 计入失败统计（ok=False 进成功率分母）。"""
+    credentials, db = repo
+    credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"})
+    from src.engine.executor import Executor, ExecutorDeps
+    from src.engine.scheduler import Scheduler
+    from src.stats.collector import StatsCollector
+    from src.stats.query import StatsQuery
+
+    class Streaming:
+        id = "codebuddy"
+
+        async def stream_chat(self, _data, _payload, _model):
+            yield Event(kind=EventKind.CONTENT, content="hi")
+            yield Event(kind=EventKind.FINISH, finish_reason="error")
+
+        def list_models(self, _data):  # pragma: no cover
+            return []
+
+    collector = StatsCollector(db)
+    executor = Executor(ExecutorDeps(
+        providers={"codebuddy": Streaming()}, credentials=credentials,
+        scheduler=Scheduler(), default_model="glm-5.2", stats=collector))
+    from src.compat.openai.request import parse_chat_request
+
+    async for _ in executor.stream(parse_chat_request(
+            {"messages": [{"role": "user", "content": "hi"}], "stream": True}),
+            username="alice"):
+        pass
+    overview = StatsQuery(db).overview(username="alice")
+    assert overview["requests"] == 1 and overview["ok_count"] == 0
+    row = db.connect().execute(
+        "SELECT ok, error_type FROM usage_events").fetchone()
+    assert (row["ok"], row["error_type"]) == (0, "upstream_error")
+
+
+@pytest.mark.parametrize("reason", ["stop", "tool_calls", "length", None])
+async def test_stream_regular_or_unknown_finish_reason_stays_success(repo, reason):
+    """回归：常规 / 未知 finish_reason 落账与改动前一致（ok=True）。"""
+    credentials, _db = repo
+    credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"})
+    collector = RecordingCollector()
+    executor = _exec_with_stats(repo, [[
+        Event(kind=EventKind.CONTENT, content="hi"),
+        Event(kind=EventKind.USAGE, usage=Usage(11, 22, 3)),
+        Event(kind=EventKind.FINISH, finish_reason=reason),
+    ]], collector)
+
+    from src.compat.openai.request import parse_chat_request
+
+    async for _ in executor.stream(parse_chat_request(
+            {"messages": [{"role": "user", "content": "hi"}], "stream": True})):
+        pass
+    event = collector.events[-1]
+    assert event["ok"] is True and "error_type" not in event
+
+
 async def test_stream_without_usage_frame_records_null_tokens(repo):
     """上游没给 usage 时统计字段为 None，不能崩也不能写 0。"""
     credentials, _db = repo

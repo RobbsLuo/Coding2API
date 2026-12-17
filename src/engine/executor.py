@@ -46,6 +46,7 @@ from ..provider.base import (
     carries_openai_stream_options,
     event_error_kind,
     sanitize_tool_patterns,
+    strip_client_hint_fields,
     supports_embeddings,
 )
 from ..provider.naming import normalize_model_key
@@ -119,6 +120,13 @@ DEAD_QUOTA_PROBE_TTL_SECONDS = 60.0
 # 平时为 NULL，命中时填这个受控字符串供统计页/明细/导出筛选（见
 # `stats/collector.CONTROLLED_ERROR_TYPES`）。
 CACHE_HIT_ERROR_TYPE = "cache_hit"
+# 流式收尾时上游上报的「异常 finish_reason」名单（COD-272）：上游把这类
+# 终止原因当正常结束发出来，但语义上是失败（workbuddy2api-panel 12-16 已
+# 把它们补进异常名单）。命中时按失败记账（ok=False + upstream_error），
+# 冷却成本取最小值 S（零冷却：不 save_error、不降健康度、不换号）。
+# 比较前做小写与去空白归一化；未知取值维持现状记成功，避免误伤上游新增
+# 的正常枚举。truncated 口径不变。
+ABNORMAL_FINISH_REASONS = frozenset({"error", "network_error"})
 # 与账号无关、但会触发换号的失败：换号成功后**不把会话粘性搬到新号**。
 # 上游前缀缓存按账号隔离（`misakano7545/workbuddy2api-panel` 实测换号后
 # 命中 97–99% → 0–12%），而这些错误下一轮大概率不再出现，搬走等于白丢缓存。
@@ -523,6 +531,10 @@ class ExecutorDeps:
     # messages 正文与 tools 描述，`request.raw` / `tool_calls` 参数 / JSON schema
     # 都不动（见 src/engine/privacy.py）。零参 callable 时每次请求现读（热更）。
     privacy_rules: Any | None = None
+    # 出站脱敏占位符往返（默认关，需同时配置 privacy_rules）：开启后出站命中
+    # 替换为 `{{KIND_xxxx}}`，响应 content / reasoning / tool_calls.arguments
+    # （含流式跨 chunk）按请求级映射表还原；映射表上限 8192，超限回落单向脱敏。
+    privacy_placeholder_roundtrip: Any = False
     # 访问冻结仓储（`db/repo.py` 的 AccessFreezeRepository）：内容拒绝按
     # (发起者, 渠道) 计数 / 冻结。None = 不启用（向后兼容，行为与旧版一致）。
     access_freezes: Any | None = None
@@ -1560,10 +1572,12 @@ class Executor:
             # 跨渠道接受的档位不同）。返回值可能是新 dict，不改 `request.raw`
             payload = self._map_effort(provider_id, payload)
             payload = self._clamp_effort(payload, effort_cap)
-            payload = self._redact_payload(payload, provider_id)
+            payload, restore_table = self._redact_payload(payload, provider_id)
             # 坏 pattern 会让上游把整个 tools 数组否掉（全渠道失败）：最后一刻
             # 丢掉该字段，放在诊断之前才反映上游真正看到的体
             payload = sanitize_tool_patterns(payload, channel=provider_id or "-")
+            # 客户端侧提示键（store / prompt_cache_retention）上游不认，出站前剥掉
+            payload = strip_client_hint_fields(payload, channel=provider_id or "-")
             # 图片 mime 白名单（CodeBuddy 11133）：上游不收的格式在出站前拦下，
             # 直接 400 说清，不发一次必被拒的请求、也不污染凭证健康度。
             image_error = self._unsupported_image_error(payload, provider_id)
@@ -1579,9 +1593,12 @@ class Executor:
             # 节流名额归还（pacer.release 在其 finally 里）会推迟到 GC。
             # 轮换重试每次都要重新 wait_turn，泄漏累积到 max_concurrency 后
             # 新请求永久阻塞——「用了三次就限制」。见 aclose_stream 注释。
-            iterator = self._stream_source(
+            source = self._stream_source(
                 provider_id, credential_data, payload, target.model,
-                credential_id).__aiter__()
+                credential_id)
+            if restore_table is not None:
+                source = privacy.restore_stream(source, restore_table)
+            iterator = source.__aiter__()
             # 在途登记放在创建迭代器之后、`try` 之前：选号到此全同步，不会与
             # 并发请求交错超额；释放统一走下面的 finally，覆盖成功/轮换/断开。
             self._lease(credential_id)
@@ -1589,6 +1606,7 @@ class Executor:
             state.deadline = None
             # 终态标记按尝试重置：上一次尝试的 FINISH 不能替这一次背书
             state.saw_finish = False
+            state.finish_reason = None
             state.saw_output = False
             broke_out = False
             empty_final = False
@@ -1712,6 +1730,7 @@ class Executor:
                         break
                     if event.kind is EventKind.FINISH:
                         state.saw_finish = True
+                        state.finish_reason = event.finish_reason
                     if event.kind is EventKind.CONTENT and event.content:
                         state.content_chars += len(event.content)
                     if _empty_output(event):
@@ -1772,6 +1791,7 @@ class Executor:
                             yield frame
                         return
                     truncated = not state.saw_finish
+                    abnormal_finish = _abnormal_finish_reason(state.finish_reason)
                     if truncated:
                         # 连接正常结束但没走到终态事件：响应不完整，但上游没报错，
                         # 凭证照常算健康（不冷却、不换号），只在统计里留痕。
@@ -1779,11 +1799,17 @@ class Executor:
                             "上游 %s 流未走到终态即结束（凭证 %s，模型 %s）"
                             "——按截断记账，不冷却凭证",
                             provider_id, credential_id, target.model)
+                    elif abnormal_finish:
+                        # 异常 finish_reason：按失败记账，零冷却（成本 S）。
+                        # 不冷却凭证、不换号，只让统计反映真实异常结束。
+                        logger.warning(
+                            "上游 %s 以异常 finish_reason=%s 结束（凭证 %s，模型 %s）"
+                            "——按失败记账，不冷却凭证",
+                            provider_id, state.finish_reason, credential_id, target.model)
                     self._record_success(target, state, provider_id, credential_id,
                                          truncated=truncated)
-                    # 缓存写回：只存完整成功响应（截断的没有终态帧，`is_cacheable`
-                    # 会拒掉；这里再显式跳过，语义更直白）。
-                    if not truncated:
+                    # 缓存写回：只存完整成功响应（截断/异常结束不缓存）。
+                    if not truncated and not abnormal_finish:
                         self._cache_put(cache_key_value, recorded_events)
                     for frame in state.translator.finish():
                         emitted = True
@@ -2071,25 +2097,32 @@ class Executor:
             f"{', '.join(sorted(allowed))}")
 
     def _redact_payload(self, payload: dict[str, Any],
-                        provider_id: str | None) -> dict[str, Any]:
-        """出站隐私脱敏（默认关）：返回副本，绝不改 `request.raw`。
+                        provider_id: str | None
+                        ) -> tuple[dict[str, Any], privacy.PlaceholderTable | None]:
+        """出站隐私脱敏（默认关）：返回 (副本, 还原映射表或 None)，不改原文。
 
         放在压缩/档位映射之后：这两步都可能换掉 dict 引用；脱敏必须作用于
         **最终要发出去的那份**。`request.raw` 是会话粘性指纹与续写的输入，
-        改它会静默改变选号与续写行为。
+        改它会静默改变选号与续写行为。占位符往返开启时返回请求级映射表，
+        响应侧据此还原；映射表不落盘、不进日志。
 
         命中数只进 debug 日志：每个请求一行 info 会把日志刷满，而无命中时
         连 debug 都不打（零开销是默认关的一部分）。
         """
         if self._deps.privacy_rules is None:
-            return payload
+            return payload, None
         raw_rules = live(self._deps.privacy_rules)()
         if not raw_rules:
-            return payload
-        redacted, hits = privacy.redact_payload(payload, raw_rules)
+            return payload, None
+        table = privacy.PlaceholderTable() if self._privacy_roundtrip() else None
+        redacted, hits = privacy.redact_payload(payload, raw_rules, table=table)
         if hits:
             logger.debug("出站隐私脱敏 %d 处（上游 %s）", hits, provider_id)
-        return redacted
+        return redacted, table
+
+    def _privacy_roundtrip(self) -> bool:
+        """占位符往返开关（热更，默认关）。"""
+        return bool(live(self._deps.privacy_placeholder_roundtrip)())
 
     def _debug_prefix(self, credential_id: str, provider_id: str | None,
                       model: str, payload: dict[str, Any]) -> None:
@@ -2204,14 +2237,19 @@ class Executor:
                         truncated: bool = False) -> None:
         state.recorded = True
         usage = state.translator.usage
+        abnormal_finish = _abnormal_finish_reason(state.finish_reason)
         fields: dict[str, Any] = {}
         if truncated:
-            # 只有截断才带 error_type：正常成功保持「无该键」（统计落库为 NULL），
-            # 与历史上成功行的形状一致。
+            # 只有截断/异常结束才带 error_type：正常成功保持「无该键」
+            # （统计落库为 NULL），与历史上成功行的形状一致。
             fields["error_type"] = "truncated_stream"
+        elif abnormal_finish:
+            # 异常 finish_reason：复用受控枚举 upstream_error（影响面限于
+            # 执行器记账，不动前端枚举），按失败落账。
+            fields["error_type"] = "upstream_error"
         self._deps.record(
             username=state.username, provider=provider_id, credential_id=credential_id,
-            model=target.model, ok=not truncated,
+            model=target.model, ok=not (truncated or abnormal_finish),
             **fields,
             **_usage_fields(usage),
             ttfb_ms=state.ttfb_ms(), latency_ms=_elapsed_ms(state.started))
@@ -2605,8 +2643,9 @@ class Executor:
             payload = self._with_stream_usage(payload, provider_id, False)
             payload = self._map_effort(provider_id, payload)
             payload = self._clamp_effort(payload, effort_cap)
-            payload = self._redact_payload(payload, provider_id)
+            payload, restore_table = self._redact_payload(payload, provider_id)
             payload = sanitize_tool_patterns(payload, channel=provider_id or "-")
+            payload = strip_client_hint_fields(payload, channel=provider_id or "-")
             image_error = self._unsupported_image_error(payload, provider_id)
             if image_error is not None:
                 # 非流式：`complete()` 会把它当 400 上抛（与 preflight 同一出口）
@@ -2618,9 +2657,12 @@ class Executor:
             saw_output = False
             # 与 _stream_loop 同理：显式关闭上游流，让节流名额在每次尝试
             # 结束时同步归还，不依赖 GC 的 asyncgen finalize
-            iterator = self._stream_source(
+            source = self._stream_source(
                 provider_id, credential_data, payload, target.model,
-                credential_id).__aiter__()
+                credential_id)
+            if restore_table is not None:
+                source = privacy.restore_stream(source, restore_table)
+            iterator = source.__aiter__()
             # 与 _stream_loop 同理：在途登记 + finally 释放（含超时/断开）
             self._lease(credential_id)
             queued_wait: float | None = None
@@ -2949,7 +2991,7 @@ class Executor:
     def _cache_key(self, request: ChatRequest) -> str | None:
         """当前请求的缓存键；缓存未装配 / 关闭 / 无 Key 归属时返回 None。"""
         cache = self._deps.response_cache
-        if cache is None or not cache.active():
+        if cache is None or not cache.active() or self._privacy_roundtrip():
             return None
         return cache_key(request, get_api_key_id())
 
@@ -3832,6 +3874,9 @@ class _StreamState:
     # 本次尝试是否见过终态事件（FINISH）：正常结束必须见过；没见过说明上游
     # 连接正常关闭但响应不完整（见 `_record_success` 的 truncated 口径）
     saw_finish: bool = False
+    # 本次尝试 FINISH 事件携带的 finish_reason（原始值，按尝试重置）；
+    # `_abnormal_finish_reason` 据此判定异常结束（见 ABNORMAL_FINISH_REASONS）
+    finish_reason: str | None = None
     # 上游自报的模型名（首个带 model 的事件）：只用于「静默替换」观测
     observed_model: str | None = None
     # 本次尝试是否产出过任何非空输出（正文 / 思考 / 工具调用 / 用量）。
@@ -4065,6 +4110,12 @@ def _last_usage(events: list[Event]) -> Usage | None:
     """事件流里最后一个 usage（收尾帧才有真值；与成功路径同一口径）。"""
     return next((event.usage for event in reversed(events)
                  if event.kind is EventKind.USAGE and event.usage is not None), None)
+
+
+def _abnormal_finish_reason(reason: str | None) -> bool:
+    """finish_reason 是否命中异常名单（小写 + 去空白归一化后比较）。"""
+    return (reason is not None
+            and reason.strip().lower() in ABNORMAL_FINISH_REASONS)
 
 
 def _empty_output(event: Event) -> bool:

@@ -59,11 +59,10 @@ class Usage:
 | `DEAD` | session 失效 | 硬禁用 `disabled=1`；额度证据成立时先降级 `CREDIT` |
 | `RESTRICTED` | 风控 `11140` | 账号级 2h 起指数冷却，封顶 7 天；当前请求不再换号 |
 | `OTHER` | 其他 4xx/5xx | 累计，连续 3 次 → 10m |
-| `UPSTREAM_SERVER` | 裸 5xx 无业务码（CodeBuddy 500/502/503） | 零动作：不冷却、不累计，仅换号 |
 | `INVALID` | 请求无效 / 上游无此模型 | 不冷却，跳过该上游；全拒 → 400 |
 | `MODEL` | `429+6004` | 只冷却 `(凭证, 模型)`，10m 起翻倍封顶 2h |
 | `CONCURRENCY` | 并发 / 频率打满 | 只冷却 `(凭证, 模型)`：首枪 60s，同链翻倍，封顶 5m / 30m |
-| `BLOCKED` | `400/404+11102` | `(凭证, 模型)` 负缓存，6h 起翻倍封顶 24h |
+| `BLOCKED` | `400/404+11102/11158/14401` | `(凭证, 模型)` 负缓存，6h 起翻倍封顶 24h |
 | `REQUEST` | `11101/11128/11135` | 零动作：不冷却、不累计，仅换号 |
 | `IMAGE_FORMAT` | `11133` 带图 / 带 tools 形态被拒 | 同 REQUEST，统计独立成 `image_format` |
 | `CONTEXT` | `11115 prompt is too long` | 同 REQUEST，统计独立成类 |
@@ -72,7 +71,7 @@ class Usage:
 | `ENDPOINT` | 端点级限流 `4011` | 零动作（不冷却、不累计），命中即跳过整个渠道 |
 | `QUEUE` | `isQueued` / `RESOURCE_LIMIT` | 等 `retryAfterSeconds` 后原号重开 |
 
-`MODEL_SCOPED_KINDS = {MODEL, BLOCKED, CONCURRENCY}` 只写 `credential_model_cooldowns`；`NO_PENALTY_KINDS = {REQUEST, CONTEXT, IMAGE_FORMAT, NETWORK, UPSTREAM_PROTOCOL, ENDPOINT, UPSTREAM_SERVER}`。账号级冷却出现 → 清该凭证模型级条目。
+`MODEL_SCOPED_KINDS = {MODEL, BLOCKED, CONCURRENCY}` 只写 `credential_model_cooldowns`；`NO_PENALTY_KINDS = {REQUEST, CONTEXT, NETWORK, ENDPOINT}`。账号级冷却出现 → 清该凭证模型级条目。
 
 | 上游信号 | CB | TRAE | Kilo | ErrKind |
 |---|---|---|---|---|
@@ -81,19 +80,19 @@ class Usage:
 | 模型级限流 | 429 + `6004` | 429 + `6004` | 429 / 502/503/504（点名模型） | MODEL |
 | 供应商过载 | 429/5xx + `11134` | — | — | QUEUE |
 | 并发打满 | — | — | — | CONCURRENCY（CodeArts `TM.00001041`） |
-| 无此模型 | 400/404 + `11102` | 400/404 + `11102` | — | BLOCKED |
+| 无此模型 | 400/404 + `11102` / `14401` | 400/404 + `11102` | — | BLOCKED |
 | 请求级错误 | 400 + 11101/11128/11135 | — | 403 | REQUEST |
 | 图片 / tools 形态被拒 | 400 + `11133` | — | — | IMAGE_FORMAT（同 REQUEST 处置） |
 | 工具 schema 拒收 | 400/403 + `11129` | — | — | INVALID |
 | 上下文超限 | 400 + `11115` | — | — | CONTEXT |
 | 限流 / 不存在 | 429 / 404 | 429 / 404 | — | SOFT |
 | 会话失效 | 401/403 | 401 | — | DEAD |
-| 服务端错误 | 5xx（500/502/503 无业务码 → UPSTREAM_SERVER；带码仍 OTHER） | 5xx | 500 | OTHER |
+| 服务端错误 | 5xx | 5xx | 500 | OTHER |
 | 端点级限流 | — | `code:4011`（HTTP 200 流内 / 非 2xx 信封） | — | ENDPOINT |
 | 请求自身无效 | 400 | 400（含 4001） | 400/404/422 | INVALID |
 
 - 回退链未出帧就用尽 → `invalid_request` 改判 400 JSON，含 11128 / 11115 / 11133 / 11135 / 11129 / 4001 语义。
-- **图片 mime 白名单**：CodeBuddy 渠道声明 `image_mime_whitelist`（`image/png`、`image/jpeg`、`image/jpg`、`image/webp`）；出站前遍历 `messages[].content[].image_url` **全部**图片的 data URL mime（多图混合载荷里任意一张违规即拦，不是只看第一张），白名单外直接 400（`unsupported image format 'image/tiff': this upstream only accepts …`），不发上游、不冷却凭证、不换号。不做 tiff→png 转码（上游试过又 revert）。业务码只从 `"code": N` 键值形态提取；`429+6004` 先于 429，`402/14018` 先于状态码兜底。`11158`（套餐不允许）与 `11102` 共用 `MODEL_BLOCKED_CODES`。
+- **图片 mime 白名单**：CodeBuddy 渠道声明 `image_mime_whitelist`（`image/png`、`image/jpeg`、`image/jpg`、`image/webp`）；出站前遍历 `messages[].content[].image_url` **全部**图片的 data URL mime（多图混合载荷里任意一张违规即拦，不是只看第一张），白名单外直接 400（`unsupported image format 'image/tiff': this upstream only accepts …`），不发上游、不冷却凭证、不换号。不做 tiff→png 转码（上游试过又 revert）。业务码只从 `"code": N` 键值形态提取；`429+6004` 先于 429，`402/14018` 先于状态码兜底。`11158`（套餐不允许）、`14401`（模型不存在，出图/视频实测 `ErrModelMissing`）与 `11102` 共用 `MODEL_BLOCKED_CODES`；列表探活同源，按账号 + realm 缓存 6h，过期重探即恢复。
 - **RESTRICTED 拦在 `401/403 → DEAD` 之前**：否则写不可逆 `disabled=1`。`Retry-After` 夹在 `[now + 本次时长, now + 24h]`；窗口内**全部**凭证都命中受限 → 渠道级暂停（`cool_provider`，不写 disabled），时长按渠道分档：默认 24h，raccoon 1h（它的风控是账号级，实测第三个号照常 200）。**QUEUE 不换号**：`pinned` 记住被点名凭证；`QUEUE_MAX_ROUNDS = 3`、单轮封顶 `QUEUE_MAX_WAIT_SECONDS = 60s`；`queueCount == 0` 不等，`null` 是未上报；已出帧不重开 **短冷却原地等**：无立即可用候选、最短剩余冷却 ≤ `SHORT_COOLDOWN_WAIT_SECONDS`（默认 60）时等它到期重取一次；本轮 `tried` 中的号也参与，等到的号先 `tried.discard`。
 - **TLS 中断 → SOFT**：`executor._classify` 与 `httpx.TransportError` 并列兜住 `ssl.SSLError`，不泛化到 `OSError`。上游 `Retry-After` / `Try again in …` 经 `parse_retry_after` 覆盖常量，钳 `[now + 常量, now + 24h]`。**kilo 429 与 502/503/504 → MODEL**；**zen / kilo 401 → INVALID**（无凭证，只表示该模型要付费 key）；**CodeArts `APIG.0602` → SOFT**（判 DEAD 会断自愈路径）。
 - **额度耗尽写成凭据失效 → 分类层仍 DEAD，引擎按新鲜额度证据收口为 CREDIT**：`executor._credit_if_exhausted` 在 `health == -1` 或 `quota_remaining <= 0` 时改判；证据陈旧先 `_probe_quota_now` 复探（`DEAD_QUOTA_PROBE_TTL_SECONDS` 内同号共用）。**内容风控 11128**：`sanitize_channel_markers` 出站替换 `system` / `assistant` 正文与 `tools[].function.description` 里的伪装客户端身份串、大小写不敏感的 DeepSeek Harness 身份声明（`deepseek[-\s]+harness`），并按空行整段摘掉第三方 agent（DSH）文件工具指导段（至少命中一条强特征才动手，强/弱特征段一起摘、保留 persona，摘空则不改；2026-12-16 CN 实测）（`CODEBUDDY_SANITIZE_CHANNEL_MARKERS=false` 关闭）；`tool_calls` / reasoning 不触发。
@@ -317,7 +316,7 @@ WPS 账号 cookie + 一次对话三条请求。凭据接受整段 Cookie / 裸 `
 
 - 端点 `https://copilot.tencent.com`；`POST /v2/chat/completions` **只支持流式**（非流式本地聚合）。头 `Authorization` + `X-User-Id` + `X-Domain` + `X-Enterprise-Id` + `X-Department-Info`（部门名 UTF-8 百分号编码）。设备码认证：`POST /v2/plugin/auth/state?platform=CLI` → 轮询 `POST /v2/plugin/auth/token?state=`；账号切换 `/v2/plugin/login/account`、`/v2/plugin/accounts`。
 - 额度：个人版 `POST /v2/billing/meter/get-user-resource`（`CycleCapacity*Precise`）；企业版 `POST /v2/billing/meter/get-enterprise-user-usage`（`credit` 已用、`limitNum` 总额）。签到 `POST /billing/meter/daily-checkin`。成长中心 `/v2/activity/growth`：只读 `buddy/travel/status|config`、`tasks`、`streak`、`redeem/summary`、`lottery/chances`、`buddy/quota`、`energy`；写入 `claim|depart`、`tasks/accept`、`/tasks/{code}/claim`、`makeup-cards/use`、`redeem`、`lottery/draw`、`buddy/open`。五态 `accept_status`，接单 body 复数数组，`*_granted` 实发。
-- OAuth 路径可能不回填 `account_uid`/`user_id` → 同账号隔离回落 `credential_id`；活跃上报 `POST /v2/report`（默认关），`userId` 缺失回 200 `code:0` 但静默丢弃。错误码：`6004` / `14003` 模型级；`11102` / `11158` 无此模型 / 套餐不允许（负缓存）；`11129` 工具 schema 拒收；`14018` 积分耗尽；`1005` 权益耗尽；`11140` 账号风控；`11101/11115/11128/11133/11135` 请求级（`11133` 统计单列 `image_format`）。裸 HTTP 500/502/503（响应无业务码）归 `UPSTREAM_SERVER`：零冷却、不累计、不调 `note_error`、仅换号；带业务码的 5xx 与流内 ErrServer 保持原分类。`6004` 不给 `Retry-After`，恢复时刻只在 `msg` 正文。
+- OAuth 路径可能不回填 `account_uid`/`user_id` → 同账号隔离回落 `credential_id`；活跃上报 `POST /v2/report`（默认关），`userId` 缺失回 200 `code:0` 但静默丢弃。错误码：`6004` / `14003` 模型级；`11102` / `11158` / `14401` 无此模型 / 套餐不允许（负缓存）；`11129` 工具 schema 拒收；`14018` 积分耗尽；`1005` 权益耗尽；`11140` 账号风控；`11101/11115/11128/11133/11135` 请求级（`11133` 统计单列 `image_format`）。裸 HTTP 500/502/503（响应无业务码）归 `UPSTREAM_SERVER`：零冷却、不累计、不调 `note_error`、仅换号；带业务码的 5xx 与流内 ErrServer 保持原分类。`6004` 不给 `Retry-After`，恢复时刻只在 `msg` 正文。
 - **`11101` 按文案分流**（`events.classify_error_code` 与 HTTP 路径同口径）：带 `unsupported content type` 的是「请求里含上游不支持的内容 part」→ `INVALID`，**首遇即 `_skip_provider` 跳过整条渠道**、不冷却、不累计，最终 400；普通 `11101` + `Unmarshal chat params failed` 仍是 `REQUEST`（换号轮转一次）。此前两者同码，内容类型不支持会把整池号轮一遍再回 503，客户端只能得出「上游都挂了」的错误结论。
 - **出站自称的 CLI 版本可配**：`CLI_VERSION`（国内站，2026-12-15 起 `2.190.0`，随 WorkBuddy Code 5.0）与 `INTL_CLI_VERSION`（国际站 `2.190.0`）是模块默认值，部署侧用 `CODEBUDDY_CLI_VERSION` / `CODEBUDDY_INTL_CLI_VERSION` 覆盖，经 `build_headers(cli_version=…)` → `generate_headers` 只改 `X-IDE-Version` / `X-Client-Version` / `X-Product-Version` / UA 这几个身份头，端点、鉴权与请求体不变；灰度或回退到 `2.107.0` 无需改代码。国内站在有 `conversation_seed` 时按「凭证身份 + seed」稳定派生 `X-Conversation-ID`（UUID v1），无 seed 仍逐请求随机。
 
@@ -414,7 +413,7 @@ ERR_THRESHOLD = 3
 
 **不可续期标记**（`credentials.refreshable`）：NULL = 未判定 / 可续期，1 = 结构性不可续期。派生逻辑在 `db/repo.py::_refreshable_flag`：**只在有到期时间时**判定，凭证 JSON 里 `refresh_token` / `wps_sid` / `access_token` 任一存在即算可续期，否则记 1。三个写入口（`add` / `merge_login_credential` / `save_credential_data`）都重算；读路径对老库 NULL 行按需从密文派生一次。与 `disabled_reason` 那类「刷新令牌已失效」分开：前者结构性、重试无意义，后者票据被消费。
 
-`PRIVACY_RULES`（默认空 = 关）：压缩 / 档位映射之后、发上游之前对请求体副本打码；规则 `url_credentials` / `email` / `cn_mobile` / `private_ip`。只处理 `messages[].content` 文本与 `tools[].function.description`；`request.raw`、`tool_calls.arguments`、JSON Schema 不动。占位符单向、不还原；规则名错误一律忽略。
+`PRIVACY_RULES`（默认空 = 关）：压缩 / 档位映射之后、发上游之前对请求体副本打码；规则 `url_credentials` / `email` / `cn_mobile` / `private_ip`。只处理 `messages[].content` 文本与 `tools[].function.description`；`request.raw`、`tool_calls.arguments`、JSON Schema 不动。规则名错误一律忽略。`PRIVACY_PLACEHOLDER_ROUNDTRIP`（默认关，需同时配置规则）开启后命中替换为 `{{KIND_xxxx}}`，响应 content / reasoning / tool_calls.arguments（含流式跨 chunk）按请求级映射表还原；映射表上限 8192 条，超限回落单向脱敏，开启期间响应缓存禁用。
 
 ## 7. 请求时序（chat completions 主链路）
 

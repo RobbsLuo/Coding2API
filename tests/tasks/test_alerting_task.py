@@ -983,3 +983,58 @@ def test_alert_public_scope_leaves_non_matching_parts_untouched():
     alert = Alert(rule="r", severity=SEVERITY_WARNING, scope="pool",
                   message="x", pii=("someone@example.com",))
     assert alert.public_scope() == "pool"
+
+
+async def test_alert_task_credit_expiring_dedups_and_advances_tier(tmp_path):
+    """同一档位重复评估 / 重启不重发；进入下一档位（新到期 epoch）再推一次。"""
+    now = 1000
+    ladder = [(now + 3600, 100.0), (now + 7200, 50.0)]
+    creds = _StubCredentials(ladders=[
+        {"id": "cred_a", "provider": "codebuddy", "nickname": "主账号",
+         "quota_expiry_ladder": ladder}])
+    task, alerts, db = _task(
+        tmp_path, credentials=creds, now=lambda: now,
+        credit_expiry_window_seconds=lambda: 36 * 3600,
+        silence_minutes=lambda: 30)
+    report = await task.run_once()
+    assert report["fired"] == 2
+    rows = alerts.recent()
+    assert {r["scope"] for r in rows} == {f"cred_a:{now + 3600}",
+                                          f"cred_a:{now + 7200}"}
+    # 同一档位再评估：静默窗内抑制，不重复落库
+    again = await task.run_once()
+    assert again["fired"] == 0 and again["suppressed"] == 2
+    assert len(alerts.recent()) == 2
+
+    # 模拟重启：新 AlertTask 从 alert_events 重建 _active，同档位不再重发
+    restarted, alerts2, db2 = _task(
+        tmp_path, credentials=creds, now=lambda: now,
+        credit_expiry_window_seconds=lambda: 36 * 3600,
+        silence_minutes=lambda: 30)
+    report2 = await restarted.run_once()
+    assert report2["fired"] == 0 and report2["suppressed"] == 2
+    assert len(alerts2.recent()) == 2
+
+    # 进入下一档位：原档位过期、新档位落入窗口 → 新 scope 触发一次
+    later = now + 3600
+    creds._ladders = [
+        {"id": "cred_a", "provider": "codebuddy", "nickname": "主账号",
+         "quota_expiry_ladder": [(later + 7200, 50.0)]}]
+    restarted._now = lambda: later
+    report3 = await restarted.run_once()
+    assert report3["fired"] == 1
+    assert alerts2.recent()[0]["scope"] == f"cred_a:{later + 7200}"
+    db.close()
+    db2.close()
+
+
+async def test_alert_task_credit_expiring_window_off_skips_lookup(tmp_path):
+    class _Exploding(_StubCredentials):
+        def expiry_ladders(self):  # pragma: no cover - 不应被调用
+            raise AssertionError("窗口为 0 时不应查库")
+
+    task, _alerts, db = _task(
+        tmp_path, credentials=_Exploding(),
+        credit_expiry_window_seconds=lambda: 0, now=lambda: 1000)
+    assert (await task.run_once())["evaluated"] == 0
+    db.close()

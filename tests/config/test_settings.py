@@ -17,6 +17,7 @@ def test_settings_defaults_and_admin_set():
     assert s.quota_expiry_window_seconds == EXPIRY_WINDOW_SECONDS
     assert s.quota_expiry_secondary_window_seconds == SECONDARY_EXPIRY_WINDOW_SECONDS
     assert s.is_admin("alice") and not s.is_admin("carol")
+    assert s.privacy_placeholder_roundtrip is False
 
 def test_settings_requires_app_secret():
     from pydantic import ValidationError

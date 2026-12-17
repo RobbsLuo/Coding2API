@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 流式异常 `finish_reason` 不再记成功（COD-272）：上游以 `finish_reason=error` / `network_error`（大小写与空白归一化）结束时，此前只要见过 FINISH 就落 `ok=True`，污染成功率与可用性统计；现在按失败记账（`ok=False` + 受控枚举 `upstream_error`），冷却成本取最小值 S（不冷却凭证、不延长冷却到期时间、不降健康度档位），不新增重试/换号逻辑，`truncated` 与未知 `finish_reason` 口径不变，非流式路径不动。
+
 ### Added
 
 - Responses `custom` 工具桥接：`type:"custom"`（Codex `apply_patch` 等 freeform 工具）展开为单参数 `{input: string}` 的 function，`custom_tool_call` / `custom_tool_call_output` 可入站回放，出口按本请求的 custom 工具名单还原 `custom_tool_call` + `input`（流式补 `response.custom_tool_call_input.delta/.done`，参数畸形时保留原始数据回落 `function_call`）；同时把连续 `reasoning` / assistant 消息 / 工具调用合并成同一条 assistant 回合。此前 custom 工具被跳过、历史 `custom_tool_call` 直接 400，Codex 文件编辑主链路无法多轮。
@@ -37,6 +41,7 @@
 
 ### Fixed
 
+- CodeBuddy 模型不存在业务码 `14401`（出图/视频场景实测 `ErrModelMissing`）并入 `MODEL_BLOCKED_CODES`：与 `11102` / `11158` 共用 `BLOCKED` → `model_not_found` 负缓存（6h 起翻倍封顶 24h）与列表探活剔除（按账号 + realm 隔离、缓存 6h 过期重探恢复）；HTTP 400/404 与流内错误信封同口径，403/429 与相邻码 `144010` 不受影响（COD-274）。
 - 快照日 `-1214` 与 `-1017` 同口径：`deepseek-v4.1-flash-1214` / `-v4-1-flash-1214` / 小浣熊 `sn-deepseek-v4-1-flash-1214` / Zen 展示名 `DeepSeek V4.1 Flash 1214 Free` 都归一到 `deepseek-v4.1-flash`（`MODEL_SYNONYMS` 补两条点号/连字符写法），跨渠道合并成一条对外条目，raw id 不变、旧 id 仍可路由。
 - TRAE 凭证设备号判定收紧为「必须 ASCII 且全为十进制数字」，并给 `int()` 解析套 `try/except ValueError` 兜底：`isdigit()` 对全角 `１２３`、阿拉伯 `٣`、上标 `²`、圈号 `①` 同为 True，此前原样透传进 `X-Device-Id`，httpx 构造请求头即抛 `UnicodeEncodeError`（`²`/`①` 更会在 `int()` 抛未捕获 `ValueError`），聊天请求在发头阶段就崩；现在这些输入与空值、超长数字串走同一分支，按凭证种子 sha256 派生纯 ASCII 十进制设备号，请求不再因设备号构造失败。行为变化：本次同时把登录 `device_id` 改为十进制，旧 hex32 落盘凭证会走 sha256 派生分支，同一账号的设备号在上游眼里会变化（不迁移、不清洗、不强制重登）。
 - 国内站出站 CLI 版本随 WorkBuddy Code 5.0（2026-12-15）升级：`CLI_VERSION` `2.107.0 → 2.190.0`，与官方 npm `@tencent-ai/codebuddy-code` 2.19x 对齐；新增 `CODEBUDDY_CLI_VERSION` / `CODEBUDDY_INTL_CLI_VERSION` 覆盖，灰度或回退旧值无需改代码（已用真实国内站账号单号 canary 200，`reasoning/content/usage/finish` 正常）。仅改身份头 `X-IDE-Version` / `User-Agent`，端点、鉴权、请求体不变。

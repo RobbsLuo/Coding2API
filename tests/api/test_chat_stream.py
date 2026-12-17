@@ -482,6 +482,39 @@ async def test_stream_11102_blocks_account_model_pair(dual_repo):
     assert repo.candidates()[1].model_cooldowns is None
     assert healthy_id != blocked_id
 
+async def test_stream_14401_blocks_account_model_pair(dual_repo):
+    """14401「模型不存在」与 11102 同路径：写 (凭证, 模型) blocked 负缓存，
+    不冷却账号，换号可继续服务。"""
+    repo, db = dual_repo
+    blocked_id = repo.add(provider="codebuddy", credential_data={"bearer_token": "b"})
+    healthy_id = repo.add(provider="codebuddy", credential_data={"bearer_token": "h"})
+    db.connect().execute("UPDATE credentials SET pinned = 1 WHERE id = ?", (blocked_id,))
+    db.connect().commit()
+
+    class P:
+        id = "codebuddy"
+
+        async def stream_chat(self, cred, _payload, _model):
+            if cred["bearer_token"] == "b":
+                yield Event(kind=EventKind.ERROR, error_code=14401,
+                            error_message="model not found",
+                            error_kind=ErrKind.BLOCKED)
+                return
+            yield Event(kind=EventKind.CONTENT, content="ok")
+            yield Event(kind=EventKind.FINISH, finish_reason="stop")
+
+    executor = Executor(ExecutorDeps(
+        providers={"codebuddy": P()}, credentials=repo,
+        scheduler=Scheduler(), default_model="glm-5.2"))
+    frames = [f async for f in executor.stream(_request(), username="u")]
+    assert any(b"ok" in f for f in frames)
+    assert _model_cooldown_rows(db) == [(blocked_id, "glm-5.2", 1, "blocked")]
+    account = db.connect().execute(
+        "SELECT cooling_until, err_count FROM credentials WHERE id = ?",
+        (blocked_id,)).fetchone()
+    assert tuple(account) == (None, 0)
+    assert healthy_id != blocked_id
+
 async def test_stream_11101_request_error_does_not_touch_credential(dual_repo):
     """请求级错误（11101 请求体坏）：不冷却、不累计，但仍换号重试。
 

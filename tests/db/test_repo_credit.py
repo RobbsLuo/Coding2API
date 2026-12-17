@@ -412,3 +412,27 @@ def test_login_secret_flag_follows_credential_data(tmp_path):
                                               "password": "Abcd123456"})
     assert {r["id"]: r for r in credentials.list_all()}[half]["login_secret"] == 1
     db.close()
+
+
+def test_expiry_ladders_reads_ladder_and_skips_disabled(tmp_path):
+    db = Database(tmp_path / "t.sqlite3")
+    apply_schema(db.connect())
+    credentials = CredentialRepository(db, CredentialCipher(SECRET))
+    now = int(time.time())
+    cid = credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"},
+                          now=now)
+    end = now + 3600
+    credentials.save_quota(cid, Quota(
+        remaining=100.0, total=100.0, expiry_ladder=[(end, 100.0)], probed_at=now))
+    bare = credentials.add(provider="trae", credential_data={"accessToken": "t"},
+                           now=now)
+    rows = credentials.expiry_ladders()
+    by_id = {row["id"]: row for row in rows}
+    assert by_id[cid]["provider"] == "codebuddy"
+    assert by_id[cid]["quota_expiry_ladder"] == [(end, 100.0)]
+    assert by_id[bare]["quota_expiry_ladder"] is None
+    assert by_id[bare]["nickname"] == ""
+    # 硬禁用凭证不参与到期告警
+    credentials.mark_relogin_required(bare, "session expired")
+    assert all(row["id"] != bare for row in credentials.expiry_ladders())
+    db.close()

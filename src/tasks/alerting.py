@@ -11,6 +11,8 @@
 5. **单 Key 用量暴涨**：统计窗内某把 Key 的 token 总量越过阈值（泄露/共用信号）。
 6. **非工作时段请求**：工作时间区间之外的请求数达到最小样本。
 7. **预算分层**：当月成本达到预算的 50/80/95/100% 档；只报最高档，100% 为 critical。
+8. **积分/额度包到期**：`quota_expiry_ladder` 中仍在 `quota_expiry_window_seconds`
+   窗口内且剩余 > 0 的额度，按 `(凭证, 到期档位)` 聚合；已过期 / 剩余为 0 跳过。
 
 投递（用户选的「Webhook + 站内」）：
 - **站内**：每条命中落 `alert_events`，管理台「站内告警记录」回看（重启不丢）。
@@ -266,6 +268,9 @@ def evaluate_alerts(
     dead_channels: list[dict[str, Any]] | None = None,
     checkin_failures: list[dict[str, Any]] | None = None,
     checkin_fail_min_streak: int = 0,
+    credit_expiries: list[dict[str, Any]] | None = None,
+    credit_expiry_window_seconds: int = 0,
+    now: int = 0,
 ) -> list[Alert]:
     """按四类规则把信号快照判成告警列表（纯函数，不碰 IO）。
 
@@ -284,6 +289,8 @@ def evaluate_alerts(
     - `dead_channels`：窗口内零成功的渠道（调用方已按最小样本过滤）。
     - `checkin_failures`：签到连续失败凭证（调用方已按最小连续轮数过滤，
       纯函数再按 `checkin_fail_min_streak` 兜一次，0 = 关闭）。
+    - `credit_expiries`：`[{id, provider, nickname, quota_expiry_ladder}]`，
+      直接读凭证的到期阶梯；窗口 ≤ 0 或阶梯为空时静默跳过该规则。
     """
     alerts: list[Alert] = []
 
@@ -431,6 +438,42 @@ def evaluate_alerts(
             pii=(nickname,) if nickname else (),
         ))
 
+    # 积分/额度包到期：只报窗口内仍有效且剩余 > 0 的条目；按 (凭证, 到期档位)
+    # 聚合成一条，scope 带到期 epoch，使持久化去重键随档位变化（进入下一档
+    # 位才再次推送，重启后从 alert_events 重建同一键不重发）。
+    if credit_expiry_window_seconds > 0:
+        deadline = now + credit_expiry_window_seconds
+        for row in credit_expiries or ():
+            ladder = row.get("quota_expiry_ladder")
+            if not ladder:
+                continue
+            credential_id = str(row.get("id") or "")
+            nickname = str(row.get("nickname") or "")
+            provider = str(row.get("provider") or "")
+            tiers: dict[int, list[tuple[int, float]]] = {}
+            for expiring_at, amount in ladder:
+                if amount <= 0 or not (now < expiring_at <= deadline):
+                    continue
+                tiers.setdefault(int(expiring_at), []).append(
+                    (int(expiring_at), float(amount)))
+            for tier, entries in sorted(tiers.items()):
+                remaining = sum(amount for _at, amount in entries)
+                label = nickname or credential_id
+                when = time.strftime("%Y-%m-%d %H:%M", time.localtime(tier))
+                alerts.append(Alert(
+                    rule="credit_expiring", severity=SEVERITY_WARNING,
+                    scope=f"{credential_id}:{tier}",
+                    message=(f"凭证「{label}」有 {remaining:g} 积分/额度"
+                             f"将在 {when} 到期"),
+                    detail={"credential_id": credential_id,
+                            "provider": provider, "nickname": nickname,
+                            "expires_at": tier, "expiring_at": tier,
+                            "remaining": round(remaining, 6),
+                            "entries": [{"expires_at": at, "remaining": amount}
+                                        for at, amount in entries]},
+                    pii=(nickname,) if nickname else (),
+                ))
+
     return alerts
 
 
@@ -463,6 +506,7 @@ class AlertTask:
         pool_ready_min: Callable[[], int] = lambda: 1,
         task_failures: Callable[[], int] = lambda: 3,
         token_expiry_hours: Callable[[], int] = lambda: 24,
+        credit_expiry_window_seconds: Callable[[], int] = lambda: 36 * 3600,
         error_rate_threshold: Callable[[], float] = lambda: 0.5,
         error_rate_min_requests: Callable[[], int] = lambda: 20,
         error_rate_window_minutes: Callable[[], int] = lambda: 15,
@@ -496,6 +540,7 @@ class AlertTask:
         self._pool_ready_min = pool_ready_min
         self._task_failures = task_failures
         self._token_expiry_hours = token_expiry_hours
+        self._credit_expiry_window_seconds = credit_expiry_window_seconds
         self._error_rate_threshold = error_rate_threshold
         self._error_rate_min_requests = error_rate_min_requests
         self._error_rate_window_minutes = error_rate_window_minutes
@@ -578,6 +623,9 @@ class AlertTask:
         budget_cny = max(0.0, self._budget_cny())
         budget_spent = (self._stats.window_cost(since=month_start(now))[0]
                         if budget_cny > 0 else 0.0)
+        credit_window = max(0, self._credit_expiry_window_seconds())
+        credit_expiries = (self._credentials.expiry_ladders()
+                           if credit_window > 0 else [])
         alerts = evaluate_alerts(
             pool=self._credentials.pool_counts(now),
             pool_ready_min=self._pool_ready_min(),
@@ -597,6 +645,9 @@ class AlertTask:
             dead_channels=dead_channels,
             checkin_failures=checkin_failures,
             checkin_fail_min_streak=fail_min_streak,
+            credit_expiries=credit_expiries,
+            credit_expiry_window_seconds=credit_window,
+            now=now,
         )
         return await self._dispatch(alerts, now)
 

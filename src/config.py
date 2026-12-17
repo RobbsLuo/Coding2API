@@ -763,6 +763,11 @@ class Settings(BaseSettings):
     # 的 messages 正文与 tools 描述，`request.raw` 与 `tool_calls` 参数不动；
     # 占位符单向、不做还原。实现见 `engine/privacy.py`。可热更。
     privacy_rules: str = ""
+    # 出站脱敏占位符往返（默认 False，需同时配置 privacy_rules）：开启后命中
+    # 替换为 `{{KIND_xxxx}}`，响应的 content / reasoning / tool_calls.arguments
+    # （含流式跨 chunk）按请求级映射表还原原值；映射表上限 8192 条，超限回落
+    # 单向脱敏文案。实现见 `engine/privacy.py`。
+    privacy_placeholder_roundtrip: bool = False
     # 精确响应缓存（`engine/response_cache.py`）：**默认关闭**。开启后同一
     # API Key + 同模型 + 同请求体（忽略 stream 开关）在首帧前直接返回上次的
     # 事件序列，不触达上游；命中记 `cache_hit` 且不落 token/成本（上游没被
