@@ -42,6 +42,8 @@
 
 ### Fixed
 
+- TRAE 凭证被误标「不可续期」（issue #291）：`_refreshable_flag` 只认 snake_case `refresh_token`，而 TRAE 落库用驼峰 `refreshToken`，带刷新凭据的号被写成 `refreshable=1`，管理台误显示「不可续期」（只影响显示，实际刷新链路读的也是驼峰，续期不受影响）。现在判定并集补 `refreshToken` 与 Copilot 的长期宿主凭据 `github_token`（仍**不认**驼峰 `accessToken`：bearer-only 手工 token 也有它，加了会把真·不可续期误判成可续期）；启动时的 `backfill_refreshable` 会把历史误标成 1、但明文其实带刷新凭据的行清回 NULL。
+
 - CodeBuddy 模型不存在业务码 `14401`（出图/视频场景实测 `ErrModelMissing`）并入 `MODEL_BLOCKED_CODES`：与 `11102` / `11158` 共用 `BLOCKED` → `model_not_found` 负缓存（6h 起翻倍封顶 24h）与列表探活剔除（按账号 + realm 隔离、缓存 6h 过期重探恢复）；HTTP 400/404 与流内错误信封同口径，403/429 与相邻码 `144010` 不受影响（COD-274）。
 - 快照日 `-1214` 与 `-1017` 同口径：`deepseek-v4.1-flash-1214` / `-v4-1-flash-1214` / 小浣熊 `sn-deepseek-v4-1-flash-1214` / Zen 展示名 `DeepSeek V4.1 Flash 1214 Free` 都归一到 `deepseek-v4.1-flash`（`MODEL_SYNONYMS` 补两条点号/连字符写法），跨渠道合并成一条对外条目，raw id 不变、旧 id 仍可路由。
 - TRAE 凭证设备号判定收紧为「必须 ASCII 且全为十进制数字」，并给 `int()` 解析套 `try/except ValueError` 兜底：`isdigit()` 对全角 `１２３`、阿拉伯 `٣`、上标 `²`、圈号 `①` 同为 True，此前原样透传进 `X-Device-Id`，httpx 构造请求头即抛 `UnicodeEncodeError`（`²`/`①` 更会在 `int()` 抛未捕获 `ValueError`），聊天请求在发头阶段就崩；现在这些输入与空值、超长数字串走同一分支，按凭证种子 sha256 派生纯 ASCII 十进制设备号，请求不再因设备号构造失败。行为变化：本次同时把登录 `device_id` 改为十进制，旧 hex32 落盘凭证会走 sha256 派生分支，同一账号的设备号在上游眼里会变化（不迁移、不清洗、不强制重登）。

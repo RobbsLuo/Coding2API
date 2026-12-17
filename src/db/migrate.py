@@ -356,16 +356,23 @@ def apply_schema(conn) -> None:
 
 
 def backfill_refreshable(conn, cipher) -> None:
-    """v42 老库 `refreshable` 回填（幂等，随启动执行一次）。
+    """`refreshable` 维护（幂等，随启动执行）：补漏判 + 纠正历史误标。
 
-    v42 只补列不判定，而派生触发器（`repo._resolve_token_facts`）只认
-    `token_expires_at IS NULL`：升级前就已写回 token 两列的行永远不会再被派生，
-    「不可续期」标记就此永久丢失，写路径也都与新列同时写、不会自我修复。
+    两件事：
 
-    **必须解密才能判定**：有刷新凭据（可续期）与结构性不可续期在列上都表现为
-    NULL，纯 SQL 条件会把可续期的 OAuth 行全部误标成「不可续期」。所以只补
-    派生结果为 1 的行；可续期行保持 NULL（与新库写路径一致），解不开的行不写、
-    留待下次启动重试。`WHERE ... refreshable IS NULL` 自带条件，重复执行结果一致。
+    1. **v42 老库回填**：v42 只补列不判定，而派生触发器（`repo._token_facts`）
+       只认 `token_expires_at IS NULL`：升级前就已写回 token 两列的行永远不会再
+       被派生，「不可续期」标记就此永久丢失。**必须解密才能判定**：有刷新凭据
+       （可续期）与结构性不可续期在列上都表现为 NULL，纯 SQL 条件会把可续期的
+       OAuth 行全部误标。所以只补派生结果为 1 的行，可续期行保持 NULL。
+    2. **纠正历史误标**：`_refreshable_flag` 早期只认 snake_case
+       `refresh_token`，TRAE 落库用驼峰 `refreshToken`，导入时被误写成 1
+       （issue #291，纯显示问题）。已写成 1 的行不会再被上面的 NULL 分支覆盖，
+       这里按当前明文重算：证明可续期（派生 None）才清回 NULL；派生仍是 1 的
+       （bearer-only 等真·不可续期）保持不动。只降不升，不会制造假「可续期」。
+
+    两种情况都只写派生列：解不开的密文不写、留待下次启动重试；UPDATE 带
+    `data_enc` / `refreshable` 条件，避免覆盖并发刷新刚写回的新值。
     """
     # 延迟导入：repo 依赖较重（调度 / 上游），而本模块被建用户脚本直接引用。
     from .repo import _legacy_token_facts
@@ -380,4 +387,16 @@ def backfill_refreshable(conn, cipher) -> None:
         conn.execute(
             "UPDATE credentials SET refreshable = ?"
             " WHERE id = ? AND refreshable IS NULL", (facts[2], credential_id))
+    # 历史误标：已写成 1 但明文其实带刷新凭据 → 清回 NULL（Unknown）。
+    mislabeled = conn.execute(
+        "SELECT id, data_enc FROM credentials "
+        "WHERE refreshable = 1").fetchall()
+    for credential_id, data_enc in mislabeled:
+        facts = _legacy_token_facts(data_enc, cipher)
+        if facts is None or facts[2] is not None:
+            continue
+        conn.execute(
+            "UPDATE credentials SET refreshable = NULL"
+            " WHERE id = ? AND refreshable = 1 AND data_enc = ?",
+            (credential_id, data_enc))
     conn.commit()

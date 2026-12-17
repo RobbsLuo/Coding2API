@@ -601,3 +601,49 @@ def test_backfill_refreshable_marks_legacy_rows_only(tmp_path):
     assert _columns(db, renewable, ("refreshable",)) == {"refreshable": None}
     assert _columns(db, decided, ("refreshable",)) == {"refreshable": 7}
     db.close()
+
+
+def test_backfill_refreshable_repairs_mislabeled_trae_rows(tmp_path):
+    """issue #291：历史误标成 1 的 TRAE 行（驼峰 refreshToken）清回 NULL。
+
+    `refreshable=1` 只由 `_refreshable_flag` 派生。早期它只认 snake_case，
+    TRAE 的驼峰 `refreshToken` 取不到 → 被写成 1（纯显示误报）。已写成 1 的
+    行不会再被「补 NULL」分支覆盖，故这里按明文重算纠正。
+    """
+    from src.db.migrate import backfill_refreshable
+
+    db = Database(tmp_path / "t.sqlite3")
+    apply_schema(db.connect())
+    cipher = CredentialCipher(SECRET)
+    credentials = CredentialRepository(db, cipher)
+    now = int(time.time())
+    trae = credentials.add(
+        provider="trae",
+        credential_data={"accessToken": _jwt(now + 3600, iat=now),
+                         "refreshToken": "r"}, now=now)
+    bearer_only = credentials.add(
+        provider="trae",
+        credential_data={"accessToken": _jwt(now + 3600, iat=now)}, now=now)
+    broken = credentials.add(provider="trae",
+                             credential_data={"accessToken": "t",
+                                              "expires_at": now + 3600}, now=now)
+    # 模拟 bug：带刷新凭据的行在修复前被错写成 1
+    db.connect().execute("UPDATE credentials SET refreshable = 1 WHERE id = ?",
+                         (trae,))
+    db.connect().execute(
+        "UPDATE credentials SET data_enc = ? WHERE id = ?",
+        (b"not-a-fernet-token", broken))
+    db.connect().commit()
+
+    backfill_refreshable(db.connect(), cipher)
+    # 误标行被纠正为 NULL（可续期）；真·bearer-only 保持 1
+    assert _columns(db, trae, ("refreshable",)) == {"refreshable": None}
+    assert _columns(db, bearer_only, ("refreshable",)) == {"refreshable": 1}
+    # 坏密文不写、留待重试（保持原值，不因解不开而清掉）
+    assert _columns(db, broken, ("refreshable",)) == {"refreshable": 1}
+
+    # 幂等：再跑一次结果一致
+    backfill_refreshable(db.connect(), cipher)
+    assert _columns(db, trae, ("refreshable",)) == {"refreshable": None}
+    assert _columns(db, bearer_only, ("refreshable",)) == {"refreshable": 1}
+    db.close()
