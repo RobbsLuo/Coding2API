@@ -139,10 +139,16 @@ def _refreshable_flag(credential_data: dict[str, Any]) -> int | None:
     （CodeBuddy 既有 OAuth 登录也有手工粘贴的 bearer-only token；灵犀 / 小浣熊
     是 Cookie 会话）。凭据字段名各渠道不同，这里用**任一出现即算有**的并集：
 
-    - OAuth 系（CodeBuddy / TRAE / Qoder / CodeArts / OfficeAce）：`refresh_token`
-    - 网页 Cookie 会话（灵犀 `wps_sid`、小浣熊 `access_token`）：两者本身就是
-      长期会话凭据，由上游会话续命，不存在「续期」这一步 → 也算可续期
+    - OAuth 系（CodeBuddy / TRAE / Qoder / CodeArts / OfficeAce / Qwen /
+      MiniMax）：`refresh_token`；TRAE 落库用驼峰 `refreshToken`
+      （`TraeCredential.to_dict()`），漏掉它会把带刷新凭据的 TRAE 号误标
+    - 长期宿主凭据：Copilot 的 `github_token`（现换短期 Copilot token）、
+      灵犀 `wps_sid`、小浣熊 `access_token`——三者本身就是长期会话凭据，
+      由上游会话续命，不存在「续期」这一步 → 也算可续期
     - 无凭证渠道（zen / kilo 虚拟凭证）：结构上无到期概念
+
+    **不认驼峰 `accessToken`**：bearer-only 的手工 token 也有它，加了会把真·
+    不可续期的凭证误判成可续期，掩盖问题。
 
     因此**只在「有到期时间、却一个刷新凭据都没有」时**判不可续期。这样
     bearer-only 的手工 token（有 `exp` 但无 `refresh_token`）会被标出来，
@@ -152,7 +158,8 @@ def _refreshable_flag(credential_data: dict[str, Any]) -> int | None:
     issued_at, expires_at = credential_token_times(credential_data)
     if expires_at <= 0:
         return None
-    for key in ("refresh_token", "wps_sid", "access_token"):
+    for key in ("refresh_token", "refreshToken", "github_token",
+                "wps_sid", "access_token"):
         value = credential_data.get(key)
         if isinstance(value, str) and value.strip():
             return None

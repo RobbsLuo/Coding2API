@@ -412,7 +412,7 @@ ERR_THRESHOLD = 3
 
 **全站 IP 黑名单**（`BLOCKED_IPS`，可热更）：`webapp/security.py` 在 Host 校验之后、`call_next` 之前判定，命中回 403 `ip_blocked`。来源 IP 走与限流 / 审计同一解析口径（受信反代取 XFF 最后条目），否则反代部署下黑名单会退化成「挡代理 IP」。与 API Key 的 `allowed_ips` 是**两层独立策略**：白名单 `ip_allowed` 空 = 放行、无法归因 fail closed；黑名单 `ip_blocked` 空 = 不命中、无法归因 **fail open**（运营工具，不是安全边界；一条脏数据不该挡全站）。
 
-**不可续期标记**（`credentials.refreshable`）：NULL = 未判定 / 可续期，1 = 结构性不可续期。派生逻辑在 `db/repo.py::_refreshable_flag`：**只在有到期时间时**判定，凭证 JSON 里 `refresh_token` / `wps_sid` / `access_token` 任一存在即算可续期，否则记 1。三个写入口（`add` / `merge_login_credential` / `save_credential_data`）都重算；读路径对老库 NULL 行按需从密文派生一次。与 `disabled_reason` 那类「刷新令牌已失效」分开：前者结构性、重试无意义，后者票据被消费。
+**不可续期标记**（`credentials.refreshable`）：NULL = 未判定 / 可续期，1 = 结构性不可续期。派生逻辑在 `db/repo.py::_refreshable_flag`：**只在有到期时间时**判定，凭证 JSON 里 `refresh_token` / 驼峰 `refreshToken` / `github_token` / `wps_sid` / `access_token` 任一存在即算可续期（**不认**驼峰 `accessToken`，bearer-only 手工 token 也有它），否则记 1。三个写入口（`add` / `merge_login_credential` / `save_credential_data`）都重算；读路径对老库 NULL 行按需从密文派生一次。启动时的 `migrate.backfill_refreshable` 还会纠正历史误标（早期只认 snake_case，TRAE 驼峰 `refreshToken` 被误写成 1）。与 `disabled_reason` 那类「刷新令牌已失效」分开：前者结构性、重试无意义，后者票据被消费。
 
 `PRIVACY_RULES`（默认空 = 关）：压缩 / 档位映射之后、发上游之前对请求体副本打码；规则 `url_credentials` / `email` / `cn_mobile` / `private_ip`。只处理 `messages[].content` 文本与 `tools[].function.description`；`request.raw`、`tool_calls.arguments`、JSON Schema 不动。规则名错误一律忽略。`PRIVACY_PLACEHOLDER_ROUNDTRIP`（默认关，需同时配置规则）开启后命中替换为 `{{KIND_xxxx}}`，响应 content / reasoning / tool_calls.arguments（含流式跨 chunk）按请求级映射表还原；映射表上限 8192 条，超限回落单向脱敏，开启期间响应缓存禁用。
 

@@ -348,6 +348,50 @@ def test_refreshable_cookie_session_counts_as_renewable(repo):
         assert row["refreshable"] is None, provider
 
 
+def test_refreshable_trae_camel_case_refresh_token(repo):
+    """TRAE 落库用驼峰 refreshToken（issue #291）：有它 = 可续期（None）。
+
+    只认 snake_case 时会被误标成 1，前端显示「不可续期」；这是纯显示误报，
+    实际刷新链路读的也是驼峰，所以误标不阻碍续期。
+    """
+    credentials, _db = repo
+    credential_id = credentials.add(
+        provider="trae",
+        credential_data={"accessToken": "a", "refreshToken": "r",
+                         "expiresAt": 2_000_000_000})
+    row = next(item for item in credentials.list_all() if item["id"] == credential_id)
+    assert row["refreshable"] is None
+
+
+def test_refreshable_trae_bearer_only_still_flagged(repo):
+    """不认驼峰 accessToken：bearer-only 手工 token（无 refreshToken）仍标 1。
+
+    把 accessToken 也算「刷新凭据」会把真·不可续期的号误判成可续期，掩盖问题。
+    """
+    credentials, _db = repo
+    credential_id = credentials.add(
+        provider="trae",
+        credential_data={"accessToken": "a", "expiresAt": 2_000_000_000})
+    row = next(item for item in credentials.list_all() if item["id"] == credential_id)
+    assert row["refreshable"] == 1
+
+
+def test_refreshable_copilot_github_token_counts_as_renewable(repo):
+    """Copilot 的 github_token 是长期宿主凭据，可现换短期 Copilot token。"""
+    credentials, _db = repo
+    good = credentials.add(
+        provider="copilot",
+        credential_data={"github_token": "gho_x", "copilot_token": "c",
+                         "expires_at": 2_000_000_000})
+    short_only = credentials.add(
+        provider="copilot",
+        credential_data={"copilot_token": "c", "expires_at": 2_000_000_000})
+    rows = {row["id"]: row for row in credentials.list_all()}
+    assert rows[good]["refreshable"] is None
+    # 只有短期票、没有 github_token：换不出来，仍标不可续期
+    assert rows[short_only]["refreshable"] == 1
+
+
 def test_refreshable_derived_on_save_credential_data(repo):
     """刷新/登录写回时重算：换成可续期凭据后标记必须清掉。"""
     credentials, _db = repo
