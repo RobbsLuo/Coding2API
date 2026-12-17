@@ -91,6 +91,9 @@ def test_preflight_allowed_origin(cors):
     assert "content-type" in allow_headers
     assert response.headers["access-control-max-age"] == "600"
     assert response.headers["vary"] == "Origin"
+    # 不发 Allow-Credentials：跨源只支持 /v1/* 的 Bearer / X-Api-Key，
+    # 管理台 Cookie 鉴权仅同源（见 config.py:138 口径）。
+    assert "access-control-allow-credentials" not in response.headers
 
 
 def test_preflight_needs_request_method_header(cors):
@@ -108,6 +111,7 @@ def test_actual_request_gets_origin_header(cors):
     )
     assert response.status_code == 401
     assert response.headers["access-control-allow-origin"] == ALLOWED
+    assert "access-control-allow-credentials" not in response.headers
 
 
 def test_success_response_gets_origin_header(cors):
@@ -115,6 +119,7 @@ def test_success_response_gets_origin_header(cors):
     response = cors.get("/health", headers={"Origin": ALLOWED})
     assert response.status_code == 200
     assert response.headers["access-control-allow-origin"] == ALLOWED
+    assert "access-control-allow-credentials" not in response.headers
 
 
 def test_body_limit_413_gets_origin_header(cors):

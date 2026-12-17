@@ -135,7 +135,10 @@ class Settings(BaseSettings):
     # 一致（不带任何 `Access-Control-Allow-Origin`）。非空时只对**精确命中**的
     # 来源回显该 Origin（不使用 `*`：通配与带凭证的请求冲突，也会把管理台
     # 暴露给任意网页）。不支持子域通配，需要子域就逐条列出。
-    # 由 `webapp.security.cors_middleware` 消费，覆盖 `/v1/*` 与管理台 API。
+    # 由 `webapp.security.cors_middleware` 消费：**仅覆盖 `/v1/*`**，认证方式限
+    # `Authorization: Bearer` 与 `X-Api-Key`。管理台 API（`/api/*`）只支持同源
+    # 访问——不发 `Access-Control-Allow-Credentials`，跨源带 Cookie 的 fetch 会被
+    # 浏览器拦下。
     cors_allow_origins: str = ""
 
     # 是否把「TRUST_PROXY=true 但 TRUSTED_PROXIES 为空」当成启动失败。
