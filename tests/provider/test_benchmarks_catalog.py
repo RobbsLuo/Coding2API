@@ -172,10 +172,8 @@ def test_benchmark_table_floating_alias_takes_newest_snapshot():
     floating = table["deepseek-v4.1-flash"]
     assert floating["intelligence_index"] == 39.5
     assert floating["source_model"] == "deepseek/deepseek-v4.1-flash-1017"
-    # 显式快照 id 仍用自己的分（用户点名要的就是它）
-    explicit = table["deepseek-v4.1-flash-1017"]
-    assert explicit["intelligence_index"] == 39.5
-    assert explicit["source_model"] == "deepseek/deepseek-v4.1-flash-1017"
+    # 快照尾缀不是身份：显式快照 id 与浮动别名归一成同一键（与 1214 同口径）
+    assert "deepseek-v4.1-flash-1017" not in table
 
 def test_benchmark_table_floating_alias_keeps_newest_regardless_of_order():
     """最新快照先出现时结果不变（不依赖上游数组顺序）。"""

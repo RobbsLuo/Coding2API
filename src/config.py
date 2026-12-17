@@ -584,8 +584,9 @@ class Settings(BaseSettings):
     #   4. 渠道侧测试号与区域/日期快照代号（同一模型已有主名，留着只会让用户
     #      选中另一个价位）：deepseek-v4.1-flash-0930 / -bnt、glm-5.3-test /
     #      -zx、kimi-k3-test-1009 / -1019。**逐条登记，不用通用剥日期 / 剥区域
-    #      尾缀**——`deepseek-v4.1-flash-1017` 是另一个价位的快照，仍在售。
-    # 刻意不加的：deepseek-v4.1-flash（含 -1017 / -sg）/ kimi-k3.1-pro /
+    #      尾缀**；`-1017` 快照则经 `MODEL_SYNONYMS` 显式登记归一到 `deepseek-v4.1-flash`
+#      （不再作为独立对外条目，也不在此黑名单里）。
+    # 刻意不加的：deepseek-v4.1-flash（含 -sg）/ kimi-k3.1-pro /
     #   glm-5.3*（含 flashx）/ mimo-v2.6* / qwen3.8-max / qwen3.8-flash /
     #   openpangu-2.0-* / gpt-6-* / grok-4.7 / gemini-3.8-flash（在售）。
     #   `qwen3.8-flash`（Qoder qfmodel）2026-10-27 实测 chat 成功（63→117 token），
