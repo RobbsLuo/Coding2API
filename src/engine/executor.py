@@ -562,7 +562,10 @@ class ExecutorDeps:
         try:
             self.stats.record(**fields)
         except Exception as error:  # noqa: BLE001
-            logger.warning("usage stats write failed: %s", error)
+            # 高并发写锁竞争（issue #305）下用量会静默丢失：告警带上凭证与
+            # 异常类型，排障时才能从日志区分 `database is locked` 等具体原因。
+            logger.warning("usage stats write failed (credential=%s, error=%s): %s",
+                           fields.get("credential_id"), type(error).__name__, error)
 
 
 @dataclass(slots=True)

@@ -14,6 +14,14 @@ from pathlib import Path
 
 from ..security.private_files import secure_dir, secure_file
 
+#: 等锁上限（毫秒）：与 `db/backup.py` 的 `VACUUM INTO` 对齐取 30s。
+#:
+#: 此前是 5s：高并发收尾时 `save_success` / `record` / retention 批量 purge /
+#: 后台任务会同时抢同一把 SQLite 写锁，只要有一个写者持锁稍久，其余写者就
+#: 撞 `busy_timeout` 抛 `database is locked`（issue #305）。放宽超时能大幅
+#: 降低撞车概率（不根治；全进程单写者队列是后续方案）。
+BUSY_TIMEOUT_MS = 30000
+
 PRAGMAS = (
     "PRAGMA journal_mode = WAL",
     # WAL 下的官方推荐档位（SQLite 文档：WAL 模式下 NORMAL 不会损坏库）。
@@ -23,14 +31,14 @@ PRAGMAS = (
     # 统计是旁路数据，这个取舍是划算的；凭证/配额等强一致写入走的是同样的
     # 连接，但它们本身也是「提交即认为成功」的语义，不会读到半写状态。
     "PRAGMA synchronous = NORMAL",
-    "PRAGMA busy_timeout = 5000",
+    f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}",
     "PRAGMA foreign_keys = ON",
 )
 
 #: 只读连接的 pragma 子集：不设 `journal_mode`（那会**持久改写库头**并建
 #: `-wal`/`-shm`），只保证等锁与查询语义与读写连接一致。
 READ_ONLY_PRAGMAS = (
-    "PRAGMA busy_timeout = 5000",
+    f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}",
     "PRAGMA foreign_keys = ON",
 )
 

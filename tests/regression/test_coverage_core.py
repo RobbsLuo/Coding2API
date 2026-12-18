@@ -106,7 +106,7 @@ def test_load_settings_explicit_env_dict():
 def test_database_applies_pragmas(db):
     conn = db.connect()
     assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
-    assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+    assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 30000
     assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
 
 

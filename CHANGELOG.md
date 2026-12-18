@@ -16,6 +16,7 @@
 
 - 远程 / NAS 部署 TRAE 登录回调被改写成 LAN IP（#300）：新增可选配置 `OAUTH_CALLBACK_BASE`，设置后 `resolve_public_callback_url()` 无条件用它作回调基址并**无视请求 Host**，解决 TRAE 授权页硬性要求回调 host 为字面量 `127.0.0.1`、LAN IP 一律「网络错误」的问题；留空完全兼容旧行为（基址为回环而请求来自 LAN host 时仍改写为请求 origin）。配合内置粘贴回调，远程部署无需端口转发。
 - 签到失败分支同样提示「计数重置仅本进程生效」（#299）：多 worker / 独立签到进程部署下，管理台「立即签到」只清得掉本进程的计数；此前只有成功/已签分支带这条说明，失败（如「今日自动领取尝试次数已用完」）时操作者只看到「点了没用」而无线索。现在单条与批量签到的失败提示都按后端下发的 `scope: process_local` 追加「本次仅重置了当前进程的计数；如签到运行在独立 worker，需重启该 worker 才生效」，未调重置钩子（`scope` 为 null）的渠道不弹此提示。跨进程计数共享仍为后续议题，不在本次范围。
+- 高并发收尾写锁竞争缓解（#305）：主连接与只读连接的 `PRAGMA busy_timeout` 从 5s 放宽到 30s（`src/db/conn.py` 的 `BUSY_TIMEOUT_MS`，与 `db/backup.py` 的 `VACUUM INTO` 对齐），降低 `save_success` / 统计写入 / 后台任务同时抢 SQLite 写锁时撞 `database is locked` 的概率；`usage stats write failed` 告警补上 `credential_id` 与异常类型。本期只做快速缓解，不改写入并发模型，全进程单写者队列作为后续方案。
 - 流式异常 `finish_reason` 不再记成功（COD-272）：上游以 `finish_reason=error` / `network_error`（大小写与空白归一化）结束时，此前只要见过 FINISH 就落 `ok=True`，污染成功率与可用性统计；现在按失败记账（`ok=False` + 受控枚举 `upstream_error`），冷却成本取最小值 S（不冷却凭证、不延长冷却到期时间、不降健康度档位），不新增重试/换号逻辑，`truncated` 与未知 `finish_reason` 口径不变，非流式路径不动。
 - CodeBuddy 裸 5xx 归 `UPSTREAM_SERVER`（COD-271）：CodeBuddy 返回裸 HTTP 500/502/503（响应无业务码）时，此前按 `OTHER` 累计冷却并记账号健康，无谓地把整个账号踢下线；现在判为 `UPSTREAM_SERVER`，零冷却、零累计、不调 `note_error`、仅在池内换号。带业务码的 5xx 与流内 ErrServer 保持原分类不变。
 
