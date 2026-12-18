@@ -53,6 +53,8 @@ describe("展示表在英文下不留中文", () => {
     expect(taskReportLabel(report)).not.toContain("succeeded 3");
     setTrLang("zh");
     expect(taskReportLabel({ attempted: 3, failed: 1 })).toBe("尝试 3 · 失败 1");
+    // COD-297：manual 是 skipped 的细分维度，卡片上不能裸出英文 key
+    expect(taskReportLabel({ skipped: 1, manual: 1 })).toBe("跳过 1 · 需手动领取 1");
   });
 
   it("CREDIT_SOURCE_LABEL → creditSourceLabel", () => {
