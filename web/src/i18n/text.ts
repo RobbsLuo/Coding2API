@@ -568,6 +568,9 @@ export const TEXT_EN: Record<string, string> = {
   "0 = 不限制。每日类按北京时间自然日统计（与凭证限额同一口径）；": "0 = unrestricted. Daily quotas count by Beijing-time calendar day (same basis as credential limits);",
   "例如 {\"daily_requests\": 200, \"rpm\": 5}": "e.g. {\"daily_requests\": 200, \"rpm\": 5}",
   "自动（不限定渠道）": "Auto (no channel restriction)",
+  "不勾选 = 自动（全部渠道）；勾选后仅这些渠道生效。": "None selected = automatic (all channels); once selected, only those channels apply.",
+  "可多选：勾选后仅这些渠道生效；不勾选为自动（全部渠道）。": "Multi-select: once selected, only those channels apply; none selected means automatic (all channels).",
+  "全选": "Select all",
   // ===== 列表 / 统计 / 账单页补齐（COD-42） =====
   "控制台": "Console",
   "编辑 API Key": "Edit API key",

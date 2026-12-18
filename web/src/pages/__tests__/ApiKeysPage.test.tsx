@@ -189,7 +189,7 @@ describe("ApiKeysPage", () => {
     await openCreateDialog();
 
     await userEvent.type(screen.getByTestId("key-name"), "ci");
-    await userEvent.selectOptions(screen.getByTestId("key-binding"), "codebuddy");
+    await userEvent.click(screen.getByTestId("key-binding-codebuddy"));
     await userEvent.type(screen.getByTestId("key-allowed-ips"), "10.0.0.0/8");
     await userEvent.type(screen.getByTestId("key-allowed-models"), "glm-*");
     // datetime-local 的 value 是本地时区；2026-01-02T03:04 在任意时区都解析为固定 epoch 秒

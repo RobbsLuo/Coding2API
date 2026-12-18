@@ -287,6 +287,22 @@ def test_create_key_normalizes_and_lists_policy(client):
     assert listed["allowed_models"] == "glm-*,kimi-k3"
     assert listed["expires_at"] == 4102444800
 
+
+def test_parse_binding_accepts_multiple_and_dedupes():
+    """多渠道绑定：去空白、小写化、按首次出现去重；全空等同自动。"""
+    from src.api.admin_keys import _parse_binding
+
+    assert _parse_binding(" trae , CODEBUDDY , trae ") == "trae,codebuddy"
+    assert _parse_binding(" ,  , ") == ""
+
+
+def test_create_key_accepts_multiple_binding(client):
+    """创建时多选渠道 → 规范化为逗号列表并原样回显。"""
+    created = _create_key(client, provider_binding=" TRAE , codebuddy ")
+    assert created["provider_binding"] == "trae,codebuddy"
+    listed = client.get("/api/api-keys").json()["api_keys"][0]
+    assert listed["provider_binding"] == "trae,codebuddy"
+
 def test_create_key_rejects_bad_allowed_models(client):
     response = client.post("/api/api-keys", json={"name": "t",
                                                   "allowed_models": "x" * 200})
@@ -463,6 +479,65 @@ async def test_binding_keeps_forced_target_when_consistent(dual):
     executor, cb, trae = _executor(dual, {})
     await executor.complete(_chat("glm-5.2@trae"), username="u", provider_binding="trae")
     assert (trae.calls, cb.calls) == (1, 0)
+
+
+def test_binding_providers_splits_and_trims():
+    """绑定文本 → 渠道元组：去空白、丢空段，空 = 无人。"""
+    from src.engine.executor import binding_providers
+
+    assert binding_providers(None) == ()
+    assert binding_providers("") == ()
+    assert binding_providers(" trae , ,codebuddy ") == ("trae", "codebuddy")
+
+
+async def test_binding_blank_segments_are_automatic(dual):
+    """只含分隔符/空白的绑定文本等同于「自动」，不做任何收窄。"""
+    executor, cb, trae = _executor(dual, {})
+    result = await executor.complete(_chat(), username="u", provider_binding=" ,  , ")
+    assert result["choices"][0]["message"]["content"] == "ok"
+    assert cb.calls + trae.calls == 1
+
+
+async def test_binding_accepts_multiple_providers(dual):
+    """同时放行两家渠道：模型在两家都登记，只在这两家候选里选号并成功。"""
+    executor, cb, trae = _executor(dual, {"codebuddy": {"glm-5.2": "glm-5.2"},
+                                          "trae": {"glm-5.2": "glm-5.2"}})
+    result = await executor.complete(_chat(), username="u",
+                                     provider_binding="trae,codebuddy")
+    assert result["choices"][0]["message"]["content"] == "ok"
+    # 只真正打了一次上游，没有跨渠道回退（绑定=钉死渠道，不参与兼容组）
+    assert cb.calls + trae.calls == 1
+
+
+async def test_binding_passes_through_when_catalog_lacks_model(dual):
+    """目录非空但压根没这个模型（known 为空）→ 不判归属，按绑定渠道直接放行。"""
+    executor, cb, trae = _executor(dual, {"codebuddy": {"cb-only": "cb-only"}})
+    result = await executor.complete(_chat("glm-5.2"), username="u",
+                                     provider_binding="trae")
+    assert result["choices"][0]["message"]["content"] == "ok"
+    assert (trae.calls, cb.calls) == (1, 0)
+
+
+async def test_binding_multi_narrows_to_serving_subset(dual):
+    """多选绑定含不服务该模型的渠道：收窄到「允许 ∩ 实际提供」，不误打另一家。"""
+    executor, cb, trae = _executor(dual, {"codebuddy": {"cb-only": "cb-only"}})
+    result = await executor.complete(_chat("cb-only"), username="u",
+                                     provider_binding="trae,codebuddy")
+    assert result["choices"][0]["message"]["content"] == "ok"
+    assert (cb.calls, trae.calls) == (1, 0)
+
+
+async def test_binding_multi_rejects_when_no_allowed_provider_serves(dual):
+    """允许的渠道里没有一家服务该模型 → 400（而非落到 503）。"""
+    from src.compat.openai.request import InvalidRequest
+
+    executor, cb, trae = _executor(dual, {"codebuddy": {"cb-only": "cb-only"}})
+    with pytest.raises(InvalidRequest) as exc_info:
+        await executor.complete(_chat("cb-only"), username="u",
+                                provider_binding="trae,qoder")
+    assert "not available on provider 'trae,qoder'" in str(exc_info.value)
+    assert (cb.calls, trae.calls) == (0, 0)
+
 
 async def test_preflight_applies_binding(dual):
     """流式前置校验同样生效：不能等 200 响应头发出后才报 400。"""

@@ -682,6 +682,19 @@ class _CandidateSnapshot:
         self.excluded.pop(credential_id, None)
 
 
+def binding_providers(binding: str | None) -> tuple[str, ...]:
+    """API Key 渠道绑定文本（逗号分隔渠道列表，'' = 自动）→ 渠道元组。
+
+    绑定语义是**白名单**：空 = 不限定（全部渠道）；否则候选上游收窄到列出的
+    渠道集合。单值 `trae` 与多值 `trae,codebuddy` 是同一语义（前者是后者的退
+    化）。解析宽容：去空白、丢空段，非法渠道名在这里不校验（写入时
+    `_parse_binding` 已挡，读路径只做拆分，坏值不外泄成异常）。
+    """
+    if not binding:
+        return ()
+    return tuple(part for part in (chunk.strip() for chunk in binding.split(",")) if part)
+
+
 def _later(first: int | None, second: int | None) -> int | None:
     """两个可选截止时刻取较晚者（None = 无截止）。"""
     if first is None:
@@ -1125,8 +1138,10 @@ class Executor:
            而不是回落原模型。
         """
         providers = self._registered(target)
-        if provider_binding:
-            providers = [pid for pid in providers if pid == provider_binding]
+        allowed = binding_providers(provider_binding)
+        if allowed:
+            allowed_set = set(allowed)
+            providers = [pid for pid in providers if pid in allowed_set]
         if not providers:
             return False
         aliases = self._deps.model_aliases
@@ -1224,29 +1239,41 @@ class Executor:
                        binding: str | None) -> ModelTarget:
         """按 API Key 的渠道绑定收窄候选上游。
 
-        绑定是 Key 的策略，不是请求参数：它把候选固定到该渠道，并把
-        `forced` 置真（跳过模型目录收窄，因为归属已在此校验判断过）。
+        绑定是 Key 的策略，不是请求参数：`binding_providers` 把它解析成一个
+        **允许的渠道集合**（空 = 不限定）。候选上游收窄到该集合，并把 `forced`
+        置真（跳过下游模型目录收窄，因为归属已在此判断过；也避免落到跨渠道
+        兼容组回退——「钉死渠道」与 `模型@渠道` 一样是用户明确意图）。
 
-        模型确实属于别的渠道时给 400 而不是让它落到「无可用凭证」503——
-        前者是「你请求错了」，后者读起来像服务坏了。目录未就绪（拉取失败）
-        时不做归属判断，保守放行给下游选号，避免用缓存外的信息误拒。
+        集合内可能有多个渠道：模型目录能证明该模型只挂在其中部分渠道时，进一步
+        收窄到「允许 ∩ 实际提供该模型」的子集；一个都不提供才给 400（此时模型
+        确实属于别家渠道）。400 而不是「无可用凭证」503——前者是「你请求错了」，
+        后者读起来像服务坏了。目录未就绪（拉取失败）时不做归属判断，保守放行给
+        下游选号，避免用缓存外的信息误拒。
         """
-        if not binding:
+        allowed = binding_providers(binding)
+        if not allowed:
             return target
-        if target.forced and target.providers != (binding,):
-            raise InvalidRequest(
-                f"model {target.model!r} is bound to provider {target.providers[0]!r} "
-                f"but this api key is restricted to {binding!r}")
+        allowed_set = set(allowed)
+        if target.forced:
+            # `模型@渠道` 强制指定与绑定冲突：明确意图冲突，不静默改道。
+            if target.providers[0] not in allowed_set:
+                raise InvalidRequest(
+                    f"model {target.model!r} is bound to provider {target.providers[0]!r} "
+                    f"but this api key is restricted to {binding!r}")
+            return target
         aliases = self._deps.model_aliases
         if aliases:
             lower = target.model.lower()
             known = tuple(pid for pid in aliases if lower in aliases.get(pid, {}))
-            if known and binding not in known:
-                raise InvalidRequest(
-                    f"model {target.model!r} is not available on provider {binding!r} "
-                    f"(this api key is bound to {binding!r}; provided by "
-                    f"{', '.join(sorted(known))})")
-        return ModelTarget(model=target.model, providers=(binding,), forced=True)
+            if known:
+                narrowed = tuple(pid for pid in allowed if pid in known)
+                if not narrowed:
+                    raise InvalidRequest(
+                        f"model {target.model!r} is not available on provider {binding!r} "
+                        f"(this api key is bound to {binding!r}; provided by "
+                        f"{', '.join(sorted(known))})")
+                return ModelTarget(model=target.model, providers=narrowed, forced=True)
+        return ModelTarget(model=target.model, providers=allowed, forced=True)
 
     def preflight(self, request: ChatRequest,
                   provider_binding: str | None = None,

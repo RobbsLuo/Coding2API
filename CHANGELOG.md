@@ -38,6 +38,8 @@
 
 ### Changed
 
+- API Key 渠道绑定由单选改为**多选**：`provider_binding` 现在存逗号分隔的渠道白名单（如 `trae,codebuddy`），管理台创建/编辑对话框改为勾选框列表（可「全选」后取消个别渠道来实现排除）。选区内有多家渠道时，若模型目录能证明该模型只挂在其中部分，候选再收窄到「选区 ∩ 实际提供」的那几家；一个都不提供才 400。空值语义不变（= 跨渠道自动/全部渠道），单值绑定是它的退化情形，老库/老请求体完全兼容。
+
 - `RateLimitWindow.unit` 由裸 `str` 收窄为 `RateLimitUnit = Literal["requests", "tokens"]`（取值表 `RATE_LIMIT_UNITS`，拼头侧的`_HEADER_SETS` 复用同一组字面量，漂移即导入期断言失败）。拼头改走 `_HEADER_SETS.get(unit)`，未登记的 unit（拼成 `token` / `Tokens` 等）只丢该组头并记一条带原始 unit 值与窗口配额的 warning，状态码与 body 照常返回——此前直接索引字典，KeyError 落在 `http.response.start` 阶段，客户端拿到的是断连/500 而不是「少发一组头」。合法取值的头输出与 `Retry-After`、请求数三件套语义逐字节不变（COD-229）。
 
 - 出口补 `x-ratelimit-limit-tokens` / `x-ratelimit-remaining-tokens` / `x-ratelimit-reset-tokens`：此前只有请求数三件套，Key 配额里配了 `tpm` / `daily_tokens` 时剩余量算不出来、代码直接不发头，按 token 头展示与退避的 OpenAI 生态客户端与 IDE 插件只能盲撞 429。现在配额窗口快照扩成 `(limit, remaining, reset, unit)`，`tpm` 走分钟窗（与准入同一份事件，含在途 token 估算）、`daily_tokens` 走当日聚合（与 `_check_daily` 同源，同一次快照只查一次库）；两者同配时只发 `tpm` 那组。未配置 token 型配额或聚合失败时仍不发这组头，`Retry-After` 与请求数三件套行为不变，配额判定与 429 语义不动，不改数据库 schema（COD-210）。

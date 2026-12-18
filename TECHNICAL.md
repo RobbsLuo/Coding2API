@@ -177,14 +177,14 @@ UNKNOWN = None; EXHAUSTED = -1   # 0-100 已知；None 未知；-1 已耗尽
 
 | 列 | 取值 | 空值语义 |
 |---|---|---|
-| `provider_binding` | `KNOWN_PROVIDERS` | 空 = 跨渠道 |
+| `provider_binding` | 逗号分隔的 `KNOWN_PROVIDERS`（多选白名单） | 空 = 跨渠道（全部渠道） |
 | `allowed_ips` | 逗号分隔 IP/CIDR | 空 = 不限 |
 | `allowed_models` | fnmatch glob | 空 = 不限 |
 | `blocked_models` | fnmatch glob | 空 = 不限；命中即摘掉该模型（与白名单取交集、黑名单优先） |
 | `quota` | 六项 `daily_requests` / `daily_tokens` / `daily_cost_usd` / `rpm` / `tpm` / `max_concurrency` | 空 / 0 = 关闭 |
 | `expires_at` | epoch 秒 | NULL = 永不过期 |
 
-- 渠道绑定只在绑定渠道选号；模型属他渠道 / `模型@渠道` 冲突 → 400；目录未就绪保守放行。来源 IP 默认不采信 `X-Forwarded-For`，仅 `TRUST_PROXY=true` 取最后一个；白名单解析不出 → 拒绝。模型白名单三个 /v1 出口都校验，空名 / `auto` 按 `default_model` 判。Key 级配额六项独立：当日类按北京自然日聚合，速率 / 并发为进程内滑动窗口；超限 429 + `quota_exceeded`；**判定异常一律放行 + warning**。chat 入口 role 白名单 `system` / `user` / `assistant` / `tool` / `developer`，非法 → 400；出站 `normalize_developer_role` 归一。
+- 渠道绑定（多选，逗号分隔）只在选中渠道里选号；模型只属选区外 / `模型@渠道` 与选区冲突 → 400；选区内模型只挂部分渠道时再收窄到「选区 ∩ 实际提供」；目录未就绪保守放行。来源 IP 默认不采信 `X-Forwarded-For`，仅 `TRUST_PROXY=true` 取最后一个；白名单解析不出 → 拒绝。模型白名单三个 /v1 出口都校验，空名 / `auto` 按 `default_model` 判。Key 级配额六项独立：当日类按北京自然日聚合，速率 / 并发为进程内滑动窗口；超限 429 + `quota_exceeded`；**判定异常一律放行 + warning**。chat 入口 role 白名单 `system` / `user` / `assistant` / `tool` / `developer`，非法 → 400；出站 `normalize_developer_role` 归一。
 
 ### 3.11 reasoning 控制
 
