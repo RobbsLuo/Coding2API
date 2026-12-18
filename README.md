@@ -782,6 +782,15 @@ uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqli
 
 **优先级 `DB 覆盖值 > .env`**：覆盖后 `.env` 失效，页面标「DB 覆盖」；点「恢复默认」删覆盖行才回落。值存 `runtime_settings`（新增项免迁移）；白名单外 key、非法类型 / 越界值写入前即拒。启动期项不在白名单：`APP_SECRET` / `PORT` / `DATA_DIR` / `USERS_FILE` / `OPENROUTER_MODELS_URL` / 上游端点白名单。`GET /api/settings` 读快照，`PUT /api/settings` 写（admin + CSRF，`null` 恢复默认）。
 
+### 渠道配置（provider 作用域）
+
+除全局热更外，部分渠道专属项可按**渠道作用域**单独覆盖：同一 key 在渠道页写入后只影响该渠道，不污染全局默认值。**优先级：渠道（provider）覆盖 > 全局热更覆盖 > env / `.env`**。当前仅小浣熊（`raccoon`）3 项纳入：`RACCOON_CHAT_MIN_INTERVAL`、`RACCOON_MAX_CONCURRENCY`、`RACCOON_AUTO_LOGIN`；其余渠道项（含 `CHECKIN_TIMES` / `CHECKIN_SKIP_PROVIDERS`）仍是全局项。
+
+- 存储：`provider_settings(provider, key, value, updated_at)`，只存渠道页改过的行；「恢复默认」删行后回落全局再回落 env。
+- 接口：`GET /api/settings/providers` 列渠道页（scoped 项 + 启动期项「配没配」，不回显启动期值）；`PUT /api/settings/providers/{provider}` body `{"values": {key: 值 | null}}`（admin + CSRF，逐项校验，审计 detail 形如 `provider:raccoon:raccoon_chat_min_interval`）。
+- 前端：`GET /api/settings` 的 `provider_pages` 下发有渠道页的渠道 id（当前 `["raccoon"]`），据此决定是否显示「渠道配置」一级 tab；渠道列表与 key 清单均由后端下发，不在前端硬编码。
+- 启动期项（如 `RACCOON_CAPTCHA_URL`）只在渠道页显示「已配置 / 未配置」，仍需改 `.env` 并重启。
+
 ## 部署注意
 
 - **平台范围：仅 Linux / macOS**。单实例锁（`src/instance_lock.py`）依赖 `flock`，Windows 直接跑会以可读中文退出；请用 WSL2 / Docker。`data/` 的 `0700` 信任边界在 Windows 下由 `src/security/private_files.py` 改用 `icacls` 收紧 ACL。

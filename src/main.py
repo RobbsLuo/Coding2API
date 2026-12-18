@@ -105,6 +105,7 @@ from .db.repo import (
     CreditEventRepository,
     GrowthRepository,
     ModelProbeRepository,
+    ProviderSettingsRepository,
     RuntimeSettingsRepository,
     UserRepository,
 )
@@ -616,7 +617,8 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     apply_schema(db.connect())
     # 运行时配置覆盖层：热更键读 DB 覆盖值，其余透明委托给 env 快照。
     # 必须在 apply_schema 之后构造——新库的 runtime_settings 表由上面建好。
-    runtime = load_runtime_settings(config, RuntimeSettingsRepository(db))
+    runtime = load_runtime_settings(config, RuntimeSettingsRepository(db),
+                                    ProviderSettingsRepository(db))
     cipher = CredentialCipher(config.app_secret)
     # v42 老库 refreshable 回填：需要解密判定，故放在 cipher 建好之后、
     # 首次读凭证之前（幂等，每次启动重试解不开的行）。

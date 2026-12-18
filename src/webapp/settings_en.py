@@ -724,6 +724,39 @@ def localize_settings_payload(payload: dict[str, Any], language: str) -> dict[st
     }
 
 
+# 渠道页「启动期项」的英文文案：按 env 名索引（中文源在
+# `api/admin_settings.PROVIDER_STARTUP`）。缺项留空，绝不回落中文。
+EN_PROVIDER_STARTUP: dict[str, str] = {
+    "RACCOON_CAPTCHA_URL": "Raccoon daily-credit bridge URL",
+}
+
+
+def localize_provider_page(page: dict[str, Any], language: str) -> dict[str, Any]:
+    """单个渠道页：scoped 配置项文案 + 启动期项 label（值本身不下发）。"""
+    return {
+        **page,
+        "settings": [localize_setting(item, language) for item in page.get("settings", [])],
+        "startup": [
+            {
+                **item,
+                "label": _text(EN_PROVIDER_STARTUP, str(item.get("env_name", "")),
+                               str(item.get("label", "")), language,
+                               fallback_to_key=False),
+            }
+            for item in page.get("startup", [])
+        ],
+    }
+
+
+def localize_providers_payload(payload: dict[str, Any], language: str) -> dict[str, Any]:
+    """`/api/settings/providers` 响应体的本地化。"""
+    return {
+        **payload,
+        "providers": [localize_provider_page(page, language)
+                      for page in payload.get("providers", [])],
+    }
+
+
 def localize_task(task: dict[str, Any], language: str) -> dict[str, Any]:
     """把一条后台任务运行态的 name / description 换成对应语言。"""
     key = str(task.get("key", ""))

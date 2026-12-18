@@ -38,6 +38,7 @@ const FILES = [
   "components/ModelPicker.tsx",
   "components/Pagination.tsx",
   "components/PoolOverview.tsx",
+  "components/ProviderSettingsPanel.tsx",
   "components/UsageChart.tsx",
   "lib/credentialImport.ts",
   "lib/navBadges.ts",

@@ -160,7 +160,12 @@ SCHEMA_NAME = "schema.sql"
 # 跟随全局，出站行为与补列前一致。
 # 52：checkin_events 新增 manual_required（1=按设计需网页端手动领取，非失败）。
 # 老库补 0 = 历史行仍按原口径参与连续失败统计（只有升级后的新记录才标）。
-SCHEMA_VERSION = 52
+# 53：新增 provider_settings 表（渠道作用域配置覆盖：provider 覆盖 > 全局
+# runtime_settings 覆盖 > env）。新增表只需进 schema.sql（CREATE TABLE IF NOT
+# EXISTS 对老库同样生效），无需迁移动作；老库升级后表为空 = 无渠道覆盖，全部
+# 回落全局/env，行为与补表前一致。当前仅小浣熊 3 项（聊天节流 / 并发上限 /
+# 按需登录），其余 key 仍为全局项。
+SCHEMA_VERSION = 53
 
 # (表, 列定义)：历史库升级时逐条补列
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (

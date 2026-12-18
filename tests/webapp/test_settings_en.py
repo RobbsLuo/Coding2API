@@ -23,9 +23,12 @@ from src.webapp.settings_en import (
     EN_DESCRIPTIONS,
     EN_GROUP_LABELS,
     EN_LABELS,
+    EN_PROVIDER_STARTUP,
     EN_SECTIONS,
     EN_TASK_DESCRIPTIONS,
     EN_TASK_LABELS,
+    localize_provider_page,
+    localize_providers_payload,
     localize_setting,
     localize_settings_payload,
     localize_task,
@@ -62,7 +65,7 @@ def test_every_group_and_task_has_english_text():
 def test_english_tables_contain_no_cjk():
     """英文词典本身必须是纯英文（抄错中文串会在这里炸）。"""
     for table in (EN_LABELS, EN_DESCRIPTIONS, EN_GROUP_LABELS, EN_SECTIONS,
-                  EN_TASK_LABELS, EN_TASK_DESCRIPTIONS):
+                  EN_TASK_LABELS, EN_TASK_DESCRIPTIONS, EN_PROVIDER_STARTUP):
         for key, text in table.items():
             assert not CJK.search(text), f"{key}: {text}"
 
@@ -153,3 +156,35 @@ def test_tasks_endpoint_speaks_english_for_en_clients(client):
     chinese = client.get("/api/tasks")
     assert chinese.status_code == 200
     assert any(CJK.search(group["label"]) for group in chinese.json()["groups"])
+
+
+def test_provider_startup_english_covers_all_declared_startup_items():
+    """渠道页启动期项的英文文案必须覆盖后端声明，且不含中文。"""
+    from src.api.admin_settings import PROVIDER_STARTUP
+
+    env_names = {env for items in PROVIDER_STARTUP.values() for env, _l, _a in items}
+    assert sorted(EN_PROVIDER_STARTUP) == sorted(env_names)
+
+
+def test_localize_provider_page_and_payload():
+    page = {
+        "provider": "raccoon",
+        "settings": [{"key": "raccoon_auto_login", "label": "小浣熊按需登录",
+                      "description": "中文说明"}],
+        "startup": [{"env_name": "RACCOON_CAPTCHA_URL", "label": "小浣熊领取侧车地址",
+                     "configured": True}],
+    }
+    localized = localize_provider_page(page, "en")
+    assert localized["settings"][0]["label"] == EN_LABELS["raccoon_auto_login"]
+    assert localized["startup"][0]["label"] == EN_PROVIDER_STARTUP["RACCOON_CAPTCHA_URL"]
+    assert localized["startup"][0]["configured"] is True
+    # 中文模式原样返回
+    assert localize_provider_page(page, "zh")["startup"][0]["label"] == "小浣熊领取侧车地址"
+
+    payload = localize_providers_payload({"providers": [page]}, "en")
+    assert payload["providers"][0]["settings"][0]["key"] == "raccoon_auto_login"
+    # 缺英文的 startup env 留空，不回落中文
+    unknown = localize_provider_page(
+        {"provider": "x", "settings": [], "startup": [
+            {"env_name": "BRAND_NEW", "label": "新启动项", "configured": False}]}, "en")
+    assert unknown["startup"][0]["label"] == ""
