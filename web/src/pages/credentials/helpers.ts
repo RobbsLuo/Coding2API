@@ -115,7 +115,13 @@ export function batchRowReason(
     return probeFailureLabel(row.detail.reason);
   }
   if (action === "checkin" && row.detail && "message" in row.detail && row.detail.message) {
-    return row.detail.message;
+    // #299：失败行的 message 通常是「今日自动领取尝试次数已用完」——计数已清、
+    // 上游仍拒绝，操作者最需要「另一个进程的计数没清到」这条线索。只在后端
+    // 真下发枚举 `process_local` 时补一句，未调重置钩子的渠道不弹假提示。
+    const scopeNote = "scope" in row.detail && row.detail.scope === "process_local"
+      ? t("toast.batchCheckinScopeLocal")
+      : "";
+    return `${row.detail.message}${scopeNote}`;
   }
   if (action === "growth" && row.detail && "report" in row.detail) {
     // 批量默认关掉不可逆动作：整轮只剩 skipped 时要说清是闸门挡的，
