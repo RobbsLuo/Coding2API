@@ -32,11 +32,12 @@ USAGE_WINDOWS: dict[str, int] = {"today": 1, "7d": 7, "30d": 30}
 
 
 def _parse_binding(raw: object, catalog: ProviderCatalog | None = None) -> str:
-    """校验渠道绑定：空 = 自动（全部渠道）；否则是逗号分隔的渠道白名单。
+    """校验渠道绑定：显式放行列出的渠道；不限定请留空（空 = 自动/全部渠道）。
 
-    多选语义：可以只放行若干渠道（`trae,codebuddy`），也可借此排除不需要的
-    渠道（放行其余）——空串是「不限定」的退化情形。每个渠道名都必须是本 app
-    已装配的渠道（内置 + 本部署的通用实例），重复项去重、顺序保留首次出现。
+    纯白名单语义：逗号分隔列出要放行的渠道（`trae,codebuddy` 只放行这两家），
+    不支持「排除某家、放行其余」的写法——要避开个别渠道就显式列出其余全部。
+    每个渠道名都必须是本 app 已装配的渠道（内置 + 本部署的通用实例），
+    重复项去重、顺序保留首次出现。
     """
     text = str(raw or "").strip()
     # 用所属 app 的 catalog 而非内置常量：`GENERIC_CHANNELS` 配的实例也是
@@ -50,7 +51,8 @@ def _parse_binding(raw: object, catalog: ProviderCatalog | None = None) -> str:
             continue
         if name not in catalog:
             raise InvalidRequest(
-                f"provider_binding must be empty or one of {', '.join(catalog.names)}")
+                "provider_binding must be empty or a comma-separated list of "
+                f"known providers: {', '.join(catalog.names)}")
         names.append(name)
     return ",".join(names)
 
