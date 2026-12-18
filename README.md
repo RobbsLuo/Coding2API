@@ -95,7 +95,7 @@ uv run python scripts/create_user.py alice --role admin --init   # 库还不存�
 ## 审计与服务端日志
 
 - **审计**（`/audit`，仅 admin）：登录（成败都记）+ 写操作，按操作者 / 动作筛选、分页。每条：时间 / 操作者 / 动作 / 对象 / 说明 / 来源 IP。**不含密码 / 令牌明文**（激活令牌只存 SHA-256）。留 45 天（`RETENTION_DAYS`）。
-- **服务端日志**（`/logs`，仅 admin）：进程内实时日志。`GET /api/logs` 取最近 N 行，`GET /api/logs/stream` SSE 先回放再推新行；级别筛选、渠道 / 凭证筛选（多账号池排障：这条错误来自哪个渠道、哪个凭证）、关键字过滤、跟随、暂停、清空、导出 CSV / JSONL。**无写入入口**。
+- **服务端日志**（`/logs`，仅 admin）：进程内实时日志。`GET /api/logs` 取最近 N 行，`GET /api/logs/stream` SSE 先回放再推新行；级别筛选、渠道 / 凭证筛选（多账号池排障：这条错误来自哪个渠道、哪个凭证）、关键字过滤、最新在上（新行实时出现在顶部）、跟随最新（在顶部时自动吸顶；向下翻看旧日志时保留位置并提示「有新日志」）、暂停、清空、导出 CSV / JSONL。**无写入入口**。
   - **导出**（`GET /api/logs/export?format=csv|jsonl`，缺省 csv，operator 及以上）：与列表同一份查询与筛选参数（`request_id` / `since` / `level` / `provider` / `credential_id`），不分页；单次上限 **5000 行**，超出按最近 N 行截断（`X-Export-Truncated: 1`，`X-Export-Row-Count` 给实际行数）。CSV 带 BOM、时间列 ISO 8601（UTC）、文本列走 `format_cell` 防公式注入；JSONL 一行一个对象。导出前每行再过一次 `redact_or_drop`（落库表可能有老版本 / 手工导入的未过滤行），命中即整行丢弃。成功后写 `logs.export` 审计，非法 `format` 返回 422。
   - **脱敏是硬前提**：每行发出前过白名单；命中 `token` / `secret` / `authorization` / `cookie` / `password` / `api_key`、`sk-…` 形状或 `Bearer <值>` → 整行丢弃。
   - 内存缓冲 `LOG_BUFFER_LINES`（默认 500，可热更，`0` 关整页）；**落库** `LOG_PERSIST_LINES`（默认 2000，可热更）写 SQLite `log_events` 环形表，重启后可回看，支持 `?request_id=` / `?since=<epoch>` / `?level=ERROR` / `?provider=<渠道>` / `?credential_id=<凭证 id>`（后两者精确匹配、与其他条件 AND；两列由日志写入时从请求上下文带出，老库历史行 / 无请求上下文的日志为 NULL 且不匹配任何值）。容量按最近 N 行裁剪。写库失败只告警一次，不上抛。
