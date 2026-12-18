@@ -1131,7 +1131,7 @@ async def test_runner_model_probe_runs_task_when_enabled(repo):
     assert ok is True
     assert runner.status.runs("model_probe") == 1
     assert runner.status.get("model_probe").report == {
-        "attempted": 0, "succeeded": 0, "failed": 0, "skipped": 0}
+        "attempted": 0, "succeeded": 0, "failed": 0, "skipped": 0, "manual": 0}
 
 
 async def test_sync_growth_delegates_to_task(repo):

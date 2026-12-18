@@ -15,7 +15,11 @@ class TaskReport:
     succeeded: int = 0
     failed: int = 0
     skipped: int = 0
+    # skipped 的细分维度：命中 `manual_required`（只能人工去网页端领）的条数。
+    # 同时仍计入 skipped，既有口径不变，这里只是让运维不必翻 checkin_events。
+    manual: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return {"attempted": self.attempted, "succeeded": self.succeeded,
-                "failed": self.failed, "skipped": self.skipped}
+                "failed": self.failed, "skipped": self.skipped,
+                "manual": self.manual}

@@ -442,7 +442,9 @@ class CheckinTask:
                 # 按设计无法自动签到（如小浣熊未配侧车）：不记失败、不计告警，
                 # 但仍按渠道给的 retry_at 延后重试（推到次日窗口），避免每轮空锤。
                 # 审计日志照常落一行（带 manual_required），与真失败可区分。
+                # skipped 照旧累加（口径不变），另记 manual 与退避/停发等跳过区分。
                 report.skipped += 1
+                report.manual += 1
                 self._defer_manual(done_key, result.retry_at)
             else:
                 report.failed += 1

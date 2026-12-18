@@ -842,6 +842,8 @@ async def test_checkin_manual_required_is_not_failure_and_skips_autologin(repo):
     report = await task.run_once(now=t0)
     assert (report.attempted, report.succeeded, report.failed,
             report.skipped) == (1, 0, 0, 1)
+    # 摘要里要能直接看出「需人工」而不是跟退避跳过混在一起
+    assert report.manual == 1
     # 不是失败：绝不拿密码去按需登录；审计照常落一行，且标 manual_required
     assert provider.checkin_calls == 1 and provider.relogin_calls == 0
     row = events.recent(cid)[0]
@@ -854,6 +856,8 @@ async def test_checkin_manual_required_is_not_failure_and_skips_autologin(repo):
     skipped = await task.run_once(
         now=time.struct_time((2026, 9, 11, 10, 10, 0, 3, 254, 0)))
     assert skipped.attempted == 0 and skipped.skipped == 1
+    # 退避未到期只是普通 skipped，不计 manual
+    assert skipped.manual == 0
     assert provider.checkin_calls == 1
     # 次日窗口到了才会再试
     next_day = await task.run_once(
@@ -872,9 +876,11 @@ async def test_checkin_manual_required_without_retry_at_retries_next_round(repo)
     task = CheckinTask(credentials, {"raccoon": provider})
     t0 = time.struct_time((2026, 9, 11, 10, 0, 0, 3, 254, 0))
 
-    assert (await task.run_once(now=t0)).skipped == 1
+    first = await task.run_once(now=t0)
+    assert first.skipped == 1 and first.manual == 1
     assert provider.checkin_calls == 1
     again = await task.run_once(
         now=time.struct_time((2026, 9, 11, 10, 10, 0, 3, 254, 0)))
     assert again.attempted == 1 and again.failed == 0 and again.skipped == 1
+    assert again.manual == 1
     assert provider.checkin_calls == 2
