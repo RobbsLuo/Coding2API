@@ -117,6 +117,16 @@ describe("providerBindingOptions（API Key 渠道绑定）", () => {
     expect(bindingSelection(" trae , codebuddy ")).toEqual(["trae", "codebuddy"]);
   });
 
+  it("bindingSelection：trim + 小写归一（与后端 _parse_binding 口径一致）", async () => {
+    const { bindingSelection } = await import("../../pages/apikeys/meta");
+    // 纯大写
+    expect(bindingSelection("GROQ")).toEqual(["groq"]);
+    // 混合大小写
+    expect(bindingSelection("TrAe,CoDeBuDdY")).toEqual(["trae", "codebuddy"]);
+    // 前后空白 + 大写
+    expect(bindingSelection("  GROQ ,  TRAE ")).toEqual(["groq", "trae"]);
+  });
+
   it("providerBindingChoices：去掉空的「自动」项，只留真实渠道", async () => {
     const { providerBindingChoices } = await import("../../pages/apikeys/meta");
     const choices = providerBindingChoices(["groq"]);

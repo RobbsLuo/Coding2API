@@ -5,14 +5,20 @@ import { userEvent } from "@/test-utils";
 import { ProviderBindingPicker } from "../apikeys/binding";
 
 /** 受控包装：把 onChange 的结果回写 value，模拟真实表单使用方式。 */
-function Harness({ initial = "" }: { initial?: string }) {
+function Harness({
+  initial = "",
+  providers = ["groq"],
+}: {
+  initial?: string;
+  providers?: readonly string[];
+}) {
   const [value, setValue] = useState(initial);
   return (
     <div>
       <ProviderBindingPicker
         value={value}
         onChange={setValue}
-        providers={["groq"]}
+        providers={providers}
         idPrefix="b"
       />
       <output data-testid="b-value">{value}</output>
@@ -64,5 +70,22 @@ describe("ProviderBindingPicker（渠道绑定多选）", () => {
     expect(screen.getByTestId("b-trae")).toBeChecked();
     expect(screen.getByTestId("b-groq")).toBeChecked();
     expect(screen.getByTestId("b-codebuddy")).not.toBeChecked();
+  });
+
+  it("后端下发的动态通用实例也会渲染为选项并可勾选", async () => {
+    // 动态实例不在 PROVIDER_ORDER 内置清单里，由后端 providers 末位追加
+    render(<Harness providers={["groq", "generic-acme"]} />);
+    const dynamic = screen.getByTestId("b-generic-acme");
+    expect(dynamic).not.toBeChecked();
+
+    await userEvent.click(dynamic);
+    expect(stored()).toBe("generic-acme");
+    expect(screen.getByTestId("b-generic-acme")).toBeChecked();
+  });
+
+  it("大写/带空白的绑定文本回显为已勾选（大小写归一）", () => {
+    render(<Harness initial="  GROQ " providers={["groq"]} />);
+    expect(screen.getByTestId("b-groq")).toBeChecked();
+    expect(stored()).toBe("  GROQ ");
   });
 });
