@@ -125,3 +125,31 @@ def test_checkin_audit_param_is_typed_not_any():
     hints = get_type_hints(checkin_credential_once)
     assert hints["audit"] == AuditRepository | None
     assert hints["actor"] is str
+
+def test_manual_checkin_manual_required_is_recorded_as_non_failure(admin_client):
+    """按设计需手动领取：响应带 manual_required，审计列与今日汇总同步标记。"""
+    app, client = admin_client
+    credential_id = app.state.credentials.add(
+        provider="codebuddy", credential_data={"bearer_token": "t", "account_uid": "u"})
+    message = "需在网页端手动领取每日积分（未配置自动领取侧车或凭证未存手机号/密码）"
+
+    class Manual:
+        id = "codebuddy"
+
+        async def checkin(self, _data):
+            return CheckinResult(ok=False, manual_required=True, message=message)
+
+    app.state.services.registry["codebuddy"] = Manual()
+    body = client.post(f"/api/credentials/{credential_id}/checkin").json()
+    assert body["ok"] is False and body["manual_required"] is True
+    assert body["message"] == message
+
+    events = client.get(
+        f"/api/credentials/{credential_id}/checkin-events").json()["events"]
+    assert len(events) == 1 and events[0]["manual_required"] == 1
+    assert events[0]["ok"] == 0
+
+    row = next(item for item in client.get("/api/credentials").json()["credentials"]
+               if item["id"] == credential_id)
+    assert row["checkin_today"]["manual_required"] == 1
+    assert row["checkin_today"]["ok"] == 0

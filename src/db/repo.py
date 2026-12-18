@@ -1633,9 +1633,11 @@ class CheckinEventRepository:
         with self._db.transaction() as conn:
             conn.execute(
                 "INSERT INTO checkin_events (id, credential_id, ts, ok, already, "
-                "credit, code, message, trigger) VALUES (?,?,?,?,?,?,?,?,?)",
+                "manual_required, credit, code, message, trigger) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (event_id, credential_id, _now(now),
                  1 if result.ok else 0, 1 if result.already_checked_in else 0,
+                 1 if result.manual_required else 0,
                  result.credit, result.code, result.message, trigger),
             )
         return event_id
@@ -1691,11 +1693,18 @@ class CheckinEventRepository:
         不动；不过滤的话规则每轮都命中，静默窗一到就再落一条、永不恢复。
         凭证已删除时 JOIN 无匹配行，同样自然退出告警。返回值额外带 `provider`
         （渠道），供管理台在昵称只是几位数字时区分同名凭证。
+
+        `manual_required=1` 的行（按设计无法自动签到、需网页端手动领取）**不
+        参与 streak**：不计入失败、也不清零已有 streak（后续真实成功行才清零）。
+        只跳过不计、不打断，是为了让「配了侧车后真失败」与「未配侧车」能区分：
+        若跳过同时清零，真失败 streak 会被每天一条 manual_required 行冲掉、
+        告警永不触发；若计入失败，未配侧车的号会永久误触告警（#298）。
         """
         if min_streak <= 0:
             return []
         rows = self._db.connect().execute(
-            "SELECT ce.credential_id, ce.ts, ce.ok, ce.message, c.provider "
+            "SELECT ce.credential_id, ce.ts, ce.ok, ce.manual_required, "
+            "ce.message, c.provider "
             "FROM checkin_events ce "
             "JOIN credentials c ON c.id = ce.credential_id "
             "WHERE ce.ts >= ? AND c.enabled = 1 AND c.disabled = 0 "
@@ -1706,6 +1715,8 @@ class CheckinEventRepository:
             state = streaks.get(credential_id)
             if state is not None and state.get("done"):
                 continue                      # 该凭证已遇到成功，后面更早的行无关
+            if row["manual_required"]:
+                continue                      # 需手动领取：非失败，也不打断 streak
             if row["ok"]:
                 streaks[credential_id] = {"done": True}
                 continue

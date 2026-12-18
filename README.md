@@ -232,7 +232,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 
 - **协议**：标准 OpenAI 兼容（`/api/web/llm/v2/chat/completions`），无签名、无设备指纹；`tool_calls`、`role=tool` 回传、`include_usage` 实测通过（411K token 输入 14.2 秒）。**未知模型静默回落默认模型**（实测）→ 两层拦截：发请求前按目录校验，回包首帧比对 `model` 回显，不一致直接失败。**额度＝积分**：每笔请求扣 1 分（与 token 无关），每日 00:00 发 300 分（7 天有效）。`billing_effective_multiplier` 当倍率，**0 = 限免**（如 `sn-sensenova-6-8-flash`），调度优先选。
 - **额度明细**：上游分四个池（每日 / 奖励 / 月度 / 充值），套餐明细按发放流水逐笔展开（`type=income` 的 `daily_grant` / `reward_grant`）。上游不给逐笔剩余 → 每日积分按「到期早的先消耗」分摊（推断）；奖励积分实测「每日额度用光后才扣」，按发放额列。流水拿不到才退回四池。到期阶梯与明细同源，参与「快过期先用」排序。
-- **每日签到**：上游 2026-12 起改为网页端领每日积分。状态读 `setting_info.daily_point_claim`；`claimable` 时由可选侧车 [bridge/raccoon_captcha](bridge/raccoon_captcha/README.md) 登录官方网页点真实「领取积分」完成（滑块验证与领取写死在官方同一回调里，自己拼参数必然 `1000201`）。**主服务不再裸领**：未配侧车 / 凭证没存手机号密码 → 直接提示「需在网页端手动领取」并推到次日；侧车登录被拒 → 当天停手提示重登；验证码失败推次日，`503 claim_busy` 半小时后重试，其它临时失败走本地指数退避（同一天最多 3 次**自动**侧车尝试；管理台「立即签到」会先清零当日计数，人工不受限）。`alreadyClaimed` 按已签收口。未灰度账号回落旧流水 `daily_grant` 判定。
+- **每日签到**：上游 2026-12 起改为网页端领每日积分。状态读 `setting_info.daily_point_claim`；`claimable` 时由可选侧车 [bridge/raccoon_captcha](bridge/raccoon_captcha/README.md) 登录官方网页点真实「领取积分」完成（滑块验证与领取写死在官方同一回调里，自己拼参数必然 `1000201`）。**主服务不再裸领**：未配侧车 / 凭证没存手机号密码 → 直接提示「需在网页端手动领取」并推到次日（结果标 `manual_required`，不计失败/告警）；侧车登录被拒 → 当天停手提示重登；验证码失败推次日，`503 claim_busy` 半小时后重试，其它临时失败走本地指数退避（同一天最多 3 次**自动**侧车尝试；管理台「立即签到」会先清零当日计数，人工不受限）。`alreadyClaimed` 按已签收口。未灰度账号回落旧流水 `daily_grant` 判定。
 - **会话需重登 vs 只差绑定**（`GET /api/web/auth/v1/user_info` 的 `trusted_device`）：`device_bind_state=suspicious`（`reason=device_session_mismatch`）/ `needs_relogin=true` → 会话已绑在别的设备，心跳恒回 `400 200811 device_bind_required`、当天无 `daily_grant`，且**无自愈通道**（`devices_current_bind` 同样 400；`refresh` 只换回同一张 token），签到与活跃上报直接写「需在网页端重新登录后重新导入凭据」。而 `device_bind_state=unbound`（`session_without_bound_device`，此时 `trusted` 必为 `false`）**只差一次绑定**：签到会调 `devices_current_bind` 绑一次，绑完即 `trusted=true`、当天积分随之到账——**这两种状态不能合并判定**，否则新导入账号的 bind 入口被挡死，永远报「需重登」。**重复 bind 会永久锁死账号**：上游首次绑定自行分配 device_id，之后若再拿派生值去 bind 会被判 `device_session_mismatch`（此后 bind/心跳恒 400），故已绑会话一律沿用 `user_info` 里那台设备、不再 bind。
 - **按需登录（可选，默认关）**：凭证行「更多操作 → 账号密码」填手机号与密码（也可在导入 JSON 带 `phone`/`password` / `phone_number`），打开 `RACCOON_AUTO_LOGIN` 后，签到发现「今天没发」就调 `POST /api/web/auth/v1/login_with_password` 换新会话并重核。实测口径：`phone`/`password` 走 **AES-CFB（key `senseraccoon2023`、16 字节随机 IV 前置、Base64）**，密码 ≥8 位，**不需要验证码**。限制：每天每凭证最多一次；上游拒绝（`200004 phone_or_password_verify_error`）→ 标「需重新登录」并停手；`password_status=unset` 的账号填了也登不进。接口 `PUT /api/credentials/{id}/login-secret`（都留空 = 清除），密码加密落库、**不回显**、导出不含。登录成功后调 `devices_current_bind` 绑新会话（不绑则 `trusted=false`、心跳恒 400）；绑定失败不判登录失败。`derive_device_id` ≤64 字符（上游对超长回 `500 value too long for character varying(64)`）。
 - **活跃上报**：`POST /api/web/auth/v1/devices_current_heartbeat`，补 `x-client-*` 头族即 200、幂等。默认关，与 CodeBuddy / WorkBuddy Code 共用 `ACTIVITY_REPORT_ENABLED` / `ACTIVITY_REPORT_HOUR`。**并发上限约 5**（第 6 个回 `429 user_model_rate_limited`）→ `RACCOON_MAX_CONCURRENCY` 默认 2，独立节流器。该 429 实为账号×模型频率窗口（恢复中位数 25min），冷却首枪 60s、同链翻倍、封顶 30min。
@@ -502,7 +502,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 
 - **变动流水**（额度数字后下箭头）= **两次额度探测之间的净变化**，非动作归因（签到、成长、对话都改余额而上游不打日志 → 界面一律写「净变化」）。首次探测只建基线，余额没变不记，变「未知」仍记但不填变化量；留 45 天。**按账本分流**：流水带 `ledger`（`pool` / `credits`）；CodeArts 与小浣熊记 `credits`，其余 `pool`。`GET /api/credentials/{id}/credit-events?ledger=`。
 - **签到记录**（「更多操作 → 签到记录」）= 签到审计日志，每轮一行（时间 / 结果 / 领取积分 / 上游业务码 / 文案 / 触发方式），保留 45 天；`GET /api/credentials/{id}/checkin-events?limit=`。这是**动作的逐次结果**，不依赖余额 diff，故「显示成功却没加积分」可直接对上游答复定位。
-- **可用性时间线**（凭证详情 →「查看时间线」）= 状态迁移历史（冷却开始 / 冷却结束 / 硬失败 / 恢复 / 启停），每行带模型（模型级冷却时）、脱敏原因、可读说明与触发请求 ID；`GET /api/credentials/{id}/timeline?since=&until=&limit=`（operator+），保留 30 天。与 `credential_model_cooldowns` 的**当前态**互补：回答「昨天 14:00 这个号为什么不可用」不必再翻服务端日志。**今日签到汇总**：`GET /api/credentials` 每条附 `checkin_today`（本地审计里今天最近一条，今日无记录 `null`）。`null` = 还没有结论（任务未轮到 / 暂停 / 无签到能力），不是失败。
+- **可用性时间线**（凭证详情 →「查看时间线」）= 状态迁移历史（冷却开始 / 冷却结束 / 硬失败 / 恢复 / 启停），每行带模型（模型级冷却时）、脱敏原因、可读说明与触发请求 ID；`GET /api/credentials/{id}/timeline?since=&until=&limit=`（operator+），保留 30 天。与 `credential_model_cooldowns` 的**当前态**互补：回答「昨天 14:00 这个号为什么不可用」不必再翻服务端日志。**今日签到汇总**：`GET /api/credentials` 每条附 `checkin_today`（本地审计里今天最近一条，今日无记录 `null`）。`null` = 还没有结论（任务未轮到 / 暂停 / 无签到能力），不是失败；`manual_required=1` = 按设计需网页端手动领取，同样不是失败。
 
 ### 分组维度
 
@@ -544,11 +544,11 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 | `off_hours` | 工作时间之外请求数达到阈值 |
 | `budget` | 当月成本达 `ALERT_BUDGET_CNY` 的某一档，只报最高档，100% 为 critical |
 | `channel_dead` | 统计窗内某渠道请求数达阈值且**一次都没成功**（抓「整条渠道挂了」，不被 fallback 稀释） |
-| `checkin_failing` | 同一凭证最近连续 N 轮签到都失败（补「任务跑成功、上游业务返回失败」的盲区） |
+| `checkin_failing` | 同一凭证最近连续 N 轮签到都失败（补「任务跑成功、上游业务返回失败」的盲区；按设计需网页端手动领取的 `manual_required` 行不计入、也不打断 streak） |
 | `credit_expiring` | `quota_expiry_ladder` 中到期时间落在 `QUOTA_EXPIRY_WINDOW_SECONDS` 内且剩余 > 0 的额度包，按「凭证 + 到期档位」聚合；已过期 / 剩余为 0 / 阶梯或窗口未配置时不报 |
 
 - **静默窗**：同一 `(规则, 对象)` 窗口内只落库 / 推送一次。**对象展示**：`alert_events.scope` 存去重用的内部标识（`pool` / 任务 key / 凭证 id / 渠道 key）。管理台「对象」列按规则换成可读名——凭证类联查 `credentials` 取当前昵称并带渠道（`045920（灵犀）`），已删除则显示短 id +「凭证已删除」；任务告警取任务名；渠道告警取渠道展示名。
-- **签到失败只看活凭证**：`checkin_failing` 只统计 `enabled=1` 且未硬禁用的凭证——暂停/禁用的号签到任务直接跳过，事件里那段失败会一直停着，不过滤会让告警每轮命中且永不恢复。
+- **签到失败只看活凭证**：`checkin_failing` 只统计 `enabled=1` 且未硬禁用的凭证——暂停/禁用的号签到任务直接跳过，事件里那段失败会一直停着，不过滤会让告警每轮命中且永不恢复。**未配侧车 / 凭证未存手机号密码**这类按设计无法自动签到的结果记为 `manual_required`（非失败）：不计入失败 streak、不触发本告警，也不让已有 streak 因它被清零；真实成功行才清零。
 - **到期额度去重**：`credit_expiring` 的 `scope` 为 `<凭证 id>:<到期 epoch>`，复用现有静默窗与落库状态：同一档位重复评估 / 重启后不重发，进入下一档位（新到期 epoch 进入窗口）时再推一次。
 - **迟滞**：连续命中 N 轮才告警，连续未命中 M 轮才确认恢复；恢复时给该 `(规则, 对象)` 全部未恢复行写 `resolved_at` 并外推 `status="resolved"`。
 - **多出口与自愈**：通用 Webhook（完整 JSON + 签名）+ 飞书机器人 + Slack Incoming Webhook 可同时配，任一失败不影响其它但整体记未投递；迟滞计数进程内维护、「哪些未恢复」从库重建，人工「标记恢复」需 admin + CSRF + 审计，保留期同明细（`RETENTION_DAYS`）。
@@ -720,7 +720,7 @@ uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqli
 | `RACCOON_ALLOWED_ENDPOINTS` | `https://xiaohuanxiong.com` | 小浣熊白名单 |
 | `RACCOON_CHAT_MIN_INTERVAL` | `0` | 小浣熊聊天最小间隔；可热更 |
 | `RACCOON_MAX_CONCURRENCY` | `2` | 小浣熊每账号在途并发上限；`0` 关闭；可热更 |
-| `RACCOON_CAPTCHA_URL` | 空 | 可选领取侧车地址（如 `http://host.docker.internal:8791`）；空=不启用，签到只提示网页端手动领取。启用需凭证同时存了手机号与密码，由侧车登录官方网页完成领取 |
+| `RACCOON_CAPTCHA_URL` | 空 | 可选领取侧车地址（如 `http://host.docker.internal:8791`）；空=不启用，签到只提示网页端手动领取（记为 `manual_required`，不计失败/告警）。启用需凭证同时存了手机号与密码，由侧车登录官方网页完成领取 |
 | `RACCOON_AUTO_LOGIN` | `false` | 按需登录：当天没拿到每日积分时用凭证里的 `phone`/`password` 登录一次。每天每凭证最多一次，被拒即停手。可热更；开启等于把账号密码纳入 `APP_SECRET` 信任面 |
 | `LINGXI_API_ENDPOINT` | `https://lingxi.wps.cn` | 灵犀上游地址 |
 | `LINGXI_ALLOWED_ENDPOINTS` | `https://lingxi.wps.cn,https://lingxi.kdocs.cn` | 灵犀白名单（对话面按两域顺序回落） |

@@ -224,10 +224,10 @@ describe("groupByProvider", () => {
     expect(groups[0].expiringSecondary).toBe(200);
   });
 
-  it("今日签到：按最近一条记录归已签 / 失败 / 未签，暂停与硬禁用不进分母", () => {
-    const today = (ts: number, ok: 0 | 1) => ({
+  it("今日签到：按最近一条记录归已签 / 失败 / 需手动 / 未签，暂停与硬禁用不进分母", () => {
+    const today = (ts: number, ok: 0 | 1, manual = 0) => ({
       id: `checkin_${ts}`, credential_id: "x", ts, ok, already: 0,
-      credit: null, code: null, message: "", trigger: "auto",
+      manual_required: manual, credit: null, code: null, message: "", trigger: "auto",
     });
     const group = groupByProvider(
       [
@@ -239,6 +239,11 @@ describe("groupByProvider", () => {
           id: "failed", provider: "trae",
           checkin_today: today(NOW - 60, 0),
         }),
+        // 未配侧车：按设计需网页端手动领取，不是失败
+        credential({
+          id: "manual", provider: "trae",
+          checkin_today: today(NOW - 120, 0, 1),
+        }),
         credential({ id: "pending", provider: "trae" }),
         // 暂停（enabled=0）与硬禁用都被签到任务跳过，不该算「未签」
         credential({ id: "paused", provider: "trae", enabled: 0 }),
@@ -247,21 +252,21 @@ describe("groupByProvider", () => {
       NOW,
     )[0];
     expect(group.checkin).toEqual({
-      done: 1, failed: 1, pending: 1, lastAt: NOW - 60,
+      done: 1, failed: 1, manual: 1, pending: 1, lastAt: NOW - 60,
     });
   });
 
-  it("今日签到：全组无记录时三项都为 0、时刻为 null（不是失败）", () => {
+  it("今日签到：全组无记录时各项都为 0、时刻为 null（不是失败）", () => {
     const group = groupByProvider(
       [credential({ id: "a", provider: "trae" })], NOW)[0];
     expect(group.checkin).toEqual({
-      done: 0, failed: 0, pending: 1, lastAt: null,
+      done: 0, failed: 0, manual: 0, pending: 1, lastAt: null,
     });
     // 全部暂停的组：分母为 0（组头据此不渲染签到块）
     const paused = groupByProvider(
       [credential({ id: "b", provider: "trae", enabled: 0 })], NOW)[0];
     expect(paused.checkin).toEqual({
-      done: 0, failed: 0, pending: 0, lastAt: null,
+      done: 0, failed: 0, manual: 0, pending: 0, lastAt: null,
     });
   });
 });
@@ -280,7 +285,7 @@ describe("providerLedger", () => {
 
 describe("sortGroups", () => {
   /** 手写分组用的「无今日签到数据」占位（排序用例不关心签到）。 */
-  const idleCheckin = { done: 0, failed: 0, pending: 0, lastAt: null };
+  const idleCheckin = { done: 0, failed: 0, manual: 0, pending: 0, lastAt: null };
   const groups = (): ProviderGroup[] => [
     { key: "codebuddy", provider: "codebuddy", label: "CodeBuddy",
       ledger: "pool", items: [], states: {}, remaining: 50, total: 100,

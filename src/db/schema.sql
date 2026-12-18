@@ -290,6 +290,7 @@ CREATE TABLE IF NOT EXISTS checkin_events (
     ts             INTEGER NOT NULL,
     ok             INTEGER NOT NULL,
     already        INTEGER NOT NULL DEFAULT 0,   -- 上游判「今日已签」（已签不算错误）
+    manual_required INTEGER NOT NULL DEFAULT 0,  -- 按设计需网页端手动领取（非失败，不计告警）
     credit         REAL,                         -- 本次领取积分（可缺）
     code           INTEGER,                      -- 上游业务码（可缺）
     message        TEXT NOT NULL DEFAULT '',     -- 一行中文/上游文案

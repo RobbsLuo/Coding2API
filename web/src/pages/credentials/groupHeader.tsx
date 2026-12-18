@@ -109,17 +109,24 @@ export function CredentialGroupHeader({
   // 渠道本就不支持签到（Zen / Kilo）时整块不渲染——
   // 永远 0/N 的仪表会被读成「这些号今天漏签了」。
   const checkin = group.checkin;
-  const checkinTotal = checkin.done + checkin.failed + checkin.pending;
+  const checkinTotal = checkin.done + checkin.failed + checkin.manual + checkin.pending;
   const showCheckin = supportsCheckin(group.provider) && checkinTotal > 0;
-  // 三态配色：有失败先红（那才是要处置的），全签完才绿。
+  // 三态配色：有失败先红（那才是要处置的），全签完才绿；只有「需手动领取」
+  // （非失败，按设计无法自动签到）用琥珀色提示需要人工处理，不涂红。
   const checkinIconClass = checkin.failed > 0
     ? "bg-destructive/12 text-danger-ink ring-1 ring-destructive/25"
-    : checkin.done === checkinTotal
-      ? "bg-ok/12 text-ok-ink ring-1 ring-ok/25"
-      : "bg-background text-muted-foreground ring-1 ring-border/70";
+    : checkin.manual > 0
+      ? "bg-warn/12 text-warn-ink ring-1 ring-warn/25"
+      : checkin.done === checkinTotal
+        ? "bg-ok/12 text-ok-ink ring-1 ring-ok/25"
+        : "bg-background text-muted-foreground ring-1 ring-border/70";
   const checkinTitle = checkin.failed > 0
-    ? tr("今日签到（北京时间）：已签 {0} / {1}，失败 {2}，未签 {3}。失败原因见行内「签到记录」。", [checkin.done, checkinTotal, checkin.failed, checkin.pending])
-    : tr("今日签到（北京时间）：已签 {0} / {1}，未签 {2}（任务未轮到也算未签）。", [checkin.done, checkinTotal, checkin.pending]);
+    ? (checkin.manual > 0
+      ? tr("今日签到（北京时间）：已签 {0} / {1}，失败 {2}，需手动 {3}，未签 {4}。失败原因见行内「签到记录」。", [checkin.done, checkinTotal, checkin.failed, checkin.manual, checkin.pending])
+      : tr("今日签到（北京时间）：已签 {0} / {1}，失败 {2}，未签 {3}。失败原因见行内「签到记录」。", [checkin.done, checkinTotal, checkin.failed, checkin.pending]))
+    : (checkin.manual > 0
+      ? tr("今日签到（北京时间）：已签 {0} / {1}，需手动 {2}，未签 {3}。", [checkin.done, checkinTotal, checkin.manual, checkin.pending])
+      : tr("今日签到（北京时间）：已签 {0} / {1}，未签 {2}（任务未轮到也算未签）。", [checkin.done, checkinTotal, checkin.pending]));
   return (
     // 组头：折叠时的「渠道仪表盘」——身份 + 状态分布 + 额度合计 +
     // 1.5 天 / 7 天内将过期的积分 + 今日签到（最右）。每个指标一个带
@@ -340,6 +347,11 @@ export function CredentialGroupHeader({
                                       {checkin.failed > 0 && (
                                         <span className="ml-1.5 font-normal text-danger-ink">
 {checkin.failed}{tr(" 失败")}
+                                        </span>
+                                      )}
+                                      {checkin.manual > 0 && (
+                                        <span className="ml-1.5 font-normal text-warn-ink">
+{checkin.manual}{tr(" 需手动")}
                                         </span>
                                       )}
                                       {checkin.lastAt !== null && (

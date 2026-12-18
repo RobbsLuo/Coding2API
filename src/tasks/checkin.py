@@ -275,6 +275,17 @@ class CheckinTask:
         """成功即清零：下次再失败从 10 分钟重新起算，不继承旧的退避档位。"""
         self._failures.pop(done_key, None)
 
+    def _defer_manual(self, done_key: str, retry_at: int | None) -> None:
+        """需网页端手动领取：不记失败、不涨 streak，但按渠道给的时刻延后重试。
+
+        `manual_required` 不是上游故障（不告警、不计失败），但也不该每轮空锤
+        上游（小浣熊每次签到会读一次 `daily_point_claim`）。`_backed_off` 的
+        `manual` 分支不看 until，故管理台「立即运行」仍能当场重试。
+        """
+        self._clear_failure(done_key)
+        if retry_at is not None:
+            self._failures[done_key] = (0, int(retry_at))
+
     def _can_autologin(self, provider: Any, data: dict, done_key: str,
                        day: str) -> bool:
         """该凭证这一轮能不能试一次按需登录。
@@ -413,7 +424,8 @@ class CheckinTask:
                 continue
             # 当天这笔没发时，若凭证带登录凭据就按需登录一次再核（默认关）：
             # 上游只在「新登录」补发当天 300，而 refresh 换不出新会话。
-            if not result.ok and self._can_autologin(provider, data, done_key, day):
+            if not result.ok and not result.manual_required and self._can_autologin(
+                    provider, data, done_key, day):
                 result, data = await self._try_autologin(
                     provider, candidate, data, result, done_key, day)
             if result.ok:
@@ -426,6 +438,12 @@ class CheckinTask:
                 self._done_scopes[done_key] = self._seal_deadline(result, current)
                 if self._on_success is not None:
                     self._on_success(candidate.credential_id)
+            elif result.manual_required:
+                # 按设计无法自动签到（如小浣熊未配侧车）：不记失败、不计告警，
+                # 但仍按渠道给的 retry_at 延后重试（推到次日窗口），避免每轮空锤。
+                # 审计日志照常落一行（带 manual_required），与真失败可区分。
+                report.skipped += 1
+                self._defer_manual(done_key, result.retry_at)
             else:
                 report.failed += 1
                 self._note_failure(done_key, current, retry_at=result.retry_at)

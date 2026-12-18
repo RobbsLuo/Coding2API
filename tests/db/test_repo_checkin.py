@@ -175,3 +175,71 @@ def test_consecutive_failures_skips_paused_and_deleted_credentials(tmp_path):
     rows = events.consecutive_failures(min_streak=1, since=now)
     assert [item["credential_id"] for item in rows] == ["c_alive"]
     db.close()
+
+
+def test_checkin_events_record_manual_required_column(tmp_path):
+    """record 写入 manual_required；latest_since 的行自然带该字段。"""
+    db = Database(tmp_path / "manual.sqlite3")
+    apply_schema(db.connect())
+    events = CheckinEventRepository(db)
+    now = 1_700_000_000
+
+    events.record(credential_id="c1",
+                  result=CheckinResult(ok=False, manual_required=True,
+                                       message="需在网页端手动领取"),
+                  now=now)
+    events.record(credential_id="c1",
+                  result=CheckinResult(ok=False, message="真正的失败"),
+                  now=now + 10)
+
+    rows = events.recent("c1")
+    assert rows[0]["manual_required"] == 0 and rows[1]["manual_required"] == 1
+    latest = events.latest_since(now)
+    assert latest["c1"]["manual_required"] == 0
+    db.close()
+
+
+def test_consecutive_failures_skips_manual_required_rows(tmp_path):
+    """需手动领取的行不计入失败 streak，也不打断已有 streak。"""
+    db = Database(tmp_path / "manual-streak.sqlite3")
+    apply_schema(db.connect())
+    events = CheckinEventRepository(db)
+    now = 1_700_000_000
+
+    def credential(credential_id: str) -> None:
+        db.connect().execute(
+            "INSERT INTO credentials (id, provider, data_enc, created_at) "
+            "VALUES (?,?,?,?)", (credential_id, "raccoon", b"x", 0))
+        db.connect().commit()
+
+    def row(credential_id: str, ok: bool, offset: int, *, manual: bool = False,
+            message: str = "") -> None:
+        events.record(credential_id=credential_id,
+                      result=CheckinResult(ok=ok, manual_required=manual,
+                                           message=message),
+                      now=now + offset)
+
+    # 只有需手动领取：永远不构成失败 streak
+    credential("c_manual")
+    row("c_manual", False, 0, manual=True, message="需手动领取")
+    row("c_manual", False, 10, manual=True, message="需手动领取")
+    # 真失败之间夹一条 manual：不计入、也不清零 → streak 仍按真失败数
+    credential("c_mixed")
+    row("c_mixed", False, 0)
+    row("c_mixed", False, 10)
+    row("c_mixed", False, 20, manual=True, message="需手动领取")
+    # 纯真失败：正常计入
+    credential("c_true")
+    row("c_true", False, 0)
+    row("c_true", False, 10)
+    row("c_true", False, 20)
+    # 成功之后才 manual：成功先清零，后续 manual 不会复活 streak
+    credential("c_done")
+    row("c_done", False, 0)
+    row("c_done", True, 10)
+    row("c_done", False, 20, manual=True)
+
+    rows = events.consecutive_failures(min_streak=2, since=now)
+    assert {item["credential_id"]: item["streak"] for item in rows} == {
+        "c_mixed": 2, "c_true": 3}
+    db.close()

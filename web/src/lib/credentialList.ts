@@ -126,6 +126,8 @@ export interface ProviderGroup {
     done: number;
     /** 今日最近一轮失败 */
     failed: number;
+    /** 按设计需网页端手动领取（非失败，不计入 failed） */
+    manual: number;
     /** 今日还没有任何记录：任务未轮到 / 尚未运行 */
     pending: number;
     /** 组内今日最近一条记录的时刻；无记录为 null */
@@ -181,14 +183,17 @@ export function groupByProvider(
 }
 
 /**
- * 今日签到分布：按凭证的 `checkin_today`（今日最近一条审计日志）归三类。
+ * 今日签到分布：按凭证的 `checkin_today`（今日最近一条审计日志）归类。
  *
  * `ok=1` 是成功（含上游回「今日已签」——那是 already 字段，ok 仍为真）；
- * 有记录但 ok=0 是失败；没有记录是「还没结论」，不能说成失败。最近时刻
- * 取组内最大 ts，让组头能显示「几点签的」。
+ * `manual_required=1` 是按设计需网页端手动领取（非失败，单独计数，不算
+ * failed）；有记录但 ok=0 且非手动是失败；没有记录是「还没结论」，不能说成
+ * 失败。最近时刻取组内最大 ts，让组头能显示「几点签的」。
  */
 function checkinSummary(items: Credential[]): ProviderGroup["checkin"] {
-  const summary = { done: 0, failed: 0, pending: 0, lastAt: null as number | null };
+  const summary = {
+    done: 0, failed: 0, manual: 0, pending: 0, lastAt: null as number | null,
+  };
   for (const item of items) {
     if (item.enabled === 0 || item.disabled === 1) continue;
     const today = item.checkin_today ?? null;
@@ -197,6 +202,7 @@ function checkinSummary(items: Credential[]): ProviderGroup["checkin"] {
       continue;
     }
     if (today.ok) summary.done += 1;
+    else if (today.manual_required) summary.manual += 1;
     else summary.failed += 1;
     if (summary.lastAt === null || today.ts > summary.lastAt) summary.lastAt = today.ts;
   }

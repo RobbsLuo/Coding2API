@@ -516,10 +516,17 @@ describe("CredentialsPage", () => {
     mockFetch({
       "/checkin-events": { events: [
         { id: "chk_1", credential_id: "cred_1", ts: now, ok: 1, already: 0,
+          manual_required: 0,
           credit: 1000, code: 0, message: "领取成功", trigger: "manual" },
         { id: "chk_0", credential_id: "cred_1", ts: now - 60, ok: 0, already: 0,
+          manual_required: 0,
           credit: null, code: 40001, message: "尚未到达权益刷新时间", trigger: "auto" },
+        { id: "chk_m", credential_id: "cred_1", ts: now - 90, ok: 0, already: 0,
+          manual_required: 1,
+          credit: null, code: null,
+          message: "需在网页端手动领取每日积分（未配置自动领取侧车）", trigger: "auto" },
         { id: "chk_2", credential_id: "cred_1", ts: now - 120, ok: 1, already: 1,
+          manual_required: 0,
           credit: null, code: 0, message: "今日已签到", trigger: "auto" },
       ] },
       "/api/credentials": listBody([makeCredential({ id: "cred_1" })]),
@@ -541,6 +548,9 @@ describe("CredentialsPage", () => {
     expect(drawer).toHaveTextContent("+1,000");
     expect(drawer).toHaveTextContent("40001");
     expect(drawer).toHaveTextContent("尚未到达权益刷新时间");
+    // 未配侧车：显示「需手动领取」而非「签到失败」
+    expect(within(screen.getByTestId("checkin-event-chk_m")).getByText("需手动领取"))
+      .toBeInTheDocument();
     // 触发方式区分定时与手动
     expect(drawer).toHaveTextContent("手动");
 
@@ -1128,6 +1138,31 @@ describe("CredentialsPage", () => {
     expect(await screen.findByTestId("credentials-notice")).toHaveTextContent("code=null");
   });
 
+  it("手动签到返回 manual_required：提示需网页端手动领取，不报「签到未成功」", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/checkin")) {
+          return jsonResponse({
+            ok: false, credit: null, code: null, manual_required: true,
+            message: "需在网页端手动领取每日积分（未配置自动领取侧车）",
+            already_checked_in: false,
+          });
+        }
+        return jsonResponse(listBody([makeCredential({ id: "cred_1" })]));
+      }),
+    );
+
+    renderPage(<CredentialsPage />, ADMIN);
+    await settle();
+    await expandCredentialGroups();
+    await userEvent.click(screen.getByTestId("checkin-cred_1"));
+    const notice = await screen.findByTestId("credentials-notice");
+    expect(notice).toHaveTextContent("需在网页端手动领取每日积分");
+    expect(notice).not.toHaveTextContent("签到未成功");
+  });
+
   it("空池提示", async () => {
     mockFetch({ "/api/credentials": listBody([]) });
     renderPage(<CredentialsPage />, ADMIN);
@@ -1252,7 +1287,7 @@ describe("CredentialsPage", () => {
   it("组头显示今日签到：已签/该签 + 失败数，暂停号不进分母，无签到能力的渠道不渲染", async () => {
     const checkinToday = (ts: number, ok: 0 | 1) => ({
       id: `checkin_${ts}`, credential_id: "x", ts, ok, already: 0,
-      credit: null, code: null, message: "", trigger: "auto",
+      manual_required: 0, credit: null, code: null, message: "", trigger: "auto",
     });
     mockFetch({
       "/api/credentials": listBody([
@@ -1281,6 +1316,30 @@ describe("CredentialsPage", () => {
     expect(toggle.nextElementSibling).toBe(block.parentElement);
     // Zen 没有签到能力：整块不渲染（不显示永远 0/N 的假仪表）
     expect(screen.queryByTestId("group-zen-checkin")).not.toBeInTheDocument();
+  });
+
+  it("组头把未配侧车（需网页端手动领取）显示为非失败，不涂红也不计失败数", async () => {
+    const checkinToday = (ts: number, ok: 0 | 1, manual = 0) => ({
+      id: `checkin_${ts}`, credential_id: "x", ts, ok, already: 0,
+      manual_required: manual, credit: null, code: null, message: "", trigger: "auto",
+    });
+    mockFetch({
+      "/api/credentials": listBody([
+        makeCredential({ id: "rc1", provider: "raccoon",
+          checkin_today: checkinToday(1_700_000_000, 0, 1) }),  // 需手动领取
+        makeCredential({ id: "rc2", provider: "raccoon",
+          checkin_today: checkinToday(1_700_000_060, 1) }),   // 已签
+      ]),
+    });
+    renderPage(<CredentialsPage />, ADMIN);
+    await settle();
+
+    const block = screen.getByTestId("group-raccoon-checkin");
+    expect(block).toHaveTextContent("1/2");
+    expect(block).toHaveTextContent("1 需手动");
+    // 非失败：组头不出现「失败」字样，也不应被当成 0 失败
+    expect(block).not.toHaveTextContent("失败");
+    expect(block.getAttribute("title")).toContain("需手动 1");
   });
 
   it("组头显示该渠道当前能提供的模型数与最低倍率，hover 看逐条倍率", async () => {

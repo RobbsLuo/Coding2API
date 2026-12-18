@@ -75,8 +75,8 @@ def test_credential_probe_and_checkin_endpoints(admin_client):
     assert checkin.status_code == 200
     # 该桩没有 reset_checkin_attempts 钩子 → 什么都没重置，不下发 scope（COD-205）
     assert checkin.json() == {"ok": True, "credit": 5, "code": 0, "message": "ok",
-                              "already_checked_in": False, "status": None,
-                              "scope": None}
+                              "already_checked_in": False, "manual_required": False,
+                              "status": None, "scope": None}
     assert client.post("/api/credentials/ghost/probe").status_code == 400
     assert client.post("/api/credentials/ghost/checkin").status_code == 400
 

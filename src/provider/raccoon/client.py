@@ -872,6 +872,7 @@ class RaccoonProvider:
             return outcome
         return CheckinResult(
             ok=False, retry_at=raccoon_activity.next_claim_window(now),
+            manual_required=True,
             message="需在网页端手动领取每日积分"
                     "（未配置自动领取侧车或凭证未存手机号/密码）")
 
