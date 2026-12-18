@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### Docs
+
+- 失败明细清理的只读复核结论入库（COD-292）：本机 `data/coding2api.sqlite3` 与三份 `data/backups/*.sqlite3` 的 `usage_events` / `usage_hourly` / `usage_hourly_dim` 全空、仅 `log_events`（125 / 400 / 500 递增），`purge_failure_stats.py` 与 `cleanup_invalid_stats.py` 以 `--db <快照>` 只读预览均 `empty_dataset`（exit 3）。复核记录 `docs/COD-292-snapshot-review-2026-12-18.md` 写明绝对快照路径与命令，并定性「无数据 ≠ 已清理」「是否清理无法判定」，待部署方在生产一致性快照上按同一路径复跑补记；未改脚本代码与统计口径，无 `src/` 变更。
+
 ### Performance
 
 - 流式响应不再逐帧解析按模型空闲超时覆盖表（COD-286）：`MODEL_IDLE_TIMEOUT_SECONDS` 的 `json.loads` + 归一化 + 校验从 `executor._next_event`（每个上游事件都调一次）移到进入流式循环之前，同一请求内只算一次首事件 / 空闲两态窗口；`RuntimeSettings.model_idle_timeout_overrides` 按原始 JSON 文本缓存解析结果，文本变了（热更）立即重解析。命中优先级（`model|effort` → `model` → 全局）、默认值与上限不变，热更只对后续请求生效。
