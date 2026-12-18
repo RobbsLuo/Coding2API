@@ -780,6 +780,8 @@ export const TEXT_EN: Record<string, string> = {
   "签到成功，获得 {0} 积分": "Checked in, earned {0} credits",
   "（签到计数重置仅对当前进程生效；多进程部署需重启签到 worker 才彻底清空）":
     "(attempt counter reset applies to this process only; on multi-process deployments restart the check-in worker to clear it fully)",
+  "（本次仅重置了当前进程的计数；如签到运行在独立 worker，需重启该 worker 才生效）":
+    "(only this process's counter was reset; if check-in runs in a separate worker, restart that worker for it to take effect)",
   "活跃上报失败：{0}": "Activity report failed: {0}",
   "今日签到（北京时间）：已签 {0} / {1}，失败 {2}，未签 {3}。失败原因见行内「签到记录」。": "Today's check-in (Beijing time): {0} / {1} done, {2} failed, {3} pending. See the inline “Check-in records” for failure reasons.",
   "今日签到（北京时间）：已签 {0} / {1}，未签 {2}（任务未轮到也算未签）。": "Today's check-in (Beijing time): {0} / {1} done, {2} pending (not yet run also counts as unchecked).",

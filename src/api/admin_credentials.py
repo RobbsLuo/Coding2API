@@ -342,8 +342,9 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
         return {"ok": False, "credit": None, "code": None,
                 "message": localize(f"签到失败：{reason}", "checkin_failed", language),
                 "already_checked_in": False, "status": None,
-                # 响应结构稳定：失败分支同样带 scope（未拿到结果 → None）
-                "scope": None}
+                # 响应结构稳定：失败分支同样带 scope。重置钩子已调用时就是
+                # 本次真实作用域（process_local），未调钩子才是 None（#299）。
+                "scope": reset_scope}
     # 审计留痕放到签到结果确定之后，并单独兜住（COD-202）：审计库抖动只该损失
     # 留痕，不能把「计数已清空、上游签到其实没发起」改判成「签到失败」——口径
     # 同批量端点（审计落库失败不吞掉操作结果，只 warning）。

@@ -150,9 +150,16 @@ export function buildActions(deps: ActionsDeps): Actions {
           // 另一份计数需要重启签到 worker 才清得掉。后端只在真调了重置钩子时
           // 下发枚举 `process_local`（COD-205），必须按下发值精确判断——其它
           // 渠道没重置任何东西，弹这条提示等于对用户撒谎。
+          // 失败分支同样要说明（#299）：计数已清、上游仍回「次数已用完」正是
+          // 操作者最需要「去重启另一个进程」这条线索的时刻；成功分支的文案
+          // 说「彻底清空」，失败分支换一句只说清「本次只清了本进程」。
           const scopeNote =
             result.ok && result.scope === "process_local"
               ? tr("（签到计数重置仅对当前进程生效；多进程部署需重启签到 worker 才彻底清空）")
+              : "";
+          const failureScopeNote =
+            !result.ok && result.scope === "process_local"
+              ? tr("（本次仅重置了当前进程的计数；如签到运行在独立 worker，需重启该 worker 才生效）")
               : "";
           if (result.ok && result.already_checked_in) {
             // 渠道把「已签到」返回成 HTTP 400 + code=10001，这不是错误
@@ -169,7 +176,8 @@ export function buildActions(deps: ActionsDeps): Actions {
             );
           } else {
             showNotice(
-              trText(`签到未成功（code=${result.code ?? "null"}）${result.message ? ` ${result.message}` : ""}`),
+              trText(`签到未成功（code=${result.code ?? "null"}）${result.message ? ` ${result.message}` : ""}`) +
+                failureScopeNote,
             );
           }
           await refresh();

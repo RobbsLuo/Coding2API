@@ -317,6 +317,9 @@ def test_checkin_failure_still_records_reset_audit(admin_client):
     body = response.json()
     assert body["ok"] is False
     assert body["message"] == "签到失败：credential_rejected"
+    # 重置钩子已调用 → 失败分支同样下发 process_local（#299）：前端据此提示
+    # 「只清了本进程的计数，多进程部署需重启签到 worker」。
+    assert body["scope"] == "process_local"
     rows = app.state.services.audit.query(
         action=ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS)
     assert len(rows) == 1, rows

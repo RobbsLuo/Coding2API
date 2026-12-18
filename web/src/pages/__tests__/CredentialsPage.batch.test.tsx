@@ -241,6 +241,37 @@ describe("CredentialsPage 批量运维", () => {
     expect(toast).toHaveTextContent("另有 2 条失败");
   });
 
+  it("批量签到失败行也提示计数重置仅本进程生效（#299）", async () => {
+    // 批量与单条同口径：scope=process_local 时失败原因后面要带上「需重启
+    // 签到 worker」，否则多进程部署下操作者只看到「次数已用完」无从排查。
+    mockFetch({
+      "/api/credentials/batch": {
+        action: "checkin", total: 2, succeeded: 0, failed: 2,
+        results: [
+          { id: "cb1", ok: false,
+            detail: { ok: false, message: "今日自动领取尝试次数已用完", scope: "process_local" } },
+          { id: "cb2", ok: false,
+            detail: { ok: false, message: "今日自动领取尝试次数已用完", scope: null } },
+        ],
+      },
+      "/api/credentials": listBody([
+        makeCredential({ id: "cb1", provider: "codebuddy", nickname: "主号" }),
+        makeCredential({ id: "cb2", provider: "codebuddy", nickname: "备用号" }),
+      ]),
+    });
+    renderPage(<CredentialsPage />, ADMIN);
+    await settle();
+    await expandCredentialGroups();
+    await userEvent.click(screen.getByTestId("group-select-codebuddy"));
+    await userEvent.click(screen.getByTestId("batch-checkin"));
+
+    const toast = await screen.findByTestId("credentials-batch-result");
+    const failures = within(toast).getAllByTestId("batch-failure");
+    // 有 scope 的那条带说明，scope=null 的那条不带（不弹假提示）
+    expect(failures[0]).toHaveTextContent("仅重置了当前进程的计数");
+    expect(failures[1]).not.toHaveTextContent("仅重置了当前进程的计数");
+  });
+
   it("结果里的 id 已不在列表中时回落显示 id 前缀", async () => {
     mockFetch({
       "/api/credentials/batch": {

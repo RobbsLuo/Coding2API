@@ -981,6 +981,57 @@ describe("CredentialsPage", () => {
     expect(notice).toHaveTextContent("仅对当前进程生效");
   });
 
+  it("签到失败提示也说明重置仅对当前进程生效（#299）", async () => {
+    // 「次数已用完」是 ok=false 的正常失败结果，但计数已被清空、上游仍拒绝；
+    // 多 worker 部署下要点明「本次只清了本进程，需重启签到 worker」，
+    // 否则操作者只看到「点了没用」，没有任何排查线索。
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/checkin")) {
+          return jsonResponse({ ok: false, credit: null, code: 40301,
+                                message: "今日自动领取尝试次数已用完，需在网页端手动领取",
+                                already_checked_in: false, scope: "process_local" });
+        }
+        return jsonResponse(listBody([makeCredential({ id: "cred_1" })]));
+      }),
+    );
+
+    renderPage(<CredentialsPage />, ADMIN);
+    await settle();
+    await expandCredentialGroups();
+    await userEvent.click(screen.getByTestId("checkin-cred_1"));
+    const notice = await screen.findByTestId("credentials-notice");
+    expect(notice).toHaveTextContent("今日自动领取尝试次数已用完");
+    expect(notice).toHaveTextContent("仅重置了当前进程的计数");
+    expect(notice).toHaveTextContent("需重启该 worker");
+  });
+
+  it("签到失败且 scope 为 null 时不弹重置范围提示（#299）", async () => {
+    // 未调重置钩子的渠道失败时什么都不该说：多弹「仅本进程」是对用户撒谎。
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/checkin")) {
+          return jsonResponse({ ok: false, credit: null, code: 40301,
+                                message: "今日自动领取尝试次数已用完，需在网页端手动领取",
+                                already_checked_in: false, scope: null });
+        }
+        return jsonResponse(listBody([makeCredential({ id: "cred_1" })]));
+      }),
+    );
+
+    renderPage(<CredentialsPage />, ADMIN);
+    await settle();
+    await expandCredentialGroups();
+    await userEvent.click(screen.getByTestId("checkin-cred_1"));
+    const notice = await screen.findByTestId("credentials-notice");
+    expect(notice).toHaveTextContent("今日自动领取尝试次数已用完");
+    expect(notice).not.toHaveTextContent("仅重置了当前进程的计数");
+  });
+
   it("scope 为 null 时不弹重置范围提示（COD-205）", async () => {
     // 无 reset_checkin_attempts 钩子的渠道（codebuddy / TRAE）什么都
     // 没重置：弹「仅对当前进程生效」是对用户撒谎，必须按下发枚举精确判断。
