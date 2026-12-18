@@ -571,5 +571,5 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/api/users  # 期�
 
 ## 14. 已知取舍
 
-- **同步 sqlite3**：本地微秒级操作，asyncio 封装开销大于收益；ORM 收益为负。**双 httpx 客户端**：聊天流 `read=None` 防长流截断，短请求总超时 30s；非流式由引擎聚合同一流式上游。**polling OAuth 不转回调**：上游协议决定；TRAE 回调走主端口 + `PUBLIC_BASE_URL`，`/authorize` 无鉴权靠会话 + `loginTraceID` 双绑定。**effort 映射默认不做**：只 `setdefault` 补 `medium`，三项机制默认关。
+- **同步 sqlite3**：本地微秒级操作，asyncio 封装开销大于收益；ORM 收益为负。**双 httpx 客户端**：聊天流 `read=None` 防长流截断，短请求总超时 30s；非流式由引擎聚合同一流式上游。**polling OAuth 不转回调**：上游协议决定；TRAE 回调走主端口 + `PUBLIC_BASE_URL`（显式配 `OAUTH_CALLBACK_BASE` 时优先用它并无视请求 Host），`/authorize` 无鉴权靠会话 + `loginTraceID` 双绑定。**effort 映射默认不做**：只 `setdefault` 补 `medium`，三项机制默认关。
 - **Zen / Kilo 用虚拟凭证行而非特判**：调度 / 冷却 / 统计 / 粘性全按 `credentials` 行工作。**Responses / Anthropic 只做各自客户端子集**：不做 `store=true` / `previous_response_id`，不发 `[DONE]`；未跑真实 Codex CLI 端到端 **统计 / 成本 / 日志三条口径**：统计以 `usage_hourly` 为准（最近 ≤5 分钟未汇总不计）；成本是下限；应用日志只写 stderr。**批量运维只收已有单条端点的动作**（`probe` / `toggle` / `checkin` / `revive`），`BATCH_CONCURRENCY=4`；审计只记一条汇总。**窄屏表格卡片化改样式不改 DOM**：`<768px` 一行一卡，`TableCell label` → `data-label`；断点对齐 Tailwind `md`。**一个渠道一个组**：`groupByProvider()` 按真实 `provider` 聚合；CodeArts 账本为 `credits`，其余 `pool`；后端不拆行（refresh_token 一次性）。

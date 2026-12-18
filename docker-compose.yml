@@ -50,6 +50,8 @@ services:
       ADMIN_USERNAMES: ${ADMIN_USERNAMES:-admin}
       # 远程部署时必须设为浏览器可达的地址，TRAE 登录回调依赖它
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://127.0.0.1:8000}
+      # OAuth 回调基址强制覆盖；留空 = 旧行为。远程/NAS TRAE 登录设为回环
+      OAUTH_CALLBACK_BASE: ${OAUTH_CALLBACK_BASE:-}
       CODEBUDDY_API_ENDPOINT: ${CODEBUDDY_API_ENDPOINT:-https://copilot.tencent.com}
       # 出站自称 CLI 版本（WorkBuddy Code 5.0 随包 2.19x；回退旧值改这里或 .env）
       CODEBUDDY_CLI_VERSION: ${CODEBUDDY_CLI_VERSION:-2.190.0}

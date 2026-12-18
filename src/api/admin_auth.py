@@ -152,7 +152,14 @@ def resolve_public_callback_url(settings: Settings,
     因此基址落在回环/通配主机、而当前请求来自别的主机时，改用请求自身的
     origin：能打到本服务的那个地址，浏览器同样能打到。请求已通过
     `host_allowed` 白名单，故这里采信 Host 头不会放大攻击面。
+
+    显式配置 `OAUTH_CALLBACK_BASE` 时优先用它并**无视请求 Host**：NAS/远程
+    部署里 TRAE 授权页只认回环回调，无论管理台从哪个 Host 打开都必须固定它，
+    否则上面按请求 origin 改写又会变回 LAN IP（issue #300）。
     """
+    forced = (settings.oauth_callback_base or "").strip().rstrip("/")
+    if forced:
+        return forced + "/authorize"
     base = settings.public_base_url.rstrip("/")
     if request is not None and _browser_cannot_reach(_host_of(base)):
         request_host = _host_of(request.headers.get("host", "") or request.url.netloc)
