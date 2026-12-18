@@ -158,7 +158,9 @@ SCHEMA_NAME = "schema.sql"
 # NULL=跟随全局 `CODEBUDDY_SANITIZE_CHANNEL_MARKERS`，1=显式开，0=显式关）。
 # 派生列由写入口按凭证 JSON 同步，列表页免解密；老库补 NULL = 存量凭证全部
 # 跟随全局，出站行为与补列前一致。
-SCHEMA_VERSION = 51
+# 52：checkin_events 新增 manual_required（1=按设计需网页端手动领取，非失败）。
+# 老库补 0 = 历史行仍按原口径参与连续失败统计（只有升级后的新记录才标）。
+SCHEMA_VERSION = 52
 
 # (表, 列定义)：历史库升级时逐条补列
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -261,6 +263,9 @@ _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     # 不建外键：凭证删除后日志保留原值。
     ("log_events", "provider TEXT"),
     ("log_events", "credential_id TEXT"),
+    # 签到结果「需网页端手动领取」标记：老库补 0 = 历史行仍按普通失败/成功统计，
+    # 不回填（升级前无法区分「未配侧车」与真失败）；升级后的新记录才带标记。
+    ("checkin_events", "manual_required INTEGER NOT NULL DEFAULT 0"),
 )
 
 # 已废弃的表：schema.sql 里已删定义，但老库里可能还留着，必须显式清理。

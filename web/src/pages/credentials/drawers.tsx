@@ -186,8 +186,16 @@ export function CheckinLogDrawer({
                   {formatTime(event.ts)}
                 </TableCell>
                 <TableCell label={tr(tr("结果"))}
-                            className={`text-xs ${event.ok ? "text-ok" : "text-warn"}`}>
-                  {event.ok ? (event.already ? tr(tr("今日已签")) : tr(tr("签到成功"))) : tr(tr("签到失败"))}
+                            className={`text-xs ${event.ok
+                              ? "text-ok"
+                              : event.manual_required
+                                ? "text-muted-foreground"
+                                : "text-warn"}`}>
+                  {event.ok
+                    ? (event.already ? tr(tr("今日已签")) : tr(tr("签到成功")))
+                    : event.manual_required
+                      ? tr(tr("需手动领取"))
+                      : tr(tr("签到失败"))}
                 </TableCell>
                 <TableCell label={tr(tr("领取"))} className="text-xs tabular-nums">
                   {event.credit === null ? "—" : `+${formatNumber(event.credit)}`}

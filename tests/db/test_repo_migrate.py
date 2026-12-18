@@ -1105,3 +1105,44 @@ def test_migrate_adds_log_attribution_columns_to_legacy_db(tmp_path):
     # 筛选索引由迁移循环在补列之后建（schema.sql 里没有，否则老库会 no such column）
     assert {"idx_log_events_provider", "idx_log_events_credential"} <= names
     assert version == SCHEMA_VERSION
+
+
+def test_legacy_db_upgrade_adds_checkin_manual_required(tmp_path):
+    """老库升级：checkin_events 无 manual_required 时补列，历史行取默认 0。
+
+    历史行无法区分「未配侧车」与真失败，一律按原口径（0=普通失败/成功），
+    只有升级后的新记录才会被标 manual_required。
+    """
+    db = Database(tmp_path / "legacy-manual.sqlite3")
+    conn = sqlite3.connect(db.path)
+    conn.execute("""
+        CREATE TABLE checkin_events (
+            id TEXT PRIMARY KEY, credential_id TEXT NOT NULL, ts INTEGER NOT NULL,
+            ok INTEGER NOT NULL, already INTEGER NOT NULL DEFAULT 0,
+            credit REAL, code INTEGER, message TEXT NOT NULL DEFAULT '',
+            trigger TEXT NOT NULL DEFAULT 'auto')
+    """)
+    conn.execute("INSERT INTO checkin_events (id, credential_id, ts, ok)"
+                 " VALUES ('chk_old', 'cred_1', 1, 0)")
+    conn.commit()
+    conn.close()
+
+    apply_schema(db.connect())
+    columns = {row[1] for row in db.connect().execute(
+        "PRAGMA table_info(checkin_events)")}
+    assert "manual_required" in columns
+    legacy = db.connect().execute(
+        "SELECT manual_required FROM checkin_events WHERE id = 'chk_old'").fetchone()
+    assert legacy[0] == 0
+    # 补列后可写 1 并读回
+    db.connect().execute(
+        "INSERT INTO checkin_events (id, credential_id, ts, ok, manual_required)"
+        " VALUES ('chk_new', 'cred_1', 2, 0, 1)")
+    db.connect().commit()
+    assert db.connect().execute(
+        "SELECT manual_required FROM checkin_events WHERE id = 'chk_new'"
+    ).fetchone()[0] == 1
+    from src.db.migrate import SCHEMA_VERSION
+
+    assert db.connect().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    db.close()

@@ -342,7 +342,7 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
         record_reset_audit()
         return {"ok": False, "credit": None, "code": None,
                 "message": localize(f"签到失败：{reason}", "checkin_failed", language),
-                "already_checked_in": False, "status": None,
+                "already_checked_in": False, "manual_required": False, "status": None,
                 # 响应结构稳定：失败分支同样带 scope。重置钩子已调用时就是
                 # 本次真实作用域（process_local），未调钩子才是 None（#299）。
                 "scope": reset_scope}
@@ -364,6 +364,9 @@ async def checkin_credential_once(credentials, provider, data, credential_id: st
     return {"ok": result.ok, "credit": result.credit, "code": result.code,
             "message": localize(result.message, code, language),
             "already_checked_in": result.already_checked_in,
+            # 需网页端手动领取（非失败）：前端据此显示提示而非「签到未成功」，
+            # 与审计日志 checkin_events.manual_required 同源（#298）。
+            "manual_required": result.manual_required,
             # 重置作用域枚举：`process_local` = 本次真调了重置钩子且只清本进程；
             # 未调钩子为 None，前端据此不弹「仅对当前进程生效」提示。
             "scope": reset_scope,

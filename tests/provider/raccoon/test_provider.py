@@ -491,6 +491,8 @@ async def test_checkin_claimable_without_bridge_reports_manual(frozen_now):
     fake = CheckinFakeClient(claim_state=CLAIMABLE_STATE)
     result = await RaccoonProvider(client=fake).checkin(DATA)
     assert not result.ok and "手动领取" in result.message
+    # 按设计无法自动签到 → 标 manual_required（非失败，不触发签到失败告警）
+    assert result.manual_required is True
     assert result.retry_at == raccoon_activity.next_claim_window(NOW)
     assert not [call for call in fake.calls
                 if call[0] in ("prepare_daily_claim", "claim_daily_points")]
@@ -536,6 +538,8 @@ async def test_checkin_bridge_busy_retries_in_30m(monkeypatch, frozen_now):
     provider = RaccoonProvider(client=fake, captcha_bridge_url="http://bridge")
     result = await provider.checkin({**DATA, "phone": "139", "password": "pw"})
     assert not result.ok and not result.already_checked_in
+    # 侧车真失败不算 manual_required（仍按失败告警）
+    assert result.manual_required is False
     assert result.retry_at == (int(NOW.timestamp())
                                + raccoon_activity.CLAIM_BUSY_RETRY_SECONDS)
     assert "繁忙" in result.message
@@ -601,6 +605,8 @@ async def test_checkin_skips_bridge_without_login_secret(
     result = await provider.checkin({**DATA, **extra})
     assert not called and not result.ok
     assert "手动领取" in result.message
+    # 缺登录凭据也是「按设计无法自动签到」→ manual_required
+    assert result.manual_required is True
     assert not [c for c in fake.calls
                 if c[0] in ("prepare_daily_claim", "claim_daily_points")]
 
@@ -618,6 +624,8 @@ async def test_checkin_bridge_captcha_failed_reports_manual(
     provider = RaccoonProvider(client=fake, captcha_bridge_url="http://bridge")
     result = await provider.checkin({**DATA, "phone": "139", "password": "pw"})
     assert not result.ok and "手动领取" in result.message
+    # 侧车验证码失败是真实失败，不是「按设计无法自动签到」
+    assert result.manual_required is False
     assert result.retry_at == raccoon_activity.next_claim_window(NOW)
 
 
@@ -698,6 +706,8 @@ async def test_checkin_bridge_login_rejected_stops_for_day(
     second = await provider.checkin({**DATA, "phone": "139", "password": "pw"})
     assert not first.ok and "重新登录" in first.message
     assert not second.ok and "今日不再自动尝试" in second.message
+    # 登录被拒是真实失败，不能被当成「需手动领取」而漏掉告警
+    assert first.manual_required is False and second.manual_required is False
     assert calls == [1]
 
 

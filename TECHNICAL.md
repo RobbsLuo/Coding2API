@@ -448,7 +448,7 @@ ERR_THRESHOLD = 3
 
 ## 8. 数据库
 
-DDL 以 [src/db/schema.sql](src/db/schema.sql) 为准。`SCHEMA_VERSION = 50`（v33 `web_cookie_state`、v34 `routing_weight`、v35 `login_secret`、v36 `log_events`、v37 `credential_events`、v38 `access_freezes`、v39 `credentials.updated_at` + `credentials.allowed_models`、v40 `usage_hourly.cached_input_tokens`、v41 `credentials.blocked_models`、v42 `credentials.refreshable`、v43 `usage_events.cache_hit` + `usage_hourly.cache_hits`、v44 删冗余索引 `idx_usage_request`、v45 `usage_hourly_dim`、v46 `log_events.provider/credential_id`、v47 `response_sessions`、v48 `idx_access_freezes_provider_frozen_at`、v49 `cache_creation_tokens` 三表补列、v50 `api_keys.model_aliases`），19 张表：
+DDL 以 [src/db/schema.sql](src/db/schema.sql) 为准。`SCHEMA_VERSION = 52`（v33 `web_cookie_state`、v34 `routing_weight`、v35 `login_secret`、v36 `log_events`、v37 `credential_events`、v38 `access_freezes`、v39 `credentials.updated_at` + `credentials.allowed_models`、v40 `usage_hourly.cached_input_tokens`、v41 `credentials.blocked_models`、v42 `credentials.refreshable`、v43 `usage_events.cache_hit` + `usage_hourly.cache_hits`、v44 删冗余索引 `idx_usage_request`、v45 `usage_hourly_dim`、v46 `log_events.provider/credential_id`、v47 `response_sessions`、v48 `idx_access_freezes_provider_frozen_at`、v49 `cache_creation_tokens` 三表补列、v50 `api_keys.model_aliases`、v51 `credentials.sanitize_markers`、v52 `checkin_events.manual_required`），19 张表：
 
 `api_keys` / `credentials` / `credential_limits` / `users` / `audit_events` / `usage_events` / `usage_hourly` / `usage_hourly_dim` / `growth_events` / `checkin_events` / `credit_events` / `credential_model_cooldowns` / `credential_events` / `access_freezes` / `model_probes` / `runtime_settings` / `alert_events` / `log_events` / `response_sessions`。
 
@@ -502,7 +502,7 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 |---|---|---|
 | 额度探测 | 启动立即 + 每 `QUOTA_PROBE_MINUTES`（60） | 写 `quota_*` / `health`；硬禁用与 `enabled=0` 跳过 |
 | token 预刷新 | 每 `REFRESH_INTERVAL_MINUTES`（30，下限 5） | `REFRESH_SKEW_HOURS`（24h）窗口内轮换；短寿命渠道自封顶（CodeArts 2700s） |
-| 每日签到 | `CHECKIN_TIMES` 空 → 每 10 分钟 | 成功封账；失败指数退避 10m→1h；每次落 `checkin_events` |
+| 每日签到 | `CHECKIN_TIMES` 空 → 每 10 分钟 | 成功封账；失败指数退避 10m→1h；每次落 `checkin_events`；按设计需网页端手动领取的结果标 `manual_required`（非失败、不入告警 streak） |
 | 成长中心 | 每 `GROWTH_INTERVAL_MINUTES`（60，下限 5） | 仅 CB：7 类领取；落 `growth_events` |
 | 活跃上报 | 每 10 分钟醒，仅 `ACTIVITY_REPORT_HOUR`（10 点）窗口 | CB + 国际版；按「endpoint + userId」隔离、当日封账 |
 | 明细清理 | 每 5 分钟 | 重算小时汇总 + 按 `RETENTION_DAYS` 清理明细与运维流水 + 过期冷却；`asyncio.to_thread` |
@@ -561,7 +561,7 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 ```bash
 docker compose up -d --force-recreate   # Docker / compose
 sudo systemctl restart coding2api       # systemd
-sqlite3 data/coding2api.sqlite3 "PRAGMA user_version;"   # 期望 50
+sqlite3 data/coding2api.sqlite3 "PRAGMA user_version;"   # 期望 51
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/api/users  # 期望 401
 ```
 

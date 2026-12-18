@@ -822,3 +822,59 @@ async def test_checkin_skips_when_provider_not_registered(repo):
     report = await task.run_once()
     assert report.attempted == 0 and report.skipped == 1
     assert provider.checkin_calls == 0
+
+
+async def test_checkin_manual_required_is_not_failure_and_skips_autologin(repo):
+    """未配侧车（manual_required）：非失败、不触发按需登录、按 retry_at 延后（#298）。"""
+    from src.tasks.checkin import _cn_epoch
+
+    credentials, db = repo
+    cid = _raccoon_credential(credentials)
+    retry_at = _cn_epoch(time.struct_time((2026, 9, 12, 0, 10, 0, 5, 256, 0)))
+    provider = AutoLoginProvider(checkin_results=[
+        CheckinResult(ok=False, manual_required=True, retry_at=retry_at,
+                      message="需在网页端手动领取每日积分（未配置自动领取侧车）")])
+    events = CheckinEventRepository(db)
+    task = CheckinTask(credentials, {"raccoon": provider}, auto_login=True,
+                       events=events)
+    t0 = time.struct_time((2026, 9, 11, 10, 0, 0, 3, 254, 0))
+
+    report = await task.run_once(now=t0)
+    assert (report.attempted, report.succeeded, report.failed,
+            report.skipped) == (1, 0, 0, 1)
+    # 不是失败：绝不拿密码去按需登录；审计照常落一行，且标 manual_required
+    assert provider.checkin_calls == 1 and provider.relogin_calls == 0
+    row = events.recent(cid)[0]
+    assert row["ok"] == 0 and row["manual_required"] == 1
+    assert row["trigger"] == "auto"
+    # 不触发 checkin_failing（manual_required 行不参与失败 streak）
+    since = _cn_epoch(time.struct_time((2026, 9, 11, 0, 0, 0, 1, 0, 0)))
+    assert events.consecutive_failures(min_streak=1, since=since) == []
+    # retry_at 未到：下一轮不再调上游（不每 10 分钟空锤）
+    skipped = await task.run_once(
+        now=time.struct_time((2026, 9, 11, 10, 10, 0, 3, 254, 0)))
+    assert skipped.attempted == 0 and skipped.skipped == 1
+    assert provider.checkin_calls == 1
+    # 次日窗口到了才会再试
+    next_day = await task.run_once(
+        now=time.struct_time((2026, 9, 12, 0, 11, 0, 5, 256, 0)))
+    assert next_day.attempted == 1 and provider.checkin_calls == 2
+
+
+async def test_checkin_manual_required_without_retry_at_retries_next_round(repo):
+    """manual_required 未给 retry_at 时不延后：下一轮仍尝试，但始终不算失败。"""
+    credentials, _db = repo
+    _raccoon_credential(credentials)
+    provider = AutoLoginProvider(checkin_results=[
+        CheckinResult(ok=False, manual_required=True, message="需手动"),
+        CheckinResult(ok=False, manual_required=True, message="需手动"),
+    ])
+    task = CheckinTask(credentials, {"raccoon": provider})
+    t0 = time.struct_time((2026, 9, 11, 10, 0, 0, 3, 254, 0))
+
+    assert (await task.run_once(now=t0)).skipped == 1
+    assert provider.checkin_calls == 1
+    again = await task.run_once(
+        now=time.struct_time((2026, 9, 11, 10, 10, 0, 3, 254, 0)))
+    assert again.attempted == 1 and again.failed == 0 and again.skipped == 1
+    assert provider.checkin_calls == 2

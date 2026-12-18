@@ -722,6 +722,8 @@ export interface CheckinEvent {
   ok: 0 | 1;
   /** 1=上游判「今日已签」（已签不算错误） */
   already: 0 | 1;
+  /** 1=按设计需网页端手动领取（非失败，不计失败告警/失败数） */
+  manual_required: 0 | 1;
   /** 本次领取积分；上游未给数量时为 null */
   credit: number | null;
   /** 上游业务码；无此信息时为 null */
@@ -756,6 +758,8 @@ export interface CheckinResult {
   message: string;
   /** 渠道把「已签到」返回成 400 + code=10001，这不是错误 */
   already_checked_in: boolean;
+  /** 按设计无法自动签到、需网页端手动领取（如小浣熊未配侧车）：非失败 */
+  manual_required?: boolean;
   /** 重置签到计数的作用域枚举（COD-190/205）：**只有** `process_local` =
    *  本次真调了重置钩子且仅清本进程；未调钩子 / 持久化语义一律为 null。
    *  中文提示文案只存在于 i18n，前端必须按枚举精确判断。 */

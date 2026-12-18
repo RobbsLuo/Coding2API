@@ -1059,6 +1059,11 @@ class CheckinResult:
     # 凌晨 00:00 刚过就每 10 分钟空锤（上游发放/账单同步有延迟）。成功时
     # 无意义；任务会把该时刻与自身退避取较晚者。
     retry_at: int | None = None
+    # 按设计无法自动签到、需在网页端手动领取（如小浣熊未配侧车 / 凭证未存
+    # 手机号密码）：**不是上游故障**。ok 仍为 False（不伪造成功），但记账
+    # 口径按「非失败」处理——不计入 checkin_failing 连续失败、不触发失败
+    # 退避，审计日志标 manual_required，管理台显示「需手动领取」而非失败。
+    manual_required: bool = False
 
 
 @dataclass(slots=True)

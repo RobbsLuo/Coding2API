@@ -177,6 +177,12 @@ export function buildActions(deps: ActionsDeps): Actions {
                 tail +
                 scopeNote,
             );
+          } else if (result.manual_required) {
+            // 按设计无法自动签到（如小浣熊未配侧车）：不是失败，别弹「签到未成功」，
+            // 直接给出渠道提示「需在网页端手动领取」。
+            showNotice(
+              trText(`${result.message || tr("需在网页端手动领取")}${tail}${scopeNote}`),
+            );
           } else {
             showNotice(
               trText(`签到未成功（code=${result.code ?? "null"}）${result.message ? ` ${result.message}` : ""}`) +
