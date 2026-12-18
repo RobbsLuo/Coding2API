@@ -414,8 +414,15 @@ class CodeBuddyClient(LazyClients):
     # ------------------------------------------------------------- 聊天流
 
     async def stream_chat(self, credential: CodeBuddyCredential, payload: dict[str, Any],
-                          model: str) -> AsyncIterator[Event]:
-        """上游只支持流式；非流式由调用方聚合。"""
+                          model: str, *,
+                          sanitize_markers: bool | None = None) -> AsyncIterator[Event]:
+        """上游只支持流式；非流式由调用方聚合。
+
+        `sanitize_markers` 是凭证级覆盖（三态）：None = 回落实例级
+        `self.sanitize_markers`（全局默认），True / False = 显式开 / 关。
+        """
+        effective_sanitize = (self.sanitize_markers if sanitize_markers is None
+                              else sanitize_markers)
         body = dict(payload)
         # 出站改写只作用于副本：浅拷贝与请求原文共享 messages 内层 dict，
         # 下面的原地改写（developer→system / 指纹中和 / 脏 tool_call 清理）
@@ -440,7 +447,7 @@ class CodeBuddyClient(LazyClients):
             ensure_leading_system(body)
         # 会话正文里的伪装客户端指纹同样触发 11128 内容风控（换号无效），
         # 出站前中和；只指出现在 system/assistant 的 content
-        if self.sanitize_markers:
+        if effective_sanitize:
             sanitized = sanitize_channel_markers(body)
             if sanitized:
                 logging.getLogger(__name__).warning(
@@ -1020,12 +1027,26 @@ class CodeBuddyProvider:
         error = self._last_dynamic_error
         return (bool(error), error)
 
+    def set_sanitize(self, credential_data: dict, value: bool | None) -> dict:
+        """写入/清除凭证级指纹清洗开关（三态：True / False 覆盖，None 跟随全局）。
+
+        只改这一个键，不重走 `from_dict` 归一（与 Qoder / CodeArts 的
+        `set_web_cookie` 同纪律）：避免把老凭证里未识别的字段丢掉，导出/
+        再导入的可逆性靠这条保证。`None` 落库为 JSON null，与「缺失」同为
+        跟随全局，但显式写 null 便于导出件一眼看出用户清过覆盖。
+        """
+        data = dict(credential_data)
+        data["sanitize_markers"] = value
+        return data
+
     async def stream_chat(self, credential_data: dict, payload: dict,
                           model: str) -> AsyncIterator[Event]:
         credential = CodeBuddyCredential.from_dict(credential_data)
         key = _pacer_key(self.id, credential)
         async with paced(self.pacer, key):
-            async for event in self.client.stream_chat(credential, payload, model):
+            async for event in self.client.stream_chat(
+                    credential, payload, model,
+                    sanitize_markers=credential.sanitize_markers):
                 yield event
 
     # ------------------------------------------------------- 内置检索工具

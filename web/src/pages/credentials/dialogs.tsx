@@ -4,6 +4,7 @@ import { AddCredentialDialog } from "../../components/AddCredentialDialog";
 import { BatchImportDialog } from "../../components/BatchImportDialog";
 import { CredentialLimitsDialog } from "../../components/CredentialLimitsDialog";
 import { CredentialLoginSecretDialog } from "../../components/CredentialLoginSecretDialog";
+import { CredentialSanitizeDialog } from "../../components/CredentialSanitizeDialog";
 import { CredentialTagsDialog } from "../../components/CredentialTagsDialog";
 import { CredentialWebCookieDialog } from "../../components/CredentialWebCookieDialog";
 import { CredentialWeightDialog } from "../../components/CredentialWeightDialog";
@@ -25,6 +26,8 @@ export function CredentialDialogs({
   setLoginSecretFor,
   webCookieCredential,
   setWebCookieFor,
+  sanitizeCredential,
+  setSanitizeFor,
   batchOpen,
   setBatchOpen,
   addOpen,
@@ -50,6 +53,8 @@ export function CredentialDialogs({
   setLoginSecretFor: (id: string | null) => void;
   webCookieCredential: Credential | null;
   setWebCookieFor: (id: string | null) => void;
+  sanitizeCredential: Credential | null;
+  setSanitizeFor: (id: string | null) => void;
   batchOpen: boolean;
   setBatchOpen: (open: boolean) => void;
   addOpen: boolean;
@@ -124,6 +129,19 @@ export function CredentialDialogs({
           onClose={() => setWebCookieFor(null)}
           onSaved={(message) => {
             setWebCookieFor(null);
+            showNotice(message);
+            void refresh();
+          }}
+          onError={(message) => showError(message)}
+        />
+      )}
+
+      {canWrite && sanitizeCredential && (
+        <CredentialSanitizeDialog
+          credential={sanitizeCredential}
+          onClose={() => setSanitizeFor(null)}
+          onSaved={(message) => {
+            setSanitizeFor(null);
             showNotice(message);
             void refresh();
           }}

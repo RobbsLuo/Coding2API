@@ -764,6 +764,40 @@ def test_legacy_db_upgrade_adds_login_secret(tmp_path):
     db.close()
 
 
+def test_legacy_db_upgrade_adds_sanitize_markers(tmp_path):
+    """老库升级：credentials 无 sanitize_markers 时补列，历史行 NULL = 跟随全局。"""
+    db = Database(tmp_path / "legacy.sqlite3")
+    conn = sqlite3.connect(db.path)
+    conn.execute(
+        "CREATE TABLE credentials (id TEXT PRIMARY KEY, provider TEXT NOT NULL,"
+        " data_enc BLOB NOT NULL, created_at INTEGER NOT NULL)")
+    conn.execute("INSERT INTO credentials (id, provider, data_enc, created_at)"
+                 " VALUES ('cred_old', 'codebuddy', x'00', 1)")
+    conn.commit()
+    conn.close()
+
+    apply_schema(db.connect())
+    columns = {row[1] for row in db.connect().execute("PRAGMA table_info(credentials)")}
+    assert "sanitize_markers" in columns
+    assert db.connect().execute(
+        "SELECT sanitize_markers FROM credentials WHERE id = 'cred_old'").fetchone()[0] is None
+    # 三态都可写：1=显式开、0=显式关
+    db.connect().execute(
+        "UPDATE credentials SET sanitize_markers = 0 WHERE id = 'cred_old'")
+    db.connect().commit()
+    assert db.connect().execute(
+        "SELECT sanitize_markers FROM credentials WHERE id = 'cred_old'").fetchone()[0] == 0
+    db.connect().execute(
+        "UPDATE credentials SET sanitize_markers = 1 WHERE id = 'cred_old'")
+    db.connect().commit()
+    assert db.connect().execute(
+        "SELECT sanitize_markers FROM credentials WHERE id = 'cred_old'").fetchone()[0] == 1
+    from src.db.migrate import SCHEMA_VERSION
+
+    assert db.connect().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    db.close()
+
+
 def test_schema_v38_adds_access_freezes_on_old_db(tmp_path):
     """老库（v37）升级：补建 access_freezes，版本推进到当前代，行为可写。"""
     from src.db.migrate import SCHEMA_VERSION

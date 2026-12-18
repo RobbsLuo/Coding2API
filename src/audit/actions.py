@@ -28,6 +28,9 @@ ACTION_CREDENTIAL_TAGS = "credential.tags"
 ACTION_CREDENTIAL_EXPORT = "credential.export"
 ACTION_CREDENTIAL_WEB_COOKIE = "credential.web_cookie"
 ACTION_CREDENTIAL_LOGIN_SECRET = "credential.login_secret"
+# 凭证级出站指纹清洗开关（三态，仅 CodeBuddy / 国际站）：改的是出站正文
+# 是否被改写，排查 11128 内容风控时是逐号灰度的关键动作，必须留痕。
+ACTION_CREDENTIAL_SANITIZE = "credential.sanitize"
 ACTION_CREDENTIAL_WEIGHT = "credential.weight"
 # 人工签到前重置当日自动尝试计数（COD-190）：只对当前进程生效，落审计才能
 # 事后分清「是不是另一个 worker 的计数没被清到」。
@@ -86,6 +89,7 @@ ACTIONS: tuple[str, ...] = (
     ACTION_CREDENTIAL_LIMITS, ACTION_CREDENTIAL_TAGS, ACTION_CREDENTIAL_EXPORT,
     ACTION_CREDENTIAL_WEB_COOKIE,
     ACTION_CREDENTIAL_LOGIN_SECRET,
+    ACTION_CREDENTIAL_SANITIZE,
     ACTION_CREDENTIAL_WEIGHT,
     ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS,
     ACTION_CREDENTIAL_BATCH_CHECKIN,
@@ -132,6 +136,7 @@ ACTION_LABELS: dict[str, str] = {
     ACTION_CREDENTIAL_EXPORT: "导出凭证",
     ACTION_CREDENTIAL_WEB_COOKIE: "设置网页 Cookie",
     ACTION_CREDENTIAL_LOGIN_SECRET: "设置账号密码",
+    ACTION_CREDENTIAL_SANITIZE: "设置指纹清洗",
     ACTION_CREDENTIAL_WEIGHT: "设置调度权重",
     ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS: "重置签到尝试计数",
     ACTION_CREDENTIAL_BATCH_CHECKIN: "批量签到",

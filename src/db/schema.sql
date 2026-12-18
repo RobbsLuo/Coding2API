@@ -71,6 +71,9 @@ CREATE TABLE IF NOT EXISTS credentials (
     -- 只存「有没有」，账号密码本身在 data_enc 里（导出时被剔除），
     -- 故列表页能显示「已保存」而不必解密任何凭据。
     login_secret INTEGER,
+    -- 出站指纹清洗开关（仅 CodeBuddy / 国际站，三态）：NULL=跟随全局 env，1=显式开，0=显式关。
+    -- 只存派生标记，列表页不必为一行状态逐条解密 data_enc（同 login_secret）。
+    sanitize_markers INTEGER,
     routing_weight   INTEGER,                   -- 调度权重：NULL/0=默认；正数越大越先被选中（仅管理员显式偏好）
     quota_probed_at  INTEGER,
     token_expires_at INTEGER,                   -- access token 到期 epoch；NULL=老库未回填，0=未知

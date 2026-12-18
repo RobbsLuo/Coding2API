@@ -29,6 +29,7 @@ from ..audit.actions import (
     ACTION_CREDENTIAL_PIN,
     ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS,
     ACTION_CREDENTIAL_REVIVE,
+    ACTION_CREDENTIAL_SANITIZE,
     ACTION_CREDENTIAL_SWITCH_ACCOUNT,
     ACTION_CREDENTIAL_TAGS,
     ACTION_CREDENTIAL_TOGGLE,
@@ -858,6 +859,39 @@ def create_router(services: Services) -> APIRouter:
                               detail="已设置" if cookie else "已清除")
         schedule_probe(credential_id)
         return {"ok": True}
+
+    @router.put("/api/credentials/{credential_id}/sanitize")
+    async def set_sanitize(credential_id: str, payload: dict,
+                           _csrf: None = Depends(csrf_protected),
+                           principal=Depends(principal_from_request)):
+        """设置凭证级出站指纹清洗开关（三态：true / false / null）。
+
+        null = 清除凭证级覆盖、回落到全局 `CODEBUDDY_SANITIZE_CHANNEL_MARKERS`
+        （默认开）。只影响 CodeBuddy / 国际站：该开关在出站前改写正文与工具说明，
+        是逐号灰度 11128 内容风控的手段，其余渠道不支持（provider 无
+        `set_sanitize` → 400）。落库走 `save_credential_data`，同一事务里刷新
+        `sanitize_markers` 派生列供列表页免解密回显；锁内重读 data 与刷新任务
+        互斥（同 set_web_cookie）。
+        """
+        require_operator(principal)
+        if "value" not in payload:
+            raise InvalidRequest("value must be true, false or null")
+        value = payload.get("value")
+        if value is not None and not isinstance(value, bool):
+            raise InvalidRequest("value must be true, false or null")
+        async with credentials.edit_lock(credential_id):
+            provider, data = provider_for(
+                credential_id, "set_sanitize",
+                error="credential does not support sanitize")
+            credentials.save_credential_data(
+                credential_id, provider.set_sanitize(data, value))
+        label = "跟随全局" if value is None else ("开" if value else "关")
+        logger.info("管理员 %s 设置凭证 %s 指纹清洗: %s",
+                    principal.username, credential_id, label)
+        services.audit.record(actor=principal.username,
+                              action=ACTION_CREDENTIAL_SANITIZE,
+                              target=credential_id, detail=label)
+        return {"ok": True, "sanitize_markers": value}
 
     @router.put("/api/credentials/{credential_id}/login-secret")
     async def set_login_secret(credential_id: str, payload: dict,

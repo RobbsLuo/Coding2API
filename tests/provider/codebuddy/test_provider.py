@@ -119,3 +119,23 @@ async def test_credential_from_provider_helper():
 
     provider = CodeBuddyProvider()
     assert provider.credential_from({"bearer_token": "t", "nickname": "n"}).nickname == "n"
+
+
+async def test_refresh_and_switch_preserve_sanitize_markers():
+    """凭证级指纹清洗开关随刷新 / 账号切换原样继承，不被静默重置回跟随全局。"""
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/accounts"):
+            return httpx.Response(200, json={"code": 0, "data": {"accounts": [
+                {"accountId": "a1", "type": "personal", "pluginEnabled": True}]}})
+        if request.url.path.startswith(SWITCH_PATH):
+            return httpx.Response(200, json={"code": 0, "data": {"accessToken": "SW"}})
+        return httpx.Response(200, json={"code": 0, "data": {"accessToken": "NEW"}})
+
+    provider = CodeBuddyProvider(client=_refresh_client_provider(handler))
+    refreshed = await provider.refresh({"bearer_token": "old", "refresh_token": "RT",
+                                        "auth_source": "oauth",
+                                        "sanitize_markers": False})
+    assert refreshed["sanitize_markers"] is False
+    switched = await provider.switch_account(
+        {"bearer_token": "t", "account_uid": "old", "sanitize_markers": True}, "a1")
+    assert switched["sanitize_markers"] is True

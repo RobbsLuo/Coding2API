@@ -135,6 +135,12 @@ export interface Credential {
   tags: string[];
   /** 调度权重：null = 默认；正数越优先、负数当备用（同健康档内生效） */
   routing_weight: number | null;
+  /**
+   * 凭证级出站指纹清洗开关（仅 CodeBuddy / 国际站，三态）：
+   * null/undefined = 跟随全局 `CODEBUDDY_SANITIZE_CHANNEL_MARKERS`；
+   * true = 显式开；false = 显式关。
+   */
+  sanitize_markers?: boolean | null;
 }
 
 /** 凭证级限额护栏（全部按北京自然日；0/null = 该护栏关闭）。 */

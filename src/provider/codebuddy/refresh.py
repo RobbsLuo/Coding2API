@@ -111,6 +111,8 @@ class CodeBuddyRefresh:
             auth_source=credential.auth_source,      # 刷新必须原样继承来源
             quota_probe_mode=credential.quota_probe_mode,
             nickname=credential.nickname,
+            # 凭证级设置随刷新原样继承：丢失会让显式覆盖被静默重置回跟随全局
+            sanitize_markers=credential.sanitize_markers,
         )
         # 上游未轮换 refresh token 时必须沿用旧值
         rotated = refreshed.refresh_token != credential.refresh_token
@@ -214,6 +216,7 @@ class CodeBuddyRefresh:
             auth_source=credential.auth_source,
             quota_probe_mode=credential.quota_probe_mode,
             nickname=target.nickname,
+            sanitize_markers=credential.sanitize_markers,
         )
         enabled = await self.list_accounts(switched_credential)
         if not any(a.account_id == account_id for a in enabled):
