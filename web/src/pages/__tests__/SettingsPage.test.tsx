@@ -362,6 +362,66 @@ describe("SettingsPage", () => {
     expect(screen.getByTestId("setting-quota_probe_minutes")).toBeInTheDocument();
   });
 
+  it("provider_pages 非空时才出现「渠道配置」一级 tab，点击后渲染渠道面板", async () => {
+    const providerPage = {
+      provider: "raccoon",
+      settings: [
+        {
+          key: "raccoon_chat_min_interval",
+          env_name: "RACCOON_CHAT_MIN_INTERVAL",
+          label: "聊天最小间隔（秒）",
+          description: "同一凭证两次对话之间的最小间隔。",
+          kind: "float",
+          value: 0,
+          default: 0,
+          global_value: 0,
+          global_overridden: false,
+          scoped_overridden: false,
+          minimum: 0,
+          maximum: null,
+        },
+      ],
+      startup: [
+        { env_name: "RACCOON_CAPTCHA_URL", label: "小浣熊领取侧车地址", configured: false },
+      ],
+    };
+    const spy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/settings/providers")) {
+        return jsonResponse({ providers: [providerPage] });
+      }
+      if (url.includes("/api/tasks")) return jsonResponse(tasksBody());
+      return jsonResponse({ ...body(), provider_pages: ["raccoon"] });
+    });
+    vi.stubGlobal("fetch", spy);
+
+    renderPage(<SettingsPage />);
+    await settle();
+
+    // 三块一级 tab：任务 / 网关 / 渠道；默认仍落在后台任务
+    expect(screen.getByTestId("settings-sections-tasks")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("settings-sections-gateway")).toBeInTheDocument();
+    const channelTab = screen.getByTestId("settings-sections-providers");
+    expect(channelTab).toHaveTextContent("渠道配置");
+
+    await userEvent.click(channelTab);
+    expect(channelTab).toHaveAttribute("aria-selected", "true");
+    // 渠道面板加载并渲染该渠道的设置项
+    expect(await screen.findByTestId("provider-setting-raccoon_chat_min_interval")).toBeInTheDocument();
+    expect(screen.getByTestId("provider-startup-RACCOON_CAPTCHA_URL")).toBeInTheDocument();
+    // 切到渠道后不再展示任务卡 / 网关分组
+    expect(screen.queryByTestId("task-quota_probe")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("settings-gateway-groups")).not.toBeInTheDocument();
+  });
+
+  it("provider_pages 为空（或旧后端缺省）时不出现「渠道配置」tab", async () => {
+    mockAll();
+    renderPage(<SettingsPage />);
+    await settle();
+
+    expect(screen.queryByTestId("settings-sections-providers")).not.toBeInTheDocument();
+  });
+
   it("归属对不上的配置项落进「其他」tab，不会被吞掉", async () => {
     // task 指向一个未装配的任务、且无有效分组 → 兜底进「其他」
     withSettings([

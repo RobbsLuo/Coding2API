@@ -958,6 +958,64 @@ export interface SettingsResponse {
   overridden: number;
   /** 无任务归属配置项的分组表（顺序即展示顺序） */
   groups: SettingsGroup[];
+  /**
+   * 有独立「渠道配置」页的 provider id 列表（当前只有 `["raccoon"]`）。
+   * 非空时管理台「任务与配置」页才出现第三块一级 tab。旧后端可能不下发该
+   * 字段，消费方按空数组处理（整块隐藏）。
+   */
+  provider_pages: string[];
+}
+
+/**
+ * 一条「渠道作用域」设置项（GET /api/settings/providers 的 settings[]）。
+ *
+ * 与 `RuntimeSetting` 语义相同（当前生效值 > .env 默认），但多两层信息：
+ * `global_value` 是全局生效值（渠道覆盖回落到的值），`global_overridden` 表示
+ * 全局层是否被 DB 覆盖，`scoped_overridden` 表示本渠道是否单独覆盖了该项。
+ * 界面据此区分「渠道覆盖」与「跟随全局」。
+ */
+export interface ProviderSetting {
+  key: string;
+  /** 对应的环境变量名（大写），供用户对照 .env */
+  env_name: string;
+  label: string;
+  description: string;
+  /** "int" | "float" | "bool" | "str"（后端类型名） */
+  kind: string;
+  /** 当前生效值（渠道覆盖 > 全局 > .env） */
+  value: string | number | boolean;
+  /** .env 默认值 */
+  default: string | number | boolean;
+  /** 全局生效值（忽略渠道覆盖后的值） */
+  global_value: string | number | boolean;
+  /** 全局层是否被 DB 覆盖 */
+  global_overridden: boolean;
+  /** 本渠道是否单独覆盖了该项 */
+  scoped_overridden: boolean;
+  /** 数值下限 / 上限（非数值项为 null） */
+  minimum: number | null;
+  maximum: number | null;
+}
+
+/**
+ * 启动期项（provider 页的 startup[]）：改 .env 后必须重启才生效，只读展示。
+ */
+export interface ProviderStartupItem {
+  env_name: string;
+  label: string;
+  /** 当前进程是否已配置（后端读 .env 判定） */
+  configured: boolean;
+}
+
+/** 单个渠道的配置页（GET /api/settings/providers 的 providers[]）。 */
+export interface ProviderPage {
+  provider: string;
+  settings: ProviderSetting[];
+  startup: ProviderStartupItem[];
+}
+
+export interface ProvidersResponse {
+  providers: ProviderPage[];
 }
 
 /**

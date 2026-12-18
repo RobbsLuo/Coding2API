@@ -1483,6 +1483,22 @@ export const TEXT_EN: Record<string, string> = {
   "，与外部 API 同一条调度与统计链路。 API Key 仅供外部客户端接入使用。": ", sharing the same routing and stats path as the external API. API keys are only for external clients.",
   "，失败 {0} 条（已回填到输入框）": ", {0} failed (written back to the input)",
   "个": "items",
+  // 渠道配置页（issue #301）
+  "渠道配置": "Channel settings",
+  "渠道覆盖": "Channel override",
+  "跟随全局": "Follow global",
+  "全局生效值：": "Effective global value: ",
+  "启动期项": "Startup items",
+  "启动期项：改 .env 后需重启，本页只读。": "Startup items: editing .env requires a restart; read-only here.",
+  "已配置": "Configured",
+  "未配置": "Not configured",
+  "{0}（{1}）": "{0} ({1})",
+  "已保存 {0} 项渠道覆盖，立即生效。": "{0} channel overrides saved and applied immediately.",
+  "「{0}」已恢复全局默认值。": "“{0}” restored to the global default.",
+  "渠道配置加载失败": "Failed to load channel settings",
+  "拿不到渠道配置，请稍后重试。": "Could not load channel settings; please try again later.",
+  "没有可配置的渠道": "No configurable channels",
+  "当前没有可在线调整的渠道配置。": "There are no channel settings adjustable online right now.",
 };
 
 /** 动态串（含插值）的短语级翻译：对最终渲染出的中文字符串做最长匹配替换。

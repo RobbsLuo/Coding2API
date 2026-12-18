@@ -10,6 +10,7 @@ import { useSessionContext } from "../Layout";
 import type { RuntimeSetting, TaskBackgroundFailure, TaskRunResult, TaskStatus } from "../api/types";
 import { PageHeader } from "../components/PageHeader";
 import { PageSkeleton } from "../components/PageSkeleton";
+import { ProviderSettingsPanel } from "../components/ProviderSettingsPanel";
 import { Badge, Button, Card, EmptyState, Field, Input, Notice, Panel, QueryErrorState, Select, Tabs } from "../ui";
 import { tr } from "../i18n";
 
@@ -414,9 +415,9 @@ export function SettingsPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // 两级 tab 的选择：一级（任务 / 配置）→ 二级（任务业务分组或网关卡组）→ 任务。
+  // 两级 tab 的选择：一级（任务 / 配置 / 渠道）→ 二级（任务业务分组或网关卡组）→ 任务。
   // 三个 key 分开存：切走再切回时各自的二级选择还在。
-  const [section, setSection] = useState<"tasks" | "gateway">("tasks");
+  const [section, setSection] = useState<"tasks" | "gateway" | "providers">("tasks");
   const [taskGroupKey, setTaskGroupKey] = useState<string | null>(null);
   const [gatewayGroupKey, setGatewayGroupKey] = useState<string | null>(null);
   const [taskKey, setTaskKey] = useState<string | null>(null);
@@ -426,6 +427,8 @@ export function SettingsPage() {
   const [runError, setRunError] = useState<{ key: string; text: string } | null>(null);
 
   const settings = useMemo(() => data?.settings ?? [], [data]);
+  // 有独立渠道页的 provider（旧后端可能不下发：缺省空数组，整块隐藏）。
+  const providerIds = useMemo(() => data?.provider_pages ?? [], [data]);
   const tasks = useMemo(() => tasksQuery.data?.tasks ?? [], [tasksQuery.data]);
   // 旧后端可能不下发该字段：缺省成空数组，整块隐藏而不是渲染空面板。
   const backgroundFailures = useMemo(
@@ -482,13 +485,27 @@ export function SettingsPage() {
     gatewayGroupOptions.push({ value: OTHER_TAB, label: tr("其他") });
   }
 
-  // 只有两边都有内容时才显示一级 tab；缺一边就直接落到另一边。
-  const hasSections = taskGroupOptions.length > 0 && gatewayGroupOptions.length > 0;
-  const activeSection: "tasks" | "gateway" = hasSections
+  // 一级 tab 的可用性：任务 / 网关 / 渠道，各自有内容才出现。
+  // 只有一块时直接落到它，不摆一排只有一个选项的 tab。
+  const sectionOrder = ["tasks", "gateway", "providers"] as const;
+  type Section = (typeof sectionOrder)[number];
+  const sectionAvailable: Record<Section, boolean> = {
+    tasks: taskGroupOptions.length > 0,
+    gateway: gatewayGroupOptions.length > 0,
+    providers: providerIds.length > 0,
+  };
+  const availableSections = sectionOrder.filter((value) => sectionAvailable[value]);
+  const hasSections = availableSections.length > 1;
+  const activeSection: Section = availableSections.includes(section)
     ? section
-    : taskGroupOptions.length > 0
-      ? "tasks"
-      : "gateway";
+    : (availableSections[0] ?? "tasks");
+  const sectionOptions = sectionOrder
+    .filter((value) => sectionAvailable[value])
+    .map((value) => ({
+      value,
+      label:
+        value === "tasks" ? tr("后台任务") : value === "gateway" ? tr("网关配置") : tr("渠道配置"),
+    }));
 
   const activeTaskGroup =
     taskGroupKey && taskGroupOptions.some((option) => option.value === taskGroupKey)
@@ -612,8 +629,10 @@ export function SettingsPage() {
       <Notice tone="warn">{tr("覆盖优先级：")}<strong>{tr("数据库覆盖值 > .env")}</strong>{tr("。直接改 .env 对已覆盖的项无效—— 请先在此「恢复默认」，或直接改本页的值。启动期项（密钥、端口、数据目录、上游白名单） 不在本页，改它们必须重启。")}</Notice>
 
       <Panel
-        title={tr("可热更配置（{0}）", [settings.length])}
-        action={
+        title={activeSection === "providers"
+          ? tr("渠道配置")
+          : tr("可热更配置（{0}）", [settings.length])}
+        action={activeSection === "providers" ? undefined : (
           <div className="flex items-center gap-2">
             <span className="text-xs text-muted-foreground" data-testid="dirty-count">
               {dirty.length ? tr("{0} 项待保存", [dirty.length]) : tr("无改动")}
@@ -627,8 +646,23 @@ export function SettingsPage() {
             >
               <Save className="mr-1 size-3.5" />{tr("保存")}</Button>
           </div>
-        }
+        )}
       >
+        {hasSections && (
+          <div className="mb-3">
+            <Tabs
+              value={activeSection}
+              options={sectionOptions}
+              onChange={(value) => setSection(value as Section)}
+              testId="settings-sections"
+              compact
+            />
+          </div>
+        )}
+        {activeSection === "providers" ? (
+          <ProviderSettingsPanel username={session.username} providerIds={providerIds} />
+        ) : (
+        <>
         {error && (
           <div className="mb-3" data-testid="settings-error" role="alert">
             <Notice tone="danger">{error}</Notice>
@@ -670,21 +704,6 @@ export function SettingsPage() {
               <PageSkeleton variant="table" rows={4} />
             ) : (
               <>
-                {hasSections && (
-                  <div className="mb-3">
-                    <Tabs
-                      value={activeSection}
-                      options={[
-                        { value: "tasks", label: tr("后台任务") },
-                        { value: "gateway", label: tr("网关配置") },
-                      ]}
-                      onChange={(value) => setSection(value as "tasks" | "gateway")}
-                      testId="settings-sections"
-                      compact
-                    />
-                  </div>
-                )}
-
                 {activeSection === "tasks" ? (
                   <>
                     <div className="mb-3">
@@ -781,6 +800,8 @@ export function SettingsPage() {
               </>
             )}
           </>
+        )}
+        </>
         )}
       </Panel>
     </div>

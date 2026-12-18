@@ -1146,3 +1146,41 @@ def test_legacy_db_upgrade_adds_checkin_manual_required(tmp_path):
 
     assert db.connect().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     db.close()
+
+
+def test_legacy_db_upgrade_adds_provider_settings_table(tmp_path):
+    """老库升级（v53）：无 provider_settings 表时补建，旧全局覆盖不受影响。
+
+    provider_settings 是**新增表**，不需要 _MIGRATION_COLUMNS；schema.sql 的
+    CREATE TABLE IF NOT EXISTS 对老库同样生效。升级后表为空 = 无渠道覆盖，
+    全部回落全局/环境变量，行为与升级前一致。
+    """
+    db = Database(tmp_path / "legacy-provider.sqlite3")
+    conn = sqlite3.connect(db.path)
+    conn.execute("""
+        CREATE TABLE runtime_settings (
+            key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)
+    """)
+    conn.execute("INSERT INTO runtime_settings VALUES ('default_model', 'glm-5.2', 1)")
+    conn.commit()
+    conn.close()
+
+    apply_schema(db.connect())
+    tables = {row[0] for row in db.connect().execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert "provider_settings" in tables
+    # 老库既有全局覆盖保留
+    assert db.connect().execute(
+        "SELECT value FROM runtime_settings WHERE key = 'default_model'").fetchone()[0] == "glm-5.2"
+    # 新表为空，且可写可读
+    from src.db.repo import ProviderSettingsRepository
+
+    repo = ProviderSettingsRepository(db)
+    assert repo.load_provider() == {}
+    repo.set_provider("raccoon", "raccoon_auto_login", "true")
+    assert repo.load_provider() == {"raccoon": {"raccoon_auto_login": "true"}}
+
+    from src.db.migrate import SCHEMA_VERSION
+
+    assert db.connect().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    db.close()
