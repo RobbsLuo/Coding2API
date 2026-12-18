@@ -182,7 +182,11 @@ export function LogsPage() {
   // 合并函数在 SSE 回调的闭包里执行：capacity 到得比订阅晚时读 state 会拿到旧值，
   // 故另存一份 ref，截断始终按最新容量。
   const capacityRef = useRef<number | null>(null);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLOListElement | null>(null);
+  // 用户是否已向下滚动离开顶部（回看旧日志）：用 ref 给 effect / 事件同步读，
+  // 避免滚动事件与渲染竞态。
+  const awayRef = useRef(false);
+  const [hasNew, setHasNew] = useState(false);
 
   // 合并新行：按 seq 去重（快照与实时推送会交叠），并保持 seq 升序；
   // 行数按当前缓冲容量截断，只保留最近的若干行（长连 SSE 不能无限增长）。
@@ -260,14 +264,40 @@ export function LogsPage() {
     });
   }, [paused, available]);
 
-  // 跟随最新：新行到达后滚到底（关闭时保持当前位置，方便回看）。
+  // 跟随最新（最新行在顶部）：新行到达时，若用户没有向下翻看历史，吸附到顶部；
+  // 用户已在查看旧日志时尊重其滚动位置，仅提示「有新日志」。
+  const jumpToLatest = () => {
+    const list = listRef.current;
+    if (list) list.scrollTop = 0;
+    awayRef.current = false;
+    setHasNew(false);
+  };
+
   useEffect(() => {
     if (!follow || paused) return;
-    bottomRef.current?.scrollIntoView?.({ block: "end" });
+    if (awayRef.current) {
+      setHasNew(true);
+      return;
+    }
+    const list = listRef.current;
+    if (list) list.scrollTop = 0;
+    setHasNew(false);
   }, [lines, follow, paused]);
 
+  // 顶部吸附判定：离顶部超过阈值即视为用户在回看历史。
+  const SCROLL_TOP_THRESHOLD = 8;
+  const handleListScroll = () => {
+    const list = listRef.current;
+    if (!list) return;
+    const atTop = list.scrollTop <= SCROLL_TOP_THRESHOLD;
+    awayRef.current = !atTop;
+    if (atTop) setHasNew(false);
+  };
+
+  // 渲染顺序：最新（seq 最大）在上，越往下越旧；后端仍返回旧→新。
   const visible = useMemo(
-    () => filterLines(lines, levels, keyword, { provider, credentialId }),
+    () => filterLines(lines, levels, keyword, { provider, credentialId })
+      .sort((a, b) => b.seq - a.seq),
     [lines, levels, keyword, provider, credentialId],
   );
 
@@ -450,7 +480,10 @@ export function LogsPage() {
               <Checkbox
                 data-testid="logs-follow"
                 checked={follow}
-                onCheckedChange={() => setFollow((value) => !value)}
+                onCheckedChange={() => {
+                  if (!follow) jumpToLatest();
+                  setFollow((value) => !value);
+                }}
               />
               {tr("跟随最新")}
             </label>
@@ -477,15 +510,30 @@ export function LogsPage() {
               title={lines.length === 0 ? tr("还没有日志") : tr("没有符合筛选条件的行")}
               description={
                 lines.length === 0
-                  ? tr("服务产生新日志时会自动出现在这里（打开「跟随最新」保持滚动）。")
+                  ? tr("服务产生新日志时会自动出现在顶部（打开「跟随最新」保持吸顶）。")
                   : tr("调整级别勾选或清空关键字查看全部。")
               }
             />
           ) : (
-            <ol
+            <>
+              {follow && !paused && hasNew && (
+                <div className="mb-2">
+                  <Button
+                    size="sm"
+                    variant="default"
+                    data-testid="logs-new-lines"
+                    onClick={jumpToLatest}
+                  >
+                    {tr("有新日志，回到顶部")}
+                  </Button>
+                </div>
+              )}
+              <ol
+              ref={listRef}
               className="max-h-[60vh] overflow-y-auto rounded-lg border border-border bg-muted/30 p-2 font-mono text-xs"
               data-testid="logs-list"
               aria-label={tr("日志行")}
+              onScroll={handleListScroll}
             >
               {visible.map((line) => (
                 <li
@@ -532,9 +580,9 @@ export function LogsPage() {
                   </span>
                 </li>
               ))}
-            </ol>
+              </ol>
+            </>
           )}
-          <div ref={bottomRef} />
         </Panel>
       )}
 

@@ -383,8 +383,9 @@ export const TEXT_EN: Record<string, string> = {
   "跟随最新": "Follow latest",
   "还没有日志": "No logs yet",
   "没有符合筛选条件的行": "No rows match the filters",
-  "服务产生新日志时会自动出现在这里（打开「跟随最新」保持滚动）。":
-    "New logs appear here automatically (turn on “Follow latest” to keep scrolling).",
+  "服务产生新日志时会自动出现在顶部（打开「跟随最新」保持吸顶）。":
+    "New logs appear at the top automatically (turn on “Follow latest” to stay pinned).",
+  "有新日志，回到顶部": "New logs — back to top",
   "调整级别勾选或清空关键字查看全部。": "Adjust the level checkboxes or clear the keyword to see everything.",
   "继续": "Resume",
   "暂停": "Pause",

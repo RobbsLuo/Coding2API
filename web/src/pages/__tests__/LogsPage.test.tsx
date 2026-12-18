@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LogsPage, attributionOptionsFrom, filterLines, formatLogTime } from "../LogsPage";
 import { MockEventSource, mockFetch, jsonResponse, renderPage, settle, userEvent } from "@/test-utils";
@@ -84,6 +84,10 @@ describe("LogsPage", () => {
 
     expect(screen.getByTestId("logs-list")).toHaveTextContent("启动预热完成");
     expect(screen.getAllByTestId("log-row")).toHaveLength(2);
+    // 首屏快照即最新在上：seq 2 在 seq 1 之前
+    const initial = screen.getAllByTestId("log-row");
+    expect(initial[0]).toHaveTextContent("上游 500");
+    expect(initial[1]).toHaveTextContent("启动预热完成");
 
     const source = MockEventSource.last();
     expect(source.url).toContain("/api/logs/stream");
@@ -91,8 +95,82 @@ describe("LogsPage", () => {
     await waitFor(() => {
       expect(screen.getAllByTestId("log-row")).toHaveLength(3);
     });
-    // 按 seq 顺序渲染（旧在上）
-    expect(screen.getAllByTestId("log-row")[2]).toHaveTextContent("新的一条");
+    // 最新在上：新行出现在第一行
+    const rows = screen.getAllByTestId("log-row");
+    expect(rows[0]).toHaveTextContent("新的一条");
+    expect(rows[1]).toHaveTextContent("上游 500");
+    expect(rows[2]).toHaveTextContent("启动预热完成");
+  });
+
+  it("新行到达后出现在顶部（最新在上）", async () => {
+    mockFetch({ "/api/logs": SNAPSHOT });
+    renderPage(<LogsPage />, { username: "root", is_admin: true });
+    await settle();
+    const source = MockEventSource.last();
+    source.emit(line({ seq: 7, message: "刚刚发生" }));
+    await waitFor(() => {
+      expect(screen.getAllByTestId("log-row")[0]).toHaveTextContent("刚刚发生");
+    });
+    expect(screen.getAllByTestId("log-row")).toHaveLength(3);
+  });
+
+  it("跟随最新：在顶部时新行到达吸附顶部（scrollTop 归零）", async () => {
+    mockFetch({ "/api/logs": SNAPSHOT });
+    renderPage(<LogsPage />, { username: "root", is_admin: true });
+    await settle();
+    const list = screen.getByTestId("logs-list");
+    Object.defineProperty(list, "scrollTop", { value: 0, writable: true });
+    MockEventSource.last().emit(line({ seq: 3, message: "新行" }));
+    await waitFor(() => {
+      expect(screen.getAllByTestId("log-row")[0]).toHaveTextContent("新行");
+    });
+    expect(list.scrollTop).toBe(0);
+    expect(screen.queryByTestId("logs-new-lines")).not.toBeInTheDocument();
+  });
+
+  it("跟随最新：向下翻看旧日志时不强制跳回，提示有新日志并可点击回顶", async () => {
+    mockFetch({ "/api/logs": SNAPSHOT });
+    renderPage(<LogsPage />, { username: "root", is_admin: true });
+    await settle();
+    const list = screen.getByTestId("logs-list");
+    Object.defineProperty(list, "scrollTop", { value: 120, writable: true });
+    fireEvent.scroll(list);
+
+    MockEventSource.last().emit(line({ seq: 3, message: "回看时的新行" }));
+    await waitFor(() => {
+      expect(screen.getAllByTestId("log-row")[0]).toHaveTextContent("回看时的新行");
+    });
+    // 保留用户滚动位置，不强制吸顶；提示按钮在 effect 之后出现，需等待
+    expect(list.scrollTop).toBe(120);
+    const notice = await screen.findByTestId("logs-new-lines");
+    expect(notice).toBeInTheDocument();
+
+    await userEvent.click(notice);
+    expect(list.scrollTop).toBe(0);
+    await waitFor(() => {
+      expect(screen.queryByTestId("logs-new-lines")).not.toBeInTheDocument();
+    });
+  });
+
+  it("跟随最新关闭时不吸顶，重新勾选后回到顶部", async () => {
+    mockFetch({ "/api/logs": SNAPSHOT });
+    renderPage(<LogsPage />, { username: "root", is_admin: true });
+    await settle();
+    const list = screen.getByTestId("logs-list");
+    Object.defineProperty(list, "scrollTop", { value: 50, writable: true });
+    fireEvent.scroll(list);
+    await userEvent.click(screen.getByTestId("logs-follow"));
+    expect(screen.getByTestId("logs-follow")).not.toBeChecked();
+
+    MockEventSource.last().emit(line({ seq: 3, message: "关闭跟随时的新行" }));
+    await waitFor(() => {
+      expect(screen.getAllByTestId("log-row")[0]).toHaveTextContent("关闭跟随时的新行");
+    });
+    expect(list.scrollTop).toBe(50);
+    expect(screen.queryByTestId("logs-new-lines")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId("logs-follow"));
+    expect(list.scrollTop).toBe(0);
   });
 
   it("重复 seq 去重，坏帧丢弃但连接继续", async () => {
@@ -297,7 +375,9 @@ describe("LogsPage", () => {
     await settle();
     expect(screen.getAllByTestId("log-row")).toHaveLength(2);
 
-    await userEvent.click(screen.getAllByTestId("log-request-id")[0]);
+    // 最新在上：seq 2 在首行，seq 1（abcdef…）在第二行
+    expect(screen.getAllByTestId("log-row")[0]).toHaveTextContent("另一条请求");
+    await userEvent.click(screen.getAllByTestId("log-request-id")[1]);
     expect(screen.getByTestId("logs-keyword")).toHaveValue("abcdef0123456789");
     await waitFor(() => {
       expect(screen.getAllByTestId("log-row")).toHaveLength(1);
@@ -334,12 +414,15 @@ describe("LogsPage", () => {
       expect(screen.getAllByTestId("log-row")).toHaveLength(3);
     });
     const rows = screen.getAllByTestId("log-row");
-    expect(rows[rows.length - 1]).toHaveTextContent("第四行");
+    // 最新在上：第四行（seq 4）在首行，越往下越旧
+    expect(rows[0]).toHaveTextContent("第四行");
+    expect(rows[1]).toHaveTextContent("第三行");
+    expect(rows[2]).toHaveTextContent("第二行");
     // 最旧的 seq=1 已被丢弃
     expect(screen.getByTestId("logs-list")).not.toHaveTextContent("第一行");
   });
 
-  it("乱序到达的行仍按 seq 升序展示（且同样受容量截断）", async () => {
+  it("乱序到达的行仍按 seq 降序展示（最新在上，且同样受容量截断）", async () => {
     mockFetch({
       "/api/logs": { capacity: 10, limit: 10, lines: [line({ seq: 2 })] },
     });
@@ -352,9 +435,9 @@ describe("LogsPage", () => {
       expect(screen.getAllByTestId("log-row")).toHaveLength(3);
     });
     const rendered = screen.getAllByTestId("log-row").map((row) => row.textContent ?? "");
-    expect(rendered[0]).toContain("请求完成");
+    expect(rendered[0]).toContain("后到的更小序号");
     expect(rendered[1]).toContain("中间序号");
-    expect(rendered[2]).toContain("后到的更小序号");
+    expect(rendered[2]).toContain("请求完成");
   });
 });
 
