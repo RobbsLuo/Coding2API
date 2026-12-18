@@ -794,3 +794,153 @@ def test_cost_routing_enabled_defaults_off_and_hot_reloads():
     assert runtime.cost_routing_enabled is True
     runtime.set("cost_routing_enabled", False)
     assert runtime.cost_routing_enabled is False
+
+
+# ------------------------------------------------ 渠道作用域（provider_settings）
+
+class MemoryProviderStore:
+    """最小 ProviderSettingsStore：provider → {key: value}。"""
+
+    def __init__(self, initial: dict[str, dict[str, str]] | None = None) -> None:
+        self.rows: dict[str, dict[str, str]] = {
+            provider: dict(values) for provider, values in (initial or {}).items()}
+        self.set_calls: list[tuple[str, str, str, int | None]] = []
+        self.delete_calls: list[tuple[str, str]] = []
+
+    def load_provider(self) -> dict[str, dict[str, str]]:
+        return {provider: dict(values) for provider, values in self.rows.items()}
+
+    def set_provider(self, provider: str, key: str, value: str,
+                     now: int | None = None) -> None:
+        self.rows.setdefault(provider, {})[key] = value
+        self.set_calls.append((provider, key, value, now))
+
+    def delete_provider(self, provider: str, key: str) -> None:
+        self.rows.get(provider, {}).pop(key, None)
+        self.delete_calls.append((provider, key))
+
+
+def _scoped_runtime(provider_rows=None) -> tuple[RuntimeSettings, MemoryProviderStore]:
+    store = MemoryProviderStore(provider_rows)
+    return RuntimeSettings(_base(), MemoryStore(), store), store
+
+
+def test_provider_scoped_keys_derived_from_hot_settings():
+    from src.runtime_settings import PROVIDER_SCOPED_KEYS
+
+    assert set(PROVIDER_SCOPED_KEYS) == {"raccoon"}
+    assert set(PROVIDER_SCOPED_KEYS["raccoon"]) == {
+        "raccoon_chat_min_interval", "raccoon_max_concurrency", "raccoon_auto_login"}
+
+
+def test_checkin_global_keys_are_not_provider_scoped():
+    from src.runtime_settings import PROVIDER_SCOPED_KEYS
+
+    flat = {key for values in PROVIDER_SCOPED_KEYS.values() for key in values}
+    assert "checkin_times" not in flat
+    assert "checkin_skip_providers" not in flat
+
+
+def test_scoped_three_layer_priority_env_global_scoped():
+    runtime, store = _scoped_runtime()
+    # 1) 只有 env 默认
+    assert runtime.get_scoped("raccoon_max_concurrency", "raccoon") == 2
+    # 2) 全局覆盖压过 env
+    runtime.set("raccoon_max_concurrency", 4)
+    assert runtime.get_scoped("raccoon_max_concurrency", "raccoon") == 4
+    # 3) 渠道覆盖压过全局
+    store.rows = {"raccoon": {"raccoon_max_concurrency": "7"}}
+    runtime.reload()
+    assert runtime.get_scoped("raccoon_max_concurrency", "raccoon") == 7
+    # 属性入口同样走 scoped
+    assert runtime.raccoon_max_concurrency == 7
+    # 删除渠道覆盖回落全局
+    store.rows = {}
+    runtime.reload()
+    assert runtime.get_scoped("raccoon_max_concurrency", "raccoon") == 4
+
+
+def test_scoped_floor_clamps_stale_override(monkeypatch):
+    from dataclasses import replace
+
+    from src.runtime_settings import PROVIDER_SCOPED_KEYS
+
+    scoped = dict(PROVIDER_SCOPED_KEYS["raccoon"])
+    scoped["raccoon_chat_min_interval"] = replace(
+        scoped["raccoon_chat_min_interval"], floor=5.0)
+    monkeypatch.setitem(PROVIDER_SCOPED_KEYS, "raccoon", scoped)
+    runtime, _store = _scoped_runtime({"raccoon": {"raccoon_chat_min_interval": "1.0"}})
+    assert runtime.get_scoped("raccoon_chat_min_interval", "raccoon") == 5.0
+
+
+def test_set_scoped_writes_coerced_value_and_null_deletes():
+    runtime, store = _scoped_runtime()
+    runtime.set_scoped("raccoon", "raccoon_auto_login", "true", now=100)
+    assert store.rows["raccoon"]["raccoon_auto_login"] == "true"
+    assert store.set_calls == [("raccoon", "raccoon_auto_login", "true", 100)]
+    assert runtime.raccoon_auto_login is True
+    # null / 空文本 = 删除该渠道覆盖
+    runtime.set_scoped("raccoon", "raccoon_auto_login", None)
+    assert store.delete_calls == [("raccoon", "raccoon_auto_login")]
+    assert runtime.raccoon_auto_login is False
+
+
+def test_set_scoped_rejects_unknown_provider_and_key():
+    runtime, _store = _scoped_runtime()
+    with pytest.raises(InvalidSetting):
+        runtime.set_scoped("zen", "raccoon_auto_login", True)
+    with pytest.raises(InvalidSetting):
+        runtime.set_scoped("raccoon", "default_model", "x")
+    with pytest.raises(InvalidSetting):
+        runtime.get_scoped("default_model", "raccoon")
+    with pytest.raises(InvalidSetting):
+        runtime.get_scoped("raccoon_auto_login", "zen")
+
+
+def test_set_scoped_without_provider_store_is_rejected():
+    runtime = RuntimeSettings(_base(), MemoryStore())
+    with pytest.raises(InvalidSetting):
+        runtime.set_scoped("raccoon", "raccoon_auto_login", True)
+    # 没有 provider_store：全回落全局语义，不报错
+    assert runtime.get_scoped("raccoon_auto_login", "raccoon") is False
+
+
+def test_reload_skips_unknown_and_invalid_provider_rows(caplog):
+    runtime, _store = _scoped_runtime({
+        "raccoon": {
+            "raccoon_max_concurrency": "3",
+            "unknown_key": "1",
+            "raccoon_auto_login": "notabool",
+        },
+        "zen": {"raccoon_auto_login": "true"},
+    })
+    assert runtime.get_scoped("raccoon_max_concurrency", "raccoon") == 3
+    assert runtime.get_scoped("raccoon_auto_login", "raccoon") is False
+    assert any("未知 key" in record.getMessage() for record in caplog.records)
+    assert any("notabool" in record.getMessage() for record in caplog.records)
+
+
+def test_snapshot_provider_fields_and_layer_flags():
+    runtime, _store = _scoped_runtime({"raccoon": {"raccoon_max_concurrency": "6"}})
+    runtime.set("raccoon_max_concurrency", 4)
+    rows = {row["key"]: row for row in runtime.snapshot_provider("raccoon")}
+    row = rows["raccoon_max_concurrency"]
+    assert row["value"] == 6                # 渠道覆盖
+    assert row["global_value"] == 4         # 全局覆盖
+    assert row["default"] == 2              # env 基础值
+    assert row["global_overridden"] is True
+    assert row["scoped_overridden"] is True
+    assert row["env_name"] == "RACCOON_MAX_CONCURRENCY"
+    assert row["kind"] == "int"
+    assert row["minimum"] == 0 and row["maximum"] is None
+    assert set(rows) == {"raccoon_chat_min_interval", "raccoon_max_concurrency",
+                         "raccoon_auto_login"}
+    # 未配置的渠道返回空列表（不抛异常）
+    assert runtime.snapshot_provider("zen") == []
+
+
+def test_snapshot_global_semantics_unaffected_by_provider_scope():
+    runtime, _store = _scoped_runtime({"raccoon": {"raccoon_max_concurrency": "9"}})
+    row = next(item for item in runtime.snapshot() if item["key"] == "raccoon_max_concurrency")
+    # snapshot() 仍是全局语义：渠道覆盖不渗入全局快照
+    assert row["value"] == 2 and row["overridden"] is False

@@ -57,6 +57,10 @@ class HotSetting:
     # 写入），读路径直接钳到 floor 自愈——否则 UI 回显写入值、实际跑钳制值，
     # 两者静默分叉。floor ≥ minimum 恒成立。
     floor: float | None = None
+    # 归属渠道 id（见 `engine/model_resolver.KNOWN_PROVIDERS`）。非 None = 该
+    # 项可被「渠道作用域」覆盖：渠道页写 provider_settings 表，读取优先级
+    # provider 覆盖 > 全局 runtime_settings 覆盖 > env。None = 纯全局项。
+    provider: str | None = None
 
     @property
     def env_name(self) -> str:
@@ -290,7 +294,7 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
                "与其余渠道各自独立、不共享。", minimum=0.0, group="chat_throttle"),
     HotSetting("raccoon_chat_min_interval", float, "小浣熊聊天最小间隔（秒）",
                "小浣熊真实账号渠道专用节流（0 关闭，默认）。与其余渠道各自独立，"
-               "不共享。", minimum=0.0, group="chat_throttle"),
+               "不共享。", minimum=0.0, group="chat_throttle", provider="raccoon"),
     HotSetting("lingxi_chat_min_interval", float, "灵犀聊天最小间隔（秒）",
                "灵犀真实账号渠道专用节流（0 关闭，默认）。上游按 run 计费，"
                "run 缓存与单飞已避免重复计费；与其余渠道各自独立，不共享。",
@@ -304,7 +308,7 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
     HotSetting("raccoon_max_concurrency", int, "小浣熊每账号并发上限",
                "上游按请求频率限流（实测 5 并发放行、第 6 个 429 "
                "user_model_rate_limited）。默认 2 留余量；0 关闭上限。",
-               minimum=0, group="codearts_throttle"),
+               minimum=0, group="codearts_throttle", provider="raccoon"),
     HotSetting("qoder_chat_min_interval", float, "Qoder 聊天最小间隔（秒）",
                "Qoder 真实账号渠道专用节流（默认 5s，0 关闭）。与其余渠道各自"
                "独立，不共享。", minimum=0.0, group="chat_throttle"),
@@ -361,7 +365,7 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
                "新会话（上游只在登录时补发当天 300；`refresh` 换不出新会话）。"
                "每天每凭证最多一次；密码被拒会把凭证标成「需重新登录」并停手。"
                "开启等于把账号密码纳入 APP_SECRET 的信任面，按需再开。",
-               task="checkin"),
+               task="checkin", provider="raccoon"),
     HotSetting("log_persist_lines", int, "日志落库行数",
                "日志环形表（`log_events`）保留的最近行数：重启后仍可回看，也支持按 "
                "`request_id` 回溯一次请求。0 = 不落库（只保留内存环）。调小后旧行"
@@ -582,6 +586,14 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
 )
 
 HOT_BY_KEY: dict[str, HotSetting] = {item.key: item for item in HOT_SETTINGS}
+
+# 渠道作用域可覆盖项：provider id → {key: HotSetting}。由 HOT_SETTINGS 的
+# `provider` 字段派生，避免另维护一份易漂移的清单。只有出现在这里的渠道才会
+# 在管理台「渠道配置」页出现（当前仅小浣熊 3 项）。
+PROVIDER_SCOPED_KEYS: dict[str, dict[str, HotSetting]] = {}
+for _spec in HOT_SETTINGS:
+    if _spec.provider is not None:
+        PROVIDER_SCOPED_KEYS.setdefault(_spec.provider, {})[_spec.key] = _spec
 
 
 class InvalidSetting(ValueError):
@@ -808,6 +820,15 @@ class SettingsStore(Protocol):
     def delete(self, key: str) -> None: ...
 
 
+class ProviderSettingsStore(Protocol):
+    """渠道作用域覆盖的存取（provider_settings 表），同样只依赖三个动作。"""
+
+    def load_provider(self) -> dict[str, dict[str, str]]: ...
+    def set_provider(self, provider: str, key: str, value: str,
+                     now: int | None = None) -> None: ...
+    def delete_provider(self, provider: str, key: str) -> None: ...
+
+
 class RuntimeSettings:
     """`Settings` 的热更覆盖层：热更键读覆盖值，其余透明委托。
 
@@ -815,10 +836,15 @@ class RuntimeSettings:
     否则每次选号/建请求都要查一次库，热更省下的重启根本不值得这个开销。
     """
 
-    def __init__(self, base: Settings, store: SettingsStore) -> None:
+    def __init__(self, base: Settings, store: SettingsStore,
+                 provider_store: ProviderSettingsStore | None = None) -> None:
         self._base = base
         self._store = store
+        self._provider_store = provider_store
         self._overrides: dict[str, str] = {}
+        # 渠道作用域覆盖：(provider, key) → 文本。provider_store 为 None 时恒空，
+        # 兼容所有「只有全局覆盖」的现有调用方。
+        self._provider_overrides: dict[tuple[str, str], str] = {}
         # 覆盖表解析缓存：键是 MODEL_IDLE_TIMEOUT_SECONDS 的原始文本、值是
         # 解析结果。文本变了就重解析（热更立即生效），没变则零开销复用。
         self._idle_overrides_raw: str | None = None
@@ -842,6 +868,28 @@ class RuntimeSettings:
                 continue
             loaded[key] = raw
         self._overrides = loaded
+        self._provider_overrides = self._load_provider_overrides()
+
+    def _load_provider_overrides(self) -> dict[tuple[str, str], str]:
+        """读取渠道作用域覆盖；provider_store 缺失 / 空白名单 / 坏行一律跳过。"""
+        if self._provider_store is None:
+            return {}
+        loaded: dict[tuple[str, str], str] = {}
+        for provider, rows in self._provider_store.load_provider().items():
+            scoped = PROVIDER_SCOPED_KEYS.get(provider, {})
+            for key, raw in rows.items():
+                if key not in scoped:
+                    logger.warning("忽略非法的渠道配置 %s/%s=%r: 未知 key",
+                                   provider, key, raw)
+                    continue
+                try:
+                    parse_value(key, raw)
+                except InvalidSetting as error:
+                    logger.warning("忽略非法的渠道配置 %s/%s=%r: %s",
+                                   provider, key, raw, error)
+                    continue
+                loaded[(provider, key)] = raw
+        return loaded
 
     def get(self, key: str) -> Any:
         """生效值：DB 覆盖 > env 默认；低于生效下限的存量值钳到 floor。"""
@@ -928,6 +976,60 @@ class RuntimeSettings:
                 "section": spec.section,
             }
             for spec in HOT_SETTINGS
+        ]
+
+    # -------------------------------------------------- 渠道作用域覆盖
+
+    @staticmethod
+    def _require_scoped(provider: str, key: str) -> HotSetting:
+        """校验 key 属于该渠道作用域，返回 spec；否则抛 InvalidSetting。"""
+        spec = PROVIDER_SCOPED_KEYS.get(provider, {}).get(key)
+        if spec is None:
+            raise InvalidSetting(
+                f"渠道 {provider!r} 不存在可配置项 {key!r}")
+        return spec
+
+    def get_scoped(self, key: str, provider: str) -> Any:
+        """渠道作用域生效值：provider 覆盖 > 全局覆盖 > env；低于 floor 钳到 floor。"""
+        spec = self._require_scoped(provider, key)
+        raw = self._provider_overrides.get((provider, key))
+        value = parse_value(key, raw) if raw is not None else self.get(key)
+        if spec.floor is not None and value < spec.floor:
+            return spec.floor
+        return value
+
+    def set_scoped(self, provider: str, key: str, raw: Any,
+                   now: int | None = None) -> None:
+        """写入渠道覆盖；null / 空文本 = 删除该渠道覆盖（回落全局 → env）。"""
+        spec = self._require_scoped(provider, key)
+        if self._provider_store is None:
+            raise InvalidSetting("当前部署未启用渠道作用域配置")
+        if _is_reset(raw):
+            self._provider_store.delete_provider(provider, key)
+            self.reload()
+            return
+        text = format_value(_coerce(spec, raw))
+        self._provider_store.set_provider(provider, key, text, now)
+        self.reload()
+
+    def snapshot_provider(self, provider: str) -> list[dict[str, Any]]:
+        """渠道页列表：作用域生效值 + 全局生效值 + 两层是否覆盖。"""
+        return [
+            {
+                "key": spec.key,
+                "env_name": spec.env_name,
+                "label": spec.label,
+                "description": spec.description,
+                "kind": spec.kind.__name__,
+                "value": self.get_scoped(spec.key, provider),
+                "default": self.env_value(spec.key),
+                "global_value": self.get(spec.key),
+                "global_overridden": self.is_overridden(spec.key),
+                "scoped_overridden": (provider, spec.key) in self._provider_overrides,
+                "minimum": spec.minimum,
+                "maximum": spec.maximum,
+            }
+            for spec in PROVIDER_SCOPED_KEYS.get(provider, {}).values()
         ]
 
     # ------------------------------------------------------ 热更属性入口
@@ -1163,7 +1265,7 @@ class RuntimeSettings:
 
     @property
     def raccoon_chat_min_interval(self) -> float:
-        return float(self.get("raccoon_chat_min_interval"))
+        return float(self.get_scoped("raccoon_chat_min_interval", "raccoon"))
 
     @property
     def lingxi_chat_min_interval(self) -> float:
@@ -1183,7 +1285,7 @@ class RuntimeSettings:
 
     @property
     def raccoon_max_concurrency(self) -> int:
-        return int(self.get("raccoon_max_concurrency"))
+        return int(self.get_scoped("raccoon_max_concurrency", "raccoon"))
 
     @property
     def qoder_chat_min_interval(self) -> float:
@@ -1239,7 +1341,7 @@ class RuntimeSettings:
 
     @property
     def raccoon_auto_login(self) -> bool:
-        return bool(self.get("raccoon_auto_login"))
+        return bool(self.get_scoped("raccoon_auto_login", "raccoon"))
 
     @property
     def log_buffer_lines(self) -> int:
@@ -1441,9 +1543,10 @@ class RuntimeSettings:
         return getattr(self._base, name)
 
 
-def load_runtime_settings(base: Settings, store: SettingsStore) -> RuntimeSettings:
+def load_runtime_settings(base: Settings, store: SettingsStore,
+                          provider_store: ProviderSettingsStore | None = None) -> RuntimeSettings:
     """构造并加载覆盖层（进程内单例，挂在 app.state / Services 上）。"""
-    return RuntimeSettings(base, store)
+    return RuntimeSettings(base, store, provider_store)
 
 
 def now_seconds() -> int:

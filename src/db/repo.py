@@ -1997,6 +1997,42 @@ class RuntimeSettingsRepository:
         return {row["key"]: row["updated_at"] for row in rows}
 
 
+class ProviderSettingsRepository:
+    """渠道作用域配置覆盖（provider_settings）。
+
+    与 `RuntimeSettingsRepository` 同一分工：只负责 (provider, key) → value 的
+    存取，白名单 / 类型 / 归属校验都在 `src/runtime_settings.py`。主键
+    (provider, key) 保证同一渠道同一 key 只有一行覆盖。
+    """
+
+    def __init__(self, db) -> None:
+        self._db = db
+
+    def load_provider(self) -> dict[str, dict[str, str]]:
+        rows = self._db.connect().execute(
+            "SELECT provider, key, value FROM provider_settings").fetchall()
+        loaded: dict[str, dict[str, str]] = {}
+        for row in rows:
+            loaded.setdefault(row["provider"], {})[row["key"]] = row["value"]
+        return loaded
+
+    def set_provider(self, provider: str, key: str, value: str,
+                     now: int | None = None) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO provider_settings (provider, key, value, updated_at) "
+                "VALUES (?,?,?,?) ON CONFLICT(provider, key) DO UPDATE SET "
+                "value = excluded.value, updated_at = excluded.updated_at",
+                (provider, key, value, _now(now)),
+            )
+
+    def delete_provider(self, provider: str, key: str) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "DELETE FROM provider_settings WHERE provider = ? AND key = ?",
+                (provider, key))
+
+
 class UserRepository:
     """管理台用户账号（users）。
 

@@ -448,9 +448,9 @@ ERR_THRESHOLD = 3
 
 ## 8. 数据库
 
-DDL 以 [src/db/schema.sql](src/db/schema.sql) 为准。`SCHEMA_VERSION = 52`（v33 `web_cookie_state`、v34 `routing_weight`、v35 `login_secret`、v36 `log_events`、v37 `credential_events`、v38 `access_freezes`、v39 `credentials.updated_at` + `credentials.allowed_models`、v40 `usage_hourly.cached_input_tokens`、v41 `credentials.blocked_models`、v42 `credentials.refreshable`、v43 `usage_events.cache_hit` + `usage_hourly.cache_hits`、v44 删冗余索引 `idx_usage_request`、v45 `usage_hourly_dim`、v46 `log_events.provider/credential_id`、v47 `response_sessions`、v48 `idx_access_freezes_provider_frozen_at`、v49 `cache_creation_tokens` 三表补列、v50 `api_keys.model_aliases`、v51 `credentials.sanitize_markers`、v52 `checkin_events.manual_required`），19 张表：
+DDL 以 [src/db/schema.sql](src/db/schema.sql) 为准。`SCHEMA_VERSION = 53`（v33 `web_cookie_state`、v34 `routing_weight`、v35 `login_secret`、v36 `log_events`、v37 `credential_events`、v38 `access_freezes`、v39 `credentials.updated_at` + `credentials.allowed_models`、v40 `usage_hourly.cached_input_tokens`、v41 `credentials.blocked_models`、v42 `credentials.refreshable`、v43 `usage_events.cache_hit` + `usage_hourly.cache_hits`、v44 删冗余索引 `idx_usage_request`、v45 `usage_hourly_dim`、v46 `log_events.provider/credential_id`、v47 `response_sessions`、v48 `idx_access_freezes_provider_frozen_at`、v49 `cache_creation_tokens` 三表补列、v50 `api_keys.model_aliases`、v51 `credentials.sanitize_markers`、v52 `checkin_events.manual_required`、v53 `provider_settings`），20 张表：
 
-`api_keys` / `credentials` / `credential_limits` / `users` / `audit_events` / `usage_events` / `usage_hourly` / `usage_hourly_dim` / `growth_events` / `checkin_events` / `credit_events` / `credential_model_cooldowns` / `credential_events` / `access_freezes` / `model_probes` / `runtime_settings` / `alert_events` / `log_events` / `response_sessions`。
+`api_keys` / `credentials` / `credential_limits` / `users` / `audit_events` / `usage_events` / `usage_hourly` / `usage_hourly_dim` / `growth_events` / `checkin_events` / `credit_events` / `credential_model_cooldowns` / `credential_events` / `access_freezes` / `model_probes` / `runtime_settings` / `provider_settings` / `alert_events` / `log_events` / `response_sessions`。
 
 ```sql
 PRAGMA journal_mode = WAL;
@@ -458,7 +458,7 @@ PRAGMA busy_timeout = 30000;
 PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 ```
 
-- 连接：`threading.local()` 每线程一个 `sqlite3.Connection`；写入统一走 `Database.transaction()`，并发由 SQLite 串行化。加密：`Fernet(base64.urlsafe_b64encode(sha256(APP_SECRET).digest()))`；APP_SECRET 丢失 = 凭证全部不可解。启动按熵拒弱密钥（长度 ≥16、不同字符数 ≥8）。**解密失败不连累整批**：批处理路径（选号 / 模型列表 / 后台任务 / 探测）捕获后跳过该凭证；单条探测端点如实报 500 `credential_decrypt_failed`。`runtime_settings(key, value, updated_at)`：只存管理台改过的 key，未出现回落 env；值由 `HOT_SETTINGS` 校验，非法行读取时忽略并记日志。
+- 连接：`threading.local()` 每线程一个 `sqlite3.Connection`；写入统一走 `Database.transaction()`，并发由 SQLite 串行化。加密：`Fernet(base64.urlsafe_b64encode(sha256(APP_SECRET).digest()))`；APP_SECRET 丢失 = 凭证全部不可解。启动按熵拒弱密钥（长度 ≥16、不同字符数 ≥8）。**解密失败不连累整批**：批处理路径（选号 / 模型列表 / 后台任务 / 探测）捕获后跳过该凭证；单条探测端点如实报 500 `credential_decrypt_failed`。`runtime_settings(key, value, updated_at)`：只存管理台改过的全局 key，未出现回落 env；`provider_settings(provider, key, value, updated_at)`：只存渠道页改过的作用域覆盖，未出现回落全局 `runtime_settings` 再到 env；值均由 `HOT_SETTINGS` 校验，非法行读取时忽略并记日志。
 - 模型目录不占表：进程内 TTL + `DATA_DIR/model_catalog.json` / `openrouter_catalog.json`（默认 `DATA_DIR=./data`）。**备份**：`VACUUM INTO` + `PRAGMA integrity_check`，产物 0600 / 目录 0700；每 `BACKUP_INTERVAL_MINUTES`（默认 1440）备份，保留 `BACKUP_KEEP`（默认 7）。恢复 `scripts/restore_db.py`：校验 → `.pre-restore-<ts>` → `os.replace`；默认预览，`--apply` 才写。**凭证标签**：逗号分隔，`MAX_TAGS=16` / `MAX_TAG_LENGTH=24`；写入校验、读取容错；不参与调度与鉴权。
 - **凭证级模型白名单 / 黑名单**：`credentials.allowed_models` / `credentials.blocked_models`（fnmatch glob，逗号分隔，`''` = 不限制，与 `api_keys` 同语法）。两者在 `candidates(model=...)` 生成候选时取**交集**、黑名单优先，**不硬禁用、不写冷却**——换个模型立刻可用。不传 `model` 的后台路径（签到 / 刷新 / 探活 / 额度 / 模型列表）看到全量。黑名单匹配走 `auth.access.model_matched`（空列表恒不命中、无法归因时 fail open），白名单走 `model_allowed`（空列表恒命中、无法归因时 fail closed）——方向相反是刻意的。**编辑版本号**：`credentials.updated_at` 只有**人工编辑**推进（`MAX(now, 旧值+1)`），后台自动写（冷却 / 额度 / 探活 / 心跳）不推进——否则 30s 轮询会让打开中的编辑页永远 409。编辑端点带 `expected_updated_at` 做乐观并发，不匹配回 409 + 当前行快照；不传 = 兼容旧调用方（最后写入者赢）。
 - **统计写入**：`record()` 先入队、由抢到写锁的写者一次写空（每批 20 行），保持 read-after-write；停机前 `flush()` 排空。失败行回填队首并计入 `stats_write_failures_total`（不再只留一行 WARNING）。**救援判定索引**：`idx_usage_request_rescue (request_id, username, ok)`。刻意不改 SQL（先聚合成功集、把全表成功行物化出来反而更慢——实测 5 个场景 4 个更慢），改用覆盖索引消掉回表。旧版单独的 `idx_usage_request (request_id)` 是它的最左前缀，第 44 版删除（`_MIGRATION_INDEX_DROPS` 清老库）——`usage_events` 的索引字节比表本身还大，冗余索引纯占空间。**迁移纪律**：`schema.sql` 只加不改；新增列走 `_MIGRATION_COLUMNS`，删表走 `_MIGRATION_DROPS`，删列走 `_MIGRATION_COLUMN_DROPS`，删索引走 `_MIGRATION_INDEX_DROPS`，均 `SCHEMA_VERSION + 1`；版本记 `PRAGMA user_version`，库版本高于程序 → 启动报错；升级只在启动时发生。
@@ -550,9 +550,10 @@ PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 | 类别 | 例子 | 变更方式 |
 |---|---|---|
 | 启动期不可变 | `APP_SECRET` / `HOST` / `PORT` / `DATA_DIR` / `USERS_FILE` / 端点白名单 / `PROVIDER_PROXIES` | 改 env + 重启 |
-| 运行时可覆盖 | `runtime_settings.HOT_SETTINGS` 白名单 | 管理台改，立即生效 |
+| 运行时可覆盖（全局） | `runtime_settings.HOT_SETTINGS` 白名单 | 管理台改，立即生效 |
+| 运行时可覆盖（渠道作用域） | `HOT_SETTINGS` 中 `provider` 非空的项（当前小浣熊 3 项） | 管理台「渠道配置」页改，立即生效 |
 
-- 优先级 `runtime_settings` 表 > `.env`；覆盖行只存改过的 key，「恢复默认」= 删行；读取不查库。`config.live(value)` 把标量或零参 callable 统一成取值器。`GET /api/settings` 返回 snapshot + 覆盖计数 + groups；`PUT` body `{"values": {key: 标量 | null}}`，写入前校验类型 / 范围 / 跨字段，写操作记审计。
+- 优先级：**渠道作用域 `provider_settings` 覆盖 > 全局 `runtime_settings` 覆盖 > `.env`**。全局覆盖只存改过的 key，「恢复默认」= 删行；渠道覆盖按 `(provider, key)` 存，删除后回落全局再到 env。读取不查库。`config.live(value)` 把标量或零参 callable 统一成取值器。`GET /api/settings` 返回 snapshot + 覆盖计数 + groups + `provider_pages`；`PUT` body `{"values": {key: 标量 | null}}`，写入前校验类型 / 范围 / 跨字段，写操作记审计。渠道页另有 `GET|PUT /api/settings/providers[/{provider}]`（admin + CSRF，审计 detail `provider:<id>:<key>`）。`PROVIDER_SCOPED_KEYS` 由 `HOT_SETTINGS.provider` 派生，新增渠道作用域项只改声明。
 
 ### 13.2 出站代理与重启
 

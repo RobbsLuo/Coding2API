@@ -387,6 +387,20 @@ CREATE TABLE IF NOT EXISTS runtime_settings (
     updated_at  INTEGER NOT NULL
 );
 
+-- 渠道作用域配置覆盖：只存「管理台渠道页改过」的 (provider, key)，未出现的
+-- 回落全局 runtime_settings / env。
+--
+-- 优先级：provider 覆盖 > 全局 runtime_settings 覆盖 > env。key 仍由
+-- src/runtime_settings.py 的 HOT_SETTINGS 白名单校验（且必须属于该 provider
+-- 的 scoped 清单），表本身不做约束；白名单外/类型非法的行读取时忽略并记日志。
+CREATE TABLE IF NOT EXISTS provider_settings (
+    provider    TEXT NOT NULL,        -- 渠道 id（内置渠道清单见 model_resolver）
+    key         TEXT NOT NULL,        -- HOT_SETTINGS 中 provider 命中本渠道的 key
+    value       TEXT NOT NULL,        -- 统一文本存储，读时按白名单类型解析
+    updated_at  INTEGER NOT NULL,
+    PRIMARY KEY (provider, key)
+);
+
 -- 管理台用户账号。启动时由 users.txt 导入一次，之后本表是唯一权威源。
 --
 -- 为什么建表：users.txt 只能手工编辑 + 重启才生效，做不到「禁用立即踢会话」

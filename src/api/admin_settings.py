@@ -21,14 +21,32 @@ from fastapi import APIRouter, Depends, Request
 from ..audit.actions import ACTION_SETTINGS_UPDATE
 from ..auth.rbac import require_admin
 from ..compat.openai.request import InvalidRequest
-from ..runtime_settings import GATEWAY_GROUPS, InvalidSetting
+from ..runtime_settings import (
+    GATEWAY_GROUPS,
+    PROVIDER_SCOPED_KEYS,
+    InvalidSetting,
+)
 from ..tasks.runner import UnknownTaskError
 from ..tasks.status import TASK_GROUPS
 from ..webapp.i18n import resolve_language
-from ..webapp.settings_en import localize_settings_payload, localize_tasks_payload
+from ..webapp.settings_en import (
+    localize_provider_page,
+    localize_providers_payload,
+    localize_settings_payload,
+    localize_tasks_payload,
+)
 from .deps import Services, csrf_protected, principal_from_request, request_ip
 
 logger = logging.getLogger(__name__)
+
+# 渠道页的「启动期项」：只在渠道卡上显示「配没配」，不回显值、不允许管理台改
+# （改 env 需重启，见 runtime_settings 模块分层原则）。当前只有小浣熊领取侧车。
+# (env 名, 中文 label, Settings 属性名)
+PROVIDER_STARTUP: dict[str, tuple[tuple[str, str, str], ...]] = {
+    "raccoon": (
+        ("RACCOON_CAPTCHA_URL", "小浣熊领取侧车地址", "raccoon_captcha_url"),
+    ),
+}
 
 
 def request_language(request: Request) -> str:
@@ -49,7 +67,31 @@ def create_router(services: Services) -> APIRouter:
             # 网关卡组随响应下发：前端据此把无任务归属的项拆成一级 tab，
             # 不在前端硬编码 key→分组映射（后端加项/改归属不用动前端）。
             "groups": [{"value": key, "label": label} for key, label in GATEWAY_GROUPS],
+            # 有渠道作用域配置的渠道 id 清单：前端据此决定是否显示「渠道配置」
+            # 一级 tab（当前仅 raccoon），不在前端硬编码渠道列表。
+            "provider_pages": list(PROVIDER_SCOPED_KEYS),
         }, language)
+
+    def provider_page(provider: str) -> dict:
+        """单个渠道页的数据：可热更 scoped 项 + 启动期项（只报配没配，不回显值）。"""
+        return {
+            "provider": provider,
+            "settings": runtime.snapshot_provider(provider),
+            "startup": [
+                {
+                    "env_name": env_name,
+                    "label": label,
+                    # 只下发布尔：侧车地址等启动期值不回显（可能含凭据）。
+                    "configured": bool(getattr(runtime, attr, "")),
+                }
+                for env_name, label, attr in PROVIDER_STARTUP.get(provider, ())
+            ],
+        }
+
+    def provider_ids() -> list[str]:
+        # 有 scoped 项或有启动期项的渠道才出现（当前只有 raccoon）。
+        return [*PROVIDER_SCOPED_KEYS, *(
+            provider for provider in PROVIDER_STARTUP if provider not in PROVIDER_SCOPED_KEYS)]
 
     @router.get("/api/settings")
     async def list_settings(request: Request,
@@ -90,6 +132,37 @@ def create_router(services: Services) -> APIRouter:
             actor=principal.username, action=ACTION_SETTINGS_UPDATE,
             detail=keys, ip=request_ip(request, services.settings))
         return snapshot_payload(request_language(request))
+
+    @router.get("/api/settings/providers")
+    async def list_providers(request: Request,
+                             principal=Depends(principal_from_request)):
+        require_admin(principal)
+        return localize_providers_payload(
+            {"providers": [provider_page(provider) for provider in provider_ids()]},
+            request_language(request))
+
+    @router.put("/api/settings/providers/{provider}")
+    async def update_provider(provider: str, payload: dict, request: Request,
+                              _csrf: None = Depends(csrf_protected),
+                              principal=Depends(principal_from_request)):
+        require_admin(principal)
+        if provider not in provider_ids():
+            raise InvalidRequest(f"unknown provider {provider!r}")
+        values = payload.get("values")
+        if not isinstance(values, dict):
+            raise InvalidRequest("values must be an object")
+        try:
+            for key, raw in values.items():
+                runtime.set_scoped(provider, key, raw)
+        except InvalidSetting as error:
+            raise InvalidRequest(str(error)) from error
+        keys = ", ".join(f"provider:{provider}:{key}" for key in sorted(values)) or "(空)"
+        logger.info("管理员 %s 更新渠道配置 %s（provider 覆盖 > 全局 > env）",
+                    principal.username, keys)
+        services.audit.record(
+            actor=principal.username, action=ACTION_SETTINGS_UPDATE,
+            detail=keys, ip=request_ip(request, services.settings))
+        return localize_provider_page(provider_page(provider), request_language(request))
 
     @router.get("/api/tasks")
     async def list_tasks(request: Request,
