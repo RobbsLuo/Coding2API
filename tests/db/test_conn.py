@@ -165,6 +165,8 @@ def test_read_only_connection_does_not_set_wal(tmp_path):
         conn = db.connect()
         # delete 是 SQLite 默认（未启用 WAL）的 journal mode
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+        # 等锁上限与主连接一致（30s，issue #305）：只读 pragma 子集同步放宽
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 30000
     finally:
         db.close()
     # 也没有建出 WAL 边车

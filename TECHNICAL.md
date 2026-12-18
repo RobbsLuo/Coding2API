@@ -454,7 +454,7 @@ DDL 以 [src/db/schema.sql](src/db/schema.sql) 为准。`SCHEMA_VERSION = 50`（
 
 ```sql
 PRAGMA journal_mode = WAL;
-PRAGMA busy_timeout = 5000;
+PRAGMA busy_timeout = 30000;
 PRAGMA foreign_keys = ON;   -- 库里没有外键，关系全在应用层校验
 ```
 

@@ -17,7 +17,7 @@
 **写入必须不阻塞业务**：`append` 在日志处理器里被调用，而日志处理器常在
 **事件循环线程**上跑（`access_log` / 业务 `logger.info`）。早先的实现直接在该
 线程里 `BEGIN IMMEDIATE` + INSERT + 裁剪，后台任务持写锁时会把整个事件循环
-卡到 `busy_timeout`（5s）；异常被吞后还只在库忙时丢掉排障日志。现在的口径：
+卡到 `busy_timeout`（30s）；异常被吞后还只在库忙时丢掉排障日志。现在的口径：
 
 - `append` **只入队**：`queue.Queue(maxsize=QUEUE_MAXSIZE)` + `put_nowait`，
   队列满就丢掉该行并计数（日志是尽力而为，绝不能反压业务）；

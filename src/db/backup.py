@@ -68,7 +68,7 @@ def _snapshot(source: Path, target: Path) -> None:
     """`VACUUM INTO target` 读一份一致性快照；目标必须不存在。
 
     busy_timeout 放宽到 30s：`VACUUM INTO` 期间若有写者在跑，等它而不是立刻
-    失败（默认 5s 在并发写入时太短）。VACUUM 需要读锁，不会阻塞写入。
+    失败（与主连接的 `db/conn.py` `BUSY_TIMEOUT_MS` 对齐）。VACUUM 需要读锁，不会阻塞写入。
     """
     with closing(sqlite3.connect(str(source))) as conn:
         conn.execute("PRAGMA busy_timeout = 30000")

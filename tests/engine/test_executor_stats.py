@@ -527,19 +527,24 @@ async def test_complete_records_success_and_failure(repo):
             {"messages": [{"role": "user", "content": "hi"}]}))
     assert collector.events[-1]["error_type"] == "no_healthy_credential"
 
-async def test_stats_failure_never_breaks_chat(repo):
-    """统计后端不可用时聊天必须照常返回。"""
+async def test_stats_failure_never_breaks_chat(repo, caplog):
+    """统计后端不可用时聊天必须照常返回；告警带凭证与异常类型可观测（#305）。"""
     credentials, _db = repo
-    credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"})
+    credential_id = credentials.add(provider="codebuddy",
+                                    credential_data={"bearer_token": "t"})
     collector = RecordingCollector()
     collector.boom = True
     executor = _exec_with_stats(repo, [GOOD_EVENTS], collector)
 
     from src.compat.openai.request import parse_chat_request
 
-    result = await executor.complete(parse_chat_request(
-        {"messages": [{"role": "user", "content": "hi"}]}))
+    with caplog.at_level("WARNING", logger="src.engine.executor"):
+        result = await executor.complete(parse_chat_request(
+            {"messages": [{"role": "user", "content": "hi"}]}))
     assert result["choices"][0]["message"]["content"] == "hi"
+    warning = next(r for r in caplog.records if "usage stats write failed" in r.message)
+    assert credential_id in warning.getMessage()
+    assert "RuntimeError" in warning.getMessage()
 
 def test_executor_without_stats_collector_is_noop(repo):
     credentials, _db = repo
