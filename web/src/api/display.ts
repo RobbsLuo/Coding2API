@@ -321,6 +321,9 @@ export const TASK_REPORT_LABEL: Record<string, string> = {
   succeeded: "成功",
   failed: "失败",
   skipped: "跳过",
+  // manual_required 分支也计入 skipped；单独一行才看得出「要去网页端手动领」
+  // 而不是「刚好在退避」。缺这条时中文界面会裸出英文 `manual 0`。
+  manual: "需手动领取",
   rolled_up: "汇总小时",
   purged: "清理明细",
   expired_coolings: "回收冷却",
