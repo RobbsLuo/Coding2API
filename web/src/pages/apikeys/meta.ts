@@ -31,12 +31,17 @@ export function providerBindingChoices(
   return providerBindingOptions(providers).filter((option) => option.value !== "");
 }
 
-/** 绑定文本（逗号分隔渠道）→ 已选渠道数组；空串 = 未限定（自动）。 */
+/**
+ * 绑定文本（逗号分隔渠道）→ 已选渠道数组；空串 = 未限定（自动）。
+ *
+ * 每项 trim + 小写化：与后端 `_parse_binding` 的归一化口径一致，遗留的大写
+ * 文本（如 `" GROQ "`）也能回显为已勾选。
+ */
 export function bindingSelection(binding: string | null | undefined): string[] {
   if (!binding) return [];
   return binding
     .split(",")
-    .map((part) => part.trim())
+    .map((part) => part.trim().toLowerCase())
     .filter(Boolean);
 }
 
