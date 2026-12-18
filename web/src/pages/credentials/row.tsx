@@ -12,6 +12,7 @@ import {
   Power,
   Radio,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   Tag,
   Trash2,
@@ -491,6 +492,20 @@ export function Row({
                         <Cookie className="size-4" /> {t("menu.webCookie")}
                         {credential.web_cookie_state === "expired" && (
                           <span className="text-destructive">{t("menu.cookieExpired")}</span>
+                        )}
+                      </DropdownMenuItem>
+                    )}
+                    {["codebuddy", "codebuddy_intl"].includes(credential.provider) && (
+                      <DropdownMenuItem
+                        onSelect={() => actions.sanitize(credential)}
+                        title={t("menu.sanitizeTitle")}
+                      >
+                        <ShieldCheck className="size-4" /> {t("menu.sanitize")}
+                        {credential.sanitize_markers === true && (
+                          <span className="text-muted-foreground">{t("menu.sanitizeOn")}</span>
+                        )}
+                        {credential.sanitize_markers === false && (
+                          <span className="text-muted-foreground">{t("menu.sanitizeOff")}</span>
                         )}
                       </DropdownMenuItem>
                     )}

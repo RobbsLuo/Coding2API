@@ -61,7 +61,7 @@ async def test_chat_pacer_throttles_and_can_be_disabled():
         yield GOOD[0]
 
     class FakeClient:
-        async def stream_chat(self, cred, payload, model):
+        async def stream_chat(self, cred, payload, model, *, sanitize_markers=None):
             async for ev in stream_ok(cred, payload, model):
                 yield ev
 

@@ -436,3 +436,38 @@ def test_expiry_ladders_reads_ladder_and_skips_disabled(tmp_path):
     credentials.mark_relogin_required(bare, "session expired")
     assert all(row["id"] != bare for row in credentials.expiry_ladders())
     db.close()
+
+
+def test_sanitize_markers_flag_follows_credential_data(tmp_path):
+    """`sanitize_markers` 派生列三态随导入/写回/合并同步；列表页免解密回显。"""
+    db = Database(tmp_path / "t.sqlite3")
+    apply_schema(db.connect())
+    credentials = CredentialRepository(db, CredentialCipher(SECRET))
+
+    on = credentials.add(provider="codebuddy", credential_data={
+        "bearer_token": "t1", "sanitize_markers": True})
+    off = credentials.add(provider="codebuddy", credential_data={
+        "bearer_token": "t2", "sanitize_markers": False})
+    follow = credentials.add(provider="codebuddy", credential_data={
+        "bearer_token": "t3"})
+    # 脏值（非 bool）按未设置处理
+    junk = credentials.add(provider="codebuddy", credential_data={
+        "bearer_token": "t4", "sanitize_markers": "false"})
+    rows = {row["id"]: row for row in credentials.list_all()}
+    assert rows[on]["sanitize_markers"] is True
+    assert rows[off]["sanitize_markers"] is False
+    assert rows[follow]["sanitize_markers"] is None
+    assert rows[junk]["sanitize_markers"] is None
+
+    # 写回时同步三态
+    credentials.save_credential_data(follow, {"bearer_token": "t3",
+                                              "sanitize_markers": False})
+    assert {r["id"]: r for r in credentials.list_all()}[follow]["sanitize_markers"] is False
+    credentials.save_credential_data(follow, {"bearer_token": "t3"})
+    assert {r["id"]: r for r in credentials.list_all()}[follow]["sanitize_markers"] is None
+
+    # 重新登录合并同样刷新
+    credentials.merge_login_credential(on, {"bearer_token": "t1b",
+                                            "sanitize_markers": False})
+    assert {r["id"]: r for r in credentials.list_all()}[on]["sanitize_markers"] is False
+    db.close()

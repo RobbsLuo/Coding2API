@@ -72,3 +72,22 @@ def test_credential_dict_roundtrip():
                                    enterprise_id="e", auth_source="oauth",
                                    quota_probe_mode="enterprise", nickname="n")
     assert CodeBuddyCredential.from_dict(original.to_dict()) == original
+
+
+def test_sanitize_markers_three_state_roundtrip_and_normalization():
+    """三态往返：None=跟随全局、True/False=显式覆盖；脏值一律按未设置。"""
+    for value in (None, True, False):
+        original = CodeBuddyCredential(bearer_token="t", sanitize_markers=value)
+        data = original.to_dict()
+        assert data["sanitize_markers"] is value
+        assert CodeBuddyCredential.from_dict(data).sanitize_markers is value
+    # 缺失 / null / 字符串等非 bool 脏值：都按「跟随全局」，不能 truthy 误读
+    assert CodeBuddyCredential.from_dict({}).sanitize_markers is None
+    assert CodeBuddyCredential.from_dict({"sanitize_markers": None}).sanitize_markers is None
+    for junk in ("false", "true", 1, 0, [], {}):
+        assert CodeBuddyCredential.from_dict(
+            {"sanitize_markers": junk}).sanitize_markers is None
+    # parse_credential（导入路径）同样带上该字段
+    assert parse_credential({"token": "t", "sanitize_markers": False}).sanitize_markers is False
+    assert parse_credential({"token": "t", "sanitize_markers": True}).sanitize_markers is True
+    assert parse_credential({"token": "t"}).sanitize_markers is None

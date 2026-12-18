@@ -154,7 +154,11 @@ SCHEMA_NAME = "schema.sql"
 # 列后历史行为 NULL / 0 =「未采集」，不回溯重算（历史成本数值保持不变）。
 # 50：api_keys 新增 model_aliases（Key 级模型别名，与全局 `MODEL_ALIASES` 同语法）。
 # 老库补 '' = 「未配置」：解析只剩全局别名一层，请求行为与补列前逐字节一致。
-SCHEMA_VERSION = 50
+# 51：credentials 新增 sanitize_markers（凭证级出站指纹清洗开关，三态：
+# NULL=跟随全局 `CODEBUDDY_SANITIZE_CHANNEL_MARKERS`，1=显式开，0=显式关）。
+# 派生列由写入口按凭证 JSON 同步，列表页免解密；老库补 NULL = 存量凭证全部
+# 跟随全局，出站行为与补列前一致。
+SCHEMA_VERSION = 51
 
 # (表, 列定义)：历史库升级时逐条补列
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -189,6 +193,8 @@ _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("credentials", "routing_weight INTEGER"),
     # 账号密码状态：NULL=未配置，1=已保存（仅小浣熊按需登录用，见 tasks/checkin）
     ("credentials", "login_secret INTEGER"),
+    # 指纹清洗开关（三态）：NULL=跟随全局，1=显式开，0=显式关；老库补 NULL
+    ("credentials", "sanitize_markers INTEGER"),
     # access token 签发/到期时间：上游显式 expires_at 缺失时回落
     # JWT 的 iat/exp；NULL=老库未回填（列表读到按需派生），0=确实未知
     ("credentials", "token_expires_at INTEGER"),

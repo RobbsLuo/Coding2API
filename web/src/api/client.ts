@@ -385,6 +385,13 @@ export const api = {
       method: "PUT",
       ...json({ weight }),
     }),
+  /** 凭证级出站指纹清洗开关（三态：true / false / null=跟随全局）。 */
+  setCredentialSanitize: (id: string, value: boolean | null) =>
+    request<{ ok: boolean; sanitize_markers: boolean | null }>(
+      `/api/credentials/${id}/sanitize`, {
+        method: "PUT",
+        ...json({ value }),
+      }),
   /** 批量运维：一次对多条凭证执行同一动作，后端逐条隔离返回结果。 */
   batchCredentials: (action: BatchAction, ids: string[], enabled?: boolean) =>
     request<BatchResult>("/api/credentials/batch", {

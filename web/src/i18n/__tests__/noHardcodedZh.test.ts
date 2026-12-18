@@ -26,6 +26,7 @@ const FILES = [
   "components/ChangePasswordDialog.tsx",
   "components/CredentialLimitsDialog.tsx",
   "components/CredentialLoginSecretDialog.tsx",
+  "components/CredentialSanitizeDialog.tsx",
   "components/CredentialTagsDialog.tsx",
   "components/CredentialTimeline.tsx",
   "components/CredentialWebCookieDialog.tsx",

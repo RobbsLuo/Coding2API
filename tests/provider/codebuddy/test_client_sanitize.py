@@ -225,3 +225,137 @@ def test_sanitize_neutralizes_deepseek_harness_identity():
     function = body["tools"][0]["function"]
     assert function["description"] == "Follows [external-client-identity] rules"
     assert function["parameters"]["description"] == "DeepSeek Harness"
+
+
+async def test_stream_chat_credential_sanitize_three_state_priority(monkeypatch):
+    """凭证级 > 全局：三态优先级 + 跳过时 sanitize_channel_markers 不被调用。
+
+    - 凭证缺省（None）→ 跟随实例级全局 `self.sanitize_markers`；
+    - 凭证 False → 覆盖全局开（出站正文逐字节不变，清洗函数不调）；
+    - 凭证 True → 覆盖全局关（照样清洗）。
+    """
+    import httpx
+
+    from src.provider.codebuddy.client import (
+        CodeBuddyClient,
+        CodeBuddyCredential,
+        sanitize_channel_markers,
+    )
+    from tests.provider.codebuddy._support import fixture
+
+    marker = "Main branch (you will usually use this for PRs):"
+
+    def fresh_payload() -> dict:
+        return {"messages": [
+            {"role": "system", "content": "s"},
+            {"role": "assistant", "content": f"见 {marker}"},
+            {"role": "user", "content": "hi"},
+        ]}
+
+    def run(global_on: bool, credential_sanitize):
+        captured: dict = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            import json as _json
+
+            captured["body"] = _json.loads(request.read())
+            return httpx.Response(200, text=fixture("chat-basic.sse"))
+
+        client = CodeBuddyClient(
+            stream_client=httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=None),
+            short_client=httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=None),
+            sanitize_markers=global_on)
+        return client, captured
+
+    async def send(client, captured, credential_sanitize):
+        credential = CodeBuddyCredential(
+            bearer_token="t", sanitize_markers=credential_sanitize)
+        _ = [e async for e in client.stream_chat(
+            credential, fresh_payload(), "m", sanitize_markers=credential_sanitize)]
+        return captured["body"]
+
+    # ① 全局开 + 凭证缺省 → 跟随全局 → 清洗
+    client, captured = run(True, None)
+    body = await send(client, captured, None)
+    assert body["messages"][1]["content"] == "见 [external-client-identity]"
+
+    # ② 全局开 + 凭证显式关 → 跳过清洗：正文逐字节不变，且不调清洗函数
+    calls: list[dict] = []
+    original = sanitize_channel_markers
+
+    def spy(body: dict) -> int:
+        calls.append(body)
+        return original(body)
+
+    monkeypatch.setattr(
+        "src.provider.codebuddy.client.sanitize_channel_markers", spy)
+    client, captured = run(True, False)
+    body = await send(client, captured, False)
+    assert body["messages"][1]["content"] == f"见 {marker}"
+    assert calls == []
+
+    # ③ 全局关 + 凭证显式开 → 覆盖强制清洗
+    client, captured = run(False, True)
+    body = await send(client, captured, True)
+    assert body["messages"][1]["content"] == "见 [external-client-identity]"
+    assert len(calls) == 1
+
+    # ④ 全局关 + 凭证缺省 → 跟随全局关 → 跳过
+    calls.clear()
+    client, captured = run(False, None)
+    body = await send(client, captured, None)
+    assert body["messages"][1]["content"] == f"见 {marker}"
+    assert calls == []
+
+
+async def test_provider_stream_chat_passes_credential_sanitize(monkeypatch):
+    """Provider 从 credential_data 解析三态并透传给 client.stream_chat。"""
+    import httpx
+
+    from src.provider.codebuddy.client import CodeBuddyProvider
+    from tests.provider.codebuddy._support import fixture
+
+    def make_provider():
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text=fixture("chat-basic.sse"))
+
+        from tests.provider.codebuddy._support import client as _client
+
+        return CodeBuddyProvider(client=_client(handler), pacer=None)
+
+    async def run(credential_data: dict) -> str:
+        provider = make_provider()
+        captured: dict = {}
+
+        async def fake_stream(credential, payload, model, *, sanitize_markers=None):
+            captured["sanitize"] = sanitize_markers
+            yield GOOD_EVENT
+
+        provider.client.stream_chat = fake_stream  # type: ignore[method-assign]
+        _ = [e async for e in provider.stream_chat(credential_data, {}, "m")]
+        return captured["sanitize"]
+
+    from src.provider.base import Event, EventKind
+
+    GOOD_EVENT = Event(kind=EventKind.FINISH)
+    assert await run({"bearer_token": "t", "sanitize_markers": False}) is False
+    assert await run({"bearer_token": "t", "sanitize_markers": True}) is True
+    assert await run({"bearer_token": "t"}) is None
+    assert await run({"bearer_token": "t", "sanitize_markers": "false"}) is None
+
+
+def test_set_sanitize_only_touches_one_key():
+    """set_sanitize 只改一键，保留未识别字段与其余字段（导出/再导入可逆）。"""
+    from src.provider.codebuddy.client import CodeBuddyProvider
+
+    provider = CodeBuddyProvider()
+    original = {"bearer_token": "t", "unknown_field": {"nested": 1},
+                "sanitize_markers": True}
+    on = provider.set_sanitize(original, False)
+    assert on == {"bearer_token": "t", "unknown_field": {"nested": 1},
+                  "sanitize_markers": False}
+    # 不改调用方传入的 dict
+    assert original["sanitize_markers"] is True
+    cleared = provider.set_sanitize(on, None)
+    assert cleared["sanitize_markers"] is None
+    assert cleared["unknown_field"] == {"nested": 1}

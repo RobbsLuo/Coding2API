@@ -179,6 +179,19 @@ def _login_secret_flag(credential_data: dict[str, Any]) -> int | None:
     return None
 
 
+def _sanitize_flag(credential_data: dict[str, Any]) -> int | None:
+    """凭证级指纹清洗开关的三态派生标记：1=显式开，0=显式关，None=跟随全局。
+
+    与 `CodeBuddyCredential.from_dict` 同口径：只认真正的 bool，字符串等脏值
+    按未设置（None）处理。存派生列供列表页免解密回显，写入口随凭证 JSON
+    同步更新（同 `login_secret`）。
+    """
+    value = credential_data.get("sanitize_markers")
+    if isinstance(value, bool):
+        return int(value)
+    return None
+
+
 def _ladder_value(text: str | None) -> list[tuple[int, float]] | None:
     """读回到期阶梯。缺失、迁移前的空值或历史脏数据一律当「无到期信息」，
     不能让一行坏数据把整个选号流程拖崩。"""
@@ -429,12 +442,14 @@ class CredentialRepository:
         with self._db.transaction() as conn:
             conn.execute(
                 "INSERT INTO credentials (id, provider, nickname, data_enc, created_at, added_by, "
-                "token_expires_at, token_issued_at, tags, login_secret, refreshable) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "token_expires_at, token_issued_at, tags, login_secret, refreshable, "
+                "sanitize_markers) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (credential_id, provider, nickname, self._cipher.encrypt(payload),
                  created, added_by, expires_at, issued_at, tags_text(tags or []),
                  _login_secret_flag(credential_data),
-                 _refreshable_flag(credential_data)),
+                 _refreshable_flag(credential_data),
+                 _sanitize_flag(credential_data)),
             )
         return credential_id
 
@@ -843,10 +858,12 @@ class CredentialRepository:
         with self._db.transaction() as conn:
             conn.execute(
                 "UPDATE credentials SET data_enc = ?, token_expires_at = ?, "
-                "token_issued_at = ?, login_secret = ?, refreshable = ? WHERE id = ?",
+                "token_issued_at = ?, login_secret = ?, refreshable = ?, "
+                "sanitize_markers = ? WHERE id = ?",
                 (self._cipher.encrypt(payload), expires_at, issued_at,
                  _login_secret_flag(credential_data),
-                 _refreshable_flag(credential_data), credential_id))
+                 _refreshable_flag(credential_data),
+                 _sanitize_flag(credential_data), credential_id))
 
     def set_web_cookie_state(self, credential_id: str, state: str | None) -> None:
         """写入/清除网页 Cookie 状态（管理台提示用，不参与调度）。
@@ -993,12 +1010,14 @@ class CredentialRepository:
             conn.execute(
                 "UPDATE credentials SET data_enc = ?, token_expires_at = ?, "
                 "token_issued_at = ?, login_secret = ?, refreshable = ?, "
+                "sanitize_markers = ?, "
                 f"nickname = CASE WHEN ? = '' THEN nickname ELSE ? END, "
                 f"disabled = 0, disabled_reason = NULL, {cooling_sql}"
                 "err_count = 0 WHERE id = ?",
                 (self._cipher.encrypt(payload), expires_at, issued_at,
                  _login_secret_flag(credential_data),
-                 _refreshable_flag(credential_data), nickname, nickname,
+                 _refreshable_flag(credential_data),
+                 _sanitize_flag(credential_data), nickname, nickname,
                  credential_id))
             _clear_model_cooldowns(conn, credential_id)
         return True
@@ -1300,7 +1319,7 @@ class CredentialRepository:
             "quota_total, quota_cycle_end, "
             "quota_probed_at, growth_last_run_at, growth_last_result, created_at, added_by, "
             "quota_expiry_ladder, quota_packages, data_enc, "
-            "web_cookie_state, routing_weight, login_secret, "
+            "web_cookie_state, routing_weight, login_secret, sanitize_markers, "
             "token_expires_at, token_issued_at, "
             # 编辑版本号 + 账号级模型白名单：管理台编辑对话框据此带
             # `expected_updated_at`（冲突检测）并回显 glob 列表。
@@ -1334,6 +1353,10 @@ class CredentialRepository:
             # 标签以列表下发（库里是逗号分隔文本）：展示层不必知道存储形态，
             # 脏数据由 tags_value 读路径容错滤掉。
             rec["tags"] = tags_value(row["tags"])
+            # 凭证级指纹清洗开关（三态）：列里 1/0 → True/False，NULL → None
+            # （跟随全局）。列表页据此显示「开/关/跟随全局」，不必逐行解密。
+            flag = row["sanitize_markers"]
+            rec["sanitize_markers"] = None if flag is None else bool(flag)
             primary, secondary = expiry_windows(expiring_window, expiring_secondary_window)
             rec["quota_expiring_credits"] = (
                 None if ladder is None else expiring_credits(ladder, primary, now))

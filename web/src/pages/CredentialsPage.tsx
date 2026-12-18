@@ -76,6 +76,8 @@ export function CredentialsPage() {
   const [webCookieFor, setWebCookieFor] = useState<string | null>(null);
   // 小浣熊账号密码对话框（按需登录用）：同样存 id，取最新快照
   const [loginSecretFor, setLoginSecretFor] = useState<string | null>(null);
+  // CodeBuddy 指纹清洗三态对话框：同样存 id，取最新快照
+  const [sanitizeFor, setSanitizeFor] = useState<string | null>(null);
   // 列表筛选：池子一大就没有「找到某个号」的路径，这里收搜索 + 渠道 + 状态 + 标签四件套。
   // 筛选是纯展示层收敛，不改后端排序（后端仍按 sort/order 给全量）。
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
@@ -183,6 +185,11 @@ export function CredentialsPage() {
   const loginSecretCredential = useMemo(
     () => credentials.find((item) => item.id === loginSecretFor) ?? null,
     [credentials, loginSecretFor],
+  );
+  // 指纹清洗对话框当前编辑的凭证：同上
+  const sanitizeCredential = useMemo(
+    () => credentials.find((item) => item.id === sanitizeFor) ?? null,
+    [credentials, sanitizeFor],
   );
   // 是否有任何筛选生效：决定「N / 总数」计数与「清空」入口是否出现
   const filtering =
@@ -345,6 +352,7 @@ export function CredentialsPage() {
     setWeightFor,
     setWebCookieFor,
     setLoginSecretFor,
+    setSanitizeFor,
   });
 
   if (isLoading) return <PageSkeleton variant="cards" />;
@@ -503,6 +511,8 @@ export function CredentialsPage() {
         setLoginSecretFor={setLoginSecretFor}
         webCookieCredential={webCookieCredential}
         setWebCookieFor={setWebCookieFor}
+        sanitizeCredential={sanitizeCredential}
+        setSanitizeFor={setSanitizeFor}
         batchOpen={batchOpen}
         setBatchOpen={setBatchOpen}
         addOpen={addOpen}

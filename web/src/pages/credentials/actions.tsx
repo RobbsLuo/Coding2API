@@ -45,6 +45,7 @@ export interface ActionsDeps {
   setWeightFor: (id: string) => void;
   setWebCookieFor: (id: string) => void;
   setLoginSecretFor: (id: string) => void;
+  setSanitizeFor: (id: string) => void;
 }
 
 export interface Actions {
@@ -64,6 +65,7 @@ export interface Actions {
   weight: (credential: Credential) => void;
   webCookie: (credential: Credential) => void;
   loginSecret: (credential: Credential) => void;
+  sanitize: (credential: Credential) => void;
   export: (credential: Credential) => void;
 }
 export function buildActions(deps: ActionsDeps): Actions {
@@ -84,6 +86,7 @@ export function buildActions(deps: ActionsDeps): Actions {
     setWeightFor,
     setWebCookieFor,
     setLoginSecretFor,
+    setSanitizeFor,
   } = deps;
   return {
     // 会话失效被硬禁用的凭证：重新登录后用「恢复」放回池子，
@@ -255,6 +258,7 @@ export function buildActions(deps: ActionsDeps): Actions {
     // 只开对话框；保存与探测由对话框/后端负责
     webCookie: (credential) => setWebCookieFor(credential.id),
     loginSecret: (credential) => setLoginSecretFor(credential.id),
+    sanitize: (credential) => setSanitizeFor(credential.id),
     export: (credential) =>
       void (async () => {
         try {

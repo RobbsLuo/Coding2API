@@ -16,7 +16,7 @@ function makeActions(): Actions {
     revive: noop, forceRevive: noop, toggle: noop, pin: noop, remove: noop,
     probe: noop, checkin: noop, growth: noop, activity: noop, credits: noop,
     checkinLog: noop, limits: noop, tags: noop, weight: noop,
-    webCookie: noop, loginSecret: noop, export: noop,
+    webCookie: noop, loginSecret: noop, sanitize: noop, export: noop,
   };
 }
 
@@ -64,6 +64,7 @@ describe("凭证行与 ⋯ 操作菜单文案", () => {
     tags: ["prod"],
     routing_weight: 3,
     login_secret: 1,
+    sanitize_markers: false,
     disabled: 1,
   };
 
@@ -80,6 +81,8 @@ describe("凭证行与 ⋯ 操作菜单文案", () => {
     expect(labels).toContain("Edit limits/models");
     expect(labels).toContain("Edit tags");
     expect(labels).toContain("Weight 3");
+    expect(labels).toContain("Fingerprint sanitize");
+    expect(labels).toContain("(off)");
     expect(labels).toContain("Export credential");
     expect(labels).toContain("Delete");
     // 行内徽章 / aria 标签

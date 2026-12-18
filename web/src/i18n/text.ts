@@ -61,6 +61,7 @@ const AUDIT_ACTION_MSGID: Record<string, string> = {
   "credential.export": "导出凭证",
   "credential.web_cookie": "设置网页 Cookie",
   "credential.login_secret": "设置账号密码",
+  "credential.sanitize": "设置指纹清洗",
   "credential.weight": "设置调度权重",
   "credential.token_backfill": "回填 token 时间",
   "api_key.quota": "设置 Key 配额",
@@ -187,6 +188,18 @@ export const TEXT_EN: Record<string, string> = {
   "可观测性": "Observability",
 
   // ===== 通用词 =====
+  "指纹清洗已设为：跟随全局。": "Fingerprint sanitize set to follow global.",
+  "指纹清洗已设为：开。": "Fingerprint sanitize turned on.",
+  "指纹清洗已设为：关。": "Fingerprint sanitize turned off.",
+  "指纹清洗保存失败": "Failed to save fingerprint sanitize",
+  "清洗策略": "Sanitize policy",
+  "凭证级设置优先于全局开关 CODEBUDDY_SANITIZE_CHANNEL_MARKERS；选「跟随全局」即清除覆盖。":
+    "Credential-level setting overrides the global CODEBUDDY_SANITIZE_CHANNEL_MARKERS switch; choosing Follow global clears the override.",
+  "跟随全局（默认）": "Follow global (default)",
+  "开：强制清洗": "On: always sanitize",
+  "关：跳过清洗": "Off: skip sanitize",
+  "出站前中和 system/assistant 正文与工具说明里的伪装客户端指纹（上游 11128 内容风控）。只改写出站副本，客户端会话历史保持原样。":
+    "Neutralizes spoofed client fingerprints in outbound system/assistant text and tool descriptions (upstream 11128 content guard). Only the outbound copy is rewritten; client session history stays intact.",
   "取消": "Cancel",
   "保存": "Save",
   "创建": "Create",
@@ -859,6 +872,7 @@ export const TEXT_EN: Record<string, string> = {
   "导出凭证": "Credentials exported",
   "设置网页 Cookie": "Web cookie set",
   "设置账号密码": "Login secret set",
+  "设置指纹清洗": "Fingerprint sanitize set",
   "设置调度权重": "Scheduling weight set",
   "回填 token 时间": "Token timestamps backfilled",
   "删除 API Key": "API Key deleted",

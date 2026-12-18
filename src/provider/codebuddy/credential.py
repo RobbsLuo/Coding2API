@@ -43,6 +43,10 @@ class CodeBuddyCredential:
     auth_source: str = "unknown"          # manual | oauth | unknown
     quota_probe_mode: str = "personal"    # personal | enterprise
     nickname: str = ""
+    # 出站指纹清洗开关（三态）：None = 跟随全局 `CODEBUDDY_SANITIZE_CHANNEL_MARKERS`；
+    # True / False = 该凭证显式覆盖。清洗是逐号的行为差异（客户端指纹不同），
+    # 所以粒度下沉到凭证，全局值只当默认。
+    sanitize_markers: bool | None = None
 
     @property
     def is_oauth(self) -> bool:
@@ -80,11 +84,15 @@ class CodeBuddyCredential:
             "refresh_token": self.refresh_token, "expires_at": self.expires_at,
             "auth_source": self.auth_source, "quota_probe_mode": self.quota_probe_mode,
             "nickname": self.nickname,
+            "sanitize_markers": self.sanitize_markers,
         }
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> CodeBuddyCredential:
         source = raw.get("auth_source")
+        # 三态只认真正的 bool：缺失 / null / 脏值（如字符串 "false"）一律按
+        # 「跟随全局」处理，不能用 truthy 判断把字符串误读成显式开。
+        sanitize = raw.get("sanitize_markers")
         return cls(
             bearer_token=str(raw.get("bearer_token") or raw.get("bearerToken") or ""),
             user_id=str(raw.get("user_id") or ""),
@@ -100,6 +108,7 @@ class CodeBuddyCredential:
             quota_probe_mode="enterprise"
             if raw.get("quota_probe_mode") == "enterprise" else "personal",
             nickname=str(raw.get("nickname") or ""),
+            sanitize_markers=sanitize if isinstance(sanitize, bool) else None,
         )
 
 
