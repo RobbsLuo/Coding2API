@@ -467,6 +467,20 @@ class CredentialRepository:
                 (tags_text(tags), _now(now), credential_id))
         return cursor.rowcount > 0
 
+    def set_nickname(self, credential_id: str, nickname: str) -> bool:
+        """设置凭证备注名称（空串 = 清空）。返回是否命中该凭证。
+
+        与 tags / weight 不同，这里**不推进 `updated_at` 编辑版本号**：备注名
+        只是列表展示与搜索用的别名，不是凭证编辑表单里的字段；推进版本号会
+        让另一个正打开编辑页的管理员被误判「已被他人修改」（TECHNICAL.md 的
+        乐观并发口径）。
+        """
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE credentials SET nickname = ? WHERE id = ?",
+                (nickname, credential_id))
+        return cursor.rowcount > 0
+
     def set_routing_weight(self, credential_id: str, weight: int | None,
                            *, now: int | None = None) -> bool:
         """设置调度权重（None = 恢复默认）。返回是否命中该凭证。

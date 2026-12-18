@@ -15,7 +15,7 @@ function makeActions(): Actions {
   return {
     revive: noop, forceRevive: noop, toggle: noop, pin: noop, remove: noop,
     probe: noop, checkin: noop, growth: noop, activity: noop, credits: noop,
-    checkinLog: noop, limits: noop, tags: noop, weight: noop,
+    checkinLog: noop, limits: noop, tags: noop, nickname: noop, weight: noop,
     webCookie: noop, loginSecret: noop, sanitize: noop, export: noop,
   };
 }

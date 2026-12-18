@@ -4,6 +4,7 @@ import { AddCredentialDialog } from "../../components/AddCredentialDialog";
 import { BatchImportDialog } from "../../components/BatchImportDialog";
 import { CredentialLimitsDialog } from "../../components/CredentialLimitsDialog";
 import { CredentialLoginSecretDialog } from "../../components/CredentialLoginSecretDialog";
+import { CredentialNicknameDialog } from "../../components/CredentialNicknameDialog";
 import { CredentialSanitizeDialog } from "../../components/CredentialSanitizeDialog";
 import { CredentialTagsDialog } from "../../components/CredentialTagsDialog";
 import { CredentialWebCookieDialog } from "../../components/CredentialWebCookieDialog";
@@ -20,6 +21,8 @@ export function CredentialDialogs({
   setLimitsFor,
   tagsCredential,
   setTagsFor,
+  nicknameCredential,
+  setNicknameFor,
   weightCredential,
   setWeightFor,
   loginSecretCredential,
@@ -47,6 +50,8 @@ export function CredentialDialogs({
   setLimitsFor: (id: string | null) => void;
   tagsCredential: Credential | null;
   setTagsFor: (id: string | null) => void;
+  nicknameCredential: Credential | null;
+  setNicknameFor: (id: string | null) => void;
   weightCredential: Credential | null;
   setWeightFor: (id: string | null) => void;
   loginSecretCredential: Credential | null;
@@ -90,6 +95,19 @@ export function CredentialDialogs({
           onClose={() => setTagsFor(null)}
           onSaved={(message) => {
             setTagsFor(null);
+            showNotice(message);
+            void refresh();
+          }}
+          onError={(message) => showError(message)}
+        />
+      )}
+
+      {canWrite && nicknameCredential && (
+        <CredentialNicknameDialog
+          credential={nicknameCredential}
+          onClose={() => setNicknameFor(null)}
+          onSaved={(message) => {
+            setNicknameFor(null);
             showNotice(message);
             void refresh();
           }}

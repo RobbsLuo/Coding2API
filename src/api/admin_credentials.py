@@ -26,6 +26,7 @@ from ..audit.actions import (
     ACTION_CREDENTIAL_IMPORT,
     ACTION_CREDENTIAL_LIMITS,
     ACTION_CREDENTIAL_LOGIN_SECRET,
+    ACTION_CREDENTIAL_NICKNAME,
     ACTION_CREDENTIAL_PIN,
     ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS,
     ACTION_CREDENTIAL_REVIVE,
@@ -43,6 +44,7 @@ from ..compat.openai.request import InvalidRequest
 from ..db.crypto import CredentialDecryptError
 from ..db.repo import AuditRepository
 from ..engine.limits import day_start
+from ..nickname import normalize_nickname
 from ..provider.base import CheckinResult, GrowthResult, GrowthStep, StepStatus
 from ..provider.login_identity import (
     MANUAL_MERGE_PROVIDERS,
@@ -511,12 +513,17 @@ def create_router(services: Services) -> APIRouter:
             raise InvalidRequest(f"unknown provider {provider_id!r}")
         credential_data = registry[provider_id].import_credential(
             item.get("credential") or {})
+        raw_nickname = item.get("nickname")
         try:
             # 导入时可选带标签（列表页「添加」对话框不填即为空）
             tags = parse_tags(item.get("tags"))
+            # 备注名称与修改端点共用同一份校验（长度 / 控制字符 / 字符串类型）；
+            # 省略或 null 视为空串，其余非字符串一律 400
+            nickname = normalize_nickname(
+                "" if raw_nickname is None else raw_nickname)
         except ValueError as error:
             raise InvalidRequest(str(error)) from error
-        return provider_id, credential_data, tags
+        return provider_id, credential_data, tags, nickname
 
     async def register_import(provider_id: str, credential_data: dict, tags: list[str],
                               nickname: str, principal) -> dict:
@@ -599,9 +606,9 @@ def create_router(services: Services) -> APIRouter:
                                 _csrf: None = Depends(csrf_protected),
                                 principal=Depends(principal_from_request)):
         require_operator(principal)
-        provider_id, credential_data, tags = prepare_import(payload)
+        provider_id, credential_data, tags, nickname = prepare_import(payload)
         return await register_import(provider_id, credential_data, tags,
-                                     str(payload.get("nickname") or ""), principal)
+                                     nickname, principal)
 
     @router.post("/api/credentials/batch-import")
     async def batch_import_credentials(payload: dict,
@@ -628,7 +635,7 @@ def create_router(services: Services) -> APIRouter:
                 failed.append({"index": index, "reason": "entry must be an object"})
                 continue
             try:
-                provider_id, credential_data, tags = prepare_import(item)
+                provider_id, credential_data, tags, nickname = prepare_import(item)
             except InvalidRequest as error:
                 failed.append({"index": index, "reason": str(error)})
                 continue
@@ -642,7 +649,7 @@ def create_router(services: Services) -> APIRouter:
                 continue
             seen.add(fingerprint)
             row = await register_import(provider_id, credential_data, tags,
-                                        str(item.get("nickname") or ""), principal)
+                                        nickname, principal)
             created.append({"index": index, **row})
         logger.info("管理员 %s 批量导入：成功 %d，跳过 %d，失败 %d",
                     principal.username, len(created), len(skipped), len(failed))
@@ -821,6 +828,29 @@ def create_router(services: Services) -> APIRouter:
         services.audit.record(actor=principal.username, action=ACTION_CREDENTIAL_TAGS,
                               target=credential_id, detail=",".join(tags) or "（清空）")
         return {"tags": tags}
+
+    @router.put("/api/credentials/{credential_id}/nickname")
+    async def set_credential_nickname(credential_id: str, payload: dict,
+                                      _csrf: None = Depends(csrf_protected),
+                                      principal=Depends(principal_from_request)):
+        """修改一条凭证的备注名称（空串 = 清空）。
+
+        备注名称只用于列表展示与搜索，不参与调度/鉴权、不涉及凭证密文，因此
+        不触发任何缓存失效；也**不推进 `updated_at` 编辑版本号**，避免打断
+        正在打开的编辑页（与 tags / weight 不同，见 `repo.set_nickname`）。
+        """
+        require_operator(principal)
+        try:
+            nickname = normalize_nickname(payload.get("nickname"))
+        except ValueError as error:
+            raise InvalidRequest(str(error)) from error
+        if not credentials.set_nickname(credential_id, nickname):
+            raise InvalidRequest("credential not found")
+        logger.info("管理员 %s 设置凭证 %s 备注名称: %s", principal.username, credential_id,
+                    nickname or "（清空）")
+        services.audit.record(actor=principal.username, action=ACTION_CREDENTIAL_NICKNAME,
+                              target=credential_id, detail=nickname or "（清空）")
+        return {"nickname": nickname}
 
     @router.put("/api/credentials/{credential_id}/web-cookie")
     async def set_web_cookie(credential_id: str, payload: dict,

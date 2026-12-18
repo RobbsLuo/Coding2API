@@ -2100,6 +2100,32 @@ describe("CredentialsPage", () => {
       .toBe(false);
   });
 
+  it("通过菜单修改备注名称：预填当前值并提交 PUT", async () => {
+    const fetchSpy = mockFetch({
+      "/api/credentials/cred_1/nickname": { nickname: "新备注" },
+      "/api/credentials": listBody([makeCredential({ id: "cred_1", nickname: "旧备注" })]),
+    });
+    renderPage(<CredentialsPage />, ADMIN);
+    await settle();
+    await expandCredentialGroups();
+    await userEvent.click(screen.getByTestId("actions-cred_1"));
+    await userEvent.click(screen.getByRole("menuitem", { name: "修改备注名称" }));
+
+    const input = await screen.findByTestId("credential-nickname-input");
+    expect(input).toHaveValue("旧备注");
+    await userEvent.clear(input);
+    await userEvent.type(input, "新备注");
+    await userEvent.click(screen.getByTestId("credential-nickname-save"));
+
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/credentials/cred_1/nickname",
+        expect.objectContaining({ method: "PUT", body: JSON.stringify({ nickname: "新备注" }) }),
+      ),
+    );
+    expect(await screen.findByTestId("credentials-notice")).toHaveTextContent("备注名称已保存");
+  });
+
   it("只读用户看不到标签设置入口", async () => {
     mockFetch({
       "/api/credentials": listBody([makeCredential({ id: "cred_1", tags: ["生产"] })], false),

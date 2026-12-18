@@ -8,6 +8,7 @@ import {
   History,
   KeyRound,
   MoreHorizontal,
+  Pencil,
   Pin,
   Power,
   Radio,
@@ -463,6 +464,10 @@ export function Row({
                     <DropdownMenuItem onSelect={() => actions.tags(credential)}>
                       <Tag className="size-4" />
                       {t(credential.tags.length ? "menu.editTags" : "menu.setTags")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => actions.nickname(credential)}>
+                      <Pencil className="size-4" />
+                      {t("menu.editNickname")}
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       onSelect={() => actions.weight(credential)}
