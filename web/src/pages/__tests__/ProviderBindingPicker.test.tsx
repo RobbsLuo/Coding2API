@@ -38,7 +38,7 @@ describe("ProviderBindingPicker（渠道绑定多选）", () => {
     expect(stored()).toBe("codebuddy");
     expect(screen.getByTestId("b-codebuddy")).toBeChecked();
 
-    // 再勾一个 → 逗号列表；按展示顺序稳定
+    // 再勾一个 → 逗号列表；按勾选顺序追加末尾
     await userEvent.click(screen.getByTestId("b-trae"));
     expect(stored()).toBe("codebuddy,trae");
 
@@ -63,6 +63,19 @@ describe("ProviderBindingPicker（渠道绑定多选）", () => {
     await userEvent.click(screen.getByTestId("b-clear"));
     expect(stored()).toBe("");
     expect(screen.getByTestId("b-groq")).not.toBeChecked();
+  });
+
+  it("已有自定义顺序的绑定：勾选新项追加末尾，取消只移除该项", async () => {
+    render(<Harness initial="trae,codebuddy" />);
+    await userEvent.click(screen.getByTestId("b-groq"));
+    expect(stored()).toBe("trae,codebuddy,groq");
+    await userEvent.click(screen.getByTestId("b-codebuddy"));
+    expect(stored()).toBe("trae,groq");
+    await userEvent.click(screen.getByTestId("b-select-all"));
+    const all = stored().split(",");
+    expect(all.slice(0, 2)).toEqual(["trae", "groq"]);
+    expect(new Set(all).size).toBe(all.length);
+    expect(all).toContain("codebuddy");
   });
 
   it("已有绑定回显为对应勾选", () => {

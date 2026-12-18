@@ -303,6 +303,44 @@ def test_create_key_accepts_multiple_binding(client):
     listed = client.get("/api/api-keys").json()["api_keys"][0]
     assert listed["provider_binding"] == "trae,codebuddy"
 
+def test_binding_rejects_too_many_entries(client):
+    """条数超限（与模型白名单同一 MAX_MODEL_ENTRIES）→ 400 中文错误，不落库。"""
+    from src.auth.access import MAX_MODEL_ENTRIES
+
+    too_many = ",".join(["trae"] * (MAX_MODEL_ENTRIES + 1))
+    response = client.post("/api/api-keys", json={"name": "t",
+                                                  "provider_binding": too_many})
+    assert response.status_code == 400
+    assert "最多" in response.json()["error"]["message"]
+    assert client.get("/api/api-keys").json()["api_keys"] == []
+    created = _create_key(client, provider_binding="trae,codebuddy")
+    response = client.put(f"/api/api-keys/{created['id']}",
+                          json={"provider_binding": too_many})
+    assert response.status_code == 400
+    assert "最多" in response.json()["error"]["message"]
+    listed = client.get("/api/api-keys").json()["api_keys"][0]
+    assert listed["provider_binding"] == "trae,codebuddy"
+    # 恰好上限且全重复：去重后通过（沿用既有去重语义）。
+    assert _create_key(
+        client, name="max",
+        provider_binding=",".join(["trae"] * MAX_MODEL_ENTRIES)
+    )["provider_binding"] == "trae"
+
+
+def test_binding_rejects_too_long_entry(client):
+    """单条长度超限（与模型白名单同一 MAX_MODEL_NAME_LENGTH）→ 400 中文错误。"""
+    from src.auth.access import MAX_MODEL_NAME_LENGTH
+
+    for payload in (
+        {"provider_binding": "x" * (MAX_MODEL_NAME_LENGTH + 1)},
+        {"provider_binding": f"trae,{'x' * (MAX_MODEL_NAME_LENGTH + 1)}"},
+    ):
+        response = client.post("/api/api-keys", json={"name": "t", **payload})
+        assert response.status_code == 400
+        assert "过长" in response.json()["error"]["message"]
+    assert client.get("/api/api-keys").json()["api_keys"] == []
+
+
 def test_create_key_rejects_bad_allowed_models(client):
     response = client.post("/api/api-keys", json={"name": "t",
                                                   "allowed_models": "x" * 200})

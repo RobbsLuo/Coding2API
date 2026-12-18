@@ -13,7 +13,12 @@ from ..audit.actions import (
     ACTION_API_KEY_QUOTA,
     ACTION_API_KEY_UPDATE,
 )
-from ..auth.access import normalize_allowed_ips, normalize_allowed_models
+from ..auth.access import (
+    MAX_MODEL_ENTRIES,
+    MAX_MODEL_NAME_LENGTH,
+    normalize_allowed_ips,
+    normalize_allowed_models,
+)
 from ..compat.openai.request import InvalidRequest
 from ..db.key_update import EDITABLE_COLUMNS, update_api_key_fields
 from ..engine.limits import day_start
@@ -44,10 +49,15 @@ def _parse_binding(raw: object, catalog: ProviderCatalog | None = None) -> str:
     # 合法绑定目标，拿内置常量校验会把它们判成「未知渠道」；而进程级登记表
     # 会让先建的 app 认领后建 app 的实例。
     catalog = catalog if catalog is not None else ProviderCatalog()
+    entries = [chunk.strip().lower() for chunk in text.split(",")]
+    entries = [name for name in entries if name]
+    if len(entries) > MAX_MODEL_ENTRIES:
+        raise InvalidRequest(f"provider_binding 最多 {MAX_MODEL_ENTRIES} 条")
     names: list[str] = []
-    for chunk in text.split(","):
-        name = chunk.strip().lower()
-        if not name or name in names:
+    for name in entries:
+        if len(name) > MAX_MODEL_NAME_LENGTH:
+            raise InvalidRequest(f"provider_binding 含过长的渠道名: {name!r}")
+        if name in names:
             continue
         if name not in catalog:
             raise InvalidRequest(
