@@ -521,6 +521,23 @@ def test_resolve_callback_url_keeps_configured_base():
         "http://10.0.0.9:8000/authorize"
 
 
+def test_resolve_callback_url_honors_forced_oauth_callback_base():
+    """设了 OAUTH_CALLBACK_BASE 就无视请求 Host（远程/NAS TRAE 只认回环）。"""
+    from src.api.admin_auth import resolve_public_callback_url
+
+    forced = Settings(_env_file=None, APP_SECRET=SECRET,
+                      PUBLIC_BASE_URL="http://127.0.0.1:8000",
+                      OAUTH_CALLBACK_BASE="http://127.0.0.1:8000/")
+    # LAN Host 请求也返回强制基址，不被改写成请求 origin
+    assert resolve_public_callback_url(forced, _request("192.168.1.5:8000")) == \
+        "http://127.0.0.1:8000/authorize"
+    # 任意域名 Host 亦然
+    assert resolve_public_callback_url(forced, _request("ai.example.com")) == \
+        "http://127.0.0.1:8000/authorize"
+    # 无请求时同样生效
+    assert resolve_public_callback_url(forced) == "http://127.0.0.1:8000/authorize"
+
+
 def _mock_trae() -> TraeProvider:
     import httpx as _httpx
 

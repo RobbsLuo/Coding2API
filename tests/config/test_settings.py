@@ -65,6 +65,33 @@ def test_public_base_url_rejects_illegal_shapes(value):
     assert "PUBLIC_BASE_URL" in str(caught.value)
 
 
+# ------------------------------------------------ OAUTH_CALLBACK_BASE 形态
+
+
+@pytest.mark.parametrize("value", [
+    "",                          # 留空 = 不覆盖（旧行为）
+    "   ",                       # 纯空白同样视为留空
+    "http://127.0.0.1:8000",
+    "https://gw.example:8443",
+])
+def test_oauth_callback_base_accepts_empty_and_legal_shapes(value):
+    s = Settings(_env_file=None, APP_SECRET=SECRET, OAUTH_CALLBACK_BASE=value)
+    assert s.oauth_callback_base == value
+
+
+@pytest.mark.parametrize("value", [
+    "127.0.0.1:8000",       # 缺 scheme → 回调变相对路径
+    "ftp://ai.example.com",  # 非 http(s)
+    "https://",              # 无主机
+    "http:///oops",          # 有 scheme 无主机
+    "http://[::1",           # 未闭合 IPv6 → urlsplit 抛 ValueError
+])
+def test_oauth_callback_base_rejects_illegal_shapes(value):
+    with pytest.raises(ValidationError) as caught:
+        Settings(_env_file=None, APP_SECRET=SECRET, OAUTH_CALLBACK_BASE=value)
+    assert "OAUTH_CALLBACK_BASE" in str(caught.value)
+
+
 # ------------------------------------------- TRUST_PROXY / TRUSTED_PROXIES 组合
 
 

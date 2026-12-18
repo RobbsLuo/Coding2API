@@ -98,6 +98,11 @@ class Settings(BaseSettings):
 
     # 服务
     public_base_url: str = "http://127.0.0.1:8000"
+    # OAuth 回调基址强制覆盖（如 http://127.0.0.1:8000）。留空 = 沿用旧行为：
+    # 基址为回环而请求来自 LAN host 时，回调改写成请求 origin。场景：服务在
+    # NAS/远程机上，TRAE 授权页只认回环回调，需固定回调基址；设了之后无论
+    # 管理台从哪个 Host 打开，resolve_public_callback_url 都用此值。
+    oauth_callback_base: str = ""
     host: str = "127.0.0.1"
     port: int = 8000
     data_dir: str = "./data"
@@ -798,6 +803,20 @@ class Settings(BaseSettings):
         problem = public_base_url_problem(value)
         if problem is not None:
             raise ValueError(problem)
+        return value
+
+    @field_validator("oauth_callback_base")
+    @classmethod
+    def _validate_oauth_callback_base(cls, value: str) -> str:
+        # 空串 = 不覆盖，合法。非空时形态要求与 PUBLIC_BASE_URL 同口径（必须
+        # `http(s)://主机`）：同样会拼成回调地址，漏写 `://` 一样会静默失效，
+        # 故复用 public_base_url_problem，只把报错里的变量名换成这一项。
+        if not value.strip():
+            return value
+        problem = public_base_url_problem(value)
+        if problem is not None:
+            raise ValueError(
+                problem.replace("PUBLIC_BASE_URL", "OAUTH_CALLBACK_BASE"))
         return value
 
     @field_validator("trae_assumed_cache_ratio")

@@ -599,6 +599,7 @@ uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqli
 | `ADMIN_USERNAMES` | 空 | 仅引导期（库里还没有活跃 admin）：首次启动提权 `admin`。**代码默认空，但 `.env.example` 与 `docker-compose.yml` 给 `admin`**——bootstrap 要求至少一个活跃 admin，模板留空会让首次启动直接失败 |
 | `USERS_FILE` | `secrets/users.txt` | 仅引导期：老式用户文件，启动导入一次 |
 | `PUBLIC_BASE_URL` | `http://127.0.0.1:8000` | 浏览器可达地址；TRAE 登录回调用；https 下发 HSTS。不决定会话 Cookie 的 `Secure`。配回环 / `0.0.0.0` → 回调基址取当前请求 origin |
+| `OAUTH_CALLBACK_BASE` | 空 | OAuth 回调基址强制覆盖（如 `http://127.0.0.1:8000`）。设了就**无视请求 Host** 一律用它，留空 = 旧行为。远程 / NAS 部署 TRAE 登录设回环值；须为 `http(s)://主机` 形态 |
 | `DATA_DIR` | `./data` | SQLite 与运行数据目录。**裸机跑**才是 `./data`；**Docker 部署用 named volume `coding2api-data`**（容器内仍挂 `/app/data`），禁止 bind mount 宿主目录——见「[部署注意](#部署注意)」，virtiofs 上放 SQLite 会损坏库 |
 | `DEFAULT_MODEL` | `deepseek-v4.1-flash` | 模型为空 / `auto` 时默认 |
 | `QUOTA_PROBE_MINUTES` | `60` | 额度探测周期（下限 1） |
@@ -788,7 +789,7 @@ uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqli
 - **Docker 部署：`DATA_DIR` 必须用 named volume，禁止 bind mount 宿主目录**（`./data:/app/data`，默认已是 `coding2api-data`）。macOS 上 Docker（Desktop / colima，`vmType: vz` + `mountType: virtiofs`）把宿主目录 bind mount 进容器后看到的是 virtiofs/FUSE 共享 fs，SQLite 的 `flock`/POSIX 锁、`mmap`、`fsync`、原子 rename 跨 VM 不成立，WAL 会被写坏——实测反复 `database disk image is malformed`、`integrity_check` 报索引行缺失，最严重时**主库文件头整段清零**（`0000...`）只能从备份抢救；named volume 在 VM 本地 ext4 锁语义可靠。校验：`docker exec coding2api stat -f -c '%T' /app/data` 应为 `ext2/ext3` 一类本地 fs，**出现 `fuse` / `virtiofs` 就是错的**。数据迁移见 `scripts/migrate-data-to-volume.sh`。
 - **多 checkout / worktree：只在主仓目录部署**。服务实例只有一个是主仓那套（发布到主仓 `.env` 的 `PORT`，数据在主仓项目的 named volume）。`coding2api-data` 卷名带**项目名前缀**（如 `coding2api_coding2api-data`），而各 worktree / checkout 的 compose 项目名不同（由目录名决定），所以它们各自 `up` 会拿到**不同的卷 + 不同的端口**（worktree 常用自己那份 `.env`，如 `PORT=8000`）→ 变成第二个服务实例、数据与主仓分叉，还可能和主仓抢同一个宿主端口。git worktree 只用来跑 PR 测试 / 贡献代码：改完合并进 main，再在**主仓目录** `docker compose up -d --build` 重建唯一的生产容器。不要在 worktree 目录 `up` 长驻服务。
 - **挂载属主 / 时区**：容器内 uid 1001（`appuser`）→ `mkdir -p data secrets && sudo chown -R 1001:1001 data secrets`；镜像默认 `TZ=Asia/Shanghai`；签到 / 额度周期按「今天 9 点」判断 → 必须与宿主一致。
-- **TRAE 回调地址**：`PUBLIC_BASE_URL` 默认只在本机可用，远程 / 容器部署改成浏览器能开的地址。忘改也不会静默失败：基址落回环 / `0.0.0.0` → 回调改用当前请求 origin；「添加凭证」显示实际地址。浏览器侧打不开回调时（NAS / 远程常见「网络错误」），把地址栏整条链接粘回 TRAE 粘贴框即可完成登录。
+- **TRAE 回调地址**：`PUBLIC_BASE_URL` 默认只在本机可用，远程 / 容器部署改成浏览器能开的地址。忘改也不会静默失败：基址落回环 / `0.0.0.0` → 回调改用当前请求 origin；「添加凭证」显示实际地址。浏览器侧打不开回调时（NAS / 远程常见「网络错误」），把地址栏整条链接粘回 TRAE 粘贴框即可完成登录。**远程 / NAS 专用**：TRAE 授权页硬性要求回调 host 是字面量 `127.0.0.1`，LAN IP 一律「网络错误」——此时设 `OAUTH_CALLBACK_BASE=http://127.0.0.1:8000` 钉死回调（无视请求 Host），走「授权 → 复制地址栏链接 → 粘贴」三步登录，无需端口转发；若同时把 `PUBLIC_BASE_URL` 设成回环，记得 `ALLOWED_HOSTS` 放行 LAN IP。
 - **端口**：compose 里 `PORT` 同时决定容器内监听与宿主映射。
 - **多 worker / sidecar：签到尝试计数是进程内状态**。防「密码登录轰炸」的每日计数（`_bridge_attempts` / `_bridge_login_rejected`）只在 provider 单例所在进程。管理台「立即签到」会先清这份计数（响应带 `scope: process_local`），但管理台与签到 worker 不在同一进程时清不到对侧，仍可能回「今日自动领取尝试次数已用完」→ 重启真正跑签到的那个 worker（`docker compose restart` / `systemctl restart`）。重置在日志与审计里留一条 `credential.reset_checkin_attempts`。跨进程共享计数不支持（不引入 Redis / 广播）。
 - **改代码后重建镜像**：`docker compose up -d` 不带 `--build` 会跑旧代码；改 `src/` 或前端后必须 `docker compose up -d --build`。

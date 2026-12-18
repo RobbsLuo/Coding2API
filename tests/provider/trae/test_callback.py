@@ -42,6 +42,12 @@ def test_resolve_public_callback_url():
     settings = Settings(_env_file=None, APP_SECRET=SECRET, PUBLIC_BASE_URL="https://gw.example/")
     assert resolve_public_callback_url(settings) == "https://gw.example/authorize"
 
+def test_resolve_public_callback_url_prefers_forced_base():
+    settings = Settings(_env_file=None, APP_SECRET=SECRET,
+                        PUBLIC_BASE_URL="https://gw.example/",
+                        OAUTH_CALLBACK_BASE="http://127.0.0.1:8000")
+    assert resolve_public_callback_url(settings) == "http://127.0.0.1:8000/authorize"
+
 def test_new_machine_identity_has_valid_device_id():
     from src.provider.trae.credential import TRAE_DEVICE_ID_MAX
 
