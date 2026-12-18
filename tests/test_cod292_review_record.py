@@ -29,9 +29,9 @@ def test_gitignore_whitelists_cod292_review_record() -> None:
 def test_review_record_exists_and_states_absolute_snapshot_path() -> None:
     """记录必须给出快照的绝对路径——相对路径在 worktree 里根本不存在。"""
     text = REVIEW.read_text(encoding="utf-8")
-    assert "/data/backups/coding2api-20261217-231047.sqlite3" in text
+    assert "$HOME/Develpment/PartTimeJob/coding2api/data/backups/coding2api-20261217-231047.sqlite3" in text
     # 主仓绝对路径（worktree 的 data/ 没有 backups/，相对路径会跑空）
-    assert "/Users/" in text and "/data/backups/" in text
+    assert "$HOME/" in text and "/data/backups/" in text
 
 
 def test_review_record_never_calls_empty_dataset_cleaned() -> None:

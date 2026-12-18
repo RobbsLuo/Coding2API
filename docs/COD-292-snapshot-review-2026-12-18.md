@@ -4,12 +4,13 @@
 
 ## 1. 环境与库清单（绝对路径）
 
-- 任务 worktree：`/Users/robbs/.rl-harness/worktrees/COD-292`
-- 主仓数据目录：`/Users/robbs/Develpment/PartTimeJob/coding2api/data/`
-- 主库：`/Users/robbs/Develpment/PartTimeJob/coding2api/data/coding2api.sqlite3`
-- 备份目录：`/Users/robbs/Develpment/PartTimeJob/coding2api/data/backups/`
+- 任务 worktree：`$HOME/.rl-harness/worktrees/COD-292`
+- 主仓数据目录：`$HOME/Develpment/PartTimeJob/coding2api/data/`
+- 主库：`$HOME/Develpment/PartTimeJob/coding2api/data/coding2api.sqlite3`
+- 备份目录：`$HOME/Develpment/PartTimeJob/coding2api/data/backups/`
 - 本次复核使用的快照（绝对路径）：
-  `/Users/robbs/Develpment/PartTimeJob/coding2api/data/backups/coding2api-20261217-231047.sqlite3`
+  `$HOME/Develpment/PartTimeJob/coding2api/data/backups/coding2api-20261217-231047.sqlite3`
+  （`$HOME` 即当前用户家目录，展开后为绝对路径；仓库测试禁止入库开发机字面家目录路径）
   - 大小 356352 字节，mtime `2026-12-18 07:10:47`（本地时区）
   - 由 `scripts/backup_db.py`（`VACUUM INTO` + `integrity_check`）生成，非直接拷贝运行中的主库
 
@@ -31,16 +32,16 @@
 ### 3.1 `scripts/purge_failure_stats.py`
 
 ```bash
-cd /Users/robbs/.rl-harness/worktrees/COD-292
+cd $HOME/.rl-harness/worktrees/COD-292
 uv run python scripts/purge_failure_stats.py \
-  --db /Users/robbs/Develpment/PartTimeJob/coding2api/data/backups/coding2api-20261217-231047.sqlite3 \
+  --db "$HOME/Develpment/PartTimeJob/coding2api/data/backups/coding2api-20261217-231047.sqlite3" \
   --days 36500
 ```
 
 输出要点：
 
 ```
-取证：库 /Users/robbs/Develpment/PartTimeJob/coding2api/data/backups/coding2api-20261217-231047.sqlite3（356352 字节，mtime 2026-12-18 07:10:47）
+取证：库 $HOME/Develpment/PartTimeJob/coding2api/data/backups/coding2api-20261217-231047.sqlite3（356352 字节，mtime 2026-12-18 07:10:47）
 取证：usage_events=0 行 / usage_hourly=0 行 / usage_hourly_dim=0 行
 各分组 0 行：本次条件没有命中 ok=0 的失败明细
 结论：无数据·无法判定（empty_dataset，exit 3）
@@ -53,15 +54,15 @@ uv run python scripts/purge_failure_stats.py \
 ### 3.2 `scripts/cleanup_invalid_stats.py`
 
 ```bash
-cd /Users/robbs/.rl-harness/worktrees/COD-292
+cd $HOME/.rl-harness/worktrees/COD-292
 uv run python scripts/cleanup_invalid_stats.py \
-  --db /Users/robbs/Develpment/PartTimeJob/coding2api/data/backups/coding2api-20261217-231047.sqlite3
+  --db "$HOME/Develpment/PartTimeJob/coding2api/data/backups/coding2api-20261217-231047.sqlite3"
 ```
 
 输出要点：
 
 ```
-取证：库 /Users/robbs/Develpment/PartTimeJob/coding2api/data/backups/coding2api-20261217-231047.sqlite3（356352 字节，mtime 2026-12-18 07:10:47）
+取证：库 $HOME/Develpment/PartTimeJob/coding2api/data/backups/coding2api-20261217-231047.sqlite3（356352 字节，mtime 2026-12-18 07:10:47）
 取证：usage_events=0 行 / usage_hourly=0 行 / usage_hourly_dim=0 行
 没有命中白打判定（本上游对该模型无成功、另一上游有成功）的明细
 结论：无数据·无法判定（empty_dataset，exit 3）
@@ -79,8 +80,8 @@ uv run python scripts/cleanup_invalid_stats.py \
 
 ```bash
 uv run python scripts/backup_db.py                                  # 生产侧取一致性快照
-uv run python scripts/purge_failure_stats.py --db <生产快照绝对路径> --days 36500
-uv run python scripts/cleanup_invalid_stats.py --db <生产快照绝对路径>
+uv run python scripts/purge_failure_stats.py --db "$SNAPSHOT_ABS_PATH" --days 36500
+uv run python scripts/cleanup_invalid_stats.py --db "$SNAPSHOT_ABS_PATH"
 ```
 
 把两次分组结果与结论态补记到本文件第 5 节，再据此决定是否在快照副本上 `--apply`。
