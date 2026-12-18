@@ -365,6 +365,12 @@ export const api = {
       method: "PUT",
       ...json({ tags }),
     }),
+  /** 修改一条凭证的备注名称（空串 = 清空）；不改编辑版本号。 */
+  setCredentialNickname: (id: string, nickname: string) =>
+    request<{ nickname: string }>(`/api/credentials/${id}/nickname`, {
+      method: "PUT",
+      ...json({ nickname }),
+    }),
   /** 写入 / 清除 Qoder 网页 Cookie（空串 = 清除）；Cookie 不回显，只提交。 */
   setCredentialWebCookie: (id: string, cookie: string) =>
     request<{ ok: boolean }>(`/api/credentials/${id}/web-cookie`, {
