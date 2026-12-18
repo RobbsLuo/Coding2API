@@ -56,6 +56,19 @@ export function useSettings(username?: string) {
 }
 
 /**
+ * 渠道作用域配置页（各 provider 的设置 + 启动期项）。
+ *
+ * key 以 `["admin", username, "settings"]` 为前缀：保存后失效 `adminKey(username,
+ * "settings")` 时一并刷新，页面无需再单独记一遍 key。
+ */
+export function useSettingsProviders(username?: string) {
+  return useQuery({
+    queryKey: adminKey(username, "settings", "providers"),
+    queryFn: api.settingsProviders,
+  });
+}
+
+/**
  * 会话鉴权的模型列表（`/api/playground/models`），与 Playground 页共用同一
  * 缓存键，故两处只发一次请求。CC Switch 默认模型下拉用它——用户无需自造 Key。
  */

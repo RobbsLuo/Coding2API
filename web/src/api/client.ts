@@ -42,6 +42,8 @@ import type {
   StatsEventFilters,
   CsvExport,
   SettingsResponse,
+  ProviderPage,
+  ProvidersResponse,
   TasksResponse,
   TaskRunResult,
   UpstreamAuthPoll,
@@ -461,6 +463,17 @@ export const api = {
   settings: () => request<SettingsResponse>("/api/settings"),
   updateSettings: (values: Record<string, unknown>) =>
     request<SettingsResponse>("/api/settings", { method: "PUT", ...json({ values }) }),
+  /** 渠道作用域配置页：每个 provider 的设置项 + 启动期只读项。 */
+  settingsProviders: () => request<ProvidersResponse>("/api/settings/providers"),
+  /**
+   * 更新某渠道的覆盖值：`values[key]` 为 null 表示清除该渠道覆盖、回落全局/.env。
+   * 返回该 provider 的最新页面结构。
+   */
+  updateSettingsProvider: (provider: string, values: Record<string, unknown>) =>
+    request<ProviderPage>(`/api/settings/providers/${encodeURIComponent(provider)}`, {
+      method: "PUT",
+      ...json({ values }),
+    }),
   /** 后台任务运行态（进程内）：与 /api/settings 同页展示。 */
   tasks: () => request<TasksResponse>("/api/tasks"),
   /** 手动运行一个后台任务一轮（管理台「立即运行」）；同步等结果返回。 */
