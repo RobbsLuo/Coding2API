@@ -31,8 +31,13 @@ export function ProviderBindingPicker({
   const selected = new Set(bindingSelection(value));
 
   const emit = (next: Set<string>) => {
-    // 顺序按展示顺序落盘，去重且稳定；零个 = 自动（空串）。
-    onChange(allValues.filter((provider) => next.has(provider)).join(","));
+    // 保留已选顺序：已选项按原序在前，新勾选项按展示顺序追加末尾；
+    // 去重且稳定，零个 = 自动（空串）。
+    const ordered: string[] = [];
+    for (const provider of [...bindingSelection(value), ...allValues]) {
+      if (next.has(provider) && !ordered.includes(provider)) ordered.push(provider);
+    }
+    onChange(ordered.join(","));
   };
 
   const toggle = (provider: string, checked: boolean) => {
@@ -69,7 +74,7 @@ export function ProviderBindingPicker({
             size="sm"
             variant="ghost"
             data-testid={`${idPrefix}-select-all`}
-            onClick={() => onChange(allValues.join(","))}
+            onClick={() => emit(new Set(allValues))}
           >
             {tr("全选")}
           </Button>
