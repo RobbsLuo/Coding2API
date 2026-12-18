@@ -121,7 +121,7 @@ async def test_guarded_records_real_run_and_skips_noop(repo):
     assert await runner._guarded(real(), "额度探测", key="quota_probe") is True
     first = store.get("quota_probe")
     assert first is not None and first.ok is True
-    assert first.report == {"attempted": 2, "succeeded": 1, "failed": 1, "skipped": 0}
+    assert first.report == {"attempted": 2, "succeeded": 1, "failed": 1, "skipped": 0, "manual": 0}
     assert store.runs("quota_probe") == 1
 
     # 第二轮是 no-op：不覆盖、不计数
@@ -167,7 +167,7 @@ def test_as_report_prefers_dict_and_falls_back():
     from src.tasks.runner import _as_report
 
     assert _as_report(TaskReport(attempted=1)) == {
-        "attempted": 1, "succeeded": 0, "failed": 0, "skipped": 0}
+        "attempted": 1, "succeeded": 0, "failed": 0, "skipped": 0, "manual": 0}
     assert _as_report({"custom": 1}) == {"custom": 1}
 
     class Lying:
@@ -333,7 +333,7 @@ def test_tasks_returns_runtime_snapshot(admin_client):
     assert probe["interval_seconds"] == 3600.0
     assert probe["last_ok"] is True            # 启动首轮探测（zen/kilo 虚拟凭证）也是真实执行
     assert probe["last_report"] == {
-        "attempted": 2, "succeeded": 2, "failed": 0, "skipped": 0}
+        "attempted": 2, "succeeded": 2, "failed": 0, "skipped": 0, "manual": 0}
     assert probe["runs"] == 1
     assert "description" in probe
 
@@ -405,7 +405,7 @@ async def test_run_task_executes_and_returns_fresh_status(repo):
     assert result["runs"] == 1
     assert result["last_ok"] is True
     assert result["last_report"] == {
-        "attempted": 1, "succeeded": 1, "failed": 0, "skipped": 0}
+        "attempted": 1, "succeeded": 1, "failed": 0, "skipped": 0, "manual": 0}
     # 回读的与 store 里的是同一份
     assert runner.status.runs("quota_probe") == 1
 

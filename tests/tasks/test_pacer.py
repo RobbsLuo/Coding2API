@@ -379,8 +379,11 @@ async def test_pacer_window_reads_live_length():
     pacer.release("k")
 
 def test_task_report_dict():
-    report = TaskReport(attempted=3, succeeded=2, failed=1, skipped=4)
-    assert report.as_dict() == {"attempted": 3, "succeeded": 2, "failed": 1, "skipped": 4}
+    report = TaskReport(attempted=3, succeeded=2, failed=1, skipped=4, manual=2)
+    assert report.as_dict() == {"attempted": 3, "succeeded": 2, "failed": 1,
+                                "skipped": 4, "manual": 2}
+    # manual 默认 0，序列化始终输出（不特殊隐藏）
+    assert TaskReport().as_dict()["manual"] == 0
 
 def test_pacer_random_single_value_path():
     pacer = Pacer(3, 3)
