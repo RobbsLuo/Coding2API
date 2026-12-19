@@ -262,8 +262,28 @@ def prepare_body(payload: dict[str, Any], model: str, *,
         value = body.get(key)
         if isinstance(value, int) and not isinstance(value, bool):
             body[key] = min(value, MAX_OUTPUT_TOKENS)
+    _validate_top_p(body)
     validate_image_size(body)
     return body
+
+
+def _validate_top_p(body: dict[str, Any]) -> None:
+    """`top_p` 本地校验：非 None 时必须是 (0, 1] 数值，否则本地 400。
+
+    上游对 `top_p=0` 回 `InferHub.001001028 top_p cannot be zero`（HTTP 400 /
+    流内信封）；提前拦下可避免把客户端参数错误发到上游并按失败记账。
+    `bool` 在 Python 里是 `int` 子类，必须显式排除；`top_k` / `seed` 等其它
+    字段保持原样透传。
+    """
+    if "top_p" not in body or body["top_p"] is None:
+        return
+    value = body["top_p"]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise InvalidRequest(
+            "top_p must be a number in (0, 1]（top_p 必须是 0 到 1 之间的数值）")
+    if not 0 < value <= 1:
+        raise InvalidRequest(
+            "top_p must be > 0 and <= 1（top_p 必须大于 0 且不超过 1）")
 
 
 def _legacy_blocks(messages: Any) -> list[dict[str, Any]]:

@@ -11,7 +11,7 @@
 
 ## 特性
 
-- **多协议出口**：`/v1/chat/completions`（流式 / 非流式）、`/v1/completions`、`/v1/responses`（Codex CLI）、`/v1/messages`（Claude Code）、`/v1beta/models/{m}:{generateContent,streamGenerateContent}` 与 `/v1beta/openai/models`（Gemini SDK）、`/v1/embeddings`、`/v1/models`、`/v1/user/balance`、内置检索 `/v1/tools/search` + `/v1/fetch`（另有 `/v1/alpha/search`）。
+- **多协议出口**：`/v1/chat/completions`（流式 / 非流式）、`/v1/completions`、`/v1/responses`（Codex CLI）、`/v1/messages`（Claude Code）、`/v1beta/models/{m}:{generateContent,streamGenerateContent}` 与 `/v1beta/openai/models`（Gemini SDK）、`/v1/embeddings`、`/v1/models`、`/codex/models`（Codex 原生模型目录）、`/v1/user/balance`、内置检索 `/v1/tools/search` + `/v1/fetch`（另有 `/v1/alpha/search`）。
 - **统一调度**：扁平名按健康度选号，`模型@渠道` 强制；免费渠道 → 在途最少 → 到期额度 → 健康度 / 冷却 → 剩余积分 → 同分按 id，多轮对话粘同一凭证；权重（`-1000..1000`）只在同一健康档内重排。
 - **凭证池与角色**：admin 维护、全员共享、`APP_SECRET` 加密入库；设备码 / OAuth 登录、额度探测、签到、token 预刷新；三角色 `admin` / `operator` / `viewer`，停用即吊销会话，登录与写操作留审计。
 - **脱敏统计**：不存对话；明细 45 天、小时汇总永久；按人 / 渠道 / 模型 / 凭证可视化，成本按 OpenRouter 刊例价估算；月度账单按人 / 按 Key / 按模型汇总，CSV / JSONL 导出同一批维度行（`dimension` 区分）并写审计。
@@ -148,6 +148,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 - **Key 级别名**（`api_keys.model_aliases`，管理台 Key 编辑页可改）：与全局别名同一语法，按当前 Key 快照解析。Key 级命中优先，未命中回落全局别名，都没有则按原名透传；`模型@渠道` 不被别名改写。保存时拦下写错的段（缺 `=` / 空目标 / 未知渠道）与指向不存在的模型（目录未拉到时只校验结构）。
 - **按请求特征分档选模型**（`MODEL_TIER_RULES`，可热更）：`档位[:参数]=模型;…`，档位 `background:512`（`max_tokens` ≤ 512）、`think`（显式要求思考）、`long_context:64000`（估算 prompt 达阈值）。命中即解析到该模型（可带 `@渠道`）再照常选号。目标模型无**可选**凭证（硬禁用 / 暂停 / 白名单排除，与选号同口径）时回落原模型并记 warning；留空 = 不分档。
 - **单模型查询**（`GET /v1/models/{id}`）：三种写法 + 别名都认，大小写不敏感。找不到 / 不在 Key 白名单 → 404（`model_not_found`），不泄露池内容。两个 models 路由都接受 `x-api-key` 与 `Authorization: Bearer`。
+- **Codex 模型目录**（`GET /codex/models`）：Codex 桌面端 `model_catalog_url` 要的 `{"models":[ModelInfo...]}`（不是 `/v1/models` 的 `{object:list,data}`），鉴权 / 白名单 / 无凭证渠道 / 缓存刷新与 `/v1/models` 同一份数据，只列对话模型（跳过 `type=embedding`）；`?client_version=` 低于 0.138.0 或缺省时思考档位只保留通用集合 `{none,minimal,low,medium,high,xhigh}`，更高版本保留自定义档位（如 `max`）。
 - **`n` 只接受 1**，否则 400。
 - **`logprobs` 不透传、恒为 `null`**：每个 choice（流式与非流式）都带 `logprobs` 键、值恒 `null`，只为对齐 OpenAI schema；入站带 `logprobs` / `top_logprobs` 静默接受并忽略（不 400、不做概率计算）。
 

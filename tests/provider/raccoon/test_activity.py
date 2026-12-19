@@ -54,6 +54,10 @@ def test_pick_today_grant_returns_none_when_absent():
     assert raccoon_activity.pick_today_grant(
         [{"biz_type": "daily_grant", "points": "300",
           "grant_at": "2026-11-04T00:00:00+08:00"}], NOW) is None
+    # points=0（上游偶发 0 点发放）不算今天已发
+    assert raccoon_activity.pick_today_grant(
+        [{"biz_type": "daily_grant", "points": 0,
+          "grant_at": "2026-11-04T00:00:00+08:00"}], NOW) is None
 
 
 def test_pick_today_grant_falls_back_to_created_at():

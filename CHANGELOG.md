@@ -8,6 +8,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- 新增 `GET /codex/models`：Codex 原生模型目录（`{"models":[ModelInfo...]}`，issue #406）。鉴权与 `/v1/models` 同口径（`Authorization: Bearer` 或 `x-api-key`），数据复用 `serve_models`（SWR 刷新 / 缓存合并 / 别名发布 / Key 与用户白名单 / 无凭证渠道不出现），只投影对话条目（跳过 `type=embedding`）。字段按 codex-rs `openai_models.rs` 口径：必填项齐全（含旧版必填的 `base_instructions` / `supports_reasoning_summaries` / `supports_parallel_tool_calls`），`input_modalities` 由 `supports_images` 决定，`context_window` 只在条目有 `context_length` 时写，`supported_reasoning_levels` 取 `reasoning_efforts`（为空时以 `default_effort` 为唯一候选），`off`/`disabled` 归一为 `none`；`?client_version=` 低于 0.138.0 或缺省/脏值时只保留通用档位 `{none,minimal,low,medium,high,xhigh}`。不声明服务端工具。
+
+### Changed
+
+- Anthropic 出口语义补齐（COD 口径见 `docs/oss-feature-migration-scan-2026-12-14.md` 机会 3）：`tool_result.is_error=true` 在回灌文本前加 `[tool error] ` 标记（空结果写 `[tool error] (empty)`；数组形态落在首个 text 块前，首块非 text 时在最前插入独立 text 块），非错误结果不变；`finish_reason=content_filter` 的 `stop_reason` 由 `end_turn` 改为 `refusal`（上游直接给 `refusal` 也映射为 `refusal`）；`/v1/messages` 支持请求体顶层 `effort`（归一化去空白+小写；空串忽略、非字符串 400），优先级 `output_config.effort` > 顶层 `effort` > `thinking` 映射。`top_k` 仍丢弃。
+- Responses 出口兼容补齐（同上机会 3）：`message` 输出项带 `phase`（本轮有工具调用为 `commentary`，否则 `final_answer`；流式 `output_item.added` 保持旧形状，`output_item.done` 与最终快照定稿）；同响应内输出项 ID 追加 `_<output_index>` 保唯一；流式/非流式 `call_id` 为空串或 null 时回落唯一 `call_<...>_<index>`；流式在 `response.created` 后补发一次 `response.in_progress`；usage 明细不再把未观测伪装成 0——`cached_tokens` / `reasoning_tokens` 缺失或 null 时省略对应 key，`cache_creation_tokens` 非 0 时写入 `input_tokens_details.cache_creation_tokens`，`completion_to_response` 同步支持顶层别名 `cached_tokens` / `cache_read_input_tokens` / `prompt_cache_hit_tokens` 与 `cache_creation_input_tokens` / `cache_creation_tokens`（details 优先）。
+- CodeBuddy `11153 must end with a user message` 同号抢救（参考 `misakano7545/workbuddy2api-panel` 12-19）：HTTP 400 或流内错误信封命中业务码 11153（`business_codes` 精确匹配）或文案时，若历史以「tool 结果后直接跟 user」结尾，在二者之间插入空 assistant 后**同号重试一次**（不冷却、不换号、不占轮转预算）并记住该模型（进程级，后续同模型出站前直修）；形态不符或修过仍拒则按 `INVALID`（HTTP 400、跳过该上游）收尾，不再轮完整池后 503。`_usage` 补缓存命中别名 `prompt_cache_hit_tokens` / `cache_read_input_tokens` / `cached_tokens`。CodeBuddy 动态模型拉取失败时沿用上次成功快照（有快照就不覆盖服务层缓存为静态表），仍申报降级原因。
+- CodeArts 12 月上游对齐（参考 `niyouqianma/workbuddy2api-hub` 6244944b）：CloudWAF 拦截（同时含 `InferHub.MaaS.003002002.502` 与 `cloudwaf` / `访问被拦截`，HTTP 403/502 或流内）判 `UPSTREAM_SERVER`（零冷却、仅换号），不再被 403 判 `DEAD` 或落 `OTHER` 累计；参数错误 `001001005` / `request param is invalid`、`001001014` / `tool type is invalid`、`001001017` / `length over limit`、`001001028` / `top_p cannot be zero` 归 `INVALID`（HTTP 与流内同口径）；`prepare_body` 本地校验 `top_p` 必须为 (0, 1] 数值（排除 bool），否则本地 400（行为变化：此前 `top_p=20` 会原样透传，现拒绝）。
+- 小浣熊 12 月上游对齐（同上 6244944b）：业务码 `200009` 与「登录态已失效 / 凭证已失效 / 请重新登录」文案归 `DEAD`（只认 `"code": N` 键值与明确文案，HTTP 与流内同源）；业务码 `1000007` 归 `CREDIT`（等次日积分恢复，不硬禁用）；Kimi-K3（模型名含 `kimi-k3` / `kimi_k3`）仅当请求体显式包含时把 `top_p` 改写为 0.95、`presence_penalty` / `frequency_penalty` 改写为 0（未提供不新增、非数值不处理、其他模型不动）。
+- Qoder `insufficient_quota` 禁用模型冷却：429 且响应体 `error.code` / `error.type` 为 `insufficient_quota` 或同时含 `credits are used up` + `disabled` 时，仍归模型级 `MODEL`（只冷却该账号实际请求的模型），无有效 `Retry-After` 时补 30 分钟冷却提示（HTTP 路径经 `UpstreamHTTPError.retry_at` 交给调度器；流内信封经 `Event.retry_after_seconds` → `UpstreamStreamError.retry_at` 同一口径），带 `Retry-After` 沿用上游提示；普通 429 行为不变。
+
 ### Docs
 
 - 失败明细清理的只读复核结论入库（COD-292）：本机 `data/coding2api.sqlite3` 与三份 `data/backups/*.sqlite3` 的 `usage_events` / `usage_hourly` / `usage_hourly_dim` 全空、仅 `log_events`（125 / 400 / 500 递增），`purge_failure_stats.py` 与 `cleanup_invalid_stats.py` 以 `--db <快照>` 只读预览均 `empty_dataset`（exit 3）。复核记录 `docs/COD-292-snapshot-review-2026-12-18.md` 写明绝对快照路径与命令，并定性「无数据 ≠ 已清理」「是否清理无法判定」，待部署方在生产一致性快照上按同一路径复跑补记；未改脚本代码与统计口径，无 `src/` 变更。

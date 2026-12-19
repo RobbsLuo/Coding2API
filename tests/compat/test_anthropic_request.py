@@ -131,6 +131,68 @@ def test_parse_user_blocks_split_text_and_tool_results():
         {"role": "user", "content": "again"},
     ]
 
+def test_parse_tool_result_is_error_prefixes_text():
+    """`tool_result.is_error=True` 不再当普通文本：回灌前加 `[tool error] `。"""
+    parsed = parse_messages_request(_body(messages=[{"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t1", "is_error": True,
+         "content": "boom"},
+        {"type": "tool_result", "tool_use_id": "t2", "is_error": True},
+        {"type": "tool_result", "tool_use_id": "t3", "is_error": True,
+         "content": ""},
+        {"type": "tool_result", "tool_use_id": "t4", "is_error": True,
+         "content": []},
+        {"type": "tool_result", "tool_use_id": "t5", "is_error": False,
+         "content": "ok"},
+        {"type": "tool_result", "tool_use_id": "t6", "content": "plain"},
+    ]}]))
+    assert [m["content"] for m in parsed.messages] == [
+        "[tool error] boom",
+        "[tool error] (empty)",
+        "[tool error] (empty)",
+        "[tool error] (empty)",
+        "ok",
+        "plain",
+    ]
+
+
+def test_parse_tool_result_is_error_array_shapes():
+    """数组形态：首个 text 块前加标记；首块是图片时插入独立 text 块。"""
+    parsed = parse_messages_request(_body(messages=[{"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": [
+            {"type": "text", "text": "a"},
+            {"type": "text", "text": "b"},
+        ]},
+        {"type": "tool_result", "tool_use_id": "t2", "is_error": True, "content": [
+            {"type": "image", "source": {"type": "url",
+                                         "url": "https://x/y.png"}},
+            {"type": "text", "text": "after"},
+        ]},
+        {"type": "tool_result", "tool_use_id": "t3", "is_error": True, "content": [
+            {"type": "image", "source": {"type": "url",
+                                         "url": "https://x/z.png"}},
+        ]},
+    ]}]))
+    assert parsed.messages[0]["content"] == "[tool error] ab"
+    assert parsed.messages[1]["content"] == [
+        {"type": "text", "text": "[tool error]"},
+        {"type": "image_url", "image_url": {"url": "https://x/y.png"}},
+        {"type": "text", "text": "after"},
+    ]
+    assert parsed.messages[2]["content"] == [
+        {"type": "text", "text": "[tool error]"},
+        {"type": "image_url", "image_url": {"url": "https://x/z.png"}},
+    ]
+
+
+def test_parse_tool_result_is_error_ignores_non_true():
+    """`is_error` 只认布尔 True：其他值按非错误处理，不改变旧行为。"""
+    parsed = parse_messages_request(_body(messages=[{"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t1", "is_error": 1,
+         "content": "x"},
+    ]}]))
+    assert parsed.messages[0]["content"] == "x"
+
+
 def test_parse_tool_result_text_shapes():
     parsed = parse_messages_request(_body(messages=[{"role": "user", "content": [
         {"type": "tool_result", "tool_use_id": "t1",
@@ -371,6 +433,37 @@ def test_parse_tool_choice_rejects_bad_shapes():
         parse_messages_request(_body(tool_choice={"type": "tool", "name": ""}))
     with pytest.raises(InvalidRequest, match="tool_choice type"):
         parse_messages_request(_body(tool_choice={"type": "bogus"}))
+
+def test_parse_top_level_effort():
+    """顶层 `effort`（新版 Claude Code）支持归一化与优先级。"""
+    parsed = parse_messages_request(_body(effort=" High "))
+    assert parsed.raw["reasoning_effort"] == "high"
+    # 空串/纯空白/None 忽略
+    for value in ("", "   ", None):
+        assert "reasoning_effort" not in parse_messages_request(
+            _body(effort=value)).raw
+    # 优先级：output_config.effort > 顶层 effort > thinking 映射
+    both = parse_messages_request(_body(
+        output_config={"effort": "low"}, effort="high",
+        thinking={"type": "enabled", "budget_tokens": 4096}),
+        thinking_efforts="4096:minimal")
+    assert both.raw["reasoning_effort"] == "low"
+    top_wins = parse_messages_request(_body(
+        output_config={"format": {"type": "json"}}, effort="xhigh",
+        thinking={"type": "enabled", "budget_tokens": 4096}),
+        thinking_efforts="4096:minimal")
+    assert top_wins.raw["reasoning_effort"] == "xhigh"
+    fallback = parse_messages_request(_body(
+        effort="", thinking={"type": "enabled", "budget_tokens": 4096}),
+        thinking_efforts="4096:minimal")
+    assert fallback.raw["reasoning_effort"] == "minimal"
+
+
+def test_parse_top_level_effort_rejects_non_string():
+    for value in (5, True, [], {}):
+        with pytest.raises(InvalidRequest, match="effort must be a string"):
+            parse_messages_request(_body(effort=value))
+
 
 def test_parse_passthrough_fields():
     parsed = parse_messages_request(_body(max_tokens=10, temperature=0.5, top_p=0.9,

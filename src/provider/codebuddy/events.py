@@ -20,6 +20,7 @@ from ...provider.base import (
     business_codes,
 )
 from ..openai_chunk import openai_event, openai_events, payload_of, usage_from_openai
+from .after_tools import is_after_tools_refusal
 
 
 def parse_frame(frame: SSEFrame) -> Event | None:
@@ -36,7 +37,10 @@ def parse_all_events(frame: SSEFrame) -> list[Event]:
 
 
 def _usage(raw: dict[str, Any]) -> Usage:
-    return usage_from_openai(raw, credit=True)
+    return usage_from_openai(
+        raw, credit=True,
+        cached_fallbacks=("prompt_cache_hit_tokens",
+                          "cache_read_input_tokens", "cached_tokens"))
 
 
 _MODEL_RATE_LIMIT_CODE = 6004       # 该模型用量超限 → 模型级软冷却
@@ -148,6 +152,7 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
     * 400 + 11115 → 上下文超限（统计单独成 CONTEXT）
     * 400 + 11133 → 带图请求被拒（统计单独成 IMAGE_FORMAT，处置同请求级）
     * 400 + 11101/11128/11135 → 请求级错误：不罚号，但仍换号
+    * 400 + 11153「must end with a user message」→ 请求形态错误（INVALID）
     * 400 其他 → 请求无效（模型不存在等），不冷却凭证
     * 500/502/503 且无业务码 → 上游裸 5xx（仅换号，不记账号健康）
     """
@@ -201,6 +206,10 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
             # 不支持的内容 part：同 body 换任何账号都会回同一条 400，
             # 跳过整家上游、不冷却、不重试换号。
             return ErrKind.INVALID
+        if is_after_tools_refusal(body):
+            # 11153「对话必须以 user 结尾」：请求形态问题（provider 已在同号
+            # 抢救过空 assistant），修过仍被拒就跳过该上游以 400 收尾，不罚号。
+            return ErrKind.INVALID
         if (codes & _REQUEST_LEVEL_CODES
                 or _BAD_PARAMS_PHRASE in body_hint(body).lower()):
             # 发给上游的 body 有问题：换号也大概率一样，但不罚号（仍轮转试一次）
@@ -234,13 +243,19 @@ def classify_error_code(code: int | None, message: str = "") -> ErrKind:
     """流内错误信封的码 + 文案分类（与 HTTP 400 路径同口径）。
 
     11101 + `unsupported content type` 是请求内容不支持 → INVALID（首遇 400）；
+    11153「must end with a user message」同判 INVALID（请求形态问题）；
     其余请求级码（11101 畸形参数 / 11128 风控 / 11135 坏图）保持 REQUEST 轮转。
     图片格式（11133）与上下文超限（11115）维持各自的独立统计类别。
     """
-    if code is None:
-        return ErrKind.OTHER
     if code == _UNSUPPORTED_CONTENT_CODE and _UNSUPPORTED_CONTENT_PHRASE in message.lower():
         return ErrKind.INVALID
+    if is_after_tools_refusal(Event(kind=EventKind.ERROR, error_code=code,
+                                     error_message=message)):
+        # 11153「must end with a user message」：请求形态问题，修过仍被拒
+        # 按 INVALID 跳过该上游以 400 收尾（与 HTTP 400 路径同口径）。
+        return ErrKind.INVALID
+    if code is None:
+        return ErrKind.OTHER
     if code in MODEL_BLOCKED_CODES:
         return ErrKind.BLOCKED
     if code in _REQUEST_LEVEL_CODES:

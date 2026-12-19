@@ -156,6 +156,22 @@ _MODEL_THROTTLE_MARKERS = ("tpm", "429", "rate limit", "throttl")
 # 落到 `supports_images=True` 的 codebuddy，最终 400 收尾（4 条未救回失败）。
 # 与 `classify_status` 一致：同样的错误走 HTTP 400 时本来就走 INVALID。
 _MODEL_CAPABILITY_MARKERS = ("001001020", "not multimodal")
+# CloudWAF 拦截：上游可能回 HTTP 403 / 502 或流内信封
+# `InferHub.MaaS.003002002.502 请求被 CloudWAF 访问被拦截`。这是上游网关
+# 层拦截而非账号失效，必须判 UPSTREAM_SERVER（零冷却、仅换号），否则 403
+# 会被 401/403 → DEAD 误杀整池健康号、502 会落 OTHER 累计冷却。判据要求
+# 同时命中错误码与 WAF 文案，避免把普通 403 / 502 放成可重试。
+_WAF_BLOCK_CODE = "inferhub.maas.003002002.502"
+_WAF_BLOCK_MARKERS = ("cloudwaf", "访问被拦截")
+
+
+def _is_waf_block_message(text: str | None) -> bool:
+    """CloudWAF 拦截报文（大小写不敏感）；HTTP 与流内信封共用此判据。"""
+    lowered = (text or "").lower()
+    return _WAF_BLOCK_CODE in lowered and any(
+        marker in lowered for marker in _WAF_BLOCK_MARKERS)
+
+
 # 请求参数本身不合法：`InferHub.001001005.400 The request param is invalid,
 # Please check it`（实测原文，2026-11-03 14:41 三条 codearts 凭证相继命中）。
 #
@@ -167,8 +183,14 @@ _MODEL_CAPABILITY_MARKERS = ("001001020", "not multimodal")
 #
 # 与 `001001020`（能力不匹配）同一手法：都用错误码前缀做前置 marker，不靠
 # 业务码数字匹配——`CODE.001001005.400` 这种「点分前缀 + 子码」形态里，任何
-# 裸子串判据都会误伤。
-_PARAM_INVALID_MARKERS = ("001001005", "param is invalid")
+# 裸子串判据都会误伤。同族参数错误（top_p=0 / 非法 tool type / 超长）一并
+# 归请求无效，不落 OTHER 累计冷却。
+_PARAM_INVALID_MARKERS = (
+    "001001005", "param is invalid",
+    "001001028", "top_p cannot be zero",
+    "001001014", "tool type is invalid",
+    "001001017", "length over limit",
+)
 # 消息角色不合法：`InferHub.001001044.400 Message role cannot empty`（实测
 # 2026-11-17 20:00–20:51 同一报文在 codearts 三条凭证上相继命中）。触发源是
 # OpenAI 的 `developer` 角色变体：上游只认 system/user/assistant/tool（v2 现已
@@ -294,7 +316,7 @@ def _events_from_payload_raw(payload: dict[str, Any],
         message = payload.get("error_msg")
         detail = f"{error_code} {message}".strip() if isinstance(message, str) else error_code
         return [Event(kind=EventKind.ERROR, error_code=None, error_message=detail,
-                      error_kind=classify_error_code(error_code))]
+                      error_kind=classify_error_code(detail))]
 
     events: list[Event] = []
     choices = payload.get("choices")
@@ -403,6 +425,9 @@ def classify_error_code(code: str | None) -> ErrKind:
     text = (code or "").strip().lower()
     if not text or text == "0":
         return ErrKind.OTHER
+    if _is_waf_block_message(text):
+        # CloudWAF 拦截：上游网关层瞬时拒绝，不罚号、只换号（与 HTTP 403/502 同判据）。
+        return ErrKind.UPSTREAM_SERVER
     if any(marker in text for marker in _MODEL_ABSENT_MARKERS):
         return ErrKind.BLOCKED
     if any(marker.lower() in text for marker in _MODEL_FORBIDDEN_MARKERS):
@@ -466,6 +491,10 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
     text = body.decode("utf-8", errors="replace")
     lowered = text.lower()
     codes = business_codes(text)
+    if _is_waf_block_message(text):
+        # 与流内 `classify_error_code` 同判据：CloudWAF 拦截（HTTP 403/502）
+        # 不是账号失效，必须排在 401/403 → DEAD 与 5xx → OTHER 之前。
+        return ErrKind.UPSTREAM_SERVER
     if status == 402 or 14018 in codes:
         return ErrKind.CREDIT
     if 1005 in codes:
@@ -486,6 +515,11 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
     if status in (400, 404) and (
            11102 in codes or any(m in lowered for m in _MODEL_ABSENT_MARKERS)):
         return ErrKind.BLOCKED
+    if status == 400 and any(m in lowered for m in _PARAM_INVALID_MARKERS):
+        # 与流内 `classify_error_code` 同判据：请求参数不合法（001001005 /
+        # 001001028 / 001001014 / 001001017）→ INVALID，跳过上游且不冷却凭证。
+        # 只认 HTTP 400（与下方 400 → INVALID 同范围），不影响 403/5xx 分类。
+        return ErrKind.INVALID
     # 临时凭证过期（`APIG.0602`，实测走 HTTP 400）：账号级的**可恢复**故障——
     # 预刷新任务下一轮就会换上新 STS 凭证。必须排在下面的 `400 → INVALID` 之前：
     # INVALID 的语义是「请求本身无效」，换 provider 也没用且不冷却，客户端只会

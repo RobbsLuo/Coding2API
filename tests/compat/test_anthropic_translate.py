@@ -153,7 +153,8 @@ def test_translator_stop_reason_mapping():
 
     assert _stop_reason("length") == "max_tokens"
     assert _stop_reason("tool_calls") == "tool_use"
-    assert _stop_reason("content_filter") == "end_turn"
+    assert _stop_reason("content_filter") == "refusal"
+    assert _stop_reason("refusal") == "refusal"
     assert _stop_reason("weird") == "end_turn"
 
 def test_translator_usage_payload_none():

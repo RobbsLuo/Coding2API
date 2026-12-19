@@ -66,6 +66,56 @@ def test_prepare_body_keeps_engine_injected_include_usage():
     assert body["stream_options"] == {"include_usage": True}
 
 
+def test_prepare_body_kimi_k3_sampling_constraints():
+    """Kimi-K3：显式提供的 top_p / 惩罚项按约束改写；未提供不新增。"""
+    for model in ("kimi-k3", "Kimi-K3.1-Pro", "sn-kimi_k3", "KIMI_K3_TEST"):
+        body = prepare_body({
+            "messages": [{"role": "user", "content": "hi"}],
+            "top_p": 0.7, "presence_penalty": 0.5, "frequency_penalty": 0.3,
+        }, model)
+        assert body["top_p"] == 0.95
+        assert body["presence_penalty"] == 0
+        assert body["frequency_penalty"] == 0
+    # 未提供这些键 → 不新增
+    body = prepare_body({"messages": [{"role": "user", "content": "hi"}]},
+                        "kimi-k3")
+    assert "top_p" not in body
+    assert "presence_penalty" not in body
+    assert "frequency_penalty" not in body
+
+
+def test_prepare_body_kimi_k3_keeps_expected_and_non_numeric_values():
+    """已是期望值不动；bool / 非数值不处理。"""
+    body = prepare_body({
+        "messages": [{"role": "user", "content": "hi"}],
+        "top_p": 0.95, "presence_penalty": 0, "frequency_penalty": 0.0,
+    }, "kimi-k3")
+    assert body["top_p"] == 0.95
+    assert body["presence_penalty"] == 0
+    assert body["frequency_penalty"] == 0.0
+    weird = prepare_body({
+        "messages": [{"role": "user", "content": "hi"}],
+        "top_p": "0.7", "presence_penalty": True, "frequency_penalty": None,
+    }, "kimi-k3")
+    assert weird["top_p"] == "0.7"
+    assert weird["presence_penalty"] is True
+    assert weird["frequency_penalty"] is None
+
+
+def test_prepare_body_other_models_keep_sampling_values():
+    """非 Kimi-K3 模型不动采样参数（对照）。"""
+    body = prepare_body({
+        "messages": [{"role": "user", "content": "hi"}],
+        "top_p": 0.7, "presence_penalty": 0.5, "frequency_penalty": 0.3,
+    }, "sn-glm-5-3")
+    assert body["top_p"] == 0.7
+    assert body["presence_penalty"] == 0.5
+    assert body["frequency_penalty"] == 0.3
+    # model 为空也不炸
+    empty = prepare_body({"messages": []}, None)
+    assert "top_p" not in empty
+
+
 def test_request_headers_bearer_and_json_accept():
     headers = request_headers("tok")
     assert headers["Authorization"] == "Bearer tok"

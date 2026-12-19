@@ -185,17 +185,31 @@ def _placeholder_text(kind: str, block: dict[str, Any]) -> str:
     return f"[{label} omitted: this gateway cannot forward {kind} content]"
 
 
-def _tool_result_text(content: Any) -> str | list[dict[str, Any]]:
+# tool_result.is_error 标记：有正文时前置 `[tool error] `；空结果用带说明的
+# 独立文案，避免只剩一个尾随空格。
+_TOOL_ERROR_MARKER = "[tool error]"
+_TOOL_ERROR_PREFIX = f"{_TOOL_ERROR_MARKER} "
+_TOOL_ERROR_EMPTY = f"{_TOOL_ERROR_MARKER} (empty)"
+
+
+def _tool_result_text(content: Any, *, is_error: bool = False) -> str | list[dict[str, Any]]:
     """`tool_result.content`：字符串或 text/image 块数组。
 
-    `is_error` 是纯客户端语义，chat 上游没有对应字段，按普通文本回灌。
-    纯文本结果仍返回字符串（旧行为不变）；含图片时返回内容块数组——chat 的
-    `tool` 消息带 `image_url` 数组已实测被上游接受（2026-10-15）。
+    `is_error` 是客户端语义（chat 上游没有对应字段）：为 True 时在回灌文本
+    前加 `[tool error] ` 标记，让模型知道这次工具调用失败；空结果（None /
+    空串 / 空数组）写成 `[tool error] (empty)`，保证标记不丢。纯文本结果仍
+    返回字符串（旧行为不变）；含图片时返回内容块数组——chat 的 `tool` 消息
+    带 `image_url` 数组已实测被上游接受（2026-10-15）。
+
+    数组形态下标记落在首个 text 块前；首块是图片时在最前插入一个独立的
+    text 块 `[tool error]`（不猜图片内容）。
     """
     if isinstance(content, str):
-        return content
+        if not is_error:
+            return content
+        return f"{_TOOL_ERROR_PREFIX}{content}" if content else _TOOL_ERROR_EMPTY
     if content is None:
-        return ""
+        return _TOOL_ERROR_EMPTY if is_error else ""
     if isinstance(content, list):
         parts: list[dict[str, Any]] = []
         for index, block in enumerate(content):
@@ -213,6 +227,14 @@ def _tool_result_text(content: Any) -> str | list[dict[str, Any]]:
             else:
                 raise InvalidRequest(
                     f"unknown tool_result.content type {kind!r}")
+        if is_error:
+            if not parts:
+                return _TOOL_ERROR_EMPTY
+            first = parts[0]
+            if first.get("type") == "text":
+                first["text"] = f"{_TOOL_ERROR_PREFIX}{first['text']}"
+            else:
+                parts.insert(0, {"type": "text", "text": _TOOL_ERROR_MARKER})
         return _merge_parts(parts)
     raise InvalidRequest("tool_result.content must be a string or an array")
 
@@ -261,7 +283,8 @@ def _user_messages(blocks: list[Any]) -> list[dict[str, Any]]:
             flush()
             tool_message: dict[str, Any] = {
                 "role": "tool", "tool_call_id": tool_use_id,
-                "content": _tool_result_text(block.get("content")),
+                "content": _tool_result_text(
+                    block.get("content"), is_error=block.get("is_error") is True),
             }
             marker = _cache_control(block, where)
             if marker is not None:
@@ -454,6 +477,22 @@ def _map_tool_choice(value: Any) -> Any:
     raise InvalidRequest(f"tool_choice type {kind!r} is not supported")
 
 
+def _top_level_effort(value: Any) -> str | None:
+    """请求体顶层 `effort` → `reasoning_effort`；`None` = 不映射。
+
+    与 `engine.reasoning.output_config_effort` 同一归一化（去空白 + 小写）：
+    缺省 / None / 空串（含纯空白）忽略；非字符串属于畸形输入，显式 400 而
+    不是静默丢弃（与 output_config 的宽容忽略不同，顶层是新客户端直接携带
+    的字段，非法类型值得让调用方看见）。
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise InvalidRequest("effort must be a string")
+    normalized = value.strip().lower()
+    return normalized or None
+
+
 def parse_messages_request(body: Any, *, thinking_efforts: str = "") -> ChatRequest:
     """Anthropic 请求体 → `ChatRequest`。
 
@@ -519,10 +558,15 @@ def parse_messages_request(body: Any, *, thinking_efforts: str = "") -> ChatRequ
     # 1. `output_config.effort`（Claude Code 2.1.318 起 `/effort` 的真实落点，
     #    与 `thinking:{type:"adaptive"}` 同时出现；此前整块被丢弃 → 用户选的
     #    档位静默失效，且不报错）
-    # 2. `thinking.budget_tokens` → 阈值表（默认不映射）：Anthropic 只规定
+    # 2. 顶层 `effort`（新版 Claude Code 请求体直接携带；空串忽略，非字符串
+    #    显式 400，与 output_config 的归一化一致：去空白 + 小写）
+    # 3. `thinking.budget_tokens` → 阈值表（默认不映射）：Anthropic 只规定
     #    budget_tokens ≥1024、没给「预算 ↔ 档位」对应表，阈值只能由使用者显式
     #    配置；留空时一个字段都不写，`thinking` 与现状一样被忽略
+    top_effort = _top_level_effort(body.get("effort"))
     effort = output_config_effort(body.get("output_config"))
+    if effort is None:
+        effort = top_effort
     if effort is None:
         effort = thinking_effort(thinking_efforts, body.get("thinking"))
     if effort is not None:

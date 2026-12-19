@@ -167,6 +167,74 @@ def test_classify_status_other_statuses():
         assert raccoon_events.classify_status(status) is ErrKind.OTHER
 
 
+def test_classify_200009_session_dead_http_and_stream():
+    """`200009` 登录态/凭证失效归 DEAD，HTTP 与流内两条路径同源。
+
+    不能被宽泛限流/OTHER 抢走；字符串数字码同样识别。
+    """
+    for body in (b'{"code":200009,"message":"x"}',
+                 b'{"error":{"code":200009,"message":"rate_limit_error"}}',
+                 b'{"code":"200009","message":"x"}',
+                 b'{"error":{"code":"200009","message":"x"}}'):
+        assert raccoon_events.classify_error(body) is ErrKind.DEAD
+        # HTTP 路径：即便状态是 429 或 400，业务码优先于宽泛限流/请求错误
+        assert raccoon_events.classify_status(429, body) is ErrKind.DEAD
+        assert raccoon_events.classify_status(400, body) is ErrKind.DEAD
+    # 流内信封：数字/字符串数字码经 error_body 包装后同样命中
+    for code in ("200009", 200009):
+        event = raccoon_events.parse_frame(
+            sse_frame({"error": {"code": code, "message": "x"}}))[0]
+        assert event.error_kind is ErrKind.DEAD
+
+
+def test_classify_200009_ignores_bare_digits_and_accepts_phrases():
+    """裸数字 200009 不判 DEAD；明确中文文案兜底为 DEAD。"""
+    assert raccoon_events.classify_status(
+        429, b'{"error":{"code":"user_model_rate_limited","message":"200009"}}') \
+        is ErrKind.CONCURRENCY
+    assert raccoon_events.classify_error(b"request id 200009 failed") \
+        is ErrKind.OTHER
+    for phrase in ("登录态已失效", "凭证已失效", "请重新登录"):
+        assert raccoon_events.classify_error(phrase.encode()) is ErrKind.DEAD
+        assert raccoon_events.classify_status(403, phrase.encode()) is ErrKind.DEAD
+
+
+def test_classify_1000007_credit_http_and_stream():
+    """`1000007` 额度/积分耗尽归 CREDIT，HTTP 与流内两条路径同源。"""
+    for body in (b'{"code":1000007,"message":"x"}',
+                 b'{"error":{"code":1000007,"message":"rate_limit_error"}}',
+                 b'{"code":"1000007","message":"x"}',
+                 b'{"error":{"code":"1000007","message":"x"}}'):
+        assert raccoon_events.classify_error(body) is ErrKind.CREDIT
+        assert raccoon_events.classify_status(429, body) is ErrKind.CREDIT
+        assert raccoon_events.classify_status(400, body) is ErrKind.CREDIT
+    for code in ("1000007", 1000007):
+        event = raccoon_events.parse_frame(
+            sse_frame({"error": {"code": code, "message": "x"}}))[0]
+        assert event.error_kind is ErrKind.CREDIT
+
+
+def test_classify_1000007_ignores_bare_digits():
+    """裸数字 1000007 不判 CREDIT：只认 `"code": N` 键值。"""
+    assert raccoon_events.classify_status(
+        429, b'{"error":{"code":"user_model_rate_limited","message":"1000007"}}') \
+        is ErrKind.CONCURRENCY
+    assert raccoon_events.classify_error(b"request id 1000007 failed") \
+        is ErrKind.OTHER
+
+
+def test_error_body_string_digit_code_reaches_business_codes():
+    """字符串数字码经 error_body 包装成 `{"code": N}` 后可被 business_codes 识别。"""
+    from src.provider.base import business_codes
+
+    wrapped = raccoon_events.error_body("200009", "login expired")
+    assert wrapped == '{"code": 200009} login expired'
+    assert 200009 in business_codes(wrapped)
+    assert raccoon_events.classify_error(wrapped) is ErrKind.DEAD
+    assert raccoon_events.classify_error(
+        raccoon_events.error_body("1000007", "points exhausted")) is ErrKind.CREDIT
+
+
 def test_body_text_lowercases_and_isolates_invalid_utf8():
     """`body_text` = UTF-8 replace + lower：标记匹配口径与各渠道内联实现一致。"""
     from src.provider.base import body_text

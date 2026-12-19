@@ -89,6 +89,21 @@ MODEL_CACHE_TTL_SECONDS = 60
 SESSION_DEAD_MARKERS = qoder_events.SESSION_DEAD_MARKERS
 
 
+def _disabled_quota_retry_hints(status: int, body: bytes,
+                                hints: dict[str, Any], now: int) -> dict[str, Any]:
+    """429 禁用模型积分耗尽且无有效恢复提示时，补固定 30 分钟冷却提示。
+
+    调度器只消费 `retry_at`（见 executor._note_upstream_error），故补 `retry_at`
+    的同时保留 `retry_after_seconds` 供诊断；已有 `Retry-After` 时原样沿用。
+    """
+    if (status == 429 and qoder_events.is_disabled_quota(body)
+            and hints.get("retry_at") is None
+            and hints.get("retry_after_seconds") is None):
+        seconds = qoder_events.DISABLED_QUOTA_COOLDOWN_SECONDS
+        return {"retry_at": now + seconds, "retry_after_seconds": float(seconds)}
+    return hints
+
+
 class UpstreamHTTPError(base.UpstreamHTTPError):
     """Qoder 上游非 2xx；kind() 走 Qoder 的状态码规则（401/403 抖动归 SOFT）。"""
 
@@ -372,9 +387,12 @@ class QoderClient(LazyClients):
         async with self._stream.stream("POST", url, content=encoded.encode("utf-8"),
                                        headers=headers) as response:
             if response.status_code >= 400:
-                raise UpstreamHTTPError(response.status_code,
-                                        await base.read_body_bounded(response),
-                                        **base.retry_hints(response.headers))
+                body = await base.read_body_bounded(response)
+                raise UpstreamHTTPError(
+                    response.status_code, body,
+                    **_disabled_quota_retry_hints(
+                        response.status_code, body,
+                        base.retry_hints(response.headers), self._now()))
             async for frame in iter_frames(response.aiter_bytes()):
                 for event in self._decode_frame(frame):
                     yield event
@@ -410,11 +428,16 @@ class QoderClient(LazyClients):
             # `classify_error_code`，403 不看会话失效标记就判 DEAD——「每日计费
             # 次数用尽」这类次日自愈的号被硬禁用（实测 2026-10-27 15:39）。
             kind = qoder_events.classify_status(envelope.status, envelope.body.encode())
+            retry_after = (
+                float(qoder_events.DISABLED_QUOTA_COOLDOWN_SECONDS)
+                if envelope.status == 429
+                and qoder_events.is_disabled_quota(envelope.body) else None)
             # 200 字符只够看到外层 `"details":"{\"error\":{\"message\":...`——上游把
             # 真实原因嵌在转义的 details 里，截断后根因（如缺哪个 tool_call_id）
             # 永久丢失，排障时等于没打。放宽到 2000。
             return [Event(kind=EventKind.ERROR, error_code=envelope.status,
-                          error_message=envelope.body[:2000], error_kind=kind)]
+                          error_message=envelope.body[:2000], error_kind=kind,
+                          retry_after_seconds=retry_after)]
         if envelope.body == "[DONE]":
             return []
         # 保活帧：上游发 `body:"null"`（外层 200、内层 JSON null）保活，

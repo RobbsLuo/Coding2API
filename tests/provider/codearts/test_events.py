@@ -398,3 +398,75 @@ def test_events_content_rejection_81011_is_invalid_not_dead():
     assert events[0].kind is EventKind.ERROR
     assert events[0].error_kind is ErrKind.INVALID
     assert events[0].error_message.startswith("InferHub.ModelArts.81011.403")
+
+
+def test_events_waf_block_is_upstream_server_not_dead():
+    """CloudWAF 拦截：HTTP 403/502 与流内信封都判 UPSTREAM_SERVER（零冷却仅换号）。
+
+    上游回 `{"error_code":"InferHub.MaaS.003002002.502",
+    "error_msg":"请求被 CloudWAF 访问被拦截"}`，HTTP 状态可能是 403 或 502。
+    此前 403 会落 401/403 → DEAD 硬禁用整池号，502 落 OTHER 累计冷却。
+    """
+    classify = codearts_events.classify_status
+    msg = "请求被 CloudWAF 访问被拦截"
+    body = json.dumps({
+        "error_code": "InferHub.MaaS.003002002.502", "error_msg": msg,
+    }).encode()
+    assert classify(403, body) is ErrKind.UPSTREAM_SERVER
+    assert classify(502, body) is ErrKind.UPSTREAM_SERVER
+    # 大小写不敏感：cloudwaf 小写 / 仅含「访问被拦截」也命中
+    assert classify(403, b'{"error_code":"inferhub.maas.003002002.502","error_msg":"cloudwaf"}'
+                    ) is ErrKind.UPSTREAM_SERVER
+    assert classify(502, '{"error_code":"InferHub.MaaS.003002002.502","error_msg":"访问被拦截"}'
+                    .encode()) is ErrKind.UPSTREAM_SERVER
+    # 对照：非 WAF 的 403 仍 DEAD；缺 WAF 文案的 502 仍 OTHER
+    assert classify(403, b'{"error_code":"APIG.0301","error_msg":"decrypt token fail"}'
+                    ) is ErrKind.DEAD
+    assert classify(403, b"forbidden") is ErrKind.DEAD
+    assert classify(502, b'{"error_code":"InferHub.MaaS.003002002.502"}'
+                    ) is ErrKind.OTHER
+
+    # 流内信封：error_code 单看只有码，分类必须看 code + error_msg 合并文本
+    events = codearts_events.parse_line(json.dumps({
+        "error_code": "InferHub.MaaS.003002002.502", "error_msg": msg,
+    }), codearts_events.TextSnapshot())
+    assert events[0].kind is EventKind.ERROR
+    assert events[0].error_kind is ErrKind.UPSTREAM_SERVER
+    assert codearts_events.classify_error_code(
+        "InferHub.MaaS.003002002.502 请求被 CloudWAF 访问被拦截"
+    ) is ErrKind.UPSTREAM_SERVER
+    # 对照：普通 403 业务码流内仍按原分类
+    assert codearts_events.classify_error_code("InferHub.ModelArts.403") is ErrKind.OTHER
+
+
+def test_events_param_error_codes_are_invalid_http_and_stream():
+    """参数类业务码（001001028/001001014/001001017/001001005）→ INVALID。
+
+    HTTP 400 与流内信封同口径：请求侧错误，跳过上游且不冷却凭证，不落 OTHER。
+    """
+    classify_code = codearts_events.classify_error_code
+    classify_status = codearts_events.classify_status
+    cases = [
+        ("InferHub.001001028.400 top_p cannot be zero", "top_p cannot be zero"),
+        ("InferHub.001001014.400 tool type is invalid", "tool type is invalid"),
+        ("InferHub.001001017.400 length over limit", "length over limit"),
+        ("InferHub.001001005.400 param is invalid", "request param is invalid"),
+    ]
+    for full, msg in cases:
+        assert classify_code(full) is ErrKind.INVALID
+        body = json.dumps({"error_code": full, "error_msg": msg}).encode()
+        assert classify_status(400, body) is ErrKind.INVALID
+        events = codearts_events.parse_line(
+            json.dumps({"error_code": full, "error_msg": msg}),
+            codearts_events.TextSnapshot())
+        assert events[0].error_kind is ErrKind.INVALID
+    # 纯文案（无码）也认
+    assert classify_code("top_p cannot be zero") is ErrKind.INVALID
+    assert classify_code("tool type is invalid") is ErrKind.INVALID
+    assert classify_code("length over limit") is ErrKind.INVALID
+    # 非 400 状态不抢：403 带参数文案仍按 401/403 → DEAD
+    assert classify_status(403, b'{"error_msg":"top_p cannot be zero"}') is ErrKind.DEAD
+    # 既有高优先级分类不受影响
+    assert classify_code("InferHub.ModelArts.81011.403") is ErrKind.INVALID
+    assert classify_code("InferHub.001001020.406 not multimodal") is ErrKind.CAPABILITY
+    assert classify_code("InferHub.002002009.404 model is not registered") is ErrKind.BLOCKED

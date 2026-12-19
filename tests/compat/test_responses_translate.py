@@ -36,12 +36,15 @@ def test_translate_text_lifecycle():
     ])
     types = [name for name, _ in frames]
     assert types == [
-        "response.created", "response.output_item.added",
+        "response.created", "response.in_progress", "response.output_item.added",
         "response.content_part.added", "response.output_text.delta",
         "response.output_text.delta", "response.output_text.done",
         "response.content_part.done", "response.output_item.done",
         "response.completed",
     ]
+    in_progress = frames[1][1]["response"]
+    assert in_progress["status"] == "in_progress"
+    assert in_progress["id"] == frames[0][1]["response"]["id"]
     assert [p["sequence_number"] for _, p in frames] == list(range(len(frames)))
     deltas = [p["delta"] for name, p in frames
               if name == "response.output_text.delta"]
@@ -50,6 +53,7 @@ def test_translate_text_lifecycle():
     assert completed["status"] == "completed"
     assert completed["usage"]["total_tokens"] == 5
     assert completed["output"][0]["content"][0]["text"] == "hello"
+    assert completed["output"][0]["phase"] == "final_answer"
     assert completed["object"] == "response"
     for key in ("id", "created_at", "model", "output", "parallel_tool_calls",
                 "tool_choice", "tools"):
@@ -92,6 +96,104 @@ def test_translate_tool_calls_accumulate_arguments():
     assert item["name"] == "f"
     assert item["arguments"] == '{"a":1}'
     assert item["status"] == "completed"
+
+
+def test_translate_message_phase_commentary_when_tool_calls():
+    """先出正文再出工具调用：message 的 added 不写 phase，done/completed 回填 commentary。"""
+    frames = _translate([
+        Event(kind=EventKind.CONTENT, content="Checking"),
+        Event(kind=EventKind.TOOL_CALLS, tool_calls=[
+            {"index": 0, "id": "call_1", "function": {
+                "name": "f", "arguments": ""}}]),
+        Event(kind=EventKind.FINISH, finish_reason="tool_calls"),
+    ])
+    added = [p for name, p in frames
+             if name == "response.output_item.added"
+             and p["item"]["type"] == "message"][0]
+    assert "phase" not in added["item"]
+    done = [p for name, p in frames
+            if name == "response.output_item.done"
+            and p["item"]["type"] == "message"][0]
+    assert done["item"]["phase"] == "commentary"
+    completed = frames[-1][1]["response"]
+    msg = [item for item in completed["output"] if item["type"] == "message"][0]
+    assert msg["phase"] == "commentary"
+    tool = [item for item in completed["output"]
+            if item["type"] == "function_call"][0]
+    assert "phase" not in tool
+
+
+def test_translate_reasoning_only_has_no_phase():
+    """reasoning item 不带 phase。"""
+    frames = _translate([
+        Event(kind=EventKind.REASONING, content="think"),
+        Event(kind=EventKind.FINISH, finish_reason="stop"),
+    ])
+    for name, payload in frames:
+        if name in ("response.output_item.added", "response.output_item.done"):
+            assert "phase" not in payload["item"]
+    completed = frames[-1][1]["response"]
+    assert "phase" not in completed["output"][0]
+
+
+def test_translate_item_ids_unique_with_index_suffix():
+    """流式多 item（reasoning + message + tool）：id 带输出下标且互不重复。"""
+    frames = _translate([
+        Event(kind=EventKind.REASONING, content="hmm"),
+        Event(kind=EventKind.CONTENT, content="Checking"),
+        Event(kind=EventKind.TOOL_CALLS, tool_calls=[
+            {"index": 0, "function": {"name": "f", "arguments": ""}}]),
+        Event(kind=EventKind.FINISH, finish_reason="tool_calls"),
+    ])
+    output = frames[-1][1]["response"]["output"]
+    ids = [item["id"] for item in output]
+    assert len(ids) == len(set(ids)) == 3
+    assert ids[0].startswith("rs_") and ids[0].endswith("_0")
+    assert ids[1].startswith("msg_") and ids[1].endswith("_1")
+    assert ids[2].startswith("fc_") and ids[2].endswith("_2")
+    assert output[2]["call_id"].startswith("call_")
+    assert output[2]["call_id"].endswith("_2")
+
+
+def test_translate_empty_tool_call_id_falls_back_unique():
+    """tool call 的 id 为空串 / null 时生成唯一 call_<...> 兜底。"""
+    frames = _translate([
+        Event(kind=EventKind.TOOL_CALLS, tool_calls=[
+            {"index": 0, "id": "", "function": {"name": "f", "arguments": ""}},
+            {"index": 1, "id": None, "function": {"name": "g", "arguments": ""}}]),
+        Event(kind=EventKind.FINISH, finish_reason="tool_calls"),
+    ])
+    output = frames[-1][1]["response"]["output"]
+    call_ids = [item["call_id"] for item in output]
+    assert all(cid.startswith("call_") for cid in call_ids)
+    assert len(call_ids) == len(set(call_ids)) == 2
+    assert all(item["id"] != item["call_id"] for item in output)
+
+
+def test_translate_created_response_id_fallback_when_empty():
+    """首 chunk 缺 id：response_id 用 resp_<...> 兜底且 created/in_progress 一致。"""
+    translator = ResponsesStreamTranslator("m", response_id="")
+    frames = _frames(list(translator.translate(
+        Event(kind=EventKind.CONTENT, content="x"))) + list(translator.finish()))
+    created = frames[0][1]["response"]
+    in_progress = frames[1][1]["response"]
+    assert created["id"].startswith("resp_")
+    assert in_progress["id"] == created["id"] == frames[-1][1]["response"]["id"]
+
+
+def test_translate_in_progress_emitted_once_before_output():
+    """response.in_progress 只在首个输出前发一次，不重复。"""
+    frames = _translate([
+        Event(kind=EventKind.CONTENT, content="a"),
+        Event(kind=EventKind.CONTENT, content="b"),
+        Event(kind=EventKind.TOOL_CALLS, tool_calls=[
+            {"index": 0, "id": "c1", "function": {"name": "f", "arguments": ""}}]),
+        Event(kind=EventKind.FINISH, finish_reason="tool_calls"),
+    ])
+    names = [name for name, _ in frames]
+    assert names[:3] == ["response.created", "response.in_progress",
+                         "response.output_item.added"]
+    assert names.count("response.in_progress") == 1
 
 def test_translate_custom_tool_call_restores_input_events():
     frames = _translate([
@@ -306,7 +408,8 @@ def test_error_frame_maps_codes_for_codex():
 def test_empty_events_do_not_create_items():
     """空 content 事件不产生任何项；只有 FINISH 时补一个空 completed。"""
     frames = _translate([Event(kind=EventKind.CONTENT)])
-    assert [name for name, _ in frames] == ["response.created", "response.completed"]
+    assert [name for name, _ in frames] == [
+        "response.created", "response.in_progress", "response.completed"]
     assert frames[-1][1]["response"]["output"] == []
 
     frames = _translate([Event(kind=EventKind.USAGE, usage=Usage(input_tokens=1,
@@ -321,13 +424,38 @@ def test_keepalive_is_sse_comment():
     assert ResponsesStreamTranslator("m").keepalive() is SSE_COMMENT
 
 def test_usage_missing_fields_default_to_zero():
+    """usage 必填计数缺省 0；可选明细缺失时不写 key（不伪装成 0 命中）。"""
     frames = _translate([Event(kind=EventKind.USAGE, usage=Usage()),
                          Event(kind=EventKind.FINISH, finish_reason="stop")])
     usage = frames[-1][1]["response"]["usage"]
-    assert usage == {"input_tokens": 0, "input_tokens_details": {"cached_tokens": 0},
-                     "output_tokens": 0,
-                     "output_tokens_details": {"reasoning_tokens": 0},
+    assert usage == {"input_tokens": 0, "input_tokens_details": {},
+                     "output_tokens": 0, "output_tokens_details": {},
                      "total_tokens": 0}
+    # usage 事件完全没有时同样按 0 兜底
+    frames = _translate([Event(kind=EventKind.FINISH, finish_reason="stop")])
+    assert frames[-1][1]["response"]["usage"] == usage
+
+
+def test_usage_payload_reported_details_and_cache_creation():
+    frames = _translate([Event(kind=EventKind.USAGE, usage=Usage(
+        input_tokens=10, output_tokens=4, cached_tokens=0,
+        cache_creation_tokens=3, reasoning_tokens=2)),
+        Event(kind=EventKind.FINISH, finish_reason="stop")])
+    usage = frames[-1][1]["response"]["usage"]
+    assert usage == {
+        "input_tokens": 10,
+        "input_tokens_details": {"cached_tokens": 0,
+                                 "cache_creation_tokens": 3},
+        "output_tokens": 4,
+        "output_tokens_details": {"reasoning_tokens": 2},
+        "total_tokens": 14,
+    }
+    # cache_creation_tokens=0 不写该 key
+    frames = _translate([Event(kind=EventKind.USAGE, usage=Usage(
+        input_tokens=1, output_tokens=1, cache_creation_tokens=0)),
+        Event(kind=EventKind.FINISH, finish_reason="stop")])
+    assert "cache_creation_tokens" not in frames[-1][1]["response"][
+        "usage"]["input_tokens_details"]
 
 def test_completion_to_response_full_message():
     payload = completion_to_response({
@@ -347,10 +475,101 @@ def test_completion_to_response_full_message():
     assert payload["incomplete_details"] is None
     assert [item["type"] for item in payload["output"]] == [
         "reasoning", "message", "function_call"]
+    assert payload["output"][1]["phase"] == "commentary"
+    assert "phase" not in payload["output"][0]
+    assert "phase" not in payload["output"][2]
+    ids = [item["id"] for item in payload["output"]]
+    assert len(ids) == len(set(ids)) == 3
+    assert ids[0].startswith("rs_") and ids[0].endswith("_0")
+    assert ids[1].startswith("msg_") and ids[1].endswith("_1")
+    assert ids[2].startswith("fc_") and ids[2].endswith("_2")
     assert payload["usage"] == {
         "input_tokens": 4, "input_tokens_details": {"cached_tokens": 1},
         "output_tokens": 2, "output_tokens_details": {"reasoning_tokens": 1},
         "total_tokens": 6}
+
+
+def test_completion_to_response_message_phase_final_answer_without_tools():
+    payload = completion_to_response({
+        "model": "m",
+        "choices": [{"message": {"role": "assistant", "content": "done"}}],
+    })
+    assert payload["output"][0]["phase"] == "final_answer"
+    assert payload["output"][0]["id"].startswith("msg_")
+    assert payload["output"][0]["id"].endswith("_0")
+
+
+def test_completion_to_response_usage_omits_missing_details():
+    """缺失 / null 的明细不写 key；cache_creation 与顶层别名照常收集。"""
+    payload = completion_to_response({
+        "model": "m",
+        "choices": [{"message": {"content": "x"}}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 2,
+                  "prompt_tokens_details": {"cached_tokens": None},
+                  "completion_tokens_details": {"reasoning_tokens": None}},
+    })
+    usage = payload["usage"]
+    assert usage["input_tokens_details"] == {}
+    assert usage["output_tokens_details"] == {}
+    assert usage["total_tokens"] == 7
+
+    # 顶层别名 + cache_creation_tokens（details 优先）
+    payload = completion_to_response({
+        "model": "m",
+        "choices": [{"message": {"content": "x"}}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 2,
+                  "prompt_cache_hit_tokens": 3,
+                  "prompt_tokens_details": {"cache_creation_tokens": 2}},
+    })
+    assert payload["usage"]["input_tokens_details"] == {
+        "cached_tokens": 3, "cache_creation_tokens": 2}
+
+    # 顶层 cache_creation_input_tokens 别名，details 缺失时回落
+    payload = completion_to_response({
+        "model": "m",
+        "choices": [{"message": {"content": "x"}}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 2,
+                  "cache_read_input_tokens": 4,
+                  "cache_creation_input_tokens": 1},
+    })
+    assert payload["usage"]["input_tokens_details"] == {
+        "cached_tokens": 4, "cache_creation_tokens": 1}
+
+    # cache_creation_tokens=0 / null 不写；非 int 值忽略
+    for created in (0, None, "2", True):
+        payload = completion_to_response({
+            "model": "m",
+            "choices": [{"message": {"content": "x"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1,
+                      "prompt_tokens_details": {"cache_creation_tokens": created,
+                                                "cached_tokens": "1"},
+                      "completion_tokens_details": {"reasoning_tokens": True}},
+        })
+        assert payload["usage"]["input_tokens_details"] == {}
+        assert payload["usage"]["output_tokens_details"] == {}
+
+
+def test_completion_to_response_tool_call_ids_unique_and_fallback():
+    """空 id/call_id：call_id 生成唯一 call_<...>，item id 按输出下标唯一。"""
+    payload = completion_to_response({
+        "model": "m",
+        "choices": [{"message": {"role": "assistant", "content": "c",
+                                 "tool_calls": [
+                                     {"id": "", "function": {
+                                         "name": "f", "arguments": ""}},
+                                     {"id": None, "function": {
+                                         "name": "g", "arguments": ""}}]}}],
+    })
+    output = payload["output"]
+    ids = [item["id"] for item in output]
+    assert len(ids) == len(set(ids)) == 3
+    assert ids[0].startswith("msg_") and ids[0].endswith("_0")
+    assert ids[1].startswith("fc_") and ids[1].endswith("_1")
+    assert ids[2].startswith("fc_") and ids[2].endswith("_2")
+    call_ids = [output[1]["call_id"], output[2]["call_id"]]
+    assert all(cid.startswith("call_") for cid in call_ids)
+    assert len(call_ids) == len(set(call_ids)) == 2
+    assert output[0]["phase"] == "commentary"
 
 def test_completion_to_response_length_and_missing_usage():
     payload = completion_to_response({

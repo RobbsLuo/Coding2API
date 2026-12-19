@@ -109,6 +109,7 @@ def test_client_prepare_body_forwards_sampling_and_usage_fields():
     payload = {
         "messages": [{"role": "user", "content": "hi"}],
         "max_completion_tokens": 64,
+        "top_p": 0.9,
         "top_k": 20,
         "seed": 7,
         "parallel_tool_calls": False,
@@ -118,6 +119,7 @@ def test_client_prepare_body_forwards_sampling_and_usage_fields():
     }
     body = prepare_body(payload, "resolved", chat_id="derived")
     assert body["max_completion_tokens"] == 64
+    assert body["top_p"] == 0.9
     assert body["top_k"] == 20 and body["seed"] == 7
     assert body["parallel_tool_calls"] is False
     assert body["stream_options"] == {"include_usage": True}
@@ -1025,3 +1027,87 @@ async def test_stream_chat_rejects_oversized_images_without_http_request():
         [event async for event in _client(handler).stream_chat(
             _cred(), payload, "m")]
     assert calls == []
+
+
+def test_prepare_body_validates_top_p():
+    """top_p 本地校验：非 None 必须是 (0, 1] 数值，否则本地 400（不冷却凭证）。
+
+    上游对 top_p=0 回 `InferHub.001001028 top_p cannot be zero`；提前拦下避免
+    把客户端参数错误发到上游。`top_k` / `seed` 等其它透传字段不受影响。
+    """
+    # 合法值：缺失 / None 放行；边界 1 与小数透传
+    assert "top_p" not in prepare_body({"messages": []}, "m", chat_id="c")
+    assert prepare_body({"messages": [], "top_p": None}, "m", chat_id="c")["top_p"] is None
+    body = prepare_body({"messages": [], "top_p": 1}, "m", chat_id="c")
+    assert body["top_p"] == 1
+    body = prepare_body({"messages": [], "top_p": 0.5, "top_k": 20, "seed": 7},
+                        "m", chat_id="c")
+    assert body["top_p"] == 0.5 and body["top_k"] == 20 and body["seed"] == 7
+
+    # 非法类型：bool / 字符串
+    for bad in (True, False, "0.9"):
+        with pytest.raises(InvalidRequest, match="top_p must be a number"):
+            prepare_body({"messages": [], "top_p": bad}, "m", chat_id="c")
+    # 非法范围：<= 0 或 > 1
+    for bad in (0, 0.0, -0.1, 1.01):
+        with pytest.raises(InvalidRequest, match=r"top_p must be > 0 and <= 1"):
+            prepare_body({"messages": [], "top_p": bad}, "m", chat_id="c")
+
+
+async def test_stream_chat_top_p_invalid_is_local_400_without_http_request():
+    """非法 top_p 在 prepare_body 本地 400：不发送任何上游 HTTP 请求。"""
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, text=_sse({"text": "[DONE]"}))
+
+    with pytest.raises(InvalidRequest, match="top_p"):
+        [e async for e in _client(handler).stream_chat(
+            _cred(), {"messages": [], "top_p": 0}, "m")]
+    assert calls == []
+
+
+async def test_client_stream_chat_waf_and_param_errors_http_and_envelope():
+    """HTTP 403/502 WAF 与流内信封错误分类在客户端路径同样生效。"""
+    def waf_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={
+            "error_code": "InferHub.MaaS.003002002.502",
+            "error_msg": "请求被 CloudWAF 访问被拦截"})
+
+    with pytest.raises(UpstreamHTTPError) as caught:
+        [e async for e in _client(waf_handler).stream_chat(_cred(), {}, "m")]
+    assert caught.value.kind() is ErrKind.UPSTREAM_SERVER
+
+    def waf_502_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(502, json={
+            "error_code": "InferHub.MaaS.003002002.502",
+            "error_msg": "请求被 CloudWAF 访问被拦截"})
+
+    with pytest.raises(UpstreamHTTPError) as caught:
+        [e async for e in _client(waf_502_handler).stream_chat(_cred(), {}, "m")]
+    assert caught.value.kind() is ErrKind.UPSTREAM_SERVER
+
+    def forbidden_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, content=b"forbidden")
+
+    with pytest.raises(UpstreamHTTPError) as caught:
+        [e async for e in _client(forbidden_handler).stream_chat(_cred(), {}, "m")]
+    assert caught.value.kind() is ErrKind.DEAD
+
+    def waf_stream_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=_sse({
+            "error_code": "InferHub.MaaS.003002002.502",
+            "error_msg": "请求被 CloudWAF 访问被拦截"}))
+
+    events = [e async for e in _client(waf_stream_handler).stream_chat(_cred(), {}, "m")]
+    assert events[0].kind is EventKind.ERROR
+    assert events[0].error_kind is ErrKind.UPSTREAM_SERVER
+
+    def param_stream_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=_sse({
+            "error_code": "InferHub.001001028.400",
+            "error_msg": "top_p cannot be zero"}))
+
+    events = [e async for e in _client(param_stream_handler).stream_chat(_cred(), {}, "m")]
+    assert events[0].error_kind is ErrKind.INVALID

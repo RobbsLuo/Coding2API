@@ -47,7 +47,8 @@ def _stop_reason(finish_reason: str) -> str:
         "stop": "end_turn",
         "length": "max_tokens",
         "tool_calls": "tool_use",
-        "content_filter": "end_turn",
+        "content_filter": "refusal",
+        "refusal": "refusal",
     }.get(finish_reason, "end_turn")
 
 

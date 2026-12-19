@@ -102,7 +102,32 @@ def prepare_body(payload: dict[str, Any], model: str) -> dict[str, Any]:
     base.normalize_developer_role(body["messages"])
     body["model"] = model
     body["stream"] = True
+    _apply_sampling_constraints(body, model)
     return body
+
+
+#: 采样参数约束按模型名匹配（大小写不敏感）：`kimi-k3` 或 `kimi_k3`。
+_SAMPLING_CONSTRAINTS = ("kimi-k3", "kimi_k3")
+#: Kimi-K3 采样参数约束：仅当请求体**显式包含**该键且数值不等于期望值时才改写。
+#: 未提供不新增；bool / 非数值不处理；其他模型不动。
+_KIMI_K3_CONSTRAINTS: dict[str, float | int] = {
+    "top_p": 0.95, "presence_penalty": 0, "frequency_penalty": 0,
+}
+
+
+def _apply_sampling_constraints(body: dict[str, Any], model: str) -> None:
+    """按模型名改写已知采样参数约束（Kimi-K3 只认 `top_p=0.95`、惩罚项 0）。"""
+    lowered = str(model or "").strip().lower()
+    if not any(token in lowered for token in _SAMPLING_CONSTRAINTS):
+        return
+    for key, want in _KIMI_K3_CONSTRAINTS.items():
+        if key not in body:
+            continue
+        value = body[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        if float(value) != float(want):
+            body[key] = want
 
 
 def request_headers(token: str, *, accept: str = "text/event-stream",
