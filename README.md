@@ -475,7 +475,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 | 模型列表 | operator+ | 快照陈旧（布尔文字） |
 
 - **按角色裁剪**：后端只下发有权看的键，缺失 = 无权看（不是 0）；凭证角标不下发 viewer。
-- **只数待办**：告警页 `total` 含已恢复历史，角标只数未恢复；任务用「上次失败」；凭证角标 ≠ `/healthz` 可用数（后者不看 health，额度耗尽仍算 `ready`），告警角标启动时从库里未恢复行重建；目录陈旧只算「超 2 倍 `OPENROUTER_CATALOG_MINUTES` 未刷新」，从未拉取不算。
+- **只数待办**：告警页 `total` 含已恢复历史，角标只数未恢复且按 `(rule, scope)` 去重（同一个故障历史多行提醒只算一条）；任务用「上次失败」；凭证角标 ≠ `/healthz` 可用数（后者不看 health，额度耗尽仍算 `ready`），告警角标启动时从库里未恢复行重建；目录陈旧只算「超 2 倍 `OPENROUTER_CATALOG_MINUTES` 未刷新」，从未拉取不算。
 
 ## 统计
 
@@ -548,9 +548,9 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
 | `checkin_failing` | 同一凭证最近连续 N 轮签到都失败（补「任务跑成功、上游业务返回失败」的盲区；按设计需网页端手动领取的 `manual_required` 行不计入、也不打断 streak） |
 | `credit_expiring` | `quota_expiry_ladder` 中到期时间落在 `QUOTA_EXPIRY_WINDOW_SECONDS` 内且剩余 > 0 的额度包，按「凭证 + 到期档位」聚合；已过期 / 剩余为 0 / 阶梯或窗口未配置时不报 |
 
-- **静默窗**：同一 `(规则, 对象)` 窗口内只落库 / 推送一次。**对象展示**：`alert_events.scope` 存去重用的内部标识（`pool` / 任务 key / 凭证 id / 渠道 key）。管理台「对象」列按规则换成可读名——凭证类联查 `credentials` 取当前昵称并带渠道（`045920（灵犀）`），已删除则显示短 id +「凭证已删除」；任务告警取任务名；渠道告警取渠道展示名。
+- **静默窗**：同一 `(规则, 对象)` **一整个告警周期只落库 / 推送一次**：确认恢复（写 `resolved_at`）前，无论过多久都只折算为 `suppressed`，不再产生「提醒行」；`ALERT_SILENCE_MINUTES` 只是额外下限（0 = 显式关闭抑制、每轮照常落库，调试用）；恢复后再次命中才重新落一行。此前按静默窗每 30 分钟放行一条提醒行，持续数小时的状态（`credit_expiring` / `task_failed`）会把 `/api/alerts` 刷出几百条未恢复行。**后台失败账本**（`task_failed` 的 `quota_probe:` / `refresh:` / `model_probe:` 三元组）同一告警周期也只落一行，直到对应任务成功一轮清掉聚合。**对象展示**：`alert_events.scope` 存去重用的内部标识（`pool` / 任务 key / 凭证 id / 渠道 key）。管理台「对象」列按规则换成可读名——凭证类联查 `credentials` 取当前昵称并带渠道（`045920（灵犀）`），已删除则显示短 id +「凭证已删除」；任务告警取任务名；渠道告警取渠道展示名。
 - **签到失败只看活凭证**：`checkin_failing` 只统计 `enabled=1` 且未硬禁用的凭证——暂停/禁用的号签到任务直接跳过，事件里那段失败会一直停着，不过滤会让告警每轮命中且永不恢复。**未配侧车 / 凭证未存手机号密码**这类按设计无法自动签到的结果记为 `manual_required`（非失败）：不计入失败 streak、不触发本告警，也不让已有 streak 因它被清零；真实成功行才清零。
-- **到期额度去重**：`credit_expiring` 的 `scope` 为 `<凭证 id>:<到期 epoch>`，复用现有静默窗与落库状态：同一档位重复评估 / 重启后不重发，进入下一档位（新到期 epoch 进入窗口）时再推一次。
+- **到期额度去重**：`credit_expiring` 的 `scope` 为 `<凭证 id>:<到期 epoch>`，复用现有静默窗与落库状态：同一档位重复评估 / 重启后不重发、也不再按静默窗补提醒行，进入下一档位（新到期 epoch 进入窗口）时再报一次。
 - **迟滞**：连续命中 N 轮才告警，连续未命中 M 轮才确认恢复；恢复时给该 `(规则, 对象)` 全部未恢复行写 `resolved_at` 并外推 `status="resolved"`。
 - **多出口与自愈**：通用 Webhook（完整 JSON + 签名）+ 飞书机器人 + Slack Incoming Webhook 可同时配，任一失败不影响其它但整体记未投递；迟滞计数进程内维护、「哪些未恢复」从库重建，人工「标记恢复」需 admin + CSRF + 审计，保留期同明细（`RETENTION_DAYS`）。
 
@@ -625,7 +625,7 @@ uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqli
 | `ALERT_FEISHU_WEBHOOK_URL` | 空 | 飞书群机器人（`msg_type=text`），URL 校验同上 |
 | `ALERT_SLACK_WEBHOOK_URL` | 空 | Slack Incoming Webhook（`{text}`），URL 校验同上 |
 | `ALERT_INTERVAL_MINUTES` | `5` | 告警评估周期 |
-| `ALERT_SILENCE_MINUTES` | `30` | 同 `(规则, 对象)` 静默窗；`0` 关闭 |
+| `ALERT_SILENCE_MINUTES` | `30` | 抑制判定下限：告警周期内本来就不重复落库，`0` 关闭抑制（每轮都报，调试用） |
 | `ALERT_FOR_TICKS` | `1` | 进入迟滞轮数 |
 | `ALERT_CLEAR_TICKS` | `2` | 恢复迟滞轮数 |
 | `ALERT_POOL_READY_MIN` | `1` | 池耗尽阈值；`0` 关闭 |

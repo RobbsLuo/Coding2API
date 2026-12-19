@@ -211,6 +211,24 @@ def test_alert_repository_resolve_marks_all_unresolved_in_episode(tmp_path):
     db.close()
 
 
+def test_alert_repository_count_unresolved_dedups_rule_scope(tmp_path):
+    """角标按 `(rule, scope)` 去重计「几件事还没好」：同组多行提醒只算一条。"""
+    db = Database(tmp_path / "t.sqlite3")
+    apply_schema(db.connect())
+    repo = AlertRepository(db)
+    for ts in (100, 200, 300):
+        repo.record(rule="credit_expiring", severity="warning",
+                    scope="cred_a:1800", message="到期", now=ts)
+    repo.record(rule="credit_expiring", severity="warning",
+                scope="cred_a:3600", message="到期", now=310)
+    repo.record(rule="pool_empty", severity="critical", scope="pool",
+                message="池空", now=320)
+    assert repo.count_unresolved() == 3        # 两档到期 + 池空，不是 5 行
+    repo.resolve("credit_expiring", "cred_a:1800", now=400)
+    assert repo.count_unresolved() == 2
+    db.close()
+
+
 def test_alert_repository_resolve_by_id_touches_single_row(tmp_path):
     """人工处置只动目标行：同组其它未恢复记录不受影响（不误收仍在告警的）。"""
     db = Database(tmp_path / "t.sqlite3")

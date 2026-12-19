@@ -21,7 +21,16 @@
 
 为什么要静默窗：评估每 N 分钟一轮，而池耗尽 / token 到期这类状态会持续存在。
 没有静默窗就会每轮落一行、每轮推一次，把记录和群聊都刷屏。同一条
-`(rule, scope)` 在静默窗内只落库一次；窗口过后若仍命中，再报一次（提醒还在）。
+`(rule, scope)` **一整个告警周期只落库 / 推送一次**：确认恢复前，无论过多少轮、
+过多久都只折算成 `suppressed`，不再重复落库或推送。要再次收到提醒，必须先确认
+恢复（`resolved_at` 写入）后再次命中；`ALERT_SILENCE_MINUTES` 只是抑制判定
+的额外下限（0 = 不抑制），不再产生周期性的「提醒行」。
+
+之前的实现按静默窗（默认 30 分钟）放行提醒行：对盘货 / 到期额度这种
+每轮都命中、在确认恢复前持续数小时甚至数天的告警，`credit_expiring` 每 30
+分钟为每个 (凭证, 档位) 落一行、`task_failed` 每小时为每个坏凭证落一行，
+不推 webhook 也会把 `/api/alerts` 刷满几百条未恢复行、侧栏角标按行数飙到
+三位数——「大量警告」的根因。
 
 为什么要迟滞（`for_ticks` / `clear_ticks`）：单轮采样可能只是毛刺（一次探测
 超时、一轮统计窗口内的偶发 5xx）。**连续 N 轮命中**才认为真的出事、才告警；
@@ -477,6 +486,20 @@ def evaluate_alerts(
     return alerts
 
 
+def _is_ledger_alert(alert: Alert) -> bool:
+    """是不是后台失败账本（`BackgroundFailureLedger`）写入的 `task_failed` 行。
+
+    账本复用 `rule="task_failed"`，但 scope 是 `任务:凭证:类别` 三元组，`detail`
+    带 `credential` + `kind`。这类行由账本自己按「任务成功一轮」收尾（见
+    `BackgroundFailureLedger.clear`），**不纳入 AlertTask 的恢复状态机**——否则
+    重启后 `_active` 重建把它们当自己的告警，两轮没在 `evaluate_alerts` 里出现
+    就写 `resolved_at` 并外推 resolved 通知，把仍在失败的账本告警误标成恢复。
+    """
+    return (alert.rule == "task_failed"
+            and "credential" in alert.detail
+            and "kind" in alert.detail)
+
+
 class AlertTask:
     """运维告警一轮：收集信号 → 判规则 → 迟滞确认 → 静默去重 → 落库 + 推送。
 
@@ -573,6 +596,7 @@ class AlertTask:
         self._active: dict[str, Alert] = {
             row_alert.dedup_key: row_alert
             for row_alert in map(_alert_from_row, self._alerts.unresolved())
+            if not _is_ledger_alert(row_alert)
         }
 
 
@@ -663,7 +687,9 @@ class AlertTask:
 
         - **进入迟滞**：同一 `(rule, scope)` 连续命中 `for_ticks` 轮才真正告警，
           之前的轮次只累加计数（记 `pending`，不落库不推送）。
-        - **静默窗**：已在告警中的条目在静默窗内不重复落库/推送。
+        - **静默窗**：已在告警中的条目（`_active`）在确认恢复前不重复落库/推送，
+          不管静默窗过了多久；`silence == 0` 显式关闭抑制，每轮照常落库/推送
+          （调试用）。
         - **恢复迟滞**：告警中的条目连续 `clear_ticks` 轮未再命中才确认恢复，
           写 `resolved_at` 并外推一条 `status="resolved"` 通知。
         """
@@ -681,11 +707,13 @@ class AlertTask:
             if self._streak[key] < for_ticks:
                 pending += 1
                 continue
-            if key in self._active:
-                last = self._alerts.last_ts(alert.rule, alert.scope)
-                if last is not None and silence > 0 and now - last < silence:
-                    suppressed += 1
-                    continue
+            # 告警周期内只落一次 / 推一次：已在告警中的条目（`_active`）确认恢复前
+            # 不重复落库，也不按静默窗产生提醒行（否则持续数小时的状态会按静默窗
+            # 间隔刷出几十条未恢复行，把告警页与侧栏角标一起打爆）。`silence == 0`
+            # 是显式关闭抑制、每轮照常落库/推送（调试用）。
+            if key in self._active and silence > 0:
+                suppressed += 1
+                continue
             ok, error = await self._deliver(alert, now, status="firing")
             self._alerts.record(
                 rule=alert.rule, severity=alert.severity, scope=alert.scope,

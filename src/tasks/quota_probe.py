@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 
+import httpx
+
 from ..db.crypto import CredentialDecryptError
 from ..db.repo import CredentialRepository
 from ..error_text import error_text
@@ -74,10 +76,17 @@ class QuotaProbeTask:
                 with credential_scope(candidate.credential_id):
                     quota = await provider.probe_quota(data)
             except Exception as error:  # noqa: BLE001 - 探测失败不能中断整批
-                logger.warning("quota probe failed for %s: %s", candidate.credential_id,
-                               error_text(error))
-                if self._ledger is not None:
+                if _is_egress_error(error):
+                    logger.debug("quota probe skipped (egress unavailable) for %s: %s",
+                                 candidate.credential_id, error_text(error))
+                else:
+                    logger.warning("quota probe failed for %s: %s", candidate.credential_id,
+                                   error_text(error))
+                if self._ledger is not None and not _is_egress_error(error):
                     # 只落错误类别，不落异常原文（可能含上游响应 / 请求 URL）。
+                    # 出口代理不可用（EgressUnavailable / 代理连接错）是本机
+                    # 出口的问题，不是凭证坏了，也不是上游故障——把它记到凭证
+                    # 头上会让 `task_failed` 按凭证 × 小时刷告警，把真故障淹掉。
                     self._ledger.record(task="quota_probe",
                                         credential_id=candidate.credential_id,
                                         kind=KIND_PROBE_FAILED)
@@ -98,3 +107,18 @@ class QuotaProbeTask:
 
     def _apply(self, credential_id: str, quota: Quota) -> None:
         self._credentials.save_quota(credential_id, quota)
+
+
+def _is_egress_error(error: BaseException) -> bool:
+    """出口代理不可用（本地链路问题）的异常 → True。
+
+    `EgressUnavailable` 继承 `httpx.ProxyError`，代理连不上/连超时是
+    `httpx.ConnectError` / `httpx.ConnectTimeout`，代理拒绝是 407（已在
+    `_EgressGuardedClient` 转为 `EgressUnavailable`）。这些都不是凭证或上游
+    的问题：`quota_probe` 不应该把它们写进失败账本（`task_failed` 告警）。
+    `__cause__` 也看一层：provider 包成 `UpstreamTransportError` 时仍要认出来。
+    """
+    kinds = (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout)
+    if isinstance(error, kinds):
+        return True
+    return isinstance(error.__cause__, kinds)

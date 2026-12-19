@@ -10,6 +10,9 @@
 - 凭证标识只存 id 前 12 位（`cred_783779b`），不落明文异常消息。
 - 告警升级：同一三元组累计 ≥ `escalate_after` 次，或同一 `(task, 类别)` 波及
   ≥ `escalate_credentials` 个凭证，才写 `alert_events`；前两次仅计数。
+- 同一三元组**一整个告警周期只落一行**：升级后直到该任务跑成功一轮（`clear`）
+  之前不再重复落库（`silence_seconds` 是额外下限，0 即停用静默）。此前按静默窗
+  每 30 分钟补一行「提醒」，一个持续一整天的坏凭证会刷出二十多条未恢复行。
 - **不写 `usage_events` / 不影响 `window_error_rate`**：那是按请求的口径，
   后台失败混进去会把失败率与告警阈值一起带偏。
 
@@ -82,7 +85,7 @@ class BackgroundFailureLedger:
         if entry is None or not self._in_window(entry, now):
             entry = {"task": task, "credential": credential, "kind": kind,
                      "count": 0, "first_ts": now, "last_ts": now,
-                     "hint": hint, "alerting": False}
+                     "hint": hint, "alerting": False, "recorded": False}
             self._entries[key] = entry
         entry["count"] += 1
         entry["last_ts"] = now
@@ -95,8 +98,11 @@ class BackgroundFailureLedger:
                       and self._in_window(other, now)})
         if entry["count"] < self._escalate_after and spread < self._escalate_credentials:
             return
-        # 已达阈值：`alerting` 先置真（摘要要说「在告警中」），落库本身受
-        # 静默窗去重——同一条三元组在窗口内不重复刷记录。
+        # 已达阈值：`alerting` 先置真（摘要要说「在告警中」）。落库去重：
+        # 同一告警周期（直到 `clear` 把条目删掉）只落一行——`recorded` 置真后
+        # 不再重复刷；静默窗保留为额外下限（重启后进程内计数丢失，靠库里
+        # `last_ts` 兜住）。此前按静默窗过期就再落一行「提醒」，一个持续一整天
+        # 的坏凭证会刷出二十多条未恢复行，把告警页与侧栏角标打爆。
         # 「波及 ≥2 个凭证」是**类别级**判定：同 (task, 类别) 的兄弟条目一起
         # 标成告警中，否则摘要里只有一个凭证在响，看起来像单点故障。
         if spread >= self._escalate_credentials:
@@ -105,6 +111,8 @@ class BackgroundFailureLedger:
                     other["alerting"] = True
         entry["alerting"] = True
         if self._alerts is None:
+            return
+        if entry["recorded"]:
             return
         scope = f"{task}:{credential}:{kind}"
         last = self._alerts.last_ts(RULE, scope)
@@ -121,6 +129,7 @@ class BackgroundFailureLedger:
                  "name": self._label(entry)},
                 ensure_ascii=False),
             now=now)
+        entry["recorded"] = True
 
     def _in_window(self, entry: dict[str, Any], now: int) -> bool:
         """窗口判定（整秒）：重置计数与 spread 统计共用这一个条件。"""
@@ -156,9 +165,19 @@ class BackgroundFailureLedger:
         keys = [key for key, entry in self._entries.items()
                 if key[0] == task
                 and (keep_from is None or entry["last_ts"] < keep_from)]
-        for key in keys:
-            del self._entries[key]
-        return len(keys)
+        removed = [self._entries.pop(key) for key in keys]
+        # 「成功即恢复」：任务成功一轮且本轮不再失败的三元组，除了删聚合记录，
+        # 还要把它落过的告警行标记恢复。否则账本告警永远停在未恢复，侧栏角标
+        # 只靠进程重启时的 AlertTask 重建才能收尾。
+        if self._alerts is not None:
+            now = int(self._now())
+            for entry in removed:
+                if entry["recorded"]:
+                    self._alerts.resolve(
+                        RULE,
+                        f"{entry['task']}:{entry['credential']}:{entry['kind']}",
+                        now=now)
+        return len(removed)
 
     def _label(self, entry: dict[str, Any]) -> str:
         """对象列文案：任务 / 脱敏凭证 / 错误类别三元组，人能认出的那一份。"""

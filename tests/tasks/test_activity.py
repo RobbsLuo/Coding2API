@@ -316,3 +316,46 @@ async def test_runner_start_includes_activity_loop(activity_repo):
         assert len(runner._tasks) == 5      # noqa: SLF001
     finally:
         await runner.stop()
+
+
+async def test_activity_task_egress_error_not_warned(activity_repo, caplog):
+    """出口代理不可用时放 DEBUG、不刷 WARNING，但仍计 failed 且下轮重试。"""
+    import httpx
+
+    from src.provider.proxy import EgressUnavailable
+
+    class _EgressDown:
+        id = "codebuddy"
+
+        def activity_scope(self, _data):
+            return "acct"
+
+        async def activity(self, _data):
+            raise EgressUnavailable("http://127.0.0.1:7897", 30)
+
+    _add(activity_repo, token="a")
+    task = ActivityTask(activity_repo, {"codebuddy": _EgressDown()}, hour=10)
+    with caplog.at_level("DEBUG", logger="src.tasks.activity"):
+        report = await task.run_once()
+    assert report.failed == 1
+    assert [r for r in caplog.records if r.levelname == "WARNING"] == []
+    assert any("egress unavailable" in r.getMessage() for r in caplog.records)
+    # 未封账 → 下轮仍会尝试
+    again = await task.run_once()
+    assert again.attempted == 1 and again.failed == 1
+    # 其余传输类出口错误（ConnectError / ConnectTimeout）走同一分支
+    for error in (httpx.ConnectError("refused"), httpx.ConnectTimeout("timed out")):
+        class _Err:
+            id = "codebuddy"
+
+            def activity_scope(self, _data):
+                return "acct"
+
+            async def activity(self, _data, _error=error):
+                raise _error
+
+        caplog.clear()
+        task2 = ActivityTask(activity_repo, {"codebuddy": _Err()}, hour=10)
+        with caplog.at_level("DEBUG", logger="src.tasks.activity"):
+            await task2.run_once()
+        assert [r for r in caplog.records if r.levelname == "WARNING"] == []
