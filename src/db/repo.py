@@ -1902,13 +1902,15 @@ class AlertRepository:
         return int(row["n"])
 
     def count_unresolved(self) -> int:
-        """**仍在告警中**的条数（`resolved_at IS NULL`）——侧栏角标用。
+        """**仍在告警中**的条数——侧栏角标用。
 
-        与 `count_all()` 不是一回事：那个含已恢复的历史行，是分页总数。
-        角标只该数「现在还没好」的，否则恢复后角标永远不灭。
+        按 `(rule, scope)` 去重计数，不是按行：同一个持续中的故障可能在恢复前
+        落过多次提醒行（历史数据：`credit_expiring` 每 30 分钟一条），行数会
+        把角标撑到几百；角标要回答的是「有几件事还没好」，不是「一共有几行」。
         """
         row = self._db.connect().execute(
-            "SELECT COUNT(*) AS n FROM alert_events WHERE resolved_at IS NULL").fetchone()
+            "SELECT COUNT(*) AS n FROM (SELECT DISTINCT rule, scope FROM alert_events "
+            "WHERE resolved_at IS NULL)").fetchone()
         return int(row["n"])
 
     def unresolved(self) -> list[dict[str, Any]]:

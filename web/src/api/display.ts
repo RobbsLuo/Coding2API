@@ -361,6 +361,7 @@ export const ALERT_RULE_LABEL: Record<string, string> = {
   key_burst: tr("单 Key 用量暴涨"),
   off_hours: tr("非工作时段请求"),
   budget: tr("当月成本预算"),
+  credit_expiring: tr("积分/额度包到期"),
 };
 
 /** 告警规则展示名（英文界面下取词典；未知规则保留原始 key，便于对照后端）。 */
@@ -436,9 +437,16 @@ export function alertScopeLabel(
     case "task_failed":
       return detailText(detail, "name") || alert.scope;
     case "token_expiring":
-    case "checkin_failing": {
+    case "checkin_failing":
+    // 到期额度独立 case（scope 是 `<凭证 id>:<到期 epoch>`，不能拿来当凭证 id
+    // 联查）：优先 detail 昵称 + 渠道；没昵称时用 detail.credential_id 回落
+    // 短 id（scope 整串带 epoch，直接铺出去认不出是哪个号）。
+    case "credit_expiring": {
       const nickname = detailText(detail, "nickname");
-      if (!nickname) return credentialFallbackLabel(alert.scope);
+      if (!nickname) {
+        return credentialFallbackLabel(
+          detailText(detail, "credential_id") || alert.scope.split(":")[0]);
+      }
       // 昵称常只是几位数字（如 045920），带上渠道才能区分同名凭证。
       const provider = detailText(detail, "provider");
       return provider ? `${nickname}（${providerLabel(provider)}）` : nickname;

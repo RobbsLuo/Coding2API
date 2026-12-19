@@ -418,7 +418,7 @@ One aggregate endpoint `GET /api/nav-badges`, polled every 60s:
 | API keys | everyone (own only) | expired keys or keys expiring within 7 days |
 | Model list | operator+ | stale snapshot (boolean text) |
 
-- **Trimmed by role**: the backend only sends keys you may see; absent = not permitted (not zero); the credential badge is not sent to viewers. **Only to-dos**: the alerts page `total` includes recovered history, the badge counts only open ones; tasks use "last run failed". **Credential badge ≠ `/healthz` ready count** (the latter ignores health, so quota-exhausted credentials still count as `ready`). Alert badges rebuild from unresolved DB rows at startup. **Stale catalog**: never fetched does not count; more than 2× `OPENROUTER_CATALOG_MINUTES` without a refresh does.
+- **Trimmed by role**: the backend only sends keys you may see; absent = not permitted (not zero); the credential badge is not sent to viewers. **Only to-dos**: the alerts page `total` includes recovered history, the badge counts only open ones deduplicated by `(rule, scope)`; tasks use "last run failed". **Credential badge ≠ `/healthz` ready count** (the latter ignores health, so quota-exhausted credentials still count as `ready`). Alert badges rebuild from unresolved DB rows at startup. **Stale catalog**: never fetched does not count; more than 2× `OPENROUTER_CATALOG_MINUTES` without a refresh does.
 
 ## Stats
 
@@ -470,7 +470,7 @@ Fourteen tasks run through `TaskRunner`, failures isolated: quota probe, token p
 
 ### Operations alerts
 
-Nine rules feed `alert_events` (`/alerts`, admin only):
+Ten rules feed `alert_events` (`/alerts`, admin only):
 
 | Rule | Condition |
 |---|---|
@@ -483,8 +483,9 @@ Nine rules feed `alert_events` (`/alerts`, admin only):
 | `budget` | monthly cost reaches a level of `ALERT_BUDGET_CNY`; only the highest level is reported, 100% is critical |
 | `channel_dead` | a channel's requests in the window reach the threshold with **zero successes** (catches a whole channel dying, which fallback would dilute) |
 | `checkin_failing` | the last N check-in rounds for one credential all failed (covers "task succeeded, upstream said no") |
+| `credit_expiring` | a `quota_expiry_ladder` entry expires within `QUOTA_EXPIRY_WINDOW_SECONDS` with remaining > 0, grouped by credential + expiry tier; skipped when expired / remaining 0 / ladder or window unset |
 
-- **Silence window**: one DB row / push per `(rule, object)` per window. **Hysteresis**: alert after N consecutive hits, resolve after M consecutive misses; resolving stamps `resolved_at` on all open rows for that `(rule, object)` and emits a `status="resolved"` webhook. **Multiple sinks**: generic webhook (full JSON + signature), Feishu bot and Slack incoming webhook may be configured together; one failing does not block the others but marks delivery as failed overall. **Self-healing**: hysteresis counters live in-process, "which alerts are open" is rebuilt from the DB. Manual *Mark resolved* needs admin + CSRF + audit. Retention matches details (`RETENTION_DAYS`, 45 days).
+- **Silence window**: one DB row / push per `(rule, object)` **per alert episode** — until the alert is confirmed resolved (writes `resolved_at`) further hits only count as `suppressed`, no reminder rows are written even after the window passes; `ALERT_SILENCE_MINUTES` is an extra lower bound (`0` = disable suppression entirely, every round records/pushes, for debugging); a fresh hit after a recovery starts a new row. The background-failure ledger (`task_failed` scopes `quota_probe:` / `refresh:` / `model_probe:`) likewise records one row per episode until the task succeeds once and clears the aggregate. **Hysteresis**: alert after N consecutive hits, resolve after M consecutive misses; resolving stamps `resolved_at` on all open rows for that `(rule, object)` and emits a `status="resolved"` webhook. **Multiple sinks**: generic webhook (full JSON + signature), Feishu bot and Slack incoming webhook may be configured together; one failing does not block the others but marks delivery as failed overall. **Self-healing**: hysteresis counters live in-process, "which alerts are open" is rebuilt from the DB. Manual *Mark resolved* needs admin + CSRF + audit. Retention matches details (`RETENTION_DAYS`, 45 days).
 
 ### Backup and restore
 
@@ -551,7 +552,7 @@ The authoritative list is `src/config.py`; every item is passed through `docker-
 | `ALERT_FEISHU_WEBHOOK_URL` | empty | Feishu bot (`msg_type=text`), same URL validation |
 | `ALERT_SLACK_WEBHOOK_URL` | empty | Slack incoming webhook (`{text}`), same URL validation |
 | `ALERT_INTERVAL_MINUTES` | `5` | Alert evaluation period |
-| `ALERT_SILENCE_MINUTES` | `30` | Silence window per `(rule, object)`; `0` disables |
+| `ALERT_SILENCE_MINUTES` | `30` | Suppression lower bound (an alert episode never records/pushes twice); `0` disables suppression (debug only) |
 | `ALERT_FOR_TICKS` | `1` | Hits before alerting |
 | `ALERT_CLEAR_TICKS` | `2` | Misses before resolving |
 | `ALERT_POOL_READY_MIN` | `1` | Pool-empty threshold; `0` disables |

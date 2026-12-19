@@ -95,8 +95,12 @@ def test_repeat_failures_inside_silence_window_do_not_flood(tmp_path):
     assert ledger.entries()[0]["count"] == 10
 
 
-def test_silence_window_expiry_records_again(tmp_path):
-    """静默窗过后仍失败 → 再落一条提醒（不是永远不再报）。"""
+def test_silence_window_expiry_does_not_record_again_until_cleared(tmp_path):
+    """同一告警周期只落一行：静默窗过了仍失败也不再补提醒行，直到任务成功一轮。
+
+    旧实现按静默窗（默认 30 分钟）每过期一次补一行「提醒」：一个持续一整天的
+    坏凭证会刷出二十多条未恢复行。现在同周期（`clear` 之前）只落一次。
+    """
     clock = _Clock()
     ledger, alerts, _db = _ledger(tmp_path, now=clock, silence_seconds=60)
     for _ in range(3):
@@ -104,6 +108,21 @@ def test_silence_window_expiry_records_again(tmp_path):
                       kind=KIND_CREDENTIAL_DECRYPT)
     assert alerts.count_all() == 1
     clock.now += 120
+    ledger.record(task="refresh", credential_id="cred_x",
+                  kind=KIND_CREDENTIAL_DECRYPT)
+    assert alerts.count_all() == 1
+    # 任务成功一轮 → 清掉聚合；之后再失败时仍受静默窗兜底（刚写过的那行还新）
+    assert ledger.clear(task="refresh") == 1
+    ledger.record(task="refresh", credential_id="cred_x",
+                  kind=KIND_CREDENTIAL_DECRYPT)
+    assert alerts.count_all() == 1
+    # 静默窗过了、且是新周期（重启后进程内标志丢失亦同）→ 再落一行
+    clock.now += 120
+    ledger.record(task="refresh", credential_id="cred_x",
+                  kind=KIND_CREDENTIAL_DECRYPT)
+    assert alerts.count_all() == 1  # 计数 1 < 阈值 3，未升级
+    ledger.record(task="refresh", credential_id="cred_x",
+                  kind=KIND_CREDENTIAL_DECRYPT)
     ledger.record(task="refresh", credential_id="cred_x",
                   kind=KIND_CREDENTIAL_DECRYPT)
     assert alerts.count_all() == 2
@@ -182,6 +201,77 @@ def test_clear_drops_entries_for_task(tmp_path):
     assert ledger.clear(task="refresh") == 0
 
 
+def test_recorded_entry_is_not_recorded_again_while_in_window(tmp_path):
+    """同一告警周期只落一行：`recorded` 置真后即使静默窗已过、计数再涨也不再落行。
+
+    与 `test_repeat_failures_inside_silence_window_do_not_flood`（同一秒内连发
+    10 次）的区别：这里让时钟跨过静默窗后才触发，验证靠的是 `recorded` 标志
+    而不是 `last_ts` 的静默窗判定。
+    """
+    clock = _Clock()
+    ledger, alerts, _db = _ledger(tmp_path, now=clock, silence_seconds=60,
+                                  window_seconds=3600)
+    for _ in range(3):
+        ledger.record(task="quota_probe", credential_id="cred_aaa",
+                      kind=KIND_PROBE_FAILED)
+    assert alerts.count_all() == 1
+    clock.now += 120                      # 静默窗已过，但仍在聚合窗口内
+    ledger.record(task="quota_probe", credential_id="cred_aaa",
+                  kind=KIND_PROBE_FAILED)
+    assert alerts.count_all() == 1        # 命中 `recorded` 分支：不重复落行
+    assert ledger.entries()[0]["count"] == 4
+
+
+def test_cold_ledger_respects_silence_window_from_persisted_rows(tmp_path):
+    """进程重启后账本内存为空（`recorded` 丢失），但库里已有该 scope 的告警行：
+    静默窗内再次达到阈值时靠 `last_ts` 兜住，不重复落行。
+
+    与 `recorded` 标志的分工：`recorded` 只在进程存活期间有效，重启即失；
+    库里 `last_ts` 是跨重启的额外下限，防止冷启动立刻又刷一行。
+    """
+    clock = _Clock()
+    ledger, alerts, _db = _ledger(tmp_path, now=clock, silence_seconds=1800)
+    scope = "quota_probe:cred_aaa:probe_failed"
+    # 模拟「上一进程已落过一行」：库里已有该 scope，但当前账本实例为空
+    alerts.record(rule=RULE, severity="warning", scope=scope,
+                  message="旧告警", now=int(clock.now))
+    for _ in range(3):
+        ledger.record(task="quota_probe", credential_id="cred_aaa",
+                      kind=KIND_PROBE_FAILED)
+    assert alerts.count_all() == 1        # 命中 `last_ts` 静默窗分支：不重复落行
+    assert ledger.entries()[0]["alerting"] is True
+
+
+def test_clear_marks_recorded_ledger_alerts_resolved(tmp_path):
+    """任务成功一轮 → 账本告警一并标恢复（不只是删进程内聚合）。
+
+    不标的话账本告警永远停在未恢复（恢复分支只遍历 AlertTask 的 `_active`，
+    而账本行不归它管），侧栏角标要等重启才收尾。
+    """
+    clock = _Clock()
+    ledger, alerts, _db = _ledger(tmp_path, now=clock)
+    for _ in range(3):
+        ledger.record(task="quota_probe", credential_id="cred_aaa",
+                      kind=KIND_PROBE_FAILED)
+    assert alerts.count_unresolved() == 1
+    # 还没升级成告警的条目不触发 resolve（没有行可标）
+    ledger.record(task="refresh", credential_id="cred_bbb", kind=KIND_PROBE_FAILED)
+    assert ledger.clear(task="refresh") == 1
+    assert alerts.count_unresolved() == 1
+    # 成功一轮：聚合删掉、告警标恢复
+    assert ledger.clear(task="quota_probe") == 1
+    assert alerts.count_unresolved() == 0
+    row = alerts.recent()[0]
+    assert row["resolved_at"] is not None
+    # 新周期再次失败 → 重新落一行未恢复告警（静默窗已过，作为额外下限）
+    clock.now += 3600
+    for _ in range(3):
+        ledger.record(task="quota_probe", credential_id="cred_aaa",
+                      kind=KIND_PROBE_FAILED)
+    assert alerts.count_unresolved() == 1
+    assert alerts.count_all() == 2
+
+
 def test_message_without_hint_has_no_trailing_colon(tmp_path):
     """非解密类失败没有诊断提示，文案不该多出悬空冒号。"""
     ledger, alerts, _db = _ledger(tmp_path)
@@ -197,6 +287,9 @@ def test_ledger_without_repository_only_aggregates(tmp_path):
     for _ in range(3):
         ledger.record(task="refresh", credential_id="cred_1", kind=KIND_PROBE_FAILED)
     assert ledger.entries()[0]["alerting"] is True
+    # 未注入仓储时 clear 只删聚合，不尝试 resolve（静默直接跳过仓储分支）
+    assert ledger.clear(task="refresh") == 1
+    assert ledger.entries() == []
 
 
 # ------------------------------------------------------- 三个任务的真实接线
@@ -236,6 +329,30 @@ async def test_quota_probe_upstream_failure_reaches_ledger(repo, tmp_path):
     assert entry["kind"] == KIND_PROBE_FAILED and entry["count"] == 1
 
 
+async def test_quota_probe_egress_failure_does_not_reach_ledger(repo, tmp_path):
+    """出口代理不可用是本机链路问题，不记到凭证头上、不进 `task_failed` 告警。
+
+    线上实测：`PROVIDER_PROXIES` 的代理短暂不可用，额度探测每轮两个凭证各
+    抛 `EgressUnavailable` / `ConnectTimeout`/`ConnectError`，失败账本按
+    「凭证 × 小时」落 `task_failed`，把真正的凭证问题淹掉。
+    """
+    import httpx
+
+    from src.provider.proxy import EgressUnavailable
+
+    credentials, _db = repo
+    credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"})
+    ledger, alerts, _db2 = _ledger(tmp_path)
+    for error in (EgressUnavailable("http://127.0.0.1:7897", 30),
+                  httpx.ConnectError("refused"), httpx.ConnectTimeout("timed out")):
+        task = QuotaProbeTask(credentials, {"codebuddy": ProbeProvider(error=error)},
+                              ledger=ledger)
+        for _ in range(3):
+            await task.run_once()
+    assert ledger.entries() == []
+    assert alerts.count_all() == 0
+
+
 async def test_refresh_decrypt_failure_reaches_ledger(repo, tmp_path):
     """预刷新：持锁后重读解不开 → 进账本（两次读点都覆盖）。"""
     credentials, db = repo
@@ -268,6 +385,28 @@ async def test_refresh_upstream_failure_reaches_ledger(repo, tmp_path):
                        now=lambda: 1000, ledger=ledger)
     await task.run_once()
     assert ledger.entries()[0]["kind"] == KIND_PROBE_FAILED
+
+
+async def test_refresh_egress_failure_does_not_reach_ledger(repo, tmp_path):
+    """预刷新：出口代理不可用同样不记到凭证失败账本。"""
+    import httpx
+
+    credentials, _db = repo
+    credentials.add(provider="codebuddy", credential_data={
+        "bearer_token": "old", "refresh_token": "RT", "auth_source": "oauth",
+        "expires_at": 1})
+
+    class _ProxyDown(ProbeProvider):
+        async def refresh(self, data):
+            raise httpx.ConnectError("proxy refused")
+
+    ledger, alerts, _db2 = _ledger(tmp_path)
+    task = RefreshTask(credentials, {"codebuddy": _ProxyDown()}, skew_seconds=3600,
+                       now=lambda: 1000, ledger=ledger)
+    for _ in range(3):
+        await task.run_once()
+    assert ledger.entries() == []
+    assert alerts.count_all() == 0
 
 
 async def test_model_probe_decrypt_failure_reaches_ledger(repo, tmp_path):

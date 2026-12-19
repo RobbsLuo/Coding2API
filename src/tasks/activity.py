@@ -18,6 +18,8 @@ import logging
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import httpx
+
 from ..config import live
 from ..db.crypto import CredentialDecryptError
 from ..db.repo import CredentialRepository, GrowthRepository
@@ -114,8 +116,15 @@ class ActivityTask:
                 # 必须走 error_text：裸 `%s` 打 httpx.ConnectError / TimeoutError
                 # 时 str 为空，日志只剩「activity report failed for cred_x: 」，
                 # 分不清是代理抖动还是上游拒绝（同 checkin / quota_probe 口径）。
-                logger.warning("activity report failed for %s: %s",
-                               candidate.credential_id, error_text(error))
+                # 出口代理不可用是本机链路问题（代理挂 / 重启 / 抖动），不是凭证
+                # 坏了：放 DEBUG，别让每账号每小时的 WARNING 淹没真告警。
+                # 照旧计入 failed（不进 `_done_scopes`，下轮会重试）。
+                if _is_egress_error(error):
+                    logger.debug("activity report skipped (egress unavailable) for %s: %s",
+                                 candidate.credential_id, error_text(error))
+                else:
+                    logger.warning("activity report failed for %s: %s",
+                                   candidate.credential_id, error_text(error))
                 report.failed += 1
                 continue
             if result.ok:
@@ -138,3 +147,11 @@ class ActivityTask:
             result=GrowthResult(
                 report=f"活跃上报：{detail}",
                 steps=[GrowthStep("活跃上报", StepStatus.DONE, detail)]))
+
+
+def _is_egress_error(error: BaseException) -> bool:
+    """出口代理不可用（本地链路问题）的异常 → True（同 quota_probe 口径）。"""
+    kinds = (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout)
+    if isinstance(error, kinds):
+        return True
+    return isinstance(error.__cause__, kinds)

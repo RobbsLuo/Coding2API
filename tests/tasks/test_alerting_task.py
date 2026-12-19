@@ -33,18 +33,35 @@ async def test_alert_task_fires_and_records_without_webhook(tmp_path):
     assert json.loads(row["detail"])["ready"] == 0
     db.close()
 
-async def test_alert_task_silences_repeats_then_refires(tmp_path):
+async def test_alert_task_silences_repeats_until_resolved(tmp_path):
+    """同一告警周期内只落一次：静默窗过了也仍是 suppressed，不再产生提醒行。
+
+    旧实现按静默窗（默认 30 分钟）放行提醒行：持续数小时的状态（`credit_expiring`
+    每 30 分钟一条、`task_failed` 每小时一条）会把 `/api/alerts` 刷出几百条未恢复
+    行、侧栏角标飙到三位数。现在确认恢复前不重复落库 / 推送。
+    """
+    creds = _StubCredentials(counts={"total": 1, "ready": 0})
     task, alerts, db = _task(
-        tmp_path, credentials=_StubCredentials(counts={"total": 1, "ready": 0}),
-        silence_minutes=lambda: 30, now=lambda: 1000)
+        tmp_path, credentials=creds,
+        silence_minutes=lambda: 30, clear_ticks=lambda: 1, now=lambda: 1000)
     assert (await task.run_once())["fired"] == 1
     # 静默窗内：命中但被抑制，不再落库
     second = await task.run_once()
     assert second == {"evaluated": 1, "fired": 0, "suppressed": 1, "pending": 0,
                       "resolved": 0, "delivered": 0}
     assert len(alerts.recent()) == 1
-    # 窗口过后仍命中 → 再报一次
+    # 静默窗过了仍命中 → 仍是 suppressed，不产生第二条未恢复行
     task._now = lambda: 1000 + 30 * 60
+    third = await task.run_once()
+    assert third["fired"] == 0 and third["suppressed"] == 1
+    assert len(alerts.recent()) == 1
+    # 确认恢复
+    creds._counts = {"total": 1, "ready": 1}
+    assert (await task.run_once())["resolved"] == 1
+    assert alerts.recent()[0]["resolved_at"] == 1000 + 30 * 60
+    # 恢复后再次命中 → 新周期重新落一行
+    creds._counts = {"total": 1, "ready": 0}
+    task._now = lambda: 1000 + 60 * 60
     assert (await task.run_once())["fired"] == 1
     assert len(alerts.recent()) == 2
     db.close()
@@ -543,6 +560,34 @@ async def test_alert_task_rehydrated_entries_keep_latest_row_per_key(tmp_path):
     assert task._active["pool_empty:pool"].message == "第二次"
     assert (await task.run_once())["resolved"] == 1
     assert alerts.count_unresolved() == 0
+    db.close()
+
+
+async def test_alert_task_rehydrate_skips_background_failure_ledger_rows(tmp_path):
+    """账本（BackgroundFailureLedger）落的 `task_failed` 行不纳入 AlertTask 的
+    恢复状态机：它由账本自己按「任务成功一轮」收尾，重启后若被 AlertTask 当成
+    自己的告警，两轮不在 `evaluate_alerts` 里出现就会把仍在失败的账本告警误标恢复。
+    """
+    task, alerts, db = _task_after_restart(
+        tmp_path,
+        [dict(rule="task_failed", severity=SEVERITY_WARNING,
+              scope="quota_probe:cred_aaa:probe_failed",
+              message="后台任务「quota_probe」对 凭证 cred_aaa 连续失败 3 次（probe_failed）",
+              detail=json.dumps({"task": "quota_probe", "credential": "cred_aaa",
+                                 "kind": "probe_failed", "count": 3, "hint": "",
+                                 "name": "quota_probe · 凭证 cred_aaa · probe_failed"}),
+              now=100),
+         dict(rule="pool_empty", severity=SEVERITY_CRITICAL, scope="pool",
+              message="池空", detail='{"ready": 0}', now=110)],
+        credentials=_StubCredentials(counts={"total": 1, "ready": 1}),
+        clear_ticks=lambda: 1, silence_minutes=lambda: 0, now=lambda: 1000)
+    assert list(task._active) == ["pool_empty:pool"]
+    report = await task.run_once()
+    assert report["resolved"] == 1          # 只收尾 pool_empty
+    rows = {row["scope"]: row for row in alerts.recent()}
+    assert rows["pool"]["resolved_at"] == 1000
+    # 账本行未被 AlertTask 误标恢复
+    assert rows["quota_probe:cred_aaa:probe_failed"]["resolved_at"] is None
     db.close()
 
 

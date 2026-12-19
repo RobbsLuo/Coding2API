@@ -12,6 +12,8 @@ import logging
 import time
 from collections.abc import Callable
 
+import httpx
+
 from ..db.crypto import CredentialDecryptError
 from ..db.repo import CredentialRepository
 from ..error_text import error_text
@@ -117,7 +119,9 @@ class RefreshTask:
                     logger.warning("refresh failed for %s: %s",
                                    candidate.credential_id, error_text(error))
                     # 只落错误类别，不落异常原文（可能含上游响应）。
-                    self._record_failure(candidate.credential_id, KIND_PROBE_FAILED)
+                    # 出口代理不可用是本机链路问题，不记到凭证失败账本。
+                    if not _is_egress_error(error):
+                        self._record_failure(candidate.credential_id, KIND_PROBE_FAILED)
                     report.failed += 1
                     continue
                 # 先持久化轮换后的 token，再同步账号（AGENTS.md 顺序约束）
@@ -140,3 +144,11 @@ def _needs_refresh(provider, data: dict, skew_seconds: int, now: int) -> bool:
     credential = builder(data)
     needs = getattr(credential, "needs_refresh", None)
     return bool(needs(skew_seconds, now)) if callable(needs) else False
+
+
+def _is_egress_error(error: BaseException) -> bool:
+    """出口代理不可用（本地链路问题）的异常 → True（同 quota_probe 口径）。"""
+    kinds = (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout)
+    if isinstance(error, kinds):
+        return True
+    return isinstance(error.__cause__, kinds)

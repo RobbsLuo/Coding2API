@@ -637,6 +637,25 @@ describe("alertScopeLabel", () => {
     })).toBe("模型目录刷新（OpenRouter）");
   });
 
+  it("到期额度告警（scope 是 凭证id:到期epoch）取 detail 昵称 + 渠道", () => {
+    expect(alertScopeLabel({
+      rule: "credit_expiring",
+      scope: "cred_a:1797701559",
+      detail: JSON.stringify({ credential_id: "cred_a", nickname: "主账号", provider: "codebuddy_intl" }),
+    })).toBe("主账号（CodeBuddy 国际）");
+    // 没落昵称：按 scope 的「凭证 id 段」截短显示，不铺整串 epoch
+    expect(alertScopeLabel({
+      rule: "credit_expiring",
+      scope: "cred_a:1797701559",
+      detail: JSON.stringify({ credential_id: "cred_a" }),
+    })).toBe("cred_a");
+    expect(alertScopeLabel({
+      rule: "credit_expiring",
+      scope: "cred_aa12c49333254819:1797701559",
+      detail: "",
+    })).toBe("cred_aa12c（凭证已删除）");
+  });
+
   it("凭证告警优先昵称，没有昵称才回落凭证 id", () => {
     expect(alertScopeLabel({
       rule: "token_expiring",

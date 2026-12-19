@@ -391,11 +391,12 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
                "Slack 入站 Webhook 地址；留空 = 不推 Slack。消息体为 {text}。",
                task="alert", section="基础与迟滞"),
     HotSetting("alert_interval_minutes", int, "运维告警周期（分钟）",
-               "后台评估九类规则的一轮间隔；下限 1 分钟。", minimum=1,
+               "后台评估十类规则的一轮间隔；下限 1 分钟。", minimum=1,
                task="alert", section="基础与迟滞", floor=1),
     HotSetting("alert_silence_minutes", int, "告警静默窗（分钟）",
-               "同一条告警（规则 + 对象）在该窗口内只落库/推送一次，避免持续"
-               "状态每轮刷屏；0 关闭静默（每轮都报）。", minimum=0, task="alert",
+               "同一条告警（规则 + 对象）一整个告警周期只落库/推送一次（确认恢复前"
+               "不再补提醒行）；该值是额外下限，0 显式关闭抑制、每轮都报（调试用）。",
+               minimum=0, task="alert",
                section="基础与迟滞"),
     HotSetting("alert_for_ticks", int, "告警进入迟滞（连续命中轮数）",
                "同一条告警连续命中这么多轮才真正告警（滤掉单轮毛刺）；"

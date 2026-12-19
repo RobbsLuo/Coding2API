@@ -402,11 +402,12 @@ EN_DESCRIPTIONS: dict[str, str] = {
                                 "(msg_type=text).",
     "alert_slack_webhook_url": "Slack incoming webhook address; empty = no Slack pushes. Body "
                                "is {text}.",
-    "alert_interval_minutes": "Interval of one evaluation round over the nine rules; floor 1 "
+    "alert_interval_minutes": "Interval of one evaluation round over the ten rules; floor 1 "
                               "minute.",
     "alert_silence_minutes": "The same alert (rule plus target) is recorded and pushed only "
-                             "once per window, so persistent states do not spam every round. 0 "
-                             "= no silence (report every round).",
+                             "once per alert episode — no reminder rows until it resolves. This "
+                             "value is an extra lower bound; 0 disables suppression (report "
+                             "every round; debugging only).",
     "alert_for_ticks": "An alert must hit this many consecutive rounds before firing "
                        "(filters single-round noise); 1 = no hysteresis, fire immediately.",
     "alert_clear_ticks": "An active alert must miss this many consecutive rounds before it is "
@@ -643,11 +644,11 @@ EN_TASK_DESCRIPTIONS: dict[str, str] = {
                           "page) and Artificial Analysis capability scores (Playground and "
                           "/v1/models benchmarks). A failed fetch only empties cost and score "
                           "display.",
-    "alert": "Evaluate the nine rules each round (pool exhausted, task failing repeatedly, "
+    "alert": "Evaluate the ten rules each round (pool exhausted, task failing repeatedly, "
              "token expiring, upstream error rate jump, single-key usage burst, off-hours "
              "requests, budget levels, provider with zero successes, repeated check-in "
-             "failures), record hits in the console and optionally push webhooks; interval is "
-             "the alerting interval.",
+             "failures, credit/package expiry), record hits in the console and optionally "
+             "push webhooks; interval is the alerting interval.",
     "backup": "Periodically write a consistent snapshot (VACUUM INTO) of the main database into "
               "DATA_DIR/backups/ and keep only the newest N files; see the backup interval and "
               "backups kept settings.",
