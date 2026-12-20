@@ -168,6 +168,15 @@ NODE_FAILURE_MARKERS = ("[FAIL]node:", "Execution failed")
 # 归 CREDIT（冷却到次日 04:00），不进 DEAD。
 DAILY_QUOTA_MARKERS = ("Billing daily count exceeded",)
 
+# 「目录明确禁用请求模型 + 积分耗尽」（2026-12-14 对齐 ccLoad 8550fe15）：上游回
+# 429，body 形如 `{"error":{"code":"insufficient_quota","message":"Qoder credits
+# are used up and model \"<name>\" is disabled"}}`（type/code 可能为
+# insufficient_quota）。只冷却该账号实际请求的模型 30 分钟，不升级渠道冷却；
+# 有 Retry-After 时按上游提示（见 client._stream_host）。
+DISABLED_QUOTA_CODE = "insufficient_quota"
+DISABLED_QUOTA_MARKERS = ("credits are used up", "disabled")
+DISABLED_QUOTA_COOLDOWN_SECONDS = 30 * 60
+
 # 信封内层 delta 的空占位键（只在取值为空/假时才剔除，非空值一律保留）。
 NOISE_KEYS = ("extra_fields", "refusal", "reasoning_content")
 
@@ -208,6 +217,28 @@ def is_daily_quota_exceeded(text: str) -> bool:
     return any(marker in text for marker in DAILY_QUOTA_MARKERS)
 
 
+def is_disabled_quota(body: bytes | str) -> bool:
+    """响应体是否为「目录禁用模型 + 积分耗尽」（HTTP 与流内信封共用）。
+
+    仅认两种明确信号：`error.code` / `error.type` == `insufficient_quota`，或
+    报文同时包含 "credits are used up" 与 "disabled" 文案（大小写不敏感）。
+    普通 429（限流 / 其他额度错误）返回 False，沿用通用 MODEL 软冷却。
+    """
+    text = body.decode("utf-8", errors="replace") if isinstance(body, bytes) else body
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, dict) and (
+                error.get("code") == DISABLED_QUOTA_CODE
+                or error.get("type") == DISABLED_QUOTA_CODE):
+            return True
+    lowered = text.lower()
+    return all(marker in lowered for marker in DISABLED_QUOTA_MARKERS)
+
+
 def is_node_failure(text: str) -> bool:
     """响应体是否为「上游节点故障」包装的 400（见 `NODE_FAILURE_MARKERS`）。"""
     return any(marker in text for marker in NODE_FAILURE_MARKERS)
@@ -220,7 +251,9 @@ def classify_error_code(code: int | None, body: bytes | str = b"") -> ErrKind:
     * 报文命中 `DAILY_QUOTA_MARKERS` → CREDIT：「每日计费次数用尽」
       （403 `{"code":"110","message":"Billing daily count exceeded"}`），
       号没坏、次日自动恢复，重登无效也不能硬禁用
-    * 429 → 模型级限流（上游频控点名具体模型，换模型立即可用）
+    * 429 → 模型级限流（上游频控点名具体模型，换模型立即可用）；其中
+      `insufficient_quota` / 禁用模型积分耗尽仍归 MODEL（仅冷却该模型），
+      冷却时长由 client 补的 30 分钟提示覆盖（见 `is_disabled_quota`）
     * 418/500/502/503/504 → SOFT：上游把自身故障包装成 418/5xx，属瞬时类，
       短冷却换号即可，不该累计成「连续 3 次 → 10m」
     * 400/404/422 → INVALID：请求/模型无效，换凭证没用，跳过该渠道

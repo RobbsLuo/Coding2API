@@ -422,6 +422,121 @@ async def test_stream_chat_http_error_is_classified():
     with pytest.raises(UpstreamHTTPError) as caught:
         [e async for e in handler_for(handler).stream_chat(cred(), {}, "m")]
     assert caught.value.kind() is ErrKind.MODEL
+    assert caught.value.retry_at is None
+    assert caught.value.retry_after_seconds is None
+
+
+async def test_stream_chat_disabled_quota_429_cools_model_30_minutes():
+    """429 + 禁用模型积分耗尽：仅该模型冷却 30 分钟（不翻倍成渠道冷却）。"""
+    body = json.dumps({"error": {
+        "code": "insufficient_quota",
+        "message": 'Qoder credits are used up and model "qmodel_38max" is disabled',
+    }}).encode()
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, content=body)
+
+    client = handler_for(handler, now=lambda: 1_000_000)
+    with pytest.raises(UpstreamHTTPError) as caught:
+        [e async for e in client.stream_chat(cred(), {}, "qmodel_38max")]
+    assert caught.value.kind() is ErrKind.MODEL
+    assert caught.value.retry_at == 1_000_000 + 1800
+    assert caught.value.retry_after_seconds == 1800.0
+    await client.aclose()
+
+
+async def test_stream_chat_disabled_quota_429_honours_retry_after():
+    """响应带 Retry-After 时按上游提示，不覆盖成固定 30 分钟。"""
+    body = json.dumps({"error": {
+        "type": "insufficient_quota",
+        "message": 'Qoder credits are used up and model "m" is disabled',
+    }}).encode()
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, content=body, headers={"Retry-After": "120"})
+
+    before = int(time.time())
+    client = handler_for(handler, now=lambda: 1_000_000)
+    with pytest.raises(UpstreamHTTPError) as caught:
+        [e async for e in client.stream_chat(cred(), {}, "m")]
+    assert caught.value.kind() is ErrKind.MODEL
+    assert caught.value.retry_after_seconds == 120.0
+    assert before + 120 <= caught.value.retry_at <= int(time.time()) + 120
+    await client.aclose()
+
+
+async def test_stream_chat_quota_body_on_non_429_gets_no_cooldown_hint():
+    """禁用积分文案只在 429 生效；其他状态不补 30 分钟提示。"""
+    body = json.dumps({"error": {
+        "code": "insufficient_quota",
+        "message": "Qoder credits are used up and model m is disabled",
+    }}).encode()
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, content=body)
+
+    with pytest.raises(UpstreamHTTPError) as caught:
+        [e async for e in handler_for(handler).stream_chat(cred(), {}, "m")]
+    assert caught.value.retry_at is None
+    assert caught.value.retry_after_seconds is None
+
+
+def test_disabled_quota_retry_hints_keeps_existing_seconds_hint():
+    """retry_hints 已有 retry_after_seconds（即使 retry_at 缺失）时不覆盖。"""
+    hints = {"retry_at": None, "retry_after_seconds": 5.0}
+    assert qoder_client._disabled_quota_retry_hints(
+        429, b'{"error":{"code":"insufficient_quota"}}', hints, 1_000_000) == hints
+
+
+def test_is_disabled_quota_detection_table():
+    """insufficient_quota（code/type）或 credits are used up + disabled 文案。"""
+    assert qoder_events.is_disabled_quota(
+        b'{"error":{"code":"insufficient_quota"}}') is True
+    assert qoder_events.is_disabled_quota(
+        '{"error":{"type":"insufficient_quota"}}') is True
+    assert qoder_events.is_disabled_quota(
+        '{"error":{"message":"Qoder credits are used up and model \\"m\\" is disabled"}}'
+    ) is True
+    assert qoder_events.is_disabled_quota("CREDITS ARE USED UP, model disabled") is True
+    # 普通限流 / 只有一半文案 / 非对象 JSON / 非 JSON 都不是禁用积分耗尽
+    assert qoder_events.is_disabled_quota(b'{"error":{"code":"rate_limit"}}') is False
+    assert qoder_events.is_disabled_quota('{"error":"credits are used up"}') is False
+    assert qoder_events.is_disabled_quota("model disabled") is False
+    assert qoder_events.is_disabled_quota(b"[]") is False
+    assert qoder_events.is_disabled_quota('{"error":"x"}') is False
+    assert qoder_events.is_disabled_quota(b"not json") is False
+    # 分类不变：仍归 MODEL（仅冷却该模型）
+    body = b'{"error":{"code":"insufficient_quota"}}'
+    assert qoder_events.classify_status(429, body) is ErrKind.MODEL
+    assert qoder_events.classify_error_code(429, body) is ErrKind.MODEL
+
+
+async def test_stream_chat_disabled_quota_envelope_yields_30_minute_model_error():
+    """流内信封 429 + insufficient_quota：MODEL 事件带 30 分钟重试秒数。"""
+    body = json.dumps({"error": {
+        "code": "insufficient_quota",
+        "message": 'Qoder credits are used up and model "m" is disabled',
+    }})
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=envelope(body, status=429))
+
+    events = [e async for e in handler_for(handler).stream_chat(cred(), {}, "m")]
+    assert len(events) == 1
+    assert events[0].kind is EventKind.ERROR
+    assert events[0].error_kind is ErrKind.MODEL
+    assert events[0].error_code == 429
+    assert events[0].retry_after_seconds == 1800.0
+
+
+async def test_stream_chat_ordinary_429_envelope_has_no_retry_hint():
+    """流内普通 429 行为不变：MODEL，无额外重试秒数。"""
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=envelope('{"error":"slow down"}', status=429))
+
+    events = [e async for e in handler_for(handler).stream_chat(cred(), {}, "m")]
+    assert events[0].error_kind is ErrKind.MODEL
+    assert events[0].retry_after_seconds is None
 
 async def test_stream_chat_falls_back_to_second_gateway_on_transport_error():
     seen: list[str] = []

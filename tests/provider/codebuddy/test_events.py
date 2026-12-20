@@ -446,3 +446,20 @@ def test_stream_error_envelope_14401_is_blocked():
     assert event is not None and event.kind is EventKind.ERROR
     assert event.error_code == 14401 and event.error_kind is ErrKind.BLOCKED
     assert event.error_message == "model not found"
+
+
+def test_usage_cached_tokens_aliases_when_details_missing():
+    """details 缺失时顶层 prompt_cache_hit_tokens 计入 cached_tokens。"""
+    frame = cb_events.SSEFrame(event="", data=(
+        '{"usage":{"prompt_tokens":10,"prompt_cache_hit_tokens":6}}'))
+    assert cb_events.parse_frame(frame).usage.cached_tokens == 6
+
+    frame = cb_events.SSEFrame(event="", data=(
+        '{"usage":{"prompt_tokens":10,"cache_read_input_tokens":5}}'))
+    assert cb_events.parse_frame(frame).usage.cached_tokens == 5
+
+    # details 优先，别名不覆盖真值
+    frame = cb_events.SSEFrame(event="", data=(
+        '{"usage":{"prompt_tokens":10,"prompt_cache_hit_tokens":6,'
+        '"prompt_tokens_details":{"cached_tokens":7}}}'))
+    assert cb_events.parse_frame(frame).usage.cached_tokens == 7

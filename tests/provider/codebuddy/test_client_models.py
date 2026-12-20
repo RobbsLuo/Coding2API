@@ -159,3 +159,35 @@ async def test_provider_list_models_log_includes_type_when_message_empty(caplog)
         models = await provider.list_models({"bearer_token": "t"})
     assert [m.id for m in models] == list(DEFAULT_MODELS)
     assert any("TimeoutError" in record.getMessage() for record in caplog.records)
+
+
+async def test_provider_list_models_keeps_last_good_snapshot_on_failure():
+    """动态拉取失败时沿用上次成功快照（不覆盖服务层旧缓存为静态表）。"""
+    calls = {"n": 0}
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(200, json={"code": 0, "data": {"models": [
+                {"id": "glm-5.2"}, {"id": "glm-5.3"}]}})
+        return httpx.Response(500, content=b"down")
+
+    provider = CodeBuddyProvider(client=_client(handler))
+    first = await provider.list_models({"bearer_token": "t"})
+    assert [m.id for m in first] == ["glm-5.2", "glm-5.3"]
+    assert provider.model_list_source() == (False, "")
+
+    # 让 60s 去重缓存失效后再次拉取，上游失败 → 沿用旧快照且申报降级
+    from src.provider.codebuddy.client import _MODEL_CACHE
+
+    _MODEL_CACHE.clear()
+    second = await provider.list_models({"bearer_token": "t"})
+    assert [m.id for m in second] == ["glm-5.2", "glm-5.3"]
+    degraded, reason = provider.model_list_source()
+    assert degraded and "upstream http 500" in reason
+
+    # 新实例没有快照 → 仍回落静态表
+    fresh = CodeBuddyProvider(client=_client(
+        lambda _r: httpx.Response(500, content=b"down")))
+    fallback = await fresh.list_models({"bearer_token": "t"})
+    assert [m.id for m in fallback] == list(DEFAULT_MODELS)

@@ -29,10 +29,16 @@ from ...engine.affinity import resolve_explicit
 from ...engine.sse import iter_frames
 from ...error_text import error_text
 from ...provider import base
-from ...provider.base import ErrKind, Event, GrowthResult, Model, Quota
+from ...provider.base import ErrKind, Event, EventKind, GrowthResult, Model, Quota
 from ...tasks.pacer import paced
 from ..lazy_clients import LazyClients
 from . import events as cb_events
+from .after_tools import (
+    apply_remembered_after_tools,
+    is_after_tools_refusal,
+    remember_after_tools,
+    repair_after_tools,
+)
 from .credential import CodeBuddyCredential, parse_credential
 from .events import MODEL_BLOCKED_CODES, UpstreamProtocolViolation
 from .headers import (
@@ -992,6 +998,9 @@ class CodeBuddyProvider:
     # 上次动态拉取失败的原因（一行文本）；成功即清空。供 `model_list_source`
     # 把「本次回的是静态表」申报给服务层（与 TRAE 同口径）。
     _last_dynamic_error: str = field(default="", init=False)
+    # 最近一次成功拉取的动态模型列表：失败时沿用该快照，避免把服务层旧缓存
+    # 覆盖成静态表（上游短暂抖动不应让 /v1/models 的模型表整段消失）。
+    _last_good_models: list[Model] | None = field(default=None, init=False)
 
     def import_credential(self, raw: dict) -> dict:
         return parse_credential(raw, auth_source="manual").to_dict()
@@ -1007,19 +1016,25 @@ class CodeBuddyProvider:
         return await self.client.fetch_quota(CodeBuddyCredential.from_dict(credential_data))
 
     async def list_models(self, credential_data: dict) -> list[Model]:
-        """动态拉取上游模型；失败回退静态表（保证 Playground/客户端始终有列表）。
+        """动态拉取上游模型；失败时优先沿用上次成功快照，没有快照才回退静态表。
 
-        回退走静态表时记下原因，`model_list_source` 会把它申报给服务层——否则
-        服务层以为拉取成功，管理台与 `/metrics` 看不出渠道一直在降级。
+        失败时记下原因，`model_list_source` 会把它申报给服务层——否则服务层
+        以为拉取成功，管理台与 `/metrics` 看不出渠道一直在降级。沿用旧快照
+        避免上游短暂抖动把服务层旧缓存覆盖成静态表（模型表整段消失）。
         """
         try:
             models = await self.client.fetch_models(
                 CodeBuddyCredential.from_dict(credential_data))
         except Exception as error:  # noqa: BLE001 - 兜底不是静默：错误会带上抛路径
             self._last_dynamic_error = error_text(error)
+            if self._last_good_models is not None:
+                logger.warning("动态模型拉取失败，沿用上次成功快照: %s",
+                               error_text(error))
+                return list(self._last_good_models)
             logger.warning("动态模型拉取失败，回退静态表: %s", error_text(error))
             return [Model(id=mid) for mid in DEFAULT_MODELS]
         self._last_dynamic_error = ""
+        self._last_good_models = list(models)
         return models
 
     def model_list_source(self) -> tuple[bool, str]:
@@ -1043,11 +1058,43 @@ class CodeBuddyProvider:
                           model: str) -> AsyncIterator[Event]:
         credential = CodeBuddyCredential.from_dict(credential_data)
         key = _pacer_key(self.id, credential)
-        async with paced(self.pacer, key):
-            async for event in self.client.stream_chat(
-                    credential, payload, model,
-                    sanitize_markers=credential.sanitize_markers):
-                yield event
+        # 该模型确认过 11153 形态问题 → 出站前直接补空 assistant（不改调用方 payload）
+        current = apply_remembered_after_tools(model, payload)
+        retried = False
+        while True:
+            retry_payload: dict[str, Any] | None = None
+            try:
+                async with paced(self.pacer, key):
+                    stream = self.client.stream_chat(
+                        credential, current, model,
+                        sanitize_markers=credential.sanitize_markers)
+                    try:
+                        async for event in stream:
+                            if (not retried and event.kind is EventKind.ERROR
+                                    and is_after_tools_refusal(event)):
+                                fixed = repair_after_tools(current)
+                                if fixed is not None:
+                                    retry_payload = fixed
+                                    break
+                            yield event
+                    finally:
+                        await base.aclose_stream(stream)
+            except UpstreamHTTPError as error:
+                if not retried and is_after_tools_refusal(error):
+                    fixed = repair_after_tools(current)
+                    if fixed is not None:
+                        remember_after_tools(model)
+                        current = fixed
+                        retried = True
+                        continue
+                raise
+            if retry_payload is not None:
+                # 流内 ERROR 事件（11153）：关闭上游流后同号修复重试一次
+                remember_after_tools(model)
+                current = retry_payload
+                retried = True
+                continue
+            return
 
     # ------------------------------------------------------- 内置检索工具
 

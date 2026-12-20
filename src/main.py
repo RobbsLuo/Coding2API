@@ -38,6 +38,7 @@ from .api import (
     authorize,
     balance,
     chat,
+    codex_models,
     completions,
     embeddings,
     gemini,
@@ -1481,6 +1482,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     app.include_router(gemini.create_router(services))
     app.include_router(tools.create_router(services))
     app.include_router(models.create_router(services))
+    app.include_router(codex_models.create_router(services))
     app.include_router(balance.create_router(services))
     app.include_router(playground.create_router(services))
     app.include_router(authorize.create_router(services))

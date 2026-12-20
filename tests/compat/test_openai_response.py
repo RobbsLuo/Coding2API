@@ -158,6 +158,23 @@ def test_upstream_stream_error_kind_defaults_to_other():
     error = UpstreamStreamError(Event(kind=EventKind.ERROR, error_message="boom"))
     assert error.kind() is ErrKind.OTHER
 
+def test_upstream_stream_error_retry_at_from_event_seconds(monkeypatch):
+    """流内信封的 `retry_after_seconds` 经 `.retry_at` 交给调度器（与 HTTP 头同口径）。"""
+    from src.compat.openai import errors as errors_mod
+
+    monkeypatch.setattr(errors_mod.time, "time", lambda: 1_000_000.9)
+    error = UpstreamStreamError(Event(
+        kind=EventKind.ERROR, error_message="quota",
+        retry_after_seconds=1800.0))
+    assert error.retry_at == 1_001_800
+
+def test_upstream_stream_error_retry_at_none_without_positive_seconds():
+    assert UpstreamStreamError(Event(kind=EventKind.ERROR)).retry_at is None
+    for bad in (None, 0, -5, True, "30"):
+        assert UpstreamStreamError(Event(
+            kind=EventKind.ERROR, retry_after_seconds=bad)).retry_at is None
+
+
 def test_error_payload_shape():
     payload = error_payload("msg", "code", 400)
     assert payload["error"]["message"] == "msg" and payload["error"]["status"] == 400

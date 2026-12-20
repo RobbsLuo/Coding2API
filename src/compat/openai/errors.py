@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 from ...engine.sse import SSE_DONE, format_openai_frame
@@ -43,6 +44,22 @@ class UpstreamStreamError(Exception):
 
     def kind(self) -> ErrKind:
         return event_error_kind(self.event)
+
+    @property
+    def retry_at(self) -> int | None:
+        """流内信封点名的恢复时刻（`Event.retry_after_seconds` → epoch 秒）。
+
+        上游把 `Retry-After` 类提示包在 HTTP 200 的流内错误里时（Qoder
+        `insufficient_quota` 等），没有 HTTP 头可解析；没有这个属性，executor
+        的 `_note_upstream_error` 只能看到 `retry_at=None`，退回常量冷却，
+        HTTP 与流内两条路径的行为会不一致。按需换算为 `now + seconds`。
+        """
+        seconds = self.event.retry_after_seconds
+        if not isinstance(seconds, (int, float)) or isinstance(seconds, bool):
+            return None
+        if seconds <= 0:
+            return None
+        return int(time.time() + seconds)
 
 
 def error_payload(message: str, code: str, status: int) -> dict[str, Any]:

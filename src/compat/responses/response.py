@@ -5,6 +5,7 @@
 CLI 会话需要的子集：
 
     response.created
+    response.in_progress
     response.output_item.added        （message / reasoning / function_call /
                                        custom_tool_call）
     response.content_part.added       （output_text）
@@ -32,8 +33,10 @@ from typing import Any
 from ...provider.base import Event, EventKind, Usage
 
 
-def _id(prefix: str) -> str:
-    return f"{prefix}_{uuid.uuid4().hex}"
+def _id(prefix: str, index: int | None = None) -> str:
+    """生成唯一 ID；带输出下标时追加 `_<index>`，同响应内多 item 可读且不撞。"""
+    suffix = "" if index is None else f"_{index}"
+    return f"{prefix}_{uuid.uuid4().hex}{suffix}"
 
 
 def _frame(event_type: str, payload: dict[str, Any]) -> bytes:
@@ -44,18 +47,27 @@ def _frame(event_type: str, payload: dict[str, Any]) -> bytes:
 
 
 def _usage_payload(usage: Usage | None) -> dict[str, Any]:
-    """Responses 的 usage 形状（字段名与 chat 不同，且全为必填 int）。"""
-    if usage is None:
-        return {"input_tokens": 0, "input_tokens_details": {"cached_tokens": 0},
-                "output_tokens": 0, "output_tokens_details": {"reasoning_tokens": 0},
-                "total_tokens": 0}
-    prompt = usage.input_tokens or 0
-    completion = usage.output_tokens or 0
+    """Responses 的 usage 形状：必填计数缺省 0；可选明细未上报就不写。
+
+    `cached_tokens` / `reasoning_tokens` / `cache_creation_tokens` 缺失或
+    null 时省略对应 key，避免把「未观测」伪装成「0 命中」。
+    """
+    prompt = (usage.input_tokens if usage is not None else None) or 0
+    completion = (usage.output_tokens if usage is not None else None) or 0
+    input_details: dict[str, int] = {}
+    output_details: dict[str, int] = {}
+    if usage is not None:
+        if usage.cached_tokens is not None:
+            input_details["cached_tokens"] = usage.cached_tokens
+        if usage.cache_creation_tokens:
+            input_details["cache_creation_tokens"] = usage.cache_creation_tokens
+        if usage.reasoning_tokens is not None:
+            output_details["reasoning_tokens"] = usage.reasoning_tokens
     return {
         "input_tokens": prompt,
-        "input_tokens_details": {"cached_tokens": usage.cached_tokens or 0},
+        "input_tokens_details": input_details,
         "output_tokens": completion,
-        "output_tokens_details": {"reasoning_tokens": usage.reasoning_tokens or 0},
+        "output_tokens_details": output_details,
         "total_tokens": prompt + completion,
     }
 
@@ -162,7 +174,12 @@ class ResponsesStreamTranslator:
                            incomplete_reason: str | None = None) -> dict[str, Any]:
         response = _empty_response(self.model, self.response_id, self.created_at,
                                    status=status)
-        response["output"] = [self._items[i] for i in self._order]
+        output = [self._items[i] for i in self._order]
+        phase = "commentary" if self._tool_slots else "final_answer"
+        for item in output:
+            if item.get("type") == "message":
+                item["phase"] = phase
+        response["output"] = output
         response["usage"] = _usage_payload(self.usage)
         if incomplete_reason is not None:
             response["incomplete_details"] = {"reason": incomplete_reason}
@@ -226,9 +243,11 @@ class ResponsesStreamTranslator:
         if not self._created:
             yield from self._created_event()
         if self._text_index is None:
-            index = self._add_item({"id": _id("msg"), "type": "message",
-                                    "role": "assistant", "status": "in_progress",
-                                    "content": [_text_part("")]})
+            index = len(self._order)
+            item = {"id": _id("msg", index), "type": "message",
+                    "role": "assistant", "status": "in_progress",
+                    "content": [_text_part("")]}
+            index = self._add_item(item)
             self._text_index = index
             item = self._items[index]
             yield self._emit("response.output_item.added", {
@@ -246,8 +265,10 @@ class ResponsesStreamTranslator:
         if not self._created:
             yield from self._created_event()
         if self._reasoning_index is None:
-            index = self._add_item({"id": _id("rs"), "type": "reasoning",
-                                    "summary": [], "status": "in_progress"})
+            index = len(self._order)
+            item = {"id": _id("rs", index), "type": "reasoning",
+                    "summary": [], "status": "in_progress"}
+            index = self._add_item(item)
             self._reasoning_index = index
             item = self._items[index]
             item["summary"] = [{"type": "summary_text", "text": ""}]
@@ -274,8 +295,9 @@ class ResponsesStreamTranslator:
             if slot is None:
                 name = function.get("name") or ""
                 custom = name in self._custom_tools
-                item_id = _id("ctc" if custom else "fc")
-                call_id = delta.get("id") or _id("call")
+                index_next = len(self._order)
+                item_id = _id("ctc" if custom else "fc", index_next)
+                call_id = delta.get("id") or _id("call", index_next)
                 if custom:
                     item = {"id": item_id, "type": "custom_tool_call",
                             "call_id": call_id, "name": name, "input": "",
@@ -305,6 +327,9 @@ class ResponsesStreamTranslator:
         self._created = True
         yield self._emit("response.created", {
             "response": self._response_snapshot(status="in_progress")})
+        # 官方事件流在 created 后补 in_progress（只发一次，供等该事件的客户端）。
+        yield self._emit("response.in_progress", {
+            "response": self._response_snapshot(status="in_progress")})
 
     def hosted_search(self, query: str, results: list[dict[str, Any]]) -> Iterator[bytes]:
         """网关自己执行的 `web_search` → `web_search_call` 条目（结果 + 来源）。
@@ -317,7 +342,7 @@ class ResponsesStreamTranslator:
         """
         if not self._created:
             yield from self._created_event()
-        item = {"id": _id("ws"), "type": "web_search_call",
+        item = {"id": _id("ws", len(self._order)), "type": "web_search_call",
                 "status": "completed",
                 "action": {"type": "search", "query": query},
                 "results": list(results)}
@@ -381,9 +406,12 @@ class ResponsesStreamTranslator:
                 "arguments": arguments})
 
     def _close_items(self) -> Iterator[bytes]:
+        phase = "commentary" if self._tool_slots else "final_answer"
         for index in self._order:
             item = self._items[index]
             item["status"] = "completed"
+            if item.get("type") == "message":
+                item["phase"] = phase
             yield self._emit("response.output_item.done", {
                 "output_index": index, "item": item})
 
@@ -450,13 +478,18 @@ def _output_from_message(
     `function_call`（arguments 仍是完整原文）。
     """
     output: list[dict[str, Any]] = []
+    has_tools = any(isinstance(call, dict)
+                    for call in (message.get("tool_calls") or []))
+    phase = "commentary" if has_tools else "final_answer"
     reasoning = message.get("reasoning_content")
     if isinstance(reasoning, str) and reasoning:
-        output.append({"id": _id("rs"), "type": "reasoning", "status": "completed",
+        output.append({"id": _id("rs", len(output)), "type": "reasoning",
+                       "status": "completed",
                        "summary": [{"type": "summary_text", "text": reasoning}]})
     content = message.get("content")
     if isinstance(content, str) and content:
-        output.append({"id": _id("msg"), "type": "message", "role": "assistant",
+        output.append({"id": _id("msg", len(output)), "type": "message",
+                       "phase": phase, "role": "assistant",
                        "status": "completed", "content": [_text_part(content)]})
     for call in message.get("tool_calls") or []:
         if not isinstance(call, dict):
@@ -464,18 +497,18 @@ def _output_from_message(
         function = call.get("function") or {}
         name = function.get("name") or ""
         arguments = function.get("arguments") or ""
-        call_id = call.get("id") or _id("call")
+        call_id = call.get("id") or _id("call", len(output))
         if name in custom_tools:
             custom_input = _custom_input_from_arguments(arguments)
             if custom_input is not None:
                 output.append({
-                    "id": _id("ctc"), "type": "custom_tool_call",
+                    "id": _id("ctc", len(output)), "type": "custom_tool_call",
                     "call_id": call_id, "name": name,
                     "input": custom_input, "status": "completed",
                 })
                 continue
         output.append({
-            "id": _id("fc"), "type": "function_call",
+            "id": _id("fc", len(output)), "type": "function_call",
             "call_id": call_id, "name": name,
             "arguments": arguments, "status": "completed",
         })
@@ -508,14 +541,29 @@ def completion_to_response(
                               created_at if created_at is not None else int(time.time()),
                               status=status)
     payload["output"] = _output_from_message(message, custom_tools=custom_tools)
+    input_details: dict[str, int] = {}
+    cached = _nested_int(usage, "prompt_tokens_details", "cached_tokens")
+    if cached is None:
+        cached = _first_int(usage, "cache_read_input_tokens", "cached_tokens",
+                            "prompt_cache_hit_tokens")
+    if cached is not None:
+        input_details["cached_tokens"] = cached
+    created = _nested_int(usage, "prompt_tokens_details", "cache_creation_tokens")
+    if created is None:
+        created = _first_int(usage, "cache_creation_input_tokens",
+                             "cache_creation_tokens")
+    if created:
+        input_details["cache_creation_tokens"] = created
+    output_details: dict[str, int] = {}
+    reasoning = _nested_int(usage, "completion_tokens_details",
+                            "reasoning_tokens")
+    if reasoning is not None:
+        output_details["reasoning_tokens"] = reasoning
     payload["usage"] = {
         "input_tokens": prompt if isinstance(prompt, int) else 0,
-        "input_tokens_details": {
-            "cached_tokens": _nested_int(usage, "prompt_tokens_details", "cached_tokens")},
+        "input_tokens_details": input_details,
         "output_tokens": completion_tokens if isinstance(completion_tokens, int) else 0,
-        "output_tokens_details": {
-            "reasoning_tokens": _nested_int(usage, "completion_tokens_details",
-                                            "reasoning_tokens")},
+        "output_tokens_details": output_details,
         "total_tokens": usage.get("total_tokens")
         if isinstance(usage.get("total_tokens"), int)
         else (prompt or 0) + (completion_tokens or 0)
@@ -526,8 +574,20 @@ def completion_to_response(
     return payload
 
 
-def _nested_int(source: dict[str, Any], key: str, inner: str) -> int:
+def _nested_int(source: dict[str, Any], key: str, inner: str) -> int | None:
+    """取嵌套计数；缺失 / null / 非非 bool int 一律 None（不伪装成 0）。"""
     value = source.get(key)
-    if isinstance(value, dict) and isinstance(value.get(inner), int):
-        return value[inner]
-    return 0
+    if isinstance(value, dict):
+        inner_value = value.get(inner)
+        if isinstance(inner_value, int) and not isinstance(inner_value, bool):
+            return inner_value
+    return None
+
+
+def _first_int(source: dict[str, Any], *keys: str) -> int | None:
+    """按顺序取顶层别名计数；仅接受非 bool 的 int，缺失/null 继续看下一个。"""
+    for key in keys:
+        value = source.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None

@@ -15,6 +15,8 @@
 | 现象 | 分类 | 理由 |
 |---|---|---|
 | 401 / 403 + 身份校验失败 | `DEAD` | 会话 JWT 过期或被撤销，只能重新登录后重贴 |
+| `200009` / 「登录态已失效」等文案 | `DEAD` | 登录态失效需重登；只认 `"code": N` 键值，不搜裸数字 |
+| `1000007`（额度/积分耗尽） | `CREDIT` | 等次日积分恢复，不硬禁用；同样只认 `"code": N` |
 | `200108` / `200109`（账号级风控） | `RESTRICTED` | 上游把整号定性为异常调用，换号换模型都无效 |
 | 402 / 余额不足（points、积分、insufficient、balance） | `CREDIT` | 等次日积分发放，不是凭证坏了 |
 | 429 + `user_model_rate_limited` | `CONCURRENCY` | 账号×模型频率窗口：中位恢复 25min，封顶 30min |
@@ -75,9 +77,17 @@ RISK_CONTROL_RETRY_HINT_SECONDS = 12 * 3600
 _RATE_LIMIT_MARKERS = ("user_model_rate_limited", "请求频率超限")
 #: 身份校验失败标记：会话 JWT 不可用
 _IDENTITY_MARKERS = ("identity could not be verified", "invalid token",
-                     "unauthorized", "token authentication failed")
+                     "unauthorized", "token authentication failed",
+                     "登录态已失效", "凭证已失效", "请重新登录")
+#: 登录态/凭证失效的业务码：`200009` 需重新登录（`ErrKind.DEAD`）。
+#: 只认 `"code": N` 键值形态（`business_codes`），不搜裸数字——用户回显里
+#: 出现这六个数字不能把一次普通限流判成凭证失效。
+_SESSION_DEAD_CODES = frozenset({200009})
 #: 余额/积分不足标记
 _CREDIT_MARKERS = ("insufficient", "balance", "points", "积分", "余额")
+#: 额度/积分耗尽的业务码：`1000007` 归 `CREDIT`（等次日积分恢复，不硬禁用）。
+#: 同样只认 `"code": N` 键值，避免正文裸数字误判。
+_CREDIT_CODES = frozenset({1000007})
 
 
 def parse_frame(frame: SSEFrame) -> list[Event]:
@@ -160,10 +170,15 @@ def risk_control_retry_at(body: bytes | str, now: int) -> int | None:
 def classify_error(body: bytes | str) -> ErrKind:
     """流内错误信封 → 分类（按文本判据，`code` 是字符串或数字）。"""
     text = _lower(body)
+    codes = business_codes(text)
+    if codes & _SESSION_DEAD_CODES:
+        return ErrKind.DEAD
     if any(marker in text for marker in _IDENTITY_MARKERS):
         return ErrKind.DEAD
     if _is_risk_control(text):
         return ErrKind.RESTRICTED
+    if codes & _CREDIT_CODES:
+        return ErrKind.CREDIT
     if any(marker in text for marker in _RATE_LIMIT_MARKERS):
         return ErrKind.CONCURRENCY
     if any(marker in text for marker in _CREDIT_MARKERS):
@@ -182,6 +197,9 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
     打同一个已被定性的账号。
     """
     text = _lower(body)
+    codes = business_codes(text)
+    if codes & _SESSION_DEAD_CODES:
+        return ErrKind.DEAD
     if _is_risk_control(text, status):
         return ErrKind.RESTRICTED
     if status in (401, 403):
@@ -190,7 +208,7 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
         if status == 401 or any(m in text for m in _IDENTITY_MARKERS):
             return ErrKind.DEAD
         return ErrKind.REQUEST
-    if status == 402:
+    if status == 402 or codes & _CREDIT_CODES:
         return ErrKind.CREDIT
     if status == 429:
         if any(marker in text for marker in _RATE_LIMIT_MARKERS):
