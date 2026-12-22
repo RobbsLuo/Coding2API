@@ -260,3 +260,101 @@ describe("ProviderSettingsPanel 字符串项（指纹清洗规则表）", () => 
     expect(screen.getByTestId("provider-save")).toBeDisabled();
   });
 });
+
+describe("指纹清洗规则区块（issue #327 第二档）", () => {
+  /** CodeBuddy 渠道页：一条 str 策略项 + 4 种来源的规则行。 */
+  const RULE_ROWS = [
+    { from: "You are Claude Code, Anthropic's official CLI for Claude.", origin: "builtin" },
+    { from: "x-anthropic-billing-header", to: "[x]", origin: "overridden" },
+    { from: "Main branch (you will usually use this for PRs):", origin: "disabled" },
+    { from: "BRAND-NEW-FP", to: "", origin: "custom" },
+    { from: "use the read tool", action: "strip_paragraph", match: "not shell commands like cat", strong: true, origin: "builtin" },
+    { from: "bare strip", action: "strip_paragraph", origin: "custom" },
+  ];
+
+  const page = () => ({
+    providers: [{
+      provider: "codebuddy",
+      settings: [{
+        key: "codebuddy_sanitize_policy",
+        env_name: "CODEBUDDY_SANITIZE_POLICY",
+        label: "指纹清洗规则",
+        description: "JSON。",
+        kind: "str",
+        value: "{}",
+        default: "",
+        global_value: "",
+        global_overridden: false,
+        scoped_overridden: false,
+        minimum: null,
+        maximum: null,
+      }],
+      sanitize_rules: RULE_ROWS,
+      startup: [],
+    }],
+  });
+
+  it("逐条展示规则原文、来源徽标与改写目标", async () => {
+    mockFetch({ "/api/settings/providers": page() });
+    renderStandalone(<ProviderSettingsPanel username="root" providerIds={["codebuddy"]} />);
+    await settle();
+
+    const block = screen.getByTestId("provider-sanitize-rules");
+    expect(within(block).getAllByRole("listitem")).toHaveLength(RULE_ROWS.length);
+
+    // 内置原样：没有 to/action 时显示「（占位符）」
+    const builtin = screen.getByTestId(
+      "sanitize-rule-You are Claude Code, Anthropic's official CLI for Claude.");
+    expect(builtin).toHaveTextContent("内置");
+    expect(builtin).toHaveTextContent("（占位符）");
+
+    // 覆盖内置：显示改写值 + 「覆盖内置」
+    const overridden = screen.getByTestId("sanitize-rule-x-anthropic-billing-header");
+    expect(overridden).toHaveTextContent("覆盖内置");
+    expect(overridden).toHaveTextContent("[x]");
+
+    // 已停用：原句透传
+    const disabled = screen.getByTestId(
+      "sanitize-rule-Main branch (you will usually use this for PRs):");
+    expect(disabled).toHaveTextContent("已停用");
+    expect(disabled).toHaveTextContent("原句透传");
+
+    // 自定义剥离：空串语义
+    const custom = screen.getByTestId("sanitize-rule-BRAND-NEW-FP");
+    expect(custom).toHaveTextContent("自定义");
+    expect(custom).toHaveTextContent("剥离为空串");
+
+    // 摘段规则：带 match 与不带 match 两种文案
+    const strip = screen.getByTestId("sanitize-rule-use the read tool");
+    expect(strip).toHaveTextContent("整段摘除");
+    expect(strip).toHaveTextContent("not shell commands like cat");
+    expect(screen.getByTestId("sanitize-rule-bare strip"))
+      .toHaveTextContent("（整段摘除）");
+  });
+
+  it("sanitize_rules 为空（不支持清洗的渠道 / 旧后端）时不渲染该区块", async () => {
+    mockFetch({
+      "/api/settings/providers": {
+        providers: [{
+          provider: "raccoon",
+          settings: PROVIDER_PAGE.settings,
+          startup: PROVIDER_PAGE.startup,
+        }],
+      },
+    });
+    renderStandalone(<ProviderSettingsPanel username="root" providerIds={["raccoon"]} />);
+    await settle();
+
+    expect(screen.queryByTestId("provider-sanitize-rules")).not.toBeInTheDocument();
+    // 其余区块照常
+    expect(screen.getByTestId("provider-startup")).toBeInTheDocument();
+  });
+
+  it("ruleTargetText 的四种分支直接可测", async () => {
+    const { ruleTargetText } = await import("../ProviderSettingsPanel");
+    expect(ruleTargetText({ from: "a", origin: "builtin" })).toBe("（占位符）");
+    expect(ruleTargetText({ from: "a", to: "", origin: "custom" })).toBe("（剥离为空串）");
+    expect(ruleTargetText({ from: "a", to: "X", origin: "custom" })).toBe("X");
+    expect(ruleTargetText({ from: "a", origin: "disabled" })).toBe("（已停用，原句透传）");
+  });
+});

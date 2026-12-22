@@ -959,7 +959,7 @@ export interface SettingsResponse {
   /** 无任务归属配置项的分组表（顺序即展示顺序） */
   groups: SettingsGroup[];
   /**
-   * 有独立「渠道配置」页的 provider id 列表（当前只有 `["raccoon"]`）。
+   * 有独立「渠道配置」页的 provider id 列表（小浣熊 + 两个 CodeBuddy 站）。
    * 非空时管理台「任务与配置」页才出现第三块一级 tab。旧后端可能不下发该
    * 字段，消费方按空数组处理（整块隐藏）。
    */
@@ -1011,7 +1011,32 @@ export interface ProviderStartupItem {
 export interface ProviderPage {
   provider: string;
   settings: ProviderSetting[];
+  /** 「指纹清洗」区块的逐行数据；不支持清洗策略的渠道为空数组。 */
+  sanitize_rules: SanitizeRuleRow[];
   startup: ProviderStartupItem[];
+}
+
+/**
+ * 一条生效的指纹清洗规则（`sanitize_rules[]`，issue #327 第二档）。
+ *
+ * `origin` 决定徽标：
+ * - `builtin`：内置规则原样生效
+ * - `overridden`：内置规则被自定义条目覆盖
+ * - `custom`：自定义追加
+ * - `disabled`：内置规则被停用（不在生效表里，仍列出来让人看见）
+ */
+export interface SanitizeRuleRow {
+  /** 指纹原文（内置或自定义的 `from`） */
+  from: string;
+  /** 改写值；`""` = 剥离，`null` = 停用内置，缺省 = 占位符 */
+  to?: string | null;
+  /** `strip_paragraph` = 整段摘除；缺省 = 字面替换 */
+  action?: "replace" | "strip_paragraph";
+  /** 摘段规则的同现短语 */
+  match?: string;
+  /** 摘段规则是否作为闸门（至少命中一条强特征才动手） */
+  strong?: boolean;
+  origin: "builtin" | "overridden" | "custom" | "disabled";
 }
 
 export interface ProvidersResponse {

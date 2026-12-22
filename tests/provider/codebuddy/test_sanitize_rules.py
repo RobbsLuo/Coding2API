@@ -243,3 +243,60 @@ def test_effective_rules_strip_override_is_not_mistaken_for_disable():
     merged = effective_rules((override,))
     assert next(rule for rule in merged if rule.source == builtin) == override
     assert len(merged) == len(BUILTIN_RULES)
+
+
+# ----------------------------------------------------- describe_rules 来源标注
+
+def test_describe_rules_marks_builtin_overridden_custom_and_disabled():
+    """管理台逐行视图：四种来源都要能区分（含「被停用的内置规则」）。"""
+    from src.provider.codebuddy.sanitize import describe_rules
+
+    disabled = BUILTIN_RULES[0].source
+    overridden = BUILTIN_RULES[1].source
+    custom = (SanitizeRule(source=disabled, target=None),              # 停用内置
+              SanitizeRule(source=overridden, target="[x]"),           # 覆盖内置
+              SanitizeRule(source="NEW-FP", target=""),                # 自定义追加
+              SanitizeRule(source="strip-fp", target=None,
+                           action="strip_paragraph", strong=True))     # 摘段覆盖
+    rows = describe_rules(custom)
+    by_source = {row.rule.source: row.origin for row in rows}
+
+    assert by_source[disabled] == "disabled"
+    assert by_source[overridden] == "overridden"
+    assert by_source["NEW-FP"] == "custom"
+    assert by_source["strip-fp"] == "custom"
+    # 未被覆盖的内置规则仍是 builtin，且一条不少（停用的也在列表里）
+    assert by_source[BUILTIN_RULES[2].source] == "builtin"
+    assert len(rows) == len(BUILTIN_RULES) + 2
+
+
+def test_describe_rules_strip_override_is_overridden_not_disabled():
+    """摘段覆盖的 target 恒为 None：来源要标 overridden，不能误标成 disabled。"""
+    from src.provider.codebuddy.sanitize import describe_rules
+
+    builtin = BUILTIN_RULES[0].source
+    rows = describe_rules((SanitizeRule(source=builtin, target=None,
+                                        action="strip_paragraph", strong=True),))
+    row = next(item for item in rows if item.rule.source == builtin)
+    assert row.origin == "overridden"
+
+
+def test_describe_rules_without_custom_are_all_builtin():
+    from src.provider.codebuddy.sanitize import describe_rules
+
+    rows = describe_rules()
+    assert {row.origin for row in rows} == {"builtin"}
+    assert len(rows) == len(BUILTIN_RULES)
+
+
+def test_effective_rule_to_dict_is_json_ready():
+    """`to_dict` 的形态要能直接进 JSON 响应（含 origin，省略默认值）。"""
+    from src.provider.codebuddy.sanitize import EffectiveRule, describe_rules
+
+    row = describe_rules()[0]
+    assert isinstance(row, EffectiveRule)
+    payload = row.to_dict()
+    assert payload["origin"] == "builtin"
+    assert payload["from"] == BUILTIN_RULES[0].source
+    assert "to" not in payload                    # 默认即占位符，不写
+    json.dumps(payload)                           # 必须可 JSON 化

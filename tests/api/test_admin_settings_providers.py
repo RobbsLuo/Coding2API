@@ -260,3 +260,33 @@ def test_sanitize_policy_requires_admin_and_csrf(tmp_path):
             "/api/settings/providers/codebuddy",
             json={"values": {"codebuddy_sanitize_policy": {"enabled": True}}},
             headers={"Origin": "http://evil.example.com"}).status_code == 403
+
+
+def test_provider_page_exposes_sanitize_rule_rows(client):
+    """渠道页下发逐行规则（含来源标注）；不支持清洗策略的渠道为空数组。"""
+    app = client.app
+    client.put("/api/settings/providers/codebuddy",
+               json={"values": {"codebuddy_sanitize_policy": {
+                   "rules": [{"from": "NEW-FP", "to": ""}]}}})
+    pages = {page["provider"]: page
+             for page in client.get("/api/settings/providers").json()["providers"]}
+
+    rows = pages["codebuddy"]["sanitize_rules"]
+    by_source = {row["from"]: row["origin"] for row in rows}
+    assert by_source["NEW-FP"] == "custom"
+    assert "builtin" in by_source.values()
+    # 国际站未配置：只有内置规则
+    assert {row["origin"] for row in pages["codebuddy_intl"]["sanitize_rules"]} == {
+        "builtin"}
+    # 小浣熊没有清洗策略：空数组（前端据此不渲染该区块）
+    assert pages["raccoon"]["sanitize_rules"] == []
+    assert app.state.runtime_settings.sanitize_rule_rows("raccoon") == []
+
+
+def test_provider_page_sanitize_rows_survive_english_locale(client):
+    """英文模式：规则原文是英文指纹，`origin` 由前端 tr() 渲染，响应里无中文。"""
+    page = next(item for item in client.get(
+        "/api/settings/providers", headers={"Accept-Language": "en-US"}
+    ).json()["providers"] if item["provider"] == "codebuddy")
+    assert page["sanitize_rules"]
+    assert not CJK.search(json.dumps(page["sanitize_rules"], ensure_ascii=False))

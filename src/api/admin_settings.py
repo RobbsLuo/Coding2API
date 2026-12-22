@@ -68,15 +68,20 @@ def create_router(services: Services) -> APIRouter:
             # 不在前端硬编码 key→分组映射（后端加项/改归属不用动前端）。
             "groups": [{"value": key, "label": label} for key, label in GATEWAY_GROUPS],
             # 有渠道作用域配置的渠道 id 清单：前端据此决定是否显示「渠道配置」
-            # 一级 tab（当前仅 raccoon），不在前端硬编码渠道列表。
+            # 一级 tab（小浣熊 + 两个 CodeBuddy 站），不在前端硬编码渠道列表。
             "provider_pages": list(PROVIDER_SCOPED_KEYS),
         }, language)
 
     def provider_page(provider: str) -> dict:
-        """单个渠道页的数据：可热更 scoped 项 + 启动期项（只报配没配，不回显值）。"""
+        """单个渠道页的数据：可热更 scoped 项 + 启动期项（只报配没配，不回显值）。
+
+        `sanitize_rules` 是「指纹清洗」区块的逐行数据（生效规则 + 来源标注）；
+        不支持清洗策略的渠道返回空数组，前端据此决定是否渲染该区块。
+        """
         return {
             "provider": provider,
             "settings": runtime.snapshot_provider(provider),
+            "sanitize_rules": runtime.sanitize_rule_rows(provider),
             "startup": [
                 {
                     "env_name": env_name,
@@ -89,7 +94,7 @@ def create_router(services: Services) -> APIRouter:
         }
 
     def provider_ids() -> list[str]:
-        # 有 scoped 项或有启动期项的渠道才出现（当前只有 raccoon）。
+        # 有 scoped 项或有启动期项的渠道才出现（当前是小浣熊 + 两个 CodeBuddy 站）。
         return [*PROVIDER_SCOPED_KEYS, *(
             provider for provider in PROVIDER_STARTUP if provider not in PROVIDER_SCOPED_KEYS)]
 

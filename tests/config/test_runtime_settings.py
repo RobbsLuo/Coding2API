@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from src.auth.session import create_session_token
@@ -1045,3 +1047,30 @@ def test_sanitize_policy_reparses_bad_row_injected_after_reload(caplog):
     assert runtime.sanitize_policy("codebuddy").rules == ()
     assert any("codebuddy_sanitize_policy" in record.getMessage()
                for record in caplog.records)
+
+
+def test_sanitize_rule_rows_marks_origins_and_ignores_other_providers():
+    """渠道页逐行数据：来源标注齐全；不支持清洗策略的渠道返回空数组。"""
+    runtime, _store = _scoped_runtime({"codebuddy": {
+        "codebuddy_sanitize_policy":
+            '{"rules": [{"from": "NEW-FP", "to": ""}]}'}})
+    rows = runtime.sanitize_rule_rows("codebuddy")
+    origins = {row["from"]: row["origin"] for row in rows}
+    assert origins["NEW-FP"] == "custom"
+    assert any(origin == "builtin" for origin in origins.values())
+    # 小浣熊没有清洗策略：空数组（前端据此不渲染该区块）
+    assert runtime.sanitize_rule_rows("raccoon") == []
+
+
+def test_sanitize_rule_rows_lists_disabled_builtin_rule():
+    """被停用的内置规则仍出现在列表里（标 disabled），不是凭空消失。"""
+    from src.provider.codebuddy.sanitize import BUILTIN_RULES
+
+    builtin = BUILTIN_RULES[0].source
+    runtime, _store = _scoped_runtime({"codebuddy": {
+        "codebuddy_sanitize_policy": json.dumps(
+            {"rules": [{"from": builtin, "to": None}]}, ensure_ascii=False)}})
+    rows = {row["from"]: row for row in runtime.sanitize_rule_rows("codebuddy")}
+    assert rows[builtin]["origin"] == "disabled"
+    # 停用行没有自定义改写值：`to` 缺省（前端按 origin 渲染「原句透传」）
+    assert "to" not in rows[builtin]

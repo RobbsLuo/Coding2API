@@ -611,7 +611,7 @@ HOT_BY_KEY: dict[str, HotSetting] = {item.key: item for item in HOT_SETTINGS}
 
 # 渠道作用域可覆盖项：provider id → {key: HotSetting}。由 HOT_SETTINGS 的
 # `provider` 字段派生，避免另维护一份易漂移的清单。只有出现在这里的渠道才会
-# 在管理台「渠道配置」页出现（当前仅小浣熊 3 项）。
+# 在管理台「渠道配置」页出现（小浣熊 3 项 + 两个 CodeBuddy 站的指纹清洗规则）。
 PROVIDER_SCOPED_KEYS: dict[str, dict[str, HotSetting]] = {}
 for _spec in HOT_SETTINGS:
     if _spec.provider is not None:
@@ -1091,6 +1091,20 @@ class RuntimeSettings:
         except ValueError as error:
             logger.warning("忽略非法的渠道配置 %s/%s: %s", provider, key, error)
             return parse_policy(None)
+
+    def sanitize_rule_rows(self, provider: str) -> list[dict[str, Any]]:
+        """管理台「指纹清洗」区块的逐行数据：生效规则 + 来源标注。
+
+        只对支持清洗策略的渠道返回非空；`origin` 取值见
+        `sanitize.describe_rules`（`builtin` / `overridden` / `custom` /
+        `disabled`），前端据此标「内置 / 自定义 / 已停用」。
+        """
+        from .provider.codebuddy.sanitize import describe_rules
+
+        if provider not in SANITIZE_POLICY_KEYS:
+            return []
+        policy = self.sanitize_policy(provider)
+        return [item.to_dict() for item in describe_rules(policy.rules)]
 
     # ------------------------------------------------------ 热更属性入口
 

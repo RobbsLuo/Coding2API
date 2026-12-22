@@ -270,3 +270,44 @@ def effective_rules(custom: tuple[SanitizeRule, ...] = ()) -> tuple[SanitizeRule
         # else: target is None 的 replace 规则 = 停用该内置规则
     merged.extend(overrides.values())
     return tuple(merged)
+
+
+@dataclass(frozen=True, slots=True)
+class EffectiveRule:
+    """一条生效规则 + 它的来源，供管理台逐行展示（issue #327 第二档）。
+
+    `origin`：
+    - `builtin`：内置规则原样生效；
+    - `overridden`：内置规则被自定义条目就地覆盖（改写值或改成摘段）；
+    - `custom`：自定义追加的新规则。
+    `disabled` 的条目**不在生效表里**（前端单独列出，标「已停用」）。
+    """
+
+    rule: SanitizeRule
+    origin: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**_rule_to_dict(self.rule), "origin": self.origin}
+
+
+def describe_rules(custom: tuple[SanitizeRule, ...] = ()) -> list[EffectiveRule]:
+    """生效表 + 来源标注；停用的内置规则也列出来（`origin="disabled"`）。
+
+    与 `effective_rules` 的区别：那个只返回真正生效的规则（出站路径用），
+    这里额外保留「被停用的内置规则」——管理台要让运维看见「它被我关了」，
+    而不是从列表里凭空消失。
+    """
+    overrides = {rule.source: rule for rule in custom}
+    described: list[EffectiveRule] = []
+    for rule in BUILTIN_RULES:
+        override = overrides.pop(rule.source, None)
+        if override is None:
+            described.append(EffectiveRule(rule=rule, origin="builtin"))
+        elif override.action == "strip_paragraph" or override.target is not None:
+            described.append(EffectiveRule(rule=override, origin="overridden"))
+        else:
+            # 停用：生效表里没有它，但列表要能看见「内置规则 X 已停用」
+            described.append(EffectiveRule(rule=rule, origin="disabled"))
+    described.extend(EffectiveRule(rule=rule, origin="custom")
+                     for rule in overrides.values())
+    return described

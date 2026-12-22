@@ -5,7 +5,7 @@ import { useSettingsProviders } from "../api/hooks";
 import { useQueryClient } from "../api/hooks";
 import { adminKey } from "../api/hooks";
 import { providerLabel } from "../api/providers";
-import type { ProviderPage, ProviderSetting, ProviderStartupItem } from "../api/types";
+import type { ProviderPage, ProviderSetting, ProviderStartupItem, SanitizeRuleRow } from "../api/types";
 import { errorText } from "../lib/errors";
 import { Badge, Button, EmptyState, Field, Input, Notice, QueryErrorState, Select, Tabs, Textarea } from "../ui";
 import { PageSkeleton } from "./PageSkeleton";
@@ -147,6 +147,63 @@ function ProviderStartupRow({ item }: { item: ProviderStartupItem }) {
         {item.configured ? tr("已配置") : tr("未配置")}
       </Badge>
     </li>
+  );
+}
+
+/** 一条生效规则的「改写为」列：剥离 / 停用 / 整段摘除 / 占位符 / 具体改写值。 */
+export function ruleTargetText(row: SanitizeRuleRow): string {
+  if (row.origin === "disabled") return tr("（已停用，原句透传）");
+  if (row.action === "strip_paragraph") {
+    return row.match
+      ? tr("（整段摘除：需同现「{0}」）", [row.match])
+      : tr("（整段摘除）");
+  }
+  if (row.to === "") return tr("（剥离为空串）");
+  if (row.to === null || row.to === undefined) return tr("（占位符）");
+  return row.to;
+}
+
+/** 来源徽标：内置 / 自定义 / 已停用 / 覆盖内置。 */
+function RuleOriginBadge({ origin }: { origin: SanitizeRuleRow["origin"] }) {
+  if (origin === "custom") return <Badge tone="accent">{tr("自定义")}</Badge>;
+  if (origin === "disabled") return <Badge tone="muted">{tr("已停用")}</Badge>;
+  if (origin === "overridden") return <Badge tone="warn">{tr("覆盖内置")}</Badge>;
+  return <Badge tone="muted">{tr("内置")}</Badge>;
+}
+
+/**
+ * 「指纹清洗」区块（issue #327 第二档）：逐条展示生效规则 + 来源标注。
+ *
+ * 规则本身的编辑仍在下面那个 JSON textarea 里（一次保存整份策略，避免
+ * 逐条 PUT 的并发覆盖）。这里只做**可读的现状视图**：让运维一眼看到
+ * 「内置了什么、我改了什么、哪些被我停了」，不必读 JSON。
+ */
+function SanitizeRulesPanel({ rows }: { rows: SanitizeRuleRow[] }) {
+  if (rows.length === 0) return null;
+  return (
+    <div className="mt-5" data-testid="provider-sanitize-rules">
+      <h4 className="border-b border-border/70 pb-1 text-xs font-semibold tracking-wide text-muted-foreground">
+        {tr("指纹清洗规则（生效中）")}
+      </h4>
+      <p className="mt-1 text-xs text-muted-foreground">
+        {tr("内置规则始终生效；在下方「指纹清洗规则」里追加/覆盖/停用，保存后下一请求即生效。")}
+      </p>
+      <ul className="mt-1">
+        {rows.map((row) => (
+          <li
+            key={row.from}
+            className="flex flex-wrap items-start justify-between gap-2 border-b border-border py-2 last:border-b-0"
+            data-testid={`sanitize-rule-${row.from}`}
+          >
+            <code className="min-w-0 flex-1 break-all text-xs">{row.from}</code>
+            <span className="text-xs text-muted-foreground" data-testid="sanitize-rule-target">
+              {ruleTargetText(row)}
+            </span>
+            <RuleOriginBadge origin={row.origin} />
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -357,6 +414,10 @@ export function ProviderSettingsPanel({
           <p className="text-xs text-muted-foreground" data-testid="no-provider-settings-rows">
             {tr("这里没有配置项。")}
           </p>
+        )}
+
+        {page.sanitize_rules?.length > 0 && (
+          <SanitizeRulesPanel rows={page.sanitize_rules} />
         )}
 
         {page.startup.length > 0 && (
