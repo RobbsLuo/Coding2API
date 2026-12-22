@@ -402,3 +402,27 @@ def test_translator_error_event_emits_error_frame():
     payload = json.loads(frames[0].decode().removeprefix("data: ").strip())
     assert payload["error"]["code"] == 1005
     assert payload["error"]["message"] == "no quota"
+
+
+@pytest.mark.asyncio
+async def test_with_keepalive_emits_ping_when_timer_and_frame_ready_together():
+    """定时器与上游帧**同时**就绪时不能吞掉心跳（CI 偶发失败的竞态）。
+
+    构造：上游恰好在 interval 到期的同一次事件循环迭代里就绪（先睡满
+    interval 再 yield），模拟 CI 上的调度不齐。旧实现先 yield 帧、下轮
+    重新取帧，心跳丢失；新实现先发心跳再出帧。
+    """
+    from src.api.streaming import with_keepalive
+
+    ping = b'event: ping\ndata: {"type": "ping"}\n\n'
+
+    async def exactly_one_interval():
+        # 两个协程在同一时刻就绪：sleep(interval) 与定时器 tick 同批完成
+        await asyncio.sleep(0.02)
+        yield b"data: x\n\n"
+
+    frames = [f async for f in with_keepalive(exactly_one_interval(),
+                                              interval=0.02,
+                                              keepalive_frame=ping)]
+    assert ping in frames, f"心跳被吞：{frames!r}"
+    assert frames[-1] == b"data: x\n\n"

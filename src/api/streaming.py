@@ -61,18 +61,23 @@ async def with_keepalive(frames: AsyncIterator[bytes],
             ticker = asyncio.ensure_future(asyncio.sleep(interval))
             done, _ = await asyncio.wait({pending, ticker},
                                          return_when=asyncio.FIRST_COMPLETED)
-            if pending in done:
+            pending_ready = pending in done
+            ticker_ready = ticker in done
+            # 两个任务同时就绪时**先发心跳、再处理就绪的帧**：心跳这一拍已过期
+            # （上游憋满了整个 interval），丢弃它会让客户端在这段静默里误判超时。
+            # 顺序反过来（先 yield 帧，下轮 pending=None 重新取帧）会在「等满
+            # interval 后帧恰好就绪」时把心跳吞掉——`test_endpoint_stream_keepalive`
+            # 在 CI 上偶发失败就是这个竞态。
+            if ticker_ready:
                 ticker.cancel()
+                yield keepalive_frame
+            if pending_ready:
                 try:
                     frame = pending.result()
                 except StopAsyncIteration:
                     return
                 pending = None
                 yield frame
-                continue
-            # 定时器先到：上游暂无输出 → 发心跳，保留 pending 继续等
-            ticker.cancel()
-            yield keepalive_frame
     finally:
         # 客户端断开 / 生成器关闭：清掉在途任务，避免 "Task was destroyed"。
         # cancel() 只是「请求取消」，必须 await 到任务真正结束再退出——否则
