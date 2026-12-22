@@ -175,11 +175,3 @@ The user may also invoke a skill directly. When that happens, its instructions a
 Today's date: Sun Oct 25 2026
 
 Here is some useful information about the environment you are running in:
-<env>
-  Working directory: /tmp/opencode/fhome
-  Workspace root folder: /tmp/opencode/fhome
-  Is directory a git repo: no
-  Platform: linux
-  Prefer /tmp/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.
-</env>
-When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session_move` and make the worktree the session's working directory.

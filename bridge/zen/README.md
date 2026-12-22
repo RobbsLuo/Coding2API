@@ -24,6 +24,12 @@ coding2api 的 zen **免费档**出站通道。Python 进程只把 OpenAI 形状
 - `stream: true`
 - system 首条以 `You are an AI agent running in OpenCode` 开头（完整文本见
   `agent-preamble.txt`，逐字对齐官方 CLI）
+- system 末尾带 `<env>` 块：块内 **4 行**（`Working directory` /
+  `Workspace root folder` / `Is directory a git repo` / `Platform`），
+  `Prefer …` 提示行必须在 `</env>` **之后**。块由侧车按 `ZEN_AGENT_CWD` /
+  `ZEN_AGENT_PLATFORM` 现生成，**不要写进 preamble 文件**（2026-12-22 实测：
+  块内塞提示行、或写死 `/tmp/opencode/fhome` + `linux`，上游回
+  `429 FreeUsageLimitError`；它和额度无关，换出口 IP 救不了）
 - `tools` 同时含 `bash` / `glob` / `grep` / `read`
 - `x-opencode-session` = `ses_` + 12 位时间 hex + 14 位 base62
 - `x-opencode-session` / `x-opencode-session-id` / `x-session-affinity` /
@@ -46,7 +52,9 @@ coding2api 的 zen **免费档**出站通道。Python 进程只把 OpenAI 形状
 | `ZEN_BRIDGE_HOST` | `127.0.0.1` | 监听地址，**不要**改成 `0.0.0.0` |
 | `ZEN_BRIDGE_UA` | `opencode/latest/2.1.4/cli` | 门禁 UA |
 | `ZEN_BRIDGE_TOOLS` | `bash,glob,grep,read` | 门禁工具名（逗号分隔） |
-| `ZEN_AGENT_PREAMBLE_PATH` | 同目录 `agent-preamble.txt` | 自定义 preamble 文件 |
+| `ZEN_AGENT_PREAMBLE_PATH` | 同目录 `agent-preamble.txt` | 自定义 preamble 文件（**只放正文**，`<env>` 块由侧车现生成） |
+| `ZEN_AGENT_CWD` | `/` | `<env>` 块里的 `Working directory` / `Workspace root folder` |
+| `ZEN_AGENT_PLATFORM` | `process.platform` | `<env>` 块里的 `Platform` |
 | `ZEN_UPSTREAM_CHAT` | `https://opencode.ai/inference/openai/v1/chat/completions` | 上游对话 |
 | `ZEN_UPSTREAM_MODELS` | `https://opencode.ai/inference/v1/models` | 上游清单 |
 | `ZEN_BRIDGE_PASSTHROUGH_KEY` | 未设 | `=1` 时把入站 `Bearer <key>` 透传上游（仅付费档需要，默认关） |

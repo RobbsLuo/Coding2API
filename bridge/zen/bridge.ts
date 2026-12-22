@@ -35,7 +35,57 @@
 
 const PREAMBLE_PATH = process.env.ZEN_AGENT_PREAMBLE_PATH
   || new URL("./agent-preamble.txt", import.meta.url).pathname;
-const PREAMBLE = await Bun.file(PREAMBLE_PATH).text().catch(() => "");
+const PREAMBLE_FILE = await Bun.file(PREAMBLE_PATH).text().catch(() => "");
+
+/**
+ * `<env>` 块：cwd / 平台是**运行期事实**，必须现生成，不能写死在 preamble 文件里。
+ *
+ * 上游会校验这个块，缺块或形态不对都回 `429 FreeUsageLimitError`——它与额度
+ * 无关，换出口 IP 也救不了（2026-12-22 实测：同一 IP 同一请求，去掉块 429、
+ * 带正确块 200）。官方 CLI 的形态是块内**只有 4 行**，`Prefer …` 提示行在
+ * `</env>` **之后**；写进块内会被判伪造。
+ *
+ * `ZEN_AGENT_CWD` 默认 `/` 而不是 `process.cwd()`：容器内 cwd 是 `/app`，而实测
+ * `/app` + linux 被拒、`/` + linux 通过（同机同时刻对照），故不拿 cwd 当默认值。
+ */
+const ENV_CWD = process.env.ZEN_AGENT_CWD || "/";
+const ENV_PLATFORM = process.env.ZEN_AGENT_PLATFORM || process.platform;
+const ENV_BLOCK = [
+  "<env>",
+  `  Working directory: ${ENV_CWD}`,
+  `  Workspace root folder: ${ENV_CWD}`,
+  "  Is directory a git repo: no",
+  `  Platform: ${ENV_PLATFORM}`,
+  "</env>",
+  `Prefer ${ENV_CWD} over generic system temporary directories such as /tmp;`
+    + " it is pre-created and approved for external access.",
+  "When you create a worktree outside the current working directory and intend"
+    + " to use it as your primary working directory, consider using `execute` to"
+    + " call `tools.opencode.session.move` and make the worktree the session's"
+    + " working directory.",
+].join("\n");
+
+/**
+ * 剥掉正文里自带的 `<env>` 块，以及紧随其后的 `Prefer …` / `When you create
+ * a worktree …` 两行（官方 CLI 的尾注位置，跟着块一起换新值）。
+ *
+ * 老 preamble 文件把 cwd 写死成 `/tmp/opencode/fhome` + `Platform: linux`，
+ * 在容器里是假值；上游按真实形态校验，假值直接 429。这里统一剥掉再拼现生成的
+ * 块——自定义 `ZEN_AGENT_PREAMBLE_PATH` 同样处理，免得有人改回硬编码。
+ */
+function stripEnvBlock(text: string): string {
+  const start = text.indexOf("<env>");
+  if (start < 0) return text.trimEnd();
+  const close = text.indexOf("</env>", start);
+  if (close < 0) return text.slice(0, start).trimEnd();
+  const tail = text.slice(close + "</env>".length)
+    .replace(/^\s*Prefer [^\n]*\n?/, "")
+    .replace(/^\s*When you create a worktree[^\n]*\n?/, "");
+  return `${text.slice(0, start)}${tail}`.trimEnd();
+}
+
+const PREAMBLE = [stripEnvBlock(PREAMBLE_FILE), ENV_BLOCK]
+  .filter(Boolean).join("\n\n");
 
 const UPSTREAM_CHAT = process.env.ZEN_UPSTREAM_CHAT
   || "https://opencode.ai/inference/openai/v1/chat/completions";
@@ -77,6 +127,18 @@ function stripShallowPreamble(text: string): string {
   if (text.startsWith(PREAMBLE_FINGERPRINT)) return text; // 已经是完整的
   const idx = text.indexOf("\n\n");
   return idx >= 0 ? text.slice(idx + 2).trimStart() : "";
+}
+
+/**
+ * 已带完整 preamble 的正文：把其中的 `<env>` 块换成现生成的。
+ *
+ * 调用方（如上游就是官方 CLI）可能自带一份 preamble，其中的 cwd / 平台是
+ * **它那边**的事实；直接透传会让上游看到与本次请求不符的形态。这里只替换
+ * 块本身，正文其余部分一字不动。
+ */
+function normalizeEnvBlock(text: string): string {
+  if (!text.includes("<env>")) return `${text}\n\n${ENV_BLOCK}`;
+  return `${stripEnvBlock(text)}\n\n${ENV_BLOCK}`;
 }
 
 const SESSION_ALPHABET =
@@ -182,8 +244,14 @@ function shapeRequest(raw: any): any {
     messages[systemIndex] = {
       ...messages[systemIndex],
       content: hasPreamble(existing)
-        ? existing
-        : (existing ? `${PREAMBLE}\n\n${existing}` : PREAMBLE),
+        ? normalizeEnvBlock(existing)
+        // 自带 preamble 的正文走 normalizeEnvBlock；其余正文也要先剥 env 块：
+        // Python 侧 `ZEN_CLIENT_PROFILE=v2` 会自己注入一份 `<env>Working
+        // directory: /</env>`，不剥就会拼出两个块（一个在 PREAMBLE 末尾、
+        // 一个在正文里），上游按第一个校验，白留一份假值。
+        : (existing
+          ? `${PREAMBLE}\n\n${stripEnvBlock(existing)}`
+          : PREAMBLE),
     };
   } else if (PREAMBLE) {
     messages.unshift({ role: "system", content: PREAMBLE });
