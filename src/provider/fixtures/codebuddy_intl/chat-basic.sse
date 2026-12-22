@@ -1,0 +1,4 @@
+data: {"id":"chatcmpl-shape-10","object":"chat.completion.chunk","model":"claude-sonnet-4","choices":[{"index":0,"delta":{"role":"assistant","content":"中国的首都是北京。"},"finish_reason":"stop"}]}
+
+data: [DONE]
+

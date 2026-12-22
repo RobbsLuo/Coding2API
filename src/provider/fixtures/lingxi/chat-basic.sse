@@ -1,0 +1,1 @@
+data: {"code":"Success","doc_id":"doc-placeholder","request_id":"req-placeholder-0001","usage":{"total_tokens":99,"prompt_tokens":2,"completion_tokens":4,"cached_tokens":0,"reasoning_tokens":0},"choices":[{"text":"中国的首都是北京。","reasoning_content":"让我想想","finish_reason":"stop"}]}

@@ -1,4 +1,8 @@
-"""离线回放：三家渠道（qoder / codearts / raccoon）的真实报文样本。
+"""离线回放：内置渠道（qoder / codearts / raccoon / opencode_go / minimax_code 等）的样本。
+
+本轮把 MockTransport 已覆盖的 opencode_go（OpenAI / Anthropic / Gemini 三协议）、
+minimax_code（Anthropic Messages）以及 zen / kilo / lingxi / qwen_code /
+codebuddy_intl 的成功流按既有模板落盘，PENDING 相应收窄。
 
 `src/provider/fixtures/` 长期只有 codebuddy(6) / trae(4)，其余渠道上游一改
 信封形状或把业务码换成字符串形态（`{"code":"11-128"}`，`base.py` 的
@@ -25,8 +29,14 @@ import pytest
 from src.engine.model_resolver import KNOWN_PROVIDERS
 from src.provider.base import ErrKind, EventKind, business_codes
 from src.provider.codearts import events as codearts_events
+from src.provider.kilo import events as kilo_events
+from src.provider.lingxi import events as lingxi_events
+from src.provider.minimax_code import events as minimax_events
+from src.provider.opencode_go import client as go_client
 from src.provider.qoder import events as qoder_events
+from src.provider.qwen_code import events as qwen_code_events
 from src.provider.raccoon import events as raccoon_events
+from src.provider.zen import events as zen_events
 from tests.helpers.paths import PROVIDER_FIXTURES, provider_fixture
 from tests.helpers.sse import parse_frames
 
@@ -39,6 +49,14 @@ ERROR_CASES: dict[str, tuple[tuple[str, ErrKind, str], ...]] = {
                   "InferHub.001001005 参数无效属请求侧错误：判 INVALID 跳过上游"),),
     "raccoon": (("error-rate-limited.json", ErrKind.CONCURRENCY,
                  "429 + user_model_rate_limited 是账号×模型频率窗口，判 CONCURRENCY"),),
+    "opencode_go": (("error-rate-limited.json", ErrKind.SOFT,
+                     "429 限流，短冷却后换号重试"),
+                    ("error-unauth.json", ErrKind.DEAD,
+                     "Go 有真实 API key，401/403 说明 key 废了"),),
+    "minimax_code": (("error-rate-limited.json", ErrKind.SOFT,
+                      "429 限流（约 1 分钟恢复）"),
+                     ("error-unauth.json", ErrKind.DEAD,
+                      "401/403 access token 失效或被收回"),),
 }
 
 #: 三家成功流共同的期望：增量文本与结束原因。
@@ -51,19 +69,8 @@ LEGACY = ("codebuddy", "trae", "gemini_cli")
 
 #: 尚未补样本的渠道 → 待补原因（P2-8 的剩余部分，后续轮次按同一模板补）。
 PENDING: dict[str, str] = {
-    "codebuddy_intl": "与 codebuddy 同一信封形状，直接复用 codebuddy/ 下的样本",
-    "zen": "P2-8 剩余渠道：待真号抓包",
-    "kilo": "P2-8 剩余渠道：待真号抓包",
-    "officeace": "P2-8 剩余渠道：待真号抓包",
-    "lingxi": "P2-8 剩余渠道：待真号抓包",
+    "officeace": "P2-8 剩余渠道：签名控制面/模型网关双域，待真号抓包",
     "copilot": "P2-8 剩余渠道：待真号抓包",
-    "qwen_code": "P2-8 剩余渠道：待真号抓包",
-    # 三协议报文由 `test_opencode_go.py` 的 `httpx.MockTransport` 桩回放；
-    # 静态样本要真号抓 Go 端点，尚未入库。
-    "opencode_go": "P2-8 剩余渠道：三协议已由 MockTransport 覆盖，待真号补静态样本",
-    # Anthropic Messages 流已由 `minimax_code/test_client.py` 的 MockTransport 回放；
-    # 静态样本要真号抓 mavis 端点，尚未入库。
-    "minimax_code": "P2-8 剩余渠道：Anthropic 流已由 MockTransport 覆盖，待真号补样本",
 }
 
 
@@ -99,11 +106,85 @@ def _raccoon_events(text: str) -> list:
     return events
 
 
+def _zen_events(text: str) -> list:
+    """OpenCode Zen 标准 OpenAI 流 → 中立事件（一帧可拆多事件）。"""
+    events: list = []
+    for frame in parse_frames(text):
+        events.extend(zen_events.parse_all_events(frame))
+    return events
+
+
+def _kilo_events(text: str) -> list:
+    """Kilo Gateway OpenAI 流 → 中立事件（思考在 `delta.reasoning`）。"""
+    events: list = []
+    for frame in parse_frames(text):
+        events.extend(kilo_events.parse_all_events(frame))
+    return events
+
+
+def _lingxi_events(text: str) -> list:
+    """WPS 灵犀帧（无 `[DONE]`，收尾靠 finish_reason）→ 中立事件。
+
+    `parse_frame` 收的是**解出来的 dict 负载**而非 `SSEFrame`（上游帧不是
+    OpenAI chunk），这里按 `json.loads(frame.data)` 喂进去。
+    """
+    events: list = []
+    for frame in parse_frames(text):
+        if not frame.data:
+            continue
+        events.extend(lingxi_events.parse_frame(json.loads(frame.data)))
+    return events
+
+
+def _qwen_code_events(text: str) -> list:
+    """Qwen Code 标准 OpenAI 流 → 中立事件。"""
+    events: list = []
+    for frame in parse_frames(text):
+        events.extend(qwen_code_events.parse_events(frame))
+    return events
+
+
+def _minimax_events(text: str) -> list:
+    """MiniMax Code Anthropic Messages 流 → 中立事件。"""
+    parser = minimax_events.new_parser()
+    events: list = []
+    for frame in parse_frames(text):
+        events.extend(parser.parse(frame))
+    return events
+
+
+def _opencode_go_stream(text: str, protocol: str) -> list:
+    """OpenCode Go 某一协议族的 SSE 文本 → 中立事件（与 client 同一分派）。
+
+    Gemini 族不是 SSE 而是裸 JSON 数组，由 `_opencode_go_gemini` 单独处理。
+    """
+    events: list = []
+    for frame in parse_frames(text):
+        events.extend(go_client._parse_events(protocol, frame))
+    return events
+
+
+def _opencode_go_gemini(text: str) -> list:
+    """Gemini 裸 JSON 数组分片 → 中立事件（每个顶层对象一帧）。"""
+    from src.engine.sse import SSEFrame
+
+    events: list = []
+    for item in json.loads(text):
+        frame = SSEFrame(event=None, data=json.dumps(item))
+        events.extend(go_client._parse_events("gemini", frame))
+    return events
+
+
 #: 渠道 → 成功流的解析入口（每个渠道各自的帧形状）。
 STREAMS = {
     "qoder": _qoder_events,
     "codearts": _codearts_events,
     "raccoon": _raccoon_events,
+    "zen": _zen_events,
+    "kilo": _kilo_events,
+    "lingxi": _lingxi_events,
+    "qwen_code": _qwen_code_events,
+    "minimax_code": _minimax_events,
 }
 
 
@@ -302,11 +383,41 @@ def test_every_builtin_provider_is_covered_or_explicitly_pending():
             assert path.stat().st_size > 0, f"{provider}: 样本为空文件 {path.name}"
 
 
-@pytest.mark.parametrize("provider", sorted(STREAMS))
-def test_success_sample_replays_to_text_and_finish(provider: str):
-    name = "chat-basic.sse"
+#: 各渠道成功流样本清单（名称, 解析器调用）。opencode_go 三协议各一份。
+SUCCESS_SAMPLES: dict[str, tuple[tuple[str, tuple[object, ...]], ...]] = {
+    "qoder": (("chat-basic.sse", ()),),
+    "codearts": (("chat-basic.sse", ()),),
+    "raccoon": (("chat-basic.sse", ()),),
+    "zen": (("chat-basic.sse", ()),),
+    "kilo": (("chat-basic.sse", ()),),
+    "lingxi": (("chat-basic.sse", ()),),
+    "qwen_code": (("chat-basic.sse", ()),),
+    "minimax_code": (("chat-basic.sse", ()),),
+    "opencode_go": (("chat-openai.sse", ("openai",)),
+                    ("chat-anthropic.sse", ("anthropic",)),
+                    ("chat-gemini.json", ("gemini",))),
+}
+
+
+def _replay(provider: str, text: str, args: tuple[object, ...]) -> list:
+    if provider == "opencode_go":
+        protocol = args[0]
+        if protocol == "gemini":
+            return _opencode_go_gemini(text)
+        return _opencode_go_stream(text, str(protocol))
+    return STREAMS[provider](text)
+
+
+@pytest.mark.parametrize(
+    ("provider", "name", "args"),
+    [(provider, name, args)
+     for provider, cases in SUCCESS_SAMPLES.items()
+     for name, args in cases],
+)
+def test_success_sample_replays_to_text_and_finish(provider: str, name: str,
+                                                  args: tuple[object, ...]):
     text = provider_fixture(provider, name)
-    events = STREAMS[provider](text)
+    events = _replay(provider, text, args)
     contents = "".join(e.content or "" for e in events if e.kind is EventKind.CONTENT)
     assert contents == EXPECTED_TEXT, f"{provider}/{name}: 增量文本被改坏"
     finishes = [e.finish_reason for e in events if e.kind is EventKind.FINISH]
@@ -330,6 +441,10 @@ def test_error_sample_classifies_as_expected(provider: str, name: str, expected:
         # 业务码是流内字符串形态，与 HTTP 400 路径必须同判。
         kind = codearts_events.classify_error_code(payload["error_code"])
         assert codearts_events.classify_status(400, body) is kind
+    elif provider == "opencode_go":
+        kind = go_client.classify_status(429 if "rate" in name else 401)
+    elif provider == "minimax_code":
+        kind = minimax_events.classify_status(429 if "rate" in name else 401)
     else:
         kind = raccoon_events.classify_status(429, body)
     assert kind is expected, f"{provider}/{name}: 期望 {expected}，实得 {kind}——{reason}"

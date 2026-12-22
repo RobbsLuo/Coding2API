@@ -1,0 +1,6 @@
+data: {"id":"chatcmpl-shape-9","object":"chat.completion.chunk","model":"qwen3-code","choices":[{"index":0,"delta":{"role":"assistant","content":"中国的首都是"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-shape-9","object":"chat.completion.chunk","model":"qwen3-code","choices":[{"index":0,"delta":{"content":"北京。"},"finish_reason":"stop"}]}
+
+data: [DONE]
+
