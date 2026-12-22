@@ -6,7 +6,7 @@ import { useDialogFocus } from "../hooks/useDialogFocus";
 import { Button, Field, Notice, Select } from "../ui";
 import { tr } from "../i18n";
 
-/** 三态值：null=跟随全局，true=显式开，false=显式关。 */
+/** 三态值：null=跟随渠道策略（再回落全局），true=显式开，false=显式关。 */
 export type SanitizeValue = boolean | null;
 
 /** 下拉框字符串 ↔ 三态值（原生 select 的 value 只能是字符串）。 */
@@ -27,8 +27,9 @@ export function sanitizeSelectValue(value: SanitizeValue | undefined): string {
  *
  * 为什么需要它：伪装客户端指纹触发上游 11128 内容风控，但同一池里不同号的
  * 客户端不同——有的需要清洗，有的官方对齐客户端不需要。全局开关只能整池
- * 切换，排障灰度缺一个「只关这个号」的手段。凭证级覆盖优先于全局
- * `CODEBUDDY_SANITIZE_CHANNEL_MARKERS`；选「跟随全局」= 清除覆盖。
+ * 切换，排障灰度缺一个「只关这个号」的手段。凭证级覆盖优先于渠道策略
+ * （`codebuddy_sanitize_policy`）与全局 `CODEBUDDY_SANITIZE_CHANNEL_MARKERS`；
+ * 选「跟随全局」= 清除覆盖。
  */
 export function CredentialSanitizeDialog({
   credential,
@@ -101,7 +102,7 @@ export function CredentialSanitizeDialog({
         <Field
           label={tr("清洗策略")}
           htmlFor="credential-sanitize-input"
-          hint={tr("凭证级设置优先于全局开关 CODEBUDDY_SANITIZE_CHANNEL_MARKERS；选「跟随全局」即清除覆盖。")}
+          hint={tr("凭证级设置优先于渠道配置的指纹清洗策略与全局 CODEBUDDY_SANITIZE_CHANNEL_MARKERS；选「跟随全局」即清除覆盖。")}
         >
           <Select
             id="credential-sanitize-input"

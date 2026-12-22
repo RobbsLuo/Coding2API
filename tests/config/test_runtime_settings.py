@@ -828,9 +828,13 @@ def _scoped_runtime(provider_rows=None) -> tuple[RuntimeSettings, MemoryProvider
 def test_provider_scoped_keys_derived_from_hot_settings():
     from src.runtime_settings import PROVIDER_SCOPED_KEYS
 
-    assert set(PROVIDER_SCOPED_KEYS) == {"raccoon"}
+    assert set(PROVIDER_SCOPED_KEYS) == {"raccoon", "codebuddy", "codebuddy_intl"}
     assert set(PROVIDER_SCOPED_KEYS["raccoon"]) == {
         "raccoon_chat_min_interval", "raccoon_max_concurrency", "raccoon_auto_login"}
+    # 指纹清洗规则表（issue #327）：两站各一份，互不串味
+    assert set(PROVIDER_SCOPED_KEYS["codebuddy"]) == {"codebuddy_sanitize_policy"}
+    assert set(PROVIDER_SCOPED_KEYS["codebuddy_intl"]) == {
+        "codebuddy_intl_sanitize_policy"}
 
 
 def test_checkin_global_keys_are_not_provider_scoped():
@@ -944,3 +948,100 @@ def test_snapshot_global_semantics_unaffected_by_provider_scope():
     row = next(item for item in runtime.snapshot() if item["key"] == "raccoon_max_concurrency")
     # snapshot() 仍是全局语义：渠道覆盖不渗入全局快照
     assert row["value"] == 2 and row["overridden"] is False
+
+
+# ------------------------------------------------ 指纹清洗策略（issue #327）
+
+def test_sanitize_policy_three_layer_priority_and_isolation():
+    """渠道覆盖 > 全局覆盖 > env；两站自定义规则互不串味。"""
+    runtime, store = _scoped_runtime()
+    # env 默认：空策略（只用内置规则表）
+    assert runtime.sanitize_policy("codebuddy").rules == ()
+    # 全局覆盖生效
+    runtime.set("codebuddy_sanitize_policy",
+                '{"rules": [{"from": "GLOBAL-FP", "to": ""}]}')
+    assert [rule.source for rule in runtime.sanitize_policy("codebuddy").rules] == [
+        "GLOBAL-FP"]
+    # 国际站读的是另一个 key：全局国内站覆盖不渗入
+    assert runtime.sanitize_policy("codebuddy_intl").rules == ()
+    # 渠道覆盖压过全局
+    store.rows = {"codebuddy": {
+        "codebuddy_sanitize_policy": '{"enabled": false, "rules": [{"from": "SCOPED-FP"}]}'}}
+    runtime.reload()
+    policy = runtime.sanitize_policy("codebuddy")
+    assert policy.enabled is False
+    assert [rule.source for rule in policy.rules] == ["SCOPED-FP"]
+    # 删掉渠道覆盖回落全局
+    store.rows = {}
+    runtime.reload()
+    assert [rule.source for rule in runtime.sanitize_policy("codebuddy").rules] == [
+        "GLOBAL-FP"]
+
+
+def test_sanitize_policy_rejects_unknown_provider():
+    runtime, _store = _scoped_runtime()
+    with pytest.raises(InvalidSetting):
+        runtime.sanitize_policy("raccoon")
+
+
+def test_sanitize_policy_survives_invalid_db_row(caplog):
+    """手改库写坏一行：读路径记日志并回落空策略，不让坏行拖垮每个请求。"""
+    runtime, _store = _scoped_runtime({"codebuddy": {
+        "codebuddy_sanitize_policy": "{not json"}})
+    assert runtime.sanitize_policy("codebuddy").rules == ()
+    assert any("codebuddy_sanitize_policy" in record.getMessage()
+               for record in caplog.records)
+
+
+def test_set_scoped_rejects_invalid_sanitize_policy_before_persisting():
+    """写入期校验：坏规则拒在落库前，库与生效值都不变。"""
+    runtime, store = _scoped_runtime()
+    with pytest.raises(InvalidSetting, match="codebuddy_sanitize_policy 非法"):
+        runtime.set_scoped("codebuddy", "codebuddy_sanitize_policy",
+                           '{"rules": [{"from": "a", "to": "a"}]}')
+    assert store.set_calls == []
+    assert runtime.sanitize_policy("codebuddy").rules == ()
+
+
+def test_set_scoped_normalizes_sanitize_policy_text():
+    """落库文本是规范形式（紧凑、省略默认值）：格式差异不会反复覆盖。"""
+    runtime, store = _scoped_runtime()
+    runtime.set_scoped(
+        "codebuddy", "codebuddy_sanitize_policy",
+        '{ "rules": [ { "from": "FP" } ] }', now=100)
+    assert store.set_calls == [
+        ("codebuddy", "codebuddy_sanitize_policy", '{"rules":[{"from":"FP"}]}', 100)]
+    assert runtime.sanitize_policy("codebuddy").rules[0].source == "FP"
+
+
+def test_sanitize_policy_snapshot_exposes_raw_json():
+    """渠道页快照下发规范 JSON 文本，前端用 textarea 编辑。"""
+    runtime, _store = _scoped_runtime({"codebuddy": {
+        "codebuddy_sanitize_policy": '{"enabled":true}'}})
+    row = next(item for item in runtime.snapshot_provider("codebuddy")
+               if item["key"] == "codebuddy_sanitize_policy")
+    assert row["value"] == '{"enabled":true}'
+    assert row["kind"] == "str"
+    assert row["env_name"] == "CODEBUDDY_SANITIZE_POLICY"
+
+
+def test_codebuddy_sanitize_enabled_follows_env_default():
+    """全局默认开关走 `Settings`（env 注入，非热更项）。"""
+    runtime, _store = _scoped_runtime()
+    assert runtime.codebuddy_sanitize_enabled is True
+    runtime_off = RuntimeSettings(_base(CODEBUDDY_SANITIZE_CHANNEL_MARKERS="false"),
+                                  MemoryStore())
+    assert runtime_off.codebuddy_sanitize_enabled is False
+
+
+def test_sanitize_policy_reparses_bad_row_injected_after_reload(caplog):
+    """热更路径的兜底：绕过 reload 写入的非法值（多进程 / 手改内存）也要兜住。
+
+    `reload` 已过滤坏行，这里是第二道防线——否则一个坏值会让每个 CodeBuddy
+    请求都抛异常，而不是降级成「只用内置规则」。
+    """
+    runtime, _store = _scoped_runtime()
+    runtime._provider_overrides[("codebuddy", "codebuddy_sanitize_policy")] = "{bad"
+    assert runtime.sanitize_policy("codebuddy").rules == ()
+    assert any("codebuddy_sanitize_policy" in record.getMessage()
+               for record in caplog.records)

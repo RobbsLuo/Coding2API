@@ -283,9 +283,9 @@ async def test_stream_chat_credential_sanitize_three_state_priority(monkeypatch)
     calls: list[dict] = []
     original = sanitize_channel_markers
 
-    def spy(body: dict) -> int:
+    def spy(body: dict, rules=None) -> int:
         calls.append(body)
-        return original(body)
+        return original(body, rules)
 
     monkeypatch.setattr(
         "src.provider.codebuddy.client.sanitize_channel_markers", spy)

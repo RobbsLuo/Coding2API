@@ -194,8 +194,8 @@ export const TEXT_EN: Record<string, string> = {
   "指纹清洗已设为：关。": "Fingerprint sanitize turned off.",
   "指纹清洗保存失败": "Failed to save fingerprint sanitize",
   "清洗策略": "Sanitize policy",
-  "凭证级设置优先于全局开关 CODEBUDDY_SANITIZE_CHANNEL_MARKERS；选「跟随全局」即清除覆盖。":
-    "Credential-level setting overrides the global CODEBUDDY_SANITIZE_CHANNEL_MARKERS switch; choosing Follow global clears the override.",
+  "凭证级设置优先于渠道配置的指纹清洗策略与全局 CODEBUDDY_SANITIZE_CHANNEL_MARKERS；选「跟随全局」即清除覆盖。":
+    "Credential-level setting overrides the provider fingerprint policy and the global CODEBUDDY_SANITIZE_CHANNEL_MARKERS switch; choosing Follow global clears the override.",
   "跟随全局（默认）": "Follow global (default)",
   "开：强制清洗": "On: always sanitize",
   "关：跳过清洗": "Off: skip sanitize",

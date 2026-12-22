@@ -749,14 +749,17 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
         "codebuddy": CodeBuddyProvider(
             client=CodeBuddyClient(
                 endpoint=_codebuddy_endpoint(config),
-                sanitize_markers=config.codebuddy_sanitize_channel_markers,
+                sanitize_markers=lambda: runtime.codebuddy_sanitize_enabled,
+                # 渠道级清洗策略（issue #327）：规则表与开关都可热更，下一请求生效
+                sanitize_policy=lambda: runtime.sanitize_policy("codebuddy"),
                 cli_version=config.codebuddy_cli_version,
                 proxy=proxies.get("codebuddy"),
             ), pacer=chat_pacer),
         "codebuddy_intl": CodeBuddyIntlProvider(
             client=CodeBuddyClient(
                 endpoint=_codebuddy_intl_endpoint(config),
-                sanitize_markers=config.codebuddy_sanitize_channel_markers,
+                sanitize_markers=lambda: runtime.codebuddy_sanitize_enabled,
+                sanitize_policy=lambda: runtime.sanitize_policy("codebuddy_intl"),
                 # 国际站网关硬性要求首条 system（实测 400/11128），国内站无此要求
                 require_leading_system=True,
                 proxy=proxies.get("codebuddy_intl"),

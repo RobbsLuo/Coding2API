@@ -563,6 +563,11 @@ class Settings(BaseSettings):
     # 官方客户端」指纹串时替换为占位符（客户端会话历史不受影响）。该拦截
     # 与凭证无关、换号无效，会话一旦带入指纹将持续 11128；false 关闭
     codebuddy_sanitize_channel_markers: bool = True
+    # 指纹清洗规则表（issue #327）：JSON 文本，`{"enabled": …, "rules": [...]}`。
+    # 这里是 env 种子默认值（空 = 只用内置规则表）；管理台「渠道配置」页的
+    # 渠道覆盖优先于此。两站各一份——上游风控扩库节奏不同，需要分别灰度。
+    codebuddy_sanitize_policy: str = ""
+    codebuddy_intl_sanitize_policy: str = ""
     # 模型列表黑名单（fnmatch glob，逗号分隔）：滤掉非用户模型与老模型，
     # 只影响 /v1/models 与 playground 列表，直连指定不受影响。
     # 模式按**归一后的对外写法**匹配（见 api/model_merge.py::_block_names）：原代号、

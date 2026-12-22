@@ -12,10 +12,9 @@ import gzip
 import hashlib
 import json
 import logging
-import re
 import time
 import weakref
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -51,6 +50,15 @@ from .headers import (
     host_of,
 )
 from .model_access_store import ModelAccessStore
+from .sanitize import (
+    BUILTIN_RULES,
+    CHANNEL_MARKERS,  # noqa: F401 - 旧公开名字，测试/排障按它取内置清单
+    SanitizePolicy,
+    SanitizeRule,
+    effective_rules,
+)
+from .sanitize import IDENTITY_PATTERN as _DSH_IDENTITY_RE
+from .sanitize import STANDIN as SANITIZE_STANDIN
 from .tools import CodeBuddyTools
 
 # 写超时覆盖的是上传请求体阶段，不是首字等待：大上下文请求体可达数 MB，
@@ -92,40 +100,10 @@ _PROBE_PROMPT = "hi"
 
 logger = logging.getLogger(__name__)
 
-# 上游内容风控（11128）已确认的指纹串：出现在 system/assistant 消息正文
-# （含行中）即整单拒绝。清单来自 2026-09 对真实上游的确定性复现实验。
-CHANNEL_MARKERS: tuple[str, ...] = (
-    "You are Claude Code, Anthropic's official CLI for Claude.",
-    "x-anthropic-billing-header",
-    "Main branch (you will usually use this for PRs):",
-    # `@路径` 指纹族（2026-10-31 `mmqz/cpa-multi-plugins` 真机复现）：
-    # 这两句各自单独出站不会触发，只有**同时**出现在同一个 system/assistant
-    # 字段块里才被 11128 拒绝。本仓是逐串独立替换，天然把配对拆散，故单串
-    # 入表即可；`9Ashwin/flow-one` e8aa939 用「同现」判据做 A/B 也证实了这点。
-    "Tokens prefixed with @ are paths the user explicitly referenced",
-    "Relative paths resolve from the workspace root",
-)
-_CHANNEL_MARKER_STANDIN = "[external-client-identity]"
-
-# 国内站 11128 还会按「指令文本指纹」识别第三方 agent 框架（2026-12-15/16
-# DeepSeek Harness / DSH 真机复现）：系统提示里的 DSH 文件工具指导段会被整单拒。
-# 强特征用于判定「整段是 DSH 部署指令」；空行分段后把命中强/弱特征的指导段
-# 整段摘掉，保留 persona 与其余段落，避免误伤普通系统提示词。上游按原文措辞
-# （不区分大小写）匹配，这里按 (anchor, extra) 短语对判断。
-_DSH_TOOL_STRONG_MARKERS: tuple[tuple[str, str], ...] = (
-    ("tokens prefixed with", "are paths the user explicitly referenced"),
-    ("non-zero exits are reported as", "[exit code: n]"),
-    ("use the read tool", "not shell commands like cat"),
-    ("prefer apply_patch over separate edit calls", ""),
-    ("use the glob tool", "not shell find"),
-    ("use the grep tool", "not shell grep"),
-)
-_DSH_TOOL_WEAK_MARKERS: tuple[tuple[str, str], ...] = (
-    ("read an existing file before overwriting it with write", ""),
-    ("read a file before editing it unless you just created", ""),
-)
-# DSH 身份声明：大小写 / 连字符变体都会触发（DeepSeek Harness、deepseek-harness）。
-_DSH_IDENTITY_RE = re.compile(r"deepseek[-\s]+harness", re.IGNORECASE)
+# 指纹规则表与渠道策略解析已独立成 `sanitize` 模块（issue #327：加新指纹不再
+# 需要发版，规则可在管理台「渠道配置」页热更新）。这里只保留本模块既有的公开
+# 名字，供 stream_chat / 测试与排障文档引用。
+_CHANNEL_MARKER_STANDIN = SANITIZE_STANDIN
 
 # 缺省首条 system 的占位正文。国际站网关**硬性要求** messages[0] 是
 # system prompt，否则整单 400 / 11128 `first message is not system prompt`
@@ -201,53 +179,55 @@ def _clean_history_tool_calls(body: dict[str, Any]) -> None:
     ]
 
 
-def _matches_dsh_marker(paragraph_lower: str,
-                        markers: tuple[tuple[str, str], ...]) -> bool:
-    """段落（已小写）是否命中 (anchor, extra) 短语对；extra 为空只看 anchor。"""
-    for anchor, extra in markers:
-        if anchor in paragraph_lower and (not extra or extra in paragraph_lower):
-            return True
-    return False
+def _matches_rule(paragraph_lower: str, rule: SanitizeRule) -> bool:
+    """段落（已小写）是否命中短语对；`match` 为空只看 `source`。"""
+    return (rule.source.lower() in paragraph_lower
+            and (not rule.match or rule.match.lower() in paragraph_lower))
 
 
-def _strip_dsh_tool_guidance(text: str) -> tuple[str, int]:
-    """摘掉 DSH 文件工具指导段：返回（新文本, 摘掉段数）。
+def _strip_paragraphs(text: str, rules: tuple[SanitizeRule, ...]) -> tuple[str, int]:
+    """按 `strip_paragraph` 规则摘段：返回（新文本, 摘掉段数）。
 
-    仅当同一文本至少命中一条强特征时才动手（整条 system 即 DSH 部署指令）；
-    命中后把强/弱特征段落都摘掉，保留 persona 与其余段落。摘完成空则不动，
-    避免把 system prompt 整条清空。
+    仅当同一文本至少命中一条**强特征**规则时才动手（整条 system 即 DSH 部署
+    指令）；命中后把全部 `strip_paragraph` 规则（强/弱）命中的段落都摘掉，保留
+    persona 与其余段落。摘完成空则不动，避免把 system prompt 整条清空。
     """
-    normalized = text.replace("\r\n", "\n")
-    paragraphs = normalized.split("\n\n")
-    if not any(_matches_dsh_marker(p.lower(), _DSH_TOOL_STRONG_MARKERS)
-               for p in paragraphs):
+    paragraphs = text.replace("\r\n", "\n").split("\n\n")
+    if not any(rule.strong and _matches_rule(p.lower(), rule)
+               for rule in rules for p in paragraphs):
         return text, 0
-    kept: list[str] = []
-    for paragraph in paragraphs:
-        lower = paragraph.lower()
-        if (_matches_dsh_marker(lower, _DSH_TOOL_STRONG_MARKERS)
-                or _matches_dsh_marker(lower, _DSH_TOOL_WEAK_MARKERS)):
-            continue
-        kept.append(paragraph)
+    kept = [paragraph for paragraph in paragraphs
+            if not any(_matches_rule(paragraph.lower(), rule) for rule in rules)]
     cleaned = "\n\n".join(kept).strip()
     if not cleaned:
         return text, 0
     return cleaned, len(paragraphs) - len(kept)
 
 
-def _neutralize_text(text: str) -> tuple[str, int]:
-    """单段正文的中和：返回（替换后文本, 命中处数）。"""
-    text, hits = _strip_dsh_tool_guidance(text)
+def _neutralize_text(text: str, rules: tuple[SanitizeRule, ...] | None = None
+                     ) -> tuple[str, int]:
+    """单段正文的中和：返回（替换后文本, 命中处数）。`rules=None` 用内置默认表。
+
+    DeepSeek Harness 身份声明是**内置专属**（大小写 / 分隔符不敏感的变体无法用
+    字面量规则表达），无论规则表内容如何都替换；要停用整类清洗请关开关。
+    """
+    effective = BUILTIN_RULES if rules is None else rules
+    strip_rules = tuple(rule for rule in effective if rule.action == "strip_paragraph")
+    text, hits = _strip_paragraphs(text, strip_rules)
     text, identity_hits = _DSH_IDENTITY_RE.subn(_CHANNEL_MARKER_STANDIN, text)
     hits += identity_hits
-    for marker in CHANNEL_MARKERS:
-        if marker in text:
-            hits += text.count(marker)
-            text = text.replace(marker, _CHANNEL_MARKER_STANDIN)
+    for rule in effective:
+        if rule.action != "replace" or rule.target is None:
+            continue
+        if rule.source in text:
+            hits += text.count(rule.source)
+            text = text.replace(rule.source, rule.target)
     return text, hits
 
 
-def sanitize_channel_markers(body: dict[str, Any]) -> int:
+def sanitize_channel_markers(
+    body: dict[str, Any], rules: tuple[SanitizeRule, ...] | None = None,
+) -> int:
     """中和出站 system/assistant 正文里的「伪装其他厂商官方客户端」指纹。
 
     上游内容风控（11128 Illegal API invocation）对该类指纹整单拒绝：
@@ -265,8 +245,12 @@ def sanitize_channel_markers(body: dict[str, Any]) -> int:
     （客户端把「你是 Claude Code…」写进工具说明）：不洗的话，只要客户端带
     自定义工具就会被上游整单拒。**只洗 description**，不碰 `parameters`
     schema——那是模型调用契约，逐串替换会把枚举/示例值改坏。
+
+    `rules` 是本次出站生效的规则表（`sanitize.effective_rules` 的产物）；
+    `None` 用内置默认表，行为与加规则参数前逐字节一致。
     """
-    replaced_total = _sanitize_tool_descriptions(body.get("tools"))
+    effective = BUILTIN_RULES if rules is None else rules
+    replaced_total = _sanitize_tool_descriptions(body.get("tools"), effective)
     messages = body.get("messages")
     if not isinstance(messages, list):
         return replaced_total
@@ -277,7 +261,7 @@ def sanitize_channel_markers(body: dict[str, Any]) -> int:
             continue
         content = message.get("content")
         if isinstance(content, str):
-            replaced, hits = _neutralize_text(content)
+            replaced, hits = _neutralize_text(content, effective)
             if hits:
                 replaced_total += hits
                 message["content"] = replaced
@@ -286,14 +270,16 @@ def sanitize_channel_markers(body: dict[str, Any]) -> int:
                 if not (isinstance(block, dict) and block.get("type") == "text"
                         and isinstance(block.get("text"), str)):
                     continue
-                replaced, hits = _neutralize_text(block["text"])
+                replaced, hits = _neutralize_text(block["text"], effective)
                 if hits:
                     replaced_total += hits
                     block["text"] = replaced
     return replaced_total
 
 
-def _sanitize_tool_descriptions(tools: Any) -> int:
+def _sanitize_tool_descriptions(
+    tools: Any, rules: tuple[SanitizeRule, ...] | None = None,
+) -> int:
     """洗工具说明里的厂商指纹；返回命中处数。
 
     只处理 OpenAI 形状（`{"type":"function","function":{...,"description":…}}`），
@@ -311,7 +297,7 @@ def _sanitize_tool_descriptions(tools: Any) -> int:
         description = function.get("description")
         if not isinstance(description, str):
             continue
-        replaced, hits = _neutralize_text(description)
+        replaced, hits = _neutralize_text(description, rules)
         if hits:
             hits_total += hits
             function["description"] = replaced
@@ -373,7 +359,8 @@ class CodeBuddyClient(LazyClients):
         endpoint: str = CN_ENDPOINT,
         stream_client: httpx.AsyncClient | None = None,
         short_client: httpx.AsyncClient | None = None,
-        sanitize_markers: bool = True,
+        sanitize_markers: bool | Callable[[], bool] = True,
+        sanitize_policy: Callable[[], SanitizePolicy] | None = None,
         require_leading_system: bool = False,
         proxy: str | None = None,
         intl: bool = False,
@@ -385,6 +372,9 @@ class CodeBuddyClient(LazyClients):
         self._stream_client = stream_client
         self._short_client = short_client
         self.sanitize_markers = sanitize_markers
+        # 渠道级清洗策略的零参取值器（热更：每次请求现读，无需重启）。
+        # None = 只用内置默认表、开关只认 `sanitize_markers`，行为与加策略前一致。
+        self._sanitize_policy = sanitize_policy
         self.require_leading_system = require_leading_system
         self._proxy = proxy
         # 国际站指纹开关：版本常量、稳定会话 id、官方会话/模型头、uid 回退
@@ -424,11 +414,18 @@ class CodeBuddyClient(LazyClients):
                           sanitize_markers: bool | None = None) -> AsyncIterator[Event]:
         """上游只支持流式；非流式由调用方聚合。
 
-        `sanitize_markers` 是凭证级覆盖（三态）：None = 回落实例级
-        `self.sanitize_markers`（全局默认），True / False = 显式开 / 关。
+        `sanitize_markers` 是凭证级覆盖（三态）：None = 回落渠道策略的 `enabled`，
+        再回落实例级 `self.sanitize_markers`（全局默认）；True / False = 显式开 / 关。
+        生效规则表每次请求现读渠道策略（热更，无需重启）。
         """
-        effective_sanitize = (self.sanitize_markers if sanitize_markers is None
-                              else sanitize_markers)
+        policy = self._sanitize_policy() if self._sanitize_policy is not None else None
+        if sanitize_markers is not None:
+            effective_sanitize = sanitize_markers
+        elif policy is not None and policy.enabled is not None:
+            effective_sanitize = policy.enabled
+        else:
+            default = self.sanitize_markers
+            effective_sanitize = default() if callable(default) else default
         body = dict(payload)
         # 出站改写只作用于副本：浅拷贝与请求原文共享 messages 内层 dict，
         # 下面的原地改写（developer→system / 指纹中和 / 脏 tool_call 清理）
@@ -454,7 +451,9 @@ class CodeBuddyClient(LazyClients):
         # 会话正文里的伪装客户端指纹同样触发 11128 内容风控（换号无效），
         # 出站前中和；只指出现在 system/assistant 的 content
         if effective_sanitize:
-            sanitized = sanitize_channel_markers(body)
+            rules = (effective_rules(policy.rules) if policy is not None
+                     and policy.rules else None)
+            sanitized = sanitize_channel_markers(body, rules)
             if sanitized:
                 logging.getLogger(__name__).warning(
                     "出站消息命中伪装客户端指纹，已中和 %s 处（上游 11128 内容风控）",

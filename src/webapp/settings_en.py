@@ -54,6 +54,8 @@ EN_LABELS: dict[str, str] = {
     "usd_cny_rate": "USD to CNY exchange rate",
     "codebuddy_chat_min_interval": "CodeBuddy chat minimum interval (s)",
     "codebuddy_intl_chat_min_interval": "CodeBuddy international chat minimum interval (s)",
+    "codebuddy_sanitize_policy": "CodeBuddy fingerprint sanitize rules",
+    "codebuddy_intl_sanitize_policy": "CodeBuddy international fingerprint sanitize rules",
     "zen_chat_min_interval": "Zen chat minimum interval (s)",
     "kilo_chat_min_interval": "Kilo chat minimum interval (s)",
     "opencode_go_chat_min_interval": "OpenCode Go chat minimum interval (s)",
@@ -310,6 +312,19 @@ EN_DESCRIPTIONS: dict[str, str] = {
                                         "(www.codebuddy.ai), default 5s, 0 = off. Independent "
                                         "from the domestic site: sharing one queue makes both "
                                         "sides idle-wait on each other.",
+    "codebuddy_sanitize_policy": "JSON object `{\"enabled\": true|false|null, \"rules\": "
+                                 "[...]}`. `enabled` missing/null follows "
+                                 "`CODEBUDDY_SANITIZE_CHANNEL_MARKERS`; each rule is "
+                                 "`{\"from\": text, \"to\": replacement}` where `to: \"\"` "
+                                 "strips the fingerprint and `to: null` disables a built-in "
+                                 "rule; `{\"from\": phrase, \"action\": \"strip_paragraph\", "
+                                 "\"match\": phrase, \"strong\": true}` drops a whole "
+                                 "paragraph. Built-in rules always apply; entries here only "
+                                 "override or append.",
+    "codebuddy_intl_sanitize_policy": "Same as above, applied only to international site "
+                                      "(www.codebuddy.ai) outbound requests. The two sites "
+                                      "are independent because their content guards roll out "
+                                      "at different times.",
     "zen_chat_min_interval": "Throttle for the anonymous zen free tier (0 = off, the default). "
                              "Independent from CodeBuddy and TRAE, which would otherwise queue "
                              "behind zen.",

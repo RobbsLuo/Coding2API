@@ -137,8 +137,8 @@ export interface Credential {
   routing_weight: number | null;
   /**
    * 凭证级出站指纹清洗开关（仅 CodeBuddy / 国际站，三态）：
-   * null/undefined = 跟随全局 `CODEBUDDY_SANITIZE_CHANNEL_MARKERS`；
-   * true = 显式开；false = 显式关。
+   * null/undefined = 跟随渠道策略 `enabled`（再回落全局
+   * `CODEBUDDY_SANITIZE_CHANNEL_MARKERS`）；true = 显式开；false = 显式关。
    */
   sanitize_markers?: boolean | null;
 }

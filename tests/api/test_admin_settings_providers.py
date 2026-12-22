@@ -40,8 +40,11 @@ def test_list_providers_requires_admin(tmp_path):
 def test_list_providers_payload_shape(client):
     body = client.get("/api/settings/providers").json()
     providers = body["providers"]
-    assert [page["provider"] for page in providers] == ["raccoon"]
-    page = providers[0]
+    # 渠道页顺序由 PROVIDER_SCOPED_KEYS 的插入顺序（= HOT_SETTINGS 声明序）
+    # 决定：两个 CodeBuddy 站（指纹清洗规则表，issue #327）+ 小浣熊
+    assert [page["provider"] for page in providers] == [
+        "codebuddy", "codebuddy_intl", "raccoon"]
+    page = next(item for item in providers if item["provider"] == "raccoon")
     keys = {row["key"] for row in page["settings"]}
     assert keys == {"raccoon_chat_min_interval", "raccoon_max_concurrency",
                     "raccoon_auto_login"}
@@ -56,7 +59,8 @@ def test_list_providers_startup_configured_true(tmp_path):
     app = _build(tmp_path, RACCOON_CAPTCHA_URL="http://bridge.local:9000")
     with TestClient(app) as test_client:
         set_session_cookie(test_client, "root")
-        page = test_client.get("/api/settings/providers").json()["providers"][0]
+        pages = test_client.get("/api/settings/providers").json()["providers"]
+        page = next(item for item in pages if item["provider"] == "raccoon")
     assert page["startup"][0]["configured"] is True
     # 启动期值（可能含凭据）不回显
     assert "bridge.local" not in json.dumps(page, ensure_ascii=False)
@@ -64,7 +68,7 @@ def test_list_providers_startup_configured_true(tmp_path):
 
 def test_settings_snapshot_advertises_provider_pages(client):
     body = client.get("/api/settings").json()
-    assert body["provider_pages"] == ["raccoon"]
+    assert body["provider_pages"] == ["codebuddy", "codebuddy_intl", "raccoon"]
 
 
 def test_put_provider_updates_scoped_value_and_returns_snapshot(client):
@@ -154,7 +158,8 @@ def test_provider_endpoints_speak_english_for_en_clients(client):
                         headers={"Accept-Language": "en-US"})
     assert listed.status_code == 200
     assert not CJK.search(json.dumps(listed.json(), ensure_ascii=False))
-    page = listed.json()["providers"][0]
+    page = next(item for item in listed.json()["providers"]
+                if item["provider"] == "raccoon")
     assert page["startup"][0]["label"] == "Raccoon daily-credit bridge URL"
     assert page["settings"][0]["label"]
 
@@ -167,3 +172,91 @@ def test_provider_endpoints_speak_english_for_en_clients(client):
     # 中文模式仍回中文
     chinese = client.get("/api/settings/providers")
     assert any(CJK.search(item["label"]) for item in chinese.json()["providers"][0]["settings"])
+
+
+# ------------------------------------------------- 指纹清洗规则表（issue #327）
+
+def test_sanitize_policy_round_trip_through_endpoint(tmp_path):
+    """渠道级规则表：保存后下一请求即生效（热更），两站互不影响。"""
+    app = _build(tmp_path)
+    with TestClient(app) as test_client:
+        set_session_cookie(test_client, "root")
+        response = test_client.put(
+            "/api/settings/providers/codebuddy",
+            json={"values": {"codebuddy_sanitize_policy": {
+                "enabled": True,
+                "rules": [{"from": "NEW-FP", "to": ""}],
+            }}})
+        assert response.status_code == 200, response.text
+        runtime = app.state.runtime_settings
+        policy = runtime.sanitize_policy("codebuddy")
+        assert policy.enabled is True
+        assert [rule.source for rule in policy.rules] == ["NEW-FP"]
+        # 国际站读另一个 key：不受国内站规则影响
+        assert runtime.sanitize_policy("codebuddy_intl").rules == ()
+
+        # 落库文本是规范 JSON（紧凑、省略默认值）
+        repo = ProviderSettingsRepository(Database(app.state.settings.db_path))
+        assert repo.load_provider()["codebuddy"] == {
+            "codebuddy_sanitize_policy": '{"enabled":true,"rules":[{"from":"NEW-FP","to":""}]}'}
+
+        # 恢复默认：清掉渠道覆盖，回落 env 种子（空 = 只用内置规则）
+        restored = test_client.put(
+            "/api/settings/providers/codebuddy",
+            json={"values": {"codebuddy_sanitize_policy": None}})
+        assert restored.status_code == 200
+        assert runtime.sanitize_policy("codebuddy").rules == ()
+        assert repo.load_provider() == {}
+
+
+def test_sanitize_policy_rejects_invalid_rules_before_persisting(client):
+    """坏规则 400 且不落库：`to == from` / 未知字段 / 非对象一律拒。"""
+    app = client.app
+    for bad in (
+        {"rules": [{"from": "a", "to": "a"}]},
+        {"rules": [{"from": "a", "too": "b"}]},
+        {"rules": [{"from": "自定义", "to": None}]},
+        ["not", "an", "object"],
+    ):
+        response = client.put("/api/settings/providers/codebuddy",
+                              json={"values": {"codebuddy_sanitize_policy": bad}})
+        assert response.status_code == 400, response.text
+    assert ProviderSettingsRepository(
+        Database(app.state.settings.db_path)).load_provider() == {}
+    assert app.state.runtime_settings.sanitize_policy("codebuddy").rules == ()
+
+
+def test_sanitize_policy_cannot_cross_provider_scope(client):
+    """渠道作用域白名单：国内站 key 不能写到国际站（反之亦然）。"""
+    assert client.put("/api/settings/providers/codebuddy_intl",
+                      json={"values": {"codebuddy_sanitize_policy": "{}"}}).status_code == 400
+    assert client.put("/api/settings/providers/codebuddy",
+                      json={"values": {"codebuddy_intl_sanitize_policy": "{}"}}).status_code == 400
+    # 小浣熊页同样不认这两个 key
+    assert client.put("/api/settings/providers/raccoon",
+                      json={"values": {"codebuddy_sanitize_policy": "{}"}}).status_code == 400
+
+
+def test_sanitize_policy_update_is_audited(client):
+    app = client.app
+    client.put("/api/settings/providers/codebuddy",
+               json={"values": {"codebuddy_sanitize_policy": {"enabled": False}}})
+    events = app.state.audit.query(action=ACTION_SETTINGS_UPDATE)
+    assert len(events) == 1
+    assert events[0]["detail"] == "provider:codebuddy:codebuddy_sanitize_policy"
+
+
+def test_sanitize_policy_requires_admin_and_csrf(tmp_path):
+    app = _build(tmp_path)
+    with TestClient(app) as test_client:
+        set_session_cookie(test_client, "guest")
+        assert test_client.put(
+            "/api/settings/providers/codebuddy",
+            json={"values": {"codebuddy_sanitize_policy": {"enabled": True}}}
+        ).status_code == 403
+    with TestClient(app) as test_client:
+        set_session_cookie(test_client, "root")
+        assert test_client.put(
+            "/api/settings/providers/codebuddy",
+            json={"values": {"codebuddy_sanitize_policy": {"enabled": True}}},
+            headers={"Origin": "http://evil.example.com"}).status_code == 403

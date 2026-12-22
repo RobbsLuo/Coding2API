@@ -302,6 +302,9 @@ services:
       GENERIC_CHAT_MIN_INTERVAL: ${GENERIC_CHAT_MIN_INTERVAL:-0}
       # 11128 内容风控自愈：中和出站正文里的伪装客户端指纹，false 关闭
       CODEBUDDY_SANITIZE_CHANNEL_MARKERS: ${CODEBUDDY_SANITIZE_CHANNEL_MARKERS:-true}
+      # 指纹清洗规则表（JSON）：国内站 / 国际站各一份，管理台「渠道配置」页可热更
+      CODEBUDDY_SANITIZE_POLICY: ${CODEBUDDY_SANITIZE_POLICY:-}
+      CODEBUDDY_INTL_SANITIZE_POLICY: ${CODEBUDDY_INTL_SANITIZE_POLICY:-}
       # token 预刷新窗口（小时）
       REFRESH_SKEW_HOURS: ${REFRESH_SKEW_HOURS:-24}
       # 全局节流器随机区间（秒）

@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ProviderSettingsPanel } from "../ProviderSettingsPanel";
 import { jsonResponse, mockFetch, renderStandalone, settle, userEvent } from "@/test-utils";
@@ -199,5 +199,64 @@ describe("ProviderSettingsPanel", () => {
 
     expect(screen.getByTestId("no-provider-settings-rows")).toBeInTheDocument();
     expect(screen.getByTestId("provider-startup")).toBeInTheDocument();
+  });
+});
+
+describe("ProviderSettingsPanel 字符串项（指纹清洗规则表）", () => {
+  /** CodeBuddy 渠道页：一个 str 项（JSON 规则表）+ 一个 bool 项。 */
+  const CODEBUDDY_PAGE = {
+    provider: "codebuddy",
+    settings: [
+      {
+        key: "codebuddy_sanitize_policy",
+        env_name: "CODEBUDDY_SANITIZE_POLICY",
+        label: "指纹清洗规则",
+        description: "JSON：{enabled, rules}。",
+        kind: "str",
+        value: '{"rules":[{"from":"FP"}]}',
+        default: "",
+        global_value: "",
+        global_overridden: false,
+        scoped_overridden: true,
+        minimum: null,
+        maximum: null,
+      },
+    ],
+    startup: [],
+  };
+
+  const body = () => JSON.parse(JSON.stringify({ providers: [CODEBUDDY_PAGE] }));
+
+  it("str 项用多行 textarea 渲染并可保存原文", async () => {
+    const spy = mockFetch({ "/api/settings/providers": body() });
+    renderStandalone(<ProviderSettingsPanel username="root" providerIds={["codebuddy"]} />);
+    await settle();
+
+    const input = screen.getByTestId("provider-input-codebuddy_sanitize_policy");
+    // 多行控件（textarea 的 tagName 是 TEXTAREA，不是 INPUT）
+    expect(input.tagName).toBe("TEXTAREA");
+    expect(input).toHaveValue('{"rules":[{"from":"FP"}]}');
+
+    // userEvent.type 把 `{` 当特殊键；直接派发 change 更贴近 textarea 真实输入
+    fireEvent.change(input, { target: { value: '{"enabled":false}' } });
+    await userEvent.click(screen.getByTestId("provider-save"));
+
+    await waitFor(() =>
+      expect(
+        spy.mock.calls
+          .filter(([, init]) => (init as RequestInit | undefined)?.method === "PUT")
+          .map(([, init]) => JSON.parse(String((init as RequestInit).body))),
+      ).toEqual([{ values: { codebuddy_sanitize_policy: '{"enabled":false}' } }]),
+    );
+  });
+
+  it("str 项清空视为非法，禁止保存", async () => {
+    mockFetch({ "/api/settings/providers": body() });
+    renderStandalone(<ProviderSettingsPanel username="root" providerIds={["codebuddy"]} />);
+    await settle();
+
+    await userEvent.clear(screen.getByTestId("provider-input-codebuddy_sanitize_policy"));
+    expect(screen.getByTestId("provider-settings-invalid")).toBeInTheDocument();
+    expect(screen.getByTestId("provider-save")).toBeDisabled();
   });
 });

@@ -7,7 +7,7 @@ import { adminKey } from "../api/hooks";
 import { providerLabel } from "../api/providers";
 import type { ProviderPage, ProviderSetting, ProviderStartupItem } from "../api/types";
 import { errorText } from "../lib/errors";
-import { Badge, Button, EmptyState, Field, Input, Notice, QueryErrorState, Select, Tabs } from "../ui";
+import { Badge, Button, EmptyState, Field, Input, Notice, QueryErrorState, Select, Tabs, Textarea } from "../ui";
 import { PageSkeleton } from "./PageSkeleton";
 import { tr } from "../i18n";
 
@@ -79,7 +79,7 @@ function ProviderSettingRow({
           <p className="mt-1 text-xs text-muted-foreground">{setting.description}</p>
         </div>
         <div className="flex items-end gap-2 max-sm:w-full">
-          <div className="w-44 max-sm:min-w-0 max-sm:flex-1">
+          <div className={setting.kind === "str" ? "w-full" : "w-44 max-sm:min-w-0 max-sm:flex-1"}>
             <Field label={tr("{0} 生效值", [setting.label])} htmlFor={`provider-input-${setting.key}`}>
               {setting.kind === "bool" ? (
                 <Select
@@ -92,6 +92,16 @@ function ProviderSettingRow({
                   <option value="true">{tr("开启")}</option>
                   <option value="false">{tr("关闭")}</option>
                 </Select>
+              ) : setting.kind === "str" ? (
+                <Textarea
+                  id={`provider-input-${setting.key}`}
+                  value={draft}
+                  disabled={disabled}
+                  rows={6}
+                  className="font-mono text-xs"
+                  data-testid={`provider-input-${setting.key}`}
+                  onChange={(event) => onChange(event.target.value)}
+                />
               ) : (
                 <Input
                   id={`provider-input-${setting.key}`}

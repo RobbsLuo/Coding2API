@@ -745,7 +745,8 @@ uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqli
 | `CODEARTS_CHAT_MIN_INTERVAL` | `5` | CodeArts 节流；可热更 |
 | `CODEARTS_MAX_CONCURRENCY` | `3` | CodeArts 每账号在途并发上限；`0` 关闭；可热更 |
 | `CODEARTS_REQUEST_WINDOW_SECONDS` | `60` | CodeArts 账号滑动窗口；`0` 关闭；可热更 |
-| `CODEBUDDY_SANITIZE_CHANNEL_MARKERS` | `true` | 出站正文/工具说明命中伪装客户端指纹或第三方 agent 身份/工具指导段 → 替换或整段摘掉（上游 11128 风控）。全局默认值；凭证级三态开关（`PUT /api/credentials/{id}/sanitize`，管理台凭证行「指纹清洗」）优先于此：凭证显式开/关 > 全局 env |
+| `CODEBUDDY_SANITIZE_CHANNEL_MARKERS` | `true` | 出站正文/工具说明命中伪装客户端指纹或第三方 agent 身份/工具指导段 → 替换或整段摘掉（上游 11128 风控）。**全局默认值**：渠道策略 `enabled` 未表态时用它；优先级 凭证级三态 > 渠道策略 > 全局 env |
+| `CODEBUDDY_SANITIZE_POLICY` / `CODEBUDDY_INTL_SANITIZE_POLICY` | 空 | 指纹清洗规则表（JSON，issue #327）：`{"enabled": true\|false\|null, "rules": [...]}`。`enabled` 缺省/null = 跟随 `CODEBUDDY_SANITIZE_CHANNEL_MARKERS`；规则 `{"from": 原文, "to": 改写值}`（`to: ""` 剥离、`to: null` 停用同名内置规则），`{"from": 短语, "action": "strip_paragraph", "match": 同现短语, "strong": true}` 整段摘除。内置规则始终生效，此处只覆盖/追加。国内站与国际站各一份，管理台「渠道配置」页可热更 |
 | `REFRESH_SKEW_HOURS` | `24` | token 到期前该窗口预刷新；短寿命渠道自封顶 |
 | `TOKEN_EXPIRY_WARNING_SECONDS` | `3600` | 到期预警阈值；`≤0` 关。纯展示 |
 | `PACER_MIN_SECONDS` / `PACER_MAX_SECONDS` | `5` / `20` | 全局节流随机等待区间 |

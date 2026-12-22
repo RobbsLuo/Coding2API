@@ -23,17 +23,23 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import logging
 import math
 import socket
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlparse
 
 from .auth.access import normalize_blocked_ips
 from .config import Settings
+
+if TYPE_CHECKING:
+    # 只为返回类型注解：运行期由 `sanitize_policy` 惰性 import（避免
+    # runtime_settings ↔ provider 层的 import 环）。
+    from .provider.codebuddy.sanitize import SanitizePolicy
 
 logger = logging.getLogger(__name__)
 
@@ -278,6 +284,21 @@ HOT_SETTINGS: tuple[HotSetting, ...] = (
                "国际站（www.codebuddy.ai）专用节流（默认 5s，0 关闭）。与国内站"
                "各自独立、不共享——共用会让两站请求排进同一条队列互相空等。",
                minimum=0.0, group="chat_throttle"),
+    # 出站指纹清洗规则（issue #327）：规则表可在管理台热更新，加新指纹不必发版。
+    # 两个渠道各一份（国内站 / 国际站的上游风控节奏不同），语义见
+    # `provider/codebuddy/sanitize.py` 的三态合并表。
+    HotSetting("codebuddy_sanitize_policy", str, "CodeBuddy 指纹清洗规则",
+               "JSON 对象：`{\"enabled\": true|false|null, \"rules\": [...]}`。"
+               "`enabled` 缺省/null = 跟随 `CODEBUDDY_SANITIZE_CHANNEL_MARKERS`；"
+               "`rules` 每条 `{\"from\": 原文, \"to\": 改写值}`，`to` 为 `\"\"` 表示"
+               "剥离、`null` 表示停用同名内置规则（仅限内置）；"
+               "`{\"from\": 短语, \"action\": \"strip_paragraph\", \"match\": 同现短语,"
+               " \"strong\": true}` 表示整段摘除。内置规则始终生效，此处只做覆盖/追加。",
+               group="privacy", provider="codebuddy"),
+    HotSetting("codebuddy_intl_sanitize_policy", str, "CodeBuddy 国际指纹清洗规则",
+               "同上，仅作用于国际站（www.codebuddy.ai）的出站请求；两站规则互不"
+               "影响——国际站风控节奏通常落后国内站，规则需要分别灰度。",
+               group="privacy", provider="codebuddy_intl"),
     HotSetting("zen_chat_min_interval", float, "Zen 聊天最小间隔（秒）",
                "zen 匿名免费层专用节流（0 关闭，默认）。与 CodeBuddy/TRAE 各自"
                "独立、不共享——共享会让 zen 请求排在 CB/TRAE 之后空等最小间隔。",
@@ -596,6 +617,13 @@ for _spec in HOT_SETTINGS:
     if _spec.provider is not None:
         PROVIDER_SCOPED_KEYS.setdefault(_spec.provider, {})[_spec.key] = _spec
 
+# 指纹清洗策略的渠道 → 配置 key。runtime_settings 是这些 key 的唯一真源
+# （provider/codebuddy/sanitize.py 只消费，不反向 import 配置层）。
+SANITIZE_POLICY_KEYS: dict[str, str] = {
+    "codebuddy": "codebuddy_sanitize_policy",
+    "codebuddy_intl": "codebuddy_intl_sanitize_policy",
+}
+
 
 class InvalidSetting(ValueError):
     """配置值非法（未知 key / 类型错误 / 越界 / 组合非法）。"""
@@ -616,6 +644,11 @@ MAX_STRING_SETTING_LENGTH = 64 * 1024
 
 def _coerce(spec: HotSetting, raw: Any) -> Any:
     """按白名单类型解析并做范围校验（bool 必须先于 int 判断）。"""
+    # JSON 类配置项（指纹清洗规则表）允许直接提交结构化对象：管理台/脚本提交
+    # dict 时不必自己序列化，与提交 JSON 文本等价。其余 str 项仍走 str() 强转
+    # （保持既有语义，如数字被强转成文本）。
+    if spec.key in SANITIZE_POLICY_KEYS.values() and isinstance(raw, (dict, list)):
+        raw = json.dumps(raw, ensure_ascii=False)
     text = raw if isinstance(raw, str) else str(raw)
     try:
         if spec.kind is bool:
@@ -671,6 +704,15 @@ def _coerce(spec: HotSetting, raw: Any) -> Any:
             value = format_model_idle_timeouts(parse_model_idle_timeouts(value, strict=True))
         except ValueError as error:
             raise InvalidSetting(str(error)) from error
+    # 指纹清洗策略同样「写入即校验」：规则表逐条跑在每请求正文上，写坏一条
+    # 就等于给所有 CodeBuddy 请求加了一次无效改写，必须拒在落库前。
+    if spec.key in SANITIZE_POLICY_KEYS.values():
+        from .provider.codebuddy.sanitize import format_policy, parse_policy
+
+        try:
+            value = format_policy(parse_policy(value))
+        except ValueError as error:
+            raise InvalidSetting(f"{spec.key} 非法：{error}") from error
     return value
 
 
@@ -1033,6 +1075,23 @@ class RuntimeSettings:
             for spec in PROVIDER_SCOPED_KEYS.get(provider, {}).values()
         ]
 
+    def sanitize_policy(self, provider: str) -> SanitizePolicy:
+        """该渠道生效的指纹清洗策略（渠道覆盖 > 全局覆盖 > env）。
+
+        DB 里的坏行不会在这里抛异常：`reload` 已经跳过它们，`parse_policy`
+        再兜一层（写入期与读路径同一份校验，手改库也只丢那一条配置）。
+        """
+        from .provider.codebuddy.sanitize import parse_policy
+
+        key = SANITIZE_POLICY_KEYS.get(provider)
+        if key is None:
+            raise InvalidSetting(f"渠道 {provider!r} 不支持指纹清洗策略")
+        try:
+            return parse_policy(self.get_scoped(key, provider))
+        except ValueError as error:
+            logger.warning("忽略非法的渠道配置 %s/%s: %s", provider, key, error)
+            return parse_policy(None)
+
     # ------------------------------------------------------ 热更属性入口
 
     @property
@@ -1251,6 +1310,23 @@ class RuntimeSettings:
     @property
     def codebuddy_intl_chat_min_interval(self) -> float:
         return float(self.get("codebuddy_intl_chat_min_interval"))
+
+    @property
+    def codebuddy_sanitize_enabled(self) -> bool:
+        """全局默认开关（渠道策略 `enabled` 未表态时用它）。
+
+        `CODEBUDDY_SANITIZE_CHANNEL_MARKERS` 不是热更项（`Settings` 字段，
+        env 注入），这里只做属性委托；热更入口是渠道策略里的 `enabled`。
+        """
+        return bool(self._base.codebuddy_sanitize_channel_markers)
+
+    @property
+    def codebuddy_sanitize_policy(self) -> str:
+        return str(self.get("codebuddy_sanitize_policy"))
+
+    @property
+    def codebuddy_intl_sanitize_policy(self) -> str:
+        return str(self.get("codebuddy_intl_sanitize_policy"))
 
     @property
     def zen_chat_min_interval(self) -> float:
