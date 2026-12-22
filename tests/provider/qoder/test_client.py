@@ -1193,3 +1193,24 @@ async def test_cn_credential_business_endpoints_keep_client_host():
     # 国内凭证：区域配置的国内主机（生产里就是部署配置的 openapi.qoder.com.cn）
     assert seen[:3] == ["openapi.qoder.com.cn"] * 3
     assert seen[-1] == "openapi.test"
+
+
+async def test_stream_error_event_retry_at_uses_injected_now():
+    """流内错误事件用 client 的注入时钟换算 retry_at，与 HTTP 路径同一时间基准。"""
+    from src.compat.openai.errors import UpstreamStreamError
+
+    body = json.dumps({"error": {
+        "code": "insufficient_quota",
+        "message": 'Qoder credits are used up and model "qmodel_38max" is disabled',
+    }})
+    frames = (envelope(body, status=429) + envelope("[DONE]")).encode()
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              content=frames)
+
+    client = handler_for(handler, now=lambda: 1_000_000)
+    events = [e async for e in client.stream_chat(cred(), {}, "qmodel_38max")]
+    assert events[0].kind is EventKind.ERROR
+    assert UpstreamStreamError(events[0]).retry_at == 1_000_000 + 1800
+    await client.aclose()
