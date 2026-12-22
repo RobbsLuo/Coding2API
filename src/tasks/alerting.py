@@ -598,24 +598,24 @@ class AlertTask:
             for row_alert in map(_alert_from_row, self._alerts.unresolved())
             if not _is_ledger_alert(row_alert)
         }
-        # 上次投递成功的告警周期（`dedup_key`）：只有真正送出去的周期才按
-        # 「不重复落库/推送」抑制；投递失败（delivered=False）不抑制，下一轮
-        # 继续重投，否则一次 webhook 抖动会让整段故障期零外推。
-        # 重建点：`resolve()` 会一次性收尾该 (rule, scope) 的全部未恢复行（含
-        # 历史上投递失败的行），所以库里存在 resolved 行即说明该周期已被
-        # 确认恢复，其当前未恢复行视为投递成功的周期。
-        resolved_pairs = {
-            (row["rule"], row["scope"]) for row in self._alerts.resolved_scopes()
-        }
+        # 已确认通知的告警周期（`dedup_key`）：投递成功或「未配置外推渠道、仅站内」
+        # 才按「不重复落库/推送」抑制；投递失败（delivered=False 且
+        # delivery_error 非空）不抑制，改为记下失败时刻并沿用静默窗作为重试间隔。
+        # 重建只看当前未恢复行中同一 (rule, scope) 的**最后一行**（历史 resolve
+        # 只代表上一周期已恢复，不能推断本周期已成功外推）。
         self._delivered: set[str] = set()
+        self._failed_at: dict[str, int] = {}
         for row in self._alerts.unresolved():
             row_alert = _alert_from_row(row)
             if _is_ledger_alert(row_alert):
                 continue
-            # 该 (rule, scope) 历史上被 `resolve()` 收尾过：上一次告警周期已成功
-            # 外推，当前未恢复行属于「已投递成功」的新周期。
-            if row.get("delivered") or (row["rule"], row["scope"]) in resolved_pairs:
-                self._delivered.add(row_alert.dedup_key)
+            key = row_alert.dedup_key
+            if row.get("delivered") or row.get("delivery_error") is None:
+                self._delivered.add(key)
+                self._failed_at.pop(key, None)
+            else:
+                self._delivered.discard(key)
+                self._failed_at[key] = int(row["ts"])
 
 
     async def run_once(self) -> dict[str, Any] | None:
@@ -727,12 +727,18 @@ class AlertTask:
                 continue
             # 告警周期内只落一次 / 推一次：已在告警中的条目（`_active`）确认恢复前
             # 不重复落库，也不按静默窗产生提醒行（否则持续数小时的状态会按静默窗
-            # 间隔刷出几十条未恢复行，把告警页与侧栏角标一起打爆）。`silence == 0`
-            # 是显式关闭抑制、每轮照常落库/推送（调试用）。
-            if key in self._active and key in self._delivered and silence > 0:
-                suppressed += 1
-                continue
-            ok, error = await self._deliver(alert, now, status="firing")
+            # 间隔刷出几十条未恢复行，把告警页与侧栏角标一起打爆）。投递失败的
+            # 条目按静默窗限速重试：窗内抑制，窗过重投。`silence == 0` 是显式关闭
+            # 抑制、每轮照常落库/推送（调试用）。
+            if key in self._active and silence > 0:
+                if key in self._delivered:
+                    suppressed += 1
+                    continue
+                failed_at = self._failed_at.get(key)
+                if failed_at is not None and now - failed_at < silence:
+                    suppressed += 1
+                    continue
+            ok, error, attempted = await self._deliver(alert, now, status="firing")
             self._alerts.record(
                 rule=alert.rule, severity=alert.severity, scope=alert.scope,
                 message=alert.message,
@@ -744,9 +750,15 @@ class AlertTask:
             if ok:
                 delivered += 1
                 self._delivered.add(key)
-            else:
-                # 投递失败不写入抑制标记：下一轮仍可重投（静默窗为 0 时本就每轮投）
+                self._failed_at.pop(key, None)
+            elif attempted:
+                # 投递失败：不写入抑制标记，记下失败时刻（静默窗限速重试）
                 self._delivered.discard(key)
+                self._failed_at[key] = now
+            else:
+                # 未配置外推渠道：站内已记录，视为已通知（不再每轮刷未恢复行）
+                self._delivered.add(key)
+                self._failed_at.pop(key, None)
 
         # 告警中但本轮未命中 → 累积恢复轮数，确认后解除并外推恢复通知
         for key in list(self._active):
@@ -758,9 +770,10 @@ class AlertTask:
                 continue
             alert = self._active.pop(key)
             self._delivered.discard(key)
+            self._failed_at.pop(key, None)
             self._clear_streak.pop(key, None)
             self._alerts.resolve(alert.rule, alert.scope, now)
-            ok, _error = await self._deliver(alert, now, status="resolved")
+            ok, _error, _attempted = await self._deliver(alert, now, status="resolved")
             resolved += 1
             if ok:
                 delivered += 1
@@ -774,8 +787,10 @@ class AlertTask:
                 "pending": pending, "resolved": resolved, "delivered": delivered}
 
     async def _deliver(self, alert: Alert, now: int, *,
-                       status: str = "firing") -> tuple[bool, str | None]:
-        """推送 webhook；未配置地址时视为「仅站内」，返回 (False, None)。
+                       status: str = "firing") -> tuple[bool, str | None, bool]:
+        """推送 webhook；返回 `(成功?, 脱敏错误, 是否配置了外推渠道)`。
+
+        未配置地址时视为「仅站内」，返回 (False, None, False)（而非投递失败）。
 
         `status` 为 `firing`（命中）或 `resolved`（恢复）：收端据此区分。
 
@@ -789,7 +804,7 @@ class AlertTask:
         """
         targets = self._targets(alert, status, now)
         if not targets:
-            return False, None
+            return False, None, False
         try:
             results = await asyncio.wait_for(
                 asyncio.gather(*(
@@ -802,9 +817,9 @@ class AlertTask:
         except TimeoutError:
             logger.warning("告警 webhook 投递超过总预算 %.0f 秒，本轮放弃",
                            _WEBHOOK_TOTAL_BUDGET)
-            return False, "TimeoutError: webhook delivery budget exceeded"
+            return False, "TimeoutError: webhook delivery budget exceeded", True
         errors = [error for error in results if error is not None]
-        return (not errors), (errors[0] if errors else None)
+        return (not errors), (errors[0] if errors else None), True
 
     def _targets(self, alert: Alert, status: str, now: int) -> list[tuple[str, bytes]]:
         """本轮全部投递目标 → [(地址, 预序列化 body)]。
