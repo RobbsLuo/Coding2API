@@ -55,6 +55,35 @@ def test_credit_only_when_channel_reports_it():
     assert usage_from_openai({"credit": True}, credit=True).credit is None
 
 
+@pytest.mark.parametrize(
+    "bad", [-1, -100.0, float("nan"), float("inf"), float("-inf")]
+)
+def test_credit_rejects_negative_and_non_finite(bad):
+    """畸形 credit（负数 / NaN / Infinity）按未上报处理，绝不记进账。"""
+    assert usage_from_openai({"credit": bad}, credit=True).credit is None
+
+
+def test_opt_int_rejects_negative_usage():
+    """usage 里的负数（多个字段）都被视为未上报，不污染成本与统计。"""
+    usage = usage_from_openai({
+        "prompt_tokens": -3,
+        "completion_tokens": -1,
+        "reasoning_tokens": -9,
+        "cached_tokens": -2,
+    })
+    assert usage.input_tokens is None
+    assert usage.output_tokens is None
+    assert usage.reasoning_tokens is None
+    assert usage.cached_tokens is None
+
+
+def test_opt_int_keeps_zero_and_positive():
+    """0 与正整数是合法上报值，保持原样。"""
+    usage = usage_from_openai({"prompt_tokens": 0, "completion_tokens": 5})
+    assert usage.input_tokens == 0
+    assert usage.output_tokens == 5
+
+
 def test_cached_fallbacks_tried_in_order():
     """details → 顶层 → 渠道私有兜底键，逐级回落；0 是有效值不算缺失。"""
     assert usage_from_openai(
