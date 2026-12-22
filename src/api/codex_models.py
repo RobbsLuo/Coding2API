@@ -53,8 +53,6 @@ def _version_at_least(version: str, major: int, minor: int, patch: int) -> bool:
     if core[:1] in {"v", "V"}:
         core = core[1:]
     parts = core.split(".")
-    if len(parts) < 2:
-        return False
     nums: list[int] = []
     for part in parts:
         if not (part.isascii() and part.isdigit()):
