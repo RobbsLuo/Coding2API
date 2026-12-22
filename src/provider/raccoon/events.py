@@ -15,7 +15,8 @@
 | 现象 | 分类 | 理由 |
 |---|---|---|
 | 401 / 403 + 身份校验失败 | `DEAD` | 会话 JWT 过期或被撤销，只能重新登录后重贴 |
-| `200009` / 「登录态已失效」等文案 | `DEAD` | 登录态失效需重登；只认 `"code": N` 键值，不搜裸数字 |
+| `200009` | `DEAD` | 登录态失效需重登；只认 `"code": N` 键值，不搜裸数字 |
+| 中文「请重新登录」「凭证已失效」等文案 | `DEAD`（仅 401/403）/ 临时错误 | 文案过宽，需鉴权上下文 |
 | `1000007`（额度/积分耗尽） | `CREDIT` | 等次日积分恢复，不硬禁用；同样只认 `"code": N` |
 | `200108` / `200109`（账号级风控） | `RESTRICTED` | 上游把整号定性为异常调用，换号换模型都无效 |
 | 402 / 余额不足（points、积分、insufficient、balance） | `CREDIT` | 等次日积分发放，不是凭证坏了 |
@@ -75,10 +76,13 @@ RISK_CONTROL_RETRY_HINT_SECONDS = 12 * 3600
 #: 宽匹配会让 200108/200109 在进风控分支前先被判成限流（2026-11-30 的线上误判
 #: 正是由此而来）。
 _RATE_LIMIT_MARKERS = ("user_model_rate_limited", "请求频率超限")
-#: 身份校验失败标记：会话 JWT 不可用
+#: 身份校验失败标记（英文强语义）：会话 JWT 不可用，命中即 DEAD。
 _IDENTITY_MARKERS = ("identity could not be verified", "invalid token",
-                     "unauthorized", "token authentication failed",
-                     "登录态已失效", "凭证已失效", "请重新登录")
+                     "unauthorized", "token authentication failed")
+#: 中文身份失效文案：语义过宽，普通业务报错或用户回显命中同一句话就会误杀
+#: 健康凭证。仅当响应确实来自鉴权失败路径（HTTP 401/403）且是完整身份失效
+#: 提示时才判 DEAD，其余一律降级为临时错误（不硬禁用）。
+_IDENTITY_PHRASES = ("登录态已失效", "凭证已失效", "请重新登录")
 #: 登录态/凭证失效的业务码：`200009` 需重新登录（`ErrKind.DEAD`）。
 #: 只认 `"code": N` 键值形态（`business_codes`），不搜裸数字——用户回显里
 #: 出现这六个数字不能把一次普通限流判成凭证失效。
@@ -135,6 +139,19 @@ def _lower(body: bytes | str) -> str:
     return body.lower()
 
 
+def _is_identity_failure(text: str, status: int | None = None) -> bool:
+    """身份/凭证失效判定：业务码之外的两档文案判据。
+
+    英文强标记语义明确（`identity could not be verified` 等），直接命中；
+    中文文案（`请重新登录` / `凭证已失效` / `登录态已失效`）过宽，只有叠加
+    鉴权失败上下文（401/403）才算 DEAD。流内信封（`status=None`）无法证明
+    来自鉴权路径，中文文案一律不判 DEAD，交给常规失败统计与冷却。
+    """
+    if any(marker in text for marker in _IDENTITY_MARKERS):
+        return True
+    return status in (401, 403) and any(p in text for p in _IDENTITY_PHRASES)
+
+
 def _is_risk_control(text: str, status: int | None = None) -> bool:
     """账号级风控：业务码 `200108` / `200109`，或点名了那几句文案。
 
@@ -173,7 +190,7 @@ def classify_error(body: bytes | str) -> ErrKind:
     codes = business_codes(text)
     if codes & _SESSION_DEAD_CODES:
         return ErrKind.DEAD
-    if any(marker in text for marker in _IDENTITY_MARKERS):
+    if _is_identity_failure(text):
         return ErrKind.DEAD
     if _is_risk_control(text):
         return ErrKind.RESTRICTED
@@ -205,7 +222,7 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
     if status in (401, 403):
         # 401 一定是凭据问题；403 只有点到「身份校验」才算凭据问题（否则可能是
         # 风控/权限，按请求级处理，不硬禁用一条好凭证）
-        if status == 401 or any(m in text for m in _IDENTITY_MARKERS):
+        if status == 401 or _is_identity_failure(text, status):
             return ErrKind.DEAD
         return ErrKind.REQUEST
     if status == 402 or codes & _CREDIT_CODES:
