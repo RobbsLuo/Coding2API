@@ -1058,7 +1058,7 @@ class CodeBuddyProvider:
         credential = CodeBuddyCredential.from_dict(credential_data)
         key = _pacer_key(self.id, credential)
         # 该模型确认过 11153 形态问题 → 出站前直接补空 assistant（不改调用方 payload）
-        current = apply_remembered_after_tools(model, payload)
+        current = apply_remembered_after_tools(model, payload, key)
         retried = False
         while True:
             retry_payload: dict[str, Any] | None = None
@@ -1082,14 +1082,14 @@ class CodeBuddyProvider:
                 if not retried and is_after_tools_refusal(error):
                     fixed = repair_after_tools(current)
                     if fixed is not None:
-                        remember_after_tools(model)
+                        remember_after_tools(model, key)
                         current = fixed
                         retried = True
                         continue
                 raise
             if retry_payload is not None:
                 # 流内 ERROR 事件（11153）：关闭上游流后同号修复重试一次
-                remember_after_tools(model)
+                remember_after_tools(model, key)
                 current = retry_payload
                 retried = True
                 continue
