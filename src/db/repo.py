@@ -1923,10 +1923,26 @@ class AlertRepository:
 
         同一 `(rule, scope)` 可能有多行（静默窗过后仍命中会再记一条提醒）：
         调用方按键去重、以最后一行为准。
+
+        带上 `delivered`（0/1）：`AlertTask` 重建时据此判断该周期上次是否投递
+        成功，失败的不写入抑制标记（下轮仍可重投）。
         """
         rows = self._db.connect().execute(
-            "SELECT rule, scope, severity, message, detail FROM alert_events "
+            "SELECT rule, scope, severity, message, detail, delivered FROM alert_events "
             "WHERE resolved_at IS NULL ORDER BY ts, id").fetchall()
+        return [dict(row) for row in rows]
+
+    def resolved_scopes(self) -> list[dict[str, Any]]:
+        """已确认恢复过的 `(rule, scope)` 去重列表（`resolved_at` 非空者）。
+
+        供 `AlertTask` 重启重建「上次投递成功」标记：`resolve()` 会一次性把该
+        `(rule, scope)` 名下全部未恢复行（含历史上投递失败的行）写上 `resolved_at`，
+        故库中出现过已恢复行即说明该周期至少被确认恢复过一次，其当前仍未恢复
+        的行视为投递成功的周期。
+        """
+        rows = self._db.connect().execute(
+            "SELECT DISTINCT rule, scope FROM alert_events "
+            "WHERE resolved_at IS NOT NULL").fetchall()
         return [dict(row) for row in rows]
 
     def last_ts(self, rule: str, scope: str) -> int | None:

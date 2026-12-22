@@ -598,6 +598,24 @@ class AlertTask:
             for row_alert in map(_alert_from_row, self._alerts.unresolved())
             if not _is_ledger_alert(row_alert)
         }
+        # 上次投递成功的告警周期（`dedup_key`）：只有真正送出去的周期才按
+        # 「不重复落库/推送」抑制；投递失败（delivered=False）不抑制，下一轮
+        # 继续重投，否则一次 webhook 抖动会让整段故障期零外推。
+        # 重建点：`resolve()` 会一次性收尾该 (rule, scope) 的全部未恢复行（含
+        # 历史上投递失败的行），所以库里存在 resolved 行即说明该周期已被
+        # 确认恢复，其当前未恢复行视为投递成功的周期。
+        resolved_pairs = {
+            (row["rule"], row["scope"]) for row in self._alerts.resolved_scopes()
+        }
+        self._delivered: set[str] = set()
+        for row in self._alerts.unresolved():
+            row_alert = _alert_from_row(row)
+            if _is_ledger_alert(row_alert):
+                continue
+            # 该 (rule, scope) 历史上被 `resolve()` 收尾过：上一次告警周期已成功
+            # 外推，当前未恢复行属于「已投递成功」的新周期。
+            if row.get("delivered") or (row["rule"], row["scope"]) in resolved_pairs:
+                self._delivered.add(row_alert.dedup_key)
 
 
     async def run_once(self) -> dict[str, Any] | None:
@@ -711,7 +729,7 @@ class AlertTask:
             # 不重复落库，也不按静默窗产生提醒行（否则持续数小时的状态会按静默窗
             # 间隔刷出几十条未恢复行，把告警页与侧栏角标一起打爆）。`silence == 0`
             # 是显式关闭抑制、每轮照常落库/推送（调试用）。
-            if key in self._active and silence > 0:
+            if key in self._active and key in self._delivered and silence > 0:
                 suppressed += 1
                 continue
             ok, error = await self._deliver(alert, now, status="firing")
@@ -725,6 +743,10 @@ class AlertTask:
             fired += 1
             if ok:
                 delivered += 1
+                self._delivered.add(key)
+            else:
+                # 投递失败不写入抑制标记：下一轮仍可重投（静默窗为 0 时本就每轮投）
+                self._delivered.discard(key)
 
         # 告警中但本轮未命中 → 累积恢复轮数，确认后解除并外推恢复通知
         for key in list(self._active):
@@ -735,6 +757,7 @@ class AlertTask:
             if self._clear_streak[key] < clear_ticks:
                 continue
             alert = self._active.pop(key)
+            self._delivered.discard(key)
             self._clear_streak.pop(key, None)
             self._alerts.resolve(alert.rule, alert.scope, now)
             ok, _error = await self._deliver(alert, now, status="resolved")
