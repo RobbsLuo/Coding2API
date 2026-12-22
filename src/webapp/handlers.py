@@ -29,6 +29,7 @@ from ..compat.anthropic.response import (
 )
 from ..compat.openai.errors import error_payload
 from ..compat.openai.request import InvalidRequest, ModelNotFound
+from ..db.conn import ReadOnlyPoolUnavailable
 from ..db.crypto import CredentialDecryptError
 from ..engine.executor import (
     NoHealthyCredential,
@@ -220,6 +221,18 @@ def register_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(status_code=499,
                             content=_localized(request, "client disconnected",
                                                   "client_disconnected", 499))
+
+    @app.exception_handler(ReadOnlyPoolUnavailable)
+    async def _read_pool_unavailable(request, _error: ReadOnlyPoolUnavailable):
+        """只读连接池拿不到连接（超时/关闭）：明确 503，不回退主连接。
+
+        静默回退主连接会把并发隔离失效掩盖成「偶尔慢」，运维看不到池
+        容量不足；这里给受控 503 + `read_only_pool_unavailable` 稳定码。
+        """
+        return JSONResponse(
+            status_code=503,
+            content=_localized(request, "read-only analytics query pool is busy",
+                               "read_only_pool_unavailable", 503))
 
     @app.exception_handler(ThrottledError)
     async def _throttled(request, _error: ThrottledError):

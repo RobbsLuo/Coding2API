@@ -352,3 +352,212 @@ def test_nested_transaction_only_outermost_commits(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 2
     finally:
         db.close()
+
+
+# ---------------------------------------------------------------- COD-321
+from src.db.conn import (  # noqa: E402
+    DEFAULT_READ_ONLY_POOL_SIZE,
+    DEFAULT_READ_ONLY_POOL_TIMEOUT,
+    ReadOnlyPool,
+    ReadOnlyPoolUnavailable,
+)
+
+
+def _seed(path):
+    conn = sqlite3.connect(str(path))
+    conn.execute("CREATE TABLE t (x INTEGER)")
+    conn.execute("INSERT INTO t VALUES (1)")
+    conn.commit()
+    conn.close()
+    return path
+
+
+def test_read_only_pool_defaults_and_env_override(monkeypatch, tmp_path):
+    """默认池大小/超时可用环境变量覆盖；非法值回落默认（向后兼容）。"""
+    path = _seed(tmp_path / "pool.sqlite3")
+    monkeypatch.delenv("READ_ONLY_POOL_SIZE", raising=False)
+    monkeypatch.delenv("READ_ONLY_POOL_TIMEOUT", raising=False)
+    pool = ReadOnlyPool(path)
+    try:
+        assert pool.size == DEFAULT_READ_ONLY_POOL_SIZE
+        assert pool.timeout == DEFAULT_READ_ONLY_POOL_TIMEOUT
+    finally:
+        pool.close()
+
+    monkeypatch.setenv("READ_ONLY_POOL_SIZE", "2")
+    monkeypatch.setenv("READ_ONLY_POOL_TIMEOUT", "7.5")
+    pool = ReadOnlyPool(path)
+    try:
+        assert pool.size == 2
+        assert pool.timeout == 7.5
+    finally:
+        pool.close()
+
+    # 非法环境变量不炸启动，回落默认。
+    monkeypatch.setenv("READ_ONLY_POOL_SIZE", "abc")
+    monkeypatch.setenv("READ_ONLY_POOL_TIMEOUT", "")
+    pool = ReadOnlyPool(path)
+    try:
+        assert pool.size == DEFAULT_READ_ONLY_POOL_SIZE
+        assert pool.timeout == DEFAULT_READ_ONLY_POOL_TIMEOUT
+    finally:
+        pool.close()
+
+    # 显式参数优先于环境变量。
+    pool = ReadOnlyPool(path, size=1, acquire_timeout=0.5)
+    try:
+        assert pool.size == 1
+        assert pool.timeout == 0.5
+    finally:
+        pool.close()
+
+
+def test_read_only_pool_rejects_writes_and_returns_connection(tmp_path):
+    """池内连接只读（写由 SQLite 拒绝），退出上下文后归还。"""
+    path = _seed(tmp_path / "pool.sqlite3")
+    pool = ReadOnlyPool(path, size=1)
+    try:
+        with pool.connection() as conn:
+            assert conn.execute("SELECT x FROM t").fetchone()[0] == 1
+            assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 30000
+            with pytest.raises(sqlite3.OperationalError):
+                conn.execute("INSERT INTO t VALUES (2)")
+        assert pool._pool.qsize() == 1
+        # 归还后可再次借出（容量 1 不会耗尽）。
+        with pool.connection() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 1
+    finally:
+        pool.close()
+
+    # 关闭后再次使用会重新装满（同一 app 重复进 lifespan 的向后兼容）。
+    with pool.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 1
+
+
+def test_read_only_pool_exhausted_raises_unavailable(tmp_path):
+    """池空且超过获取超时 → ReadOnlyPoolUnavailable（端点据此回 503）。"""
+    path = _seed(tmp_path / "pool.sqlite3")
+    pool = ReadOnlyPool(path, size=1, acquire_timeout=0.05)
+    try:
+        with pool.connection(), pytest.raises(ReadOnlyPoolUnavailable), \
+                pool.connection():
+            pass  # pragma: no cover - 借不到连接就会抛
+    finally:
+        pool.close()
+
+
+def test_read_only_pool_close_during_checkout_closes_returned(tmp_path):
+    """在途连接归还时池已关闭 → 该连接被关闭而不是塞回池里。"""
+    path = _seed(tmp_path / "pool.sqlite3")
+    pool = ReadOnlyPool(path, size=1)
+    with pool.connection() as conn:
+        pool.close()
+        assert conn.execute("SELECT 1").fetchone()[0] == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        conn.execute("SELECT 1")
+
+
+def test_log_repo_query_uses_read_pool_when_given(tmp_path):
+    """LogRepository 给了只读池时 query 借池连接，主连接不被读查询占用。"""
+    from src.db.log_repo import LogRepository
+
+    path = _seed(tmp_path / "logs.sqlite3")
+    db = Database(path, strict_permissions=False)
+    db.connect().execute(
+        "CREATE TABLE log_events (seq INTEGER PRIMARY KEY, ts INTEGER, level TEXT,"
+        " logger TEXT, message TEXT, request_id TEXT, provider TEXT,"
+        " credential_id TEXT)")
+    db.connect().execute(
+        "INSERT INTO log_events VALUES (1, 1, 'INFO', 'l', 'm', 'rid', 'p', 'c')")
+    db.connect().commit()
+    pool = ReadOnlyPool(path, size=2)
+    repo = LogRepository(db, capacity=lambda: 10, read_pool=pool, autostart=False)
+    try:
+        rows = repo.query(limit=5, request_id="rid")
+        assert [row["message"] for row in rows] == ["m"]
+        assert pool._pool.qsize() == 2
+    finally:
+        repo.close()
+        pool.close()
+        db.close()
+
+
+def test_stats_query_uses_read_pool_and_503_on_exhaustion(tmp_path):
+    """StatsQuery 走只读池；池耗尽时抛 ReadOnlyPoolUnavailable → 503。"""
+    from src.stats.query import StatsQuery
+
+    path = _seed(tmp_path / "stats.sqlite3")
+    db = Database(path, strict_permissions=False)
+    pool = ReadOnlyPool(path, size=1, acquire_timeout=0.05)
+    query = StatsQuery(db, read_pool=pool)
+    try:
+        with pool.connection(), pytest.raises(ReadOnlyPoolUnavailable):
+            query.overview()
+        assert pool._pool.qsize() == 1
+    finally:
+        pool.close()
+        db.close()
+
+
+def test_read_pool_unavailable_maps_to_503(tmp_path):
+    """未捕获的 ReadOnlyPoolUnavailable 经异常处理器映射为 503 受控错误。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from src.webapp.handlers import register_exception_handlers
+
+    app = FastAPI()
+    register_exception_handlers(app)
+
+    @app.get("/busy")
+    async def _busy():  # pragma: no cover - 由路由调用
+        raise ReadOnlyPoolUnavailable("busy")
+
+    response = TestClient(app, raise_server_exceptions=False).get("/busy")
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "read_only_pool_unavailable"
+
+
+def test_stats_query_without_pool_falls_back_to_main_connection(tmp_path):
+    """不传只读池（旧调用方/测试）时查询仍走主连接，行为不变。"""
+    from src.stats.query import StatsQuery
+
+    path = _seed(tmp_path / "stats.sqlite3")
+    db = Database(path, strict_permissions=False)
+    try:
+        query = StatsQuery(db)
+        with query._connection() as conn:
+            assert conn.execute("SELECT x FROM t").fetchone()[0] == 1
+    finally:
+        db.close()
+
+
+def test_read_pool_not_blocked_by_write_transaction(tmp_path):
+    """写事务持锁期间，只读池查询立即返回已提交数据（不等 busy_timeout）。"""
+    from src.stats.query import StatsQuery
+
+    path = tmp_path / "wal.sqlite3"
+    db = Database(path, strict_permissions=False)
+    conn = db.connect()
+    conn.execute("CREATE TABLE log_events (seq INTEGER PRIMARY KEY, ts INTEGER,"
+                 " level TEXT, logger TEXT, message TEXT, request_id TEXT,"
+                 " provider TEXT, credential_id TEXT)")
+    conn.execute("INSERT INTO log_events VALUES (1, 1, 'INFO', 'l', 'committed',"
+                 " 'rid', NULL, NULL)")
+    conn.commit()
+    pool = ReadOnlyPool(path, size=2)
+    query = StatsQuery(db, read_pool=pool)
+    results: list[int] = []
+    try:
+        with db.transaction() as tx:
+            tx.execute("INSERT INTO log_events VALUES (2, 2, 'INFO', 'l',"
+                       " 'uncommitted', 'rid2', NULL, NULL)")
+            # 写锁在握（BEGIN IMMEDIATE），读池查询必须能立即返回已提交行，
+            # 而不是卡到 busy_timeout；不可见未提交行（WAL 快照）。
+            pool_rows = query._all(
+                "SELECT message FROM log_events ORDER BY seq")
+            results.append(len(pool_rows))
+            assert results[0] == 1
+    finally:
+        pool.close()
+        db.close()
