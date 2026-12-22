@@ -272,6 +272,56 @@ def test_clear_marks_recorded_ledger_alerts_resolved(tmp_path):
     assert alerts.count_all() == 2
 
 
+def test_clear_resolves_ledger_rows_after_restart(tmp_path):
+    """重启后 `_entries` 为空，`clear` 仍按 (规则, 任务前缀) 批量 resolve 库中未恢复行。
+
+    COD-307：账本原只靠内存 `entry['recorded']` 触发 resolve，重启丢失后历史
+    `task_failed` 行永远挂在未恢复/侧栏角标上。这里用新实例模拟重启（进程内存
+    清空），`clear` 应只关闭目标任务的账本行，不误伤其它任务或其它规则的行。
+    """
+    clock = _Clock()
+    before, alerts, db = _ledger(tmp_path, now=clock)
+    for _ in range(3):
+        before.record(task="quota_probe", credential_id="cred_aaa",
+                      kind=KIND_PROBE_FAILED)
+    # 同规则不同任务、以及其它规则的未恢复行，都不该被这次 clear 收掉
+    alerts.record(rule=RULE, severity="warning", now=int(clock.now),
+                  scope="refresh:cred_bbb:probe_failed", message="别的任务")
+    alerts.record(rule="pool_empty", severity="critical", scope="pool",
+                  message="池空", now=int(clock.now))
+    assert alerts.count_unresolved() == 3
+
+    restarted = BackgroundFailureLedger(alerts, now=clock)   # 内存为空，模拟重启
+    assert restarted.entries() == []
+    assert restarted.clear(task="quota_probe") == 0          # 无进程内聚合可清 …
+    assert alerts.count_unresolved() == 2                    # … 但库里的目标行已恢复
+    rows = {row["scope"]: row for row in alerts.recent()}
+    assert rows["quota_probe:cred_aaa:probe_failed"]["resolved_at"] is not None
+    assert rows["refresh:cred_bbb:probe_failed"]["resolved_at"] is None
+    assert rows["pool"]["resolved_at"] is None
+    db.close()
+
+
+def test_clear_keeps_this_rounds_still_failing_ledger_row(tmp_path):
+    """本轮仍在失败的账本行（`last_ts >= keep_since`）不被 clear 误标恢复。
+
+    凭证解不开时任务照常「成功」返回报告，但本轮刚记的失败要保留、告警行也
+    不能提前 resolve，否则仍在失败时侧栏角标会先闩。
+    """
+    clock = _Clock()
+    ledger, alerts, _db = _ledger(tmp_path, now=clock)
+    for _ in range(3):
+        ledger.record(task="quota_probe", credential_id="cred_aaa",
+                      kind=KIND_PROBE_FAILED)
+    assert alerts.count_unresolved() == 1
+    # 本轮成功返回，但失败是本轮刚记的 → 条目保留、告警行不 resolve
+    assert ledger.clear(task="quota_probe", keep_since=clock.now) == 0
+    assert alerts.count_unresolved() == 1
+    # 下一轮开始更晚、本轮不再失败 → 旧条目才清、告警才恢复
+    assert ledger.clear(task="quota_probe", keep_since=clock.now + 60) == 1
+    assert alerts.count_unresolved() == 0
+
+
 def test_message_without_hint_has_no_trailing_colon(tmp_path):
     """非解密类失败没有诊断提示，文案不该多出悬空冒号。"""
     ledger, alerts, _db = _ledger(tmp_path)

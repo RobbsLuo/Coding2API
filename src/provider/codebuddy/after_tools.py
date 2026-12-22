@@ -9,13 +9,15 @@
 `{"role": "assistant", "content": ""}`。属请求形态问题、与账号无关：换号必然
 再撞，按请求级抢救（不罚号、不占轮转预算）。
 
-记忆是进程级（重启即清）：某模型命中过一次后，后续同模型请求出站前直接先修好，
-不必每条都先吃一次 400。
+记忆是进程级（重启即清）但**有界且按凭证隔离**：每个凭证键独立 LRU 桶
+（默认上限 256 条，无凭证键时落入进程级默认桶）。同凭证下某模型命中过一次后，
+后续同模型请求出站前直接先修好，不必每条都先吃一次 400；不会影响其他凭证。
 """
 
 from __future__ import annotations
 
 import copy
+from collections import OrderedDict
 from typing import Any
 
 from ...provider.base import Event, business_codes
@@ -24,8 +26,16 @@ _AFTER_TOOLS_CODE = 11153
 _AFTER_TOOLS_PHRASE = "must end with a user message"
 _EMPTY_ASSISTANT: dict[str, str] = {"role": "assistant", "content": ""}
 
-# 已确认需要该修复的模型（进程级，重启即清）。
-_AFTER_TOOLS_MODELS: set[str] = set()
+# 每个凭证桶最多记住的模型数（LRU 淘汰，纯进程内存、重启即清）。
+AFTER_TOOLS_MODEL_LIMIT = 256
+
+# 已确认需要该修复的模型：凭证键 → LRU 有序集合（缺省键 "" 为进程级默认桶）。
+_AFTER_TOOLS_MODELS: dict[str, OrderedDict[str, None]] = {}
+
+
+def _bucket_key(credential_key: object) -> str:
+    """凭证键归一：非字符串 / 空白归入进程级默认桶 ""。"""
+    return credential_key.strip() if isinstance(credential_key, str) else ""
 
 
 def is_after_tools_refusal(error: object) -> bool:
@@ -88,23 +98,34 @@ def repair_after_tools(payload: Any) -> dict[str, Any] | None:
     return fixed
 
 
-def remember_after_tools(model: object) -> None:
-    """记住需要该修复的模型（空白模型名忽略）。"""
+def remember_after_tools(model: object, credential_key: object = None) -> None:
+    """在凭证桶里记住需要该修复的模型（空白模型名忽略，超上限 LRU 淘汰）。"""
     if not isinstance(model, str):
         return
     name = model.strip()
-    if name:
-        _AFTER_TOOLS_MODELS.add(name)
+    if not name:
+        return
+    bucket = _AFTER_TOOLS_MODELS.setdefault(_bucket_key(credential_key), OrderedDict())
+    bucket.pop(name, None)
+    bucket[name] = None
+    while len(bucket) > AFTER_TOOLS_MODEL_LIMIT:
+        bucket.popitem(last=False)
 
 
-def apply_remembered_after_tools(model: object, payload: Any) -> Any:
-    """已记住的模型先尝试修复；未记住 / 形态不符时原样返回。"""
-    if not isinstance(model, str) or model.strip() not in _AFTER_TOOLS_MODELS:
+def apply_remembered_after_tools(model: object, payload: Any,
+                                 credential_key: object = None) -> Any:
+    """该凭证已记住的模型先尝试修复；未记住 / 形态不符时原样返回（命中刷新 LRU）。"""
+    if not isinstance(model, str):
         return payload
+    name = model.strip()
+    bucket = _AFTER_TOOLS_MODELS.get(_bucket_key(credential_key))
+    if bucket is None or name not in bucket:
+        return payload
+    bucket.move_to_end(name)
     fixed = repair_after_tools(payload)
     return payload if fixed is None else fixed
 
 
 def _reset_after_tools_memory() -> None:
-    """清空模型记忆（测试用）。"""
+    """清空全部凭证桶的模型记忆（测试用）。"""
     _AFTER_TOOLS_MODELS.clear()
