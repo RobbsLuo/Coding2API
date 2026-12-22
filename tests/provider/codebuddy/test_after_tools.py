@@ -338,3 +338,121 @@ async def test_provider_stream_chat_http_11153_remembered_shape_unfixable_raises
         [e async for e in provider.stream_chat(
             {"bearer_token": "t"}, {"messages": [{"role": "assistant"}]}, "glm-5.2")]
     assert calls["n"] == 1
+
+
+# ------------------------------- 11153 重试：轮转预算只扣一次 / 不重复产出
+
+class _RecordingPacer:
+    """只实现 wait_turn/release 的替身（与生产 paced 同接口）。"""
+
+    def __init__(self) -> None:
+        self.waits: list[str | None] = []
+        self.releases: list[str | None] = []
+
+    async def wait_turn(self, key: str | None = None) -> None:
+        self.waits.append(key)
+
+    def release(self, key: str | None = None) -> None:
+        self.releases.append(key)
+
+
+async def test_provider_stream_chat_11153_retry_reuses_single_paced_budget():
+    import httpx
+
+    from src.provider.codebuddy.client import CodeBuddyProvider
+    from tests.provider.codebuddy._support import client as _client
+
+    pacer = _RecordingPacer()
+    calls = {"n": 0}
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(200, text=_sse({"error": {
+                "code": 11153, "msg": "the conversation must end with a user message"}}))
+        return httpx.Response(200, text=_sse(
+            {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}))
+
+    provider = CodeBuddyProvider(client=_client(handler), pacer=pacer)
+    events = [e async for e in provider.stream_chat(
+        {"bearer_token": "t"}, _after_tools_payload(), "glm-7-no-pace")]
+    assert calls["n"] == 2
+    assert any(e.content == "ok" for e in events)
+    # 一次用户请求只占一次轮转预算（重试复用外层 paced 上下文）
+    assert len(pacer.waits) == 1
+    assert len(pacer.releases) == 1
+
+
+async def test_provider_stream_chat_in_stream_11153_after_visible_no_retry():
+    import httpx
+
+    from src.provider.codebuddy.client import CodeBuddyProvider
+    from tests.provider.codebuddy._support import client as _client
+
+    calls = {"n": 0}
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(200, text=_sse(
+                {"choices": [{"delta": {"content": "半段"}, "finish_reason": "stop"}]},
+                {"error": {"code": 11153,
+                           "msg": "the conversation must end with a user message"}}))
+        return httpx.Response(200, text=_sse(
+            {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}))
+
+    provider = CodeBuddyProvider(client=_client(handler))
+    events = [e async for e in provider.stream_chat(
+        {"bearer_token": "t"}, _after_tools_payload(), "glm-7-visible")]
+    # 已 yield 可见内容 → 不再重发，ERROR 事件透出收尾
+    assert calls["n"] == 1
+    contents = [e.content for e in events if e.kind is EventKind.CONTENT]
+    assert contents == ["半段"]
+    assert events[-1].kind is EventKind.ERROR
+    assert events[-1].error_kind is ErrKind.INVALID
+
+
+async def test_provider_stream_chat_in_stream_11153_after_reasoning_no_retry():
+    import httpx
+
+    from src.provider.codebuddy.client import CodeBuddyProvider
+    from tests.provider.codebuddy._support import client as _client
+
+    calls = {"n": 0}
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(200, text=_sse(
+            {"choices": [{"delta": {"reasoning_content": "想"}}]},
+            {"error": {"code": 11153,
+                       "msg": "the conversation must end with a user message"}}))
+
+    provider = CodeBuddyProvider(client=_client(handler))
+    events = [e async for e in provider.stream_chat(
+        {"bearer_token": "t"}, _after_tools_payload(), "glm-7-reason")]
+    assert calls["n"] == 1
+    assert [e.kind for e in events] == [EventKind.REASONING, EventKind.ERROR]
+
+
+async def test_provider_stream_chat_http_11153_after_empty_answer_event_retries():
+    """只收到空事件（无可见内容）：「空事件」不算已产出，HTTP 11153 仍可重试。"""
+    import httpx
+
+    from src.provider.codebuddy.client import CodeBuddyProvider
+    from tests.provider.codebuddy._support import client as _client
+
+    calls = {"n": 0}
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(400, content=(
+                b'{"code":11153,"msg":"the conversation must end with a user message"}'))
+        return httpx.Response(200, text=_sse(
+            {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}))
+
+    provider = CodeBuddyProvider(client=_client(handler))
+    events = [e async for e in provider.stream_chat(
+        {"bearer_token": "t"}, _after_tools_payload(), "glm-7-visible")]
+    assert calls["n"] == 2
+    assert any(e.content == "ok" for e in events)
