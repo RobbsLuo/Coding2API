@@ -223,3 +223,64 @@ def test_stream_chunk_choices_carry_null_logprobs_for_strict_clients():
             continue
         chunk = _StrictStreamChunk.model_validate(json.loads(frame.decode()[6:]))
         assert chunk.choices[0].logprobs is None
+
+def test_aggregate_backfills_name_from_later_fragment():
+    """首片无 name 但带 arguments，后到分片补 name，arguments 按序拼接。"""
+    events = [
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c1", "index": 0,
+                           "function": {"arguments": '{"a"'}}]),
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c1", "index": 0,
+                           "function": {"name": "lookup", "arguments": ":1}"}}]),
+        Event(kind=EventKind.FINISH, finish_reason="tool_calls"),
+    ]
+    call = aggregate(events, "m")["choices"][0]["message"]["tool_calls"][0]
+    assert call["function"]["name"] == "lookup"
+    assert call["function"]["arguments"] == '{"a":1}'
+
+def test_aggregate_keeps_first_name_and_ignores_later_different_name():
+    """首片已有 name 时后续分片即使带不同 name 也不覆盖。"""
+    events = [
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c1", "index": 0,
+                           "function": {"name": "first", "arguments": "{"}}]),
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c1", "index": 0,
+                           "function": {"name": "second", "arguments": "}"}}]),
+    ]
+    call = aggregate(events, "m")["choices"][0]["message"]["tool_calls"][0]
+    assert call["function"]["name"] == "first"
+    assert call["function"]["arguments"] == "{}"
+
+def test_aggregate_name_backfill_is_per_index():
+    """多 tool_call 分片各自归并，name 只从属于自身 index，不串号。"""
+    events = [
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c1", "index": 0,
+                           "function": {"arguments": '{"x"'}}]),
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c2", "index": 1,
+                           "function": {"name": "other", "arguments": "{}"}}]),
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c1", "index": 0,
+                           "function": {"name": "lookup", "arguments": ":1}"}}]),
+    ]
+    calls = aggregate(events, "m")["choices"][0]["message"]["tool_calls"]
+    assert calls[0]["function"]["name"] == "lookup"
+    assert calls[0]["function"]["arguments"] == '{"x":1}'
+    assert calls[1]["function"]["name"] == "other"
+
+def test_aggregate_keeps_nameless_when_no_fragment_has_name():
+    """全程无 name 时不应凭空造 name，arguments 仍按序拼接。"""
+    events = [
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c1", "index": 0,
+                           "function": {"arguments": '{"a"'}}]),
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c1", "index": 0,
+                           "function": {"arguments": ":1}"}}]),
+    ]
+    call = aggregate(events, "m")["choices"][0]["message"]["tool_calls"][0]
+    assert "name" not in call["function"]
+    assert call["function"]["arguments"] == '{"a":1}'
