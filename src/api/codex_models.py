@@ -46,19 +46,25 @@ def _codex_effort(value: object) -> str:
 def _version_at_least(version: str, major: int, minor: int, patch: int) -> bool:
     """`client_version` 是否 >= 目标版本；缺省 / 脏值按最老版本（False）。
 
-    预发布后缀（`-alpha.1` / `+build`）先剥掉；两段式 `major.minor` 补 0。
+    预发布后缀（`-alpha.1` / `+build`）先剥掉，可选的前导 `v` / `V` 剥一个，
+    再按整数逐段比较（四段版本如 `0.138.0.1` 也参与比较），缺失段补 0。
     """
     core = version.strip().split("-", 1)[0].split("+", 1)[0]
+    if core[:1] in {"v", "V"}:
+        core = core[1:]
     parts = core.split(".")
     if len(parts) < 2:
         return False
     nums: list[int] = []
-    for part in parts[:3]:
+    for part in parts:
         if not (part.isascii() and part.isdigit()):
             return False
         nums.append(int(part))
-    nums += [0] * (3 - len(nums))
-    return tuple(nums) >= (major, minor, patch)
+    target = [major, minor, patch]
+    width = max(len(nums), len(target))
+    nums += [0] * (width - len(nums))
+    target += [0] * (width - len(target))
+    return nums >= target
 
 
 def _reasoning(entry: dict[str, Any], allow_custom: bool) -> tuple[list[dict[str, str]], str]:
