@@ -7,6 +7,8 @@ import pytest
 from src.provider.base import ErrKind, Event, EventKind
 from src.provider.codebuddy import events as cb_events
 from src.provider.codebuddy.after_tools import (
+    _AFTER_TOOLS_MODELS,
+    AFTER_TOOLS_MODEL_LIMIT,
     _reset_after_tools_memory,
     apply_remembered_after_tools,
     is_after_tools_refusal,
@@ -102,6 +104,82 @@ def test_remember_and_apply():
     # 已记住但形态不符 → 原样返回
     bad = {"messages": [{"role": "assistant"}]}
     assert apply_remembered_after_tools("m", bad) is bad
+
+
+def test_after_tools_model_limit_is_bounded_lru():
+    assert AFTER_TOOLS_MODEL_LIMIT == 256
+    payload = {"messages": [{"role": "tool"}, {"role": "user"}]}
+    # 命中刷新顺序：先写 m0..m255，再访问 m0，随后写入新模型应淘汰 m1 而非 m0
+    for i in range(AFTER_TOOLS_MODEL_LIMIT):
+        remember_after_tools(f"m{i}", "cred")
+    assert len(_AFTER_TOOLS_MODELS["cred"]) == AFTER_TOOLS_MODEL_LIMIT
+    assert apply_remembered_after_tools("m0", payload, "cred") is not payload
+    remember_after_tools("fresh", "cred")
+    assert len(_AFTER_TOOLS_MODELS["cred"]) == AFTER_TOOLS_MODEL_LIMIT
+    assert "m0" in _AFTER_TOOLS_MODELS["cred"]
+    assert "m1" not in _AFTER_TOOLS_MODELS["cred"]
+    assert "fresh" in _AFTER_TOOLS_MODELS["cred"]
+    assert apply_remembered_after_tools("m1", payload, "cred") is payload
+
+
+def test_after_tools_memory_isolated_per_credential():
+    payload = {"messages": [{"role": "tool"}, {"role": "user"}]}
+    remember_after_tools("m", "cred-a")
+    assert apply_remembered_after_tools("m", payload, "cred-a") is not payload
+    # 凭证 B 不受 A 的记忆影响
+    assert apply_remembered_after_tools("m", payload, "cred-b") is payload
+    assert "cred-b" not in _AFTER_TOOLS_MODELS
+    # 非字符串/空白凭证键归入默认桶
+    remember_after_tools("m2", None)
+    assert apply_remembered_after_tools("m2", payload, None) is not payload
+    assert apply_remembered_after_tools("m2", payload, 5) is not payload
+    assert apply_remembered_after_tools("m2", payload, "  ") is not payload
+    assert apply_remembered_after_tools("m2", payload, "cred-a") is payload
+    assert apply_remembered_after_tools("m", payload) is payload
+    assert set(_AFTER_TOOLS_MODELS) == {"cred-a", ""}
+    # 空白模型名不建桶
+    remember_after_tools("  ", "cred-empty")
+    assert "cred-empty" not in _AFTER_TOOLS_MODELS
+
+
+async def test_provider_stream_chat_memory_isolated_per_credential():
+    import json
+
+    import httpx
+
+    from src.provider.codebuddy.client import CodeBuddyProvider
+    from tests.provider.codebuddy._support import client as _client
+
+    seen: list[list[str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        roles = [m["role"] for m in body["messages"]]
+        seen.append(roles)
+        if roles == ["user", "tool", "user"]:
+            return httpx.Response(400, content=(
+                b'{"code":11153,"msg":"the conversation must end with a user message"}'))
+        return httpx.Response(200, text=_sse(
+            {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}))
+
+    provider = CodeBuddyProvider(client=_client(handler))
+    payload = _after_tools_payload()
+
+    async def run(token: str) -> None:
+        [e async for e in provider.stream_chat({"bearer_token": token}, payload, "glm-5.2")]
+
+    await run("a")
+    # 凭证 A 已记住 → 一步到位，首个请求即带空 assistant
+    seen.clear()
+    await run("a")
+    assert seen == [["user", "tool", "assistant", "user"]]
+    # 凭证 B 未记住 → 首次仍按原形态（不带空 assistant），命中后再修复
+    seen.clear()
+    await run("b")
+    assert seen[0] == ["user", "tool", "user"]
+    # 两个凭证各自独立成桶，互不共享记忆
+    assert len(_AFTER_TOOLS_MODELS) == 2
+    assert all(list(v) == ["glm-5.2"] for v in _AFTER_TOOLS_MODELS.values())
 
 
 def test_events_classify_11153_as_invalid():
