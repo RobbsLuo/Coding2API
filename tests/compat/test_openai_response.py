@@ -158,15 +158,31 @@ def test_upstream_stream_error_kind_defaults_to_other():
     error = UpstreamStreamError(Event(kind=EventKind.ERROR, error_message="boom"))
     assert error.kind() is ErrKind.OTHER
 
-def test_upstream_stream_error_retry_at_from_event_seconds(monkeypatch):
-    """流内信封的 `retry_after_seconds` 经 `.retry_at` 交给调度器（与 HTTP 头同口径）。"""
-    from src.compat.openai import errors as errors_mod
+def test_upstream_stream_error_retry_at_from_event_seconds():
+    """流内信封的 `retry_after_seconds` 经 `.retry_at` 交给调度器（与 HTTP 头同口径）。
 
-    monkeypatch.setattr(errors_mod.time, "time", lambda: 1_000_000.9)
+    时间基准由构造注入，测试不再 monkeypatch 全局 time。
+    """
     error = UpstreamStreamError(Event(
         kind=EventKind.ERROR, error_message="quota",
-        retry_after_seconds=1800.0))
+        retry_after_seconds=1800.0), now=lambda: 1_000_000.9)
     assert error.retry_at == 1_001_800
+
+def test_upstream_stream_error_retry_at_prefers_event_retry_at():
+    """事件自带 `retry_at`（provider 用注入时钟换算）时优先，不再回退 time.time()。"""
+    error = UpstreamStreamError(Event(
+        kind=EventKind.ERROR, error_message="quota",
+        retry_after_seconds=1800.0, retry_at=1_001_800), now=lambda: 5)
+    assert error.retry_at == 1_001_800
+
+def test_upstream_stream_error_retry_at_default_now_falls_back(monkeypatch):
+    """未注入 now 且事件无 `retry_at`：默认仍走 time.time()，保持无参构造兼容。"""
+    from src.compat.openai import errors as errors_mod
+
+    monkeypatch.setattr(errors_mod.time, "time", lambda: 500.5)
+    error = UpstreamStreamError(Event(
+        kind=EventKind.ERROR, retry_after_seconds=10))
+    assert error.retry_at == 510
 
 def test_upstream_stream_error_retry_at_none_without_positive_seconds():
     assert UpstreamStreamError(Event(kind=EventKind.ERROR)).retry_at is None
