@@ -212,6 +212,9 @@ def test_client_version_parsing():
     assert not has_custom("0.13")
     assert not has_custom("0.x.0")
     assert not has_custom("0.137.0-rc1")
+    # 多段含空 / 非数字片段都无法解析 → False
+    assert not has_custom("0.138.0.garbage")
+    assert not has_custom("v.138.0")
     # 预发布后缀剥掉后比较；两段式补 0（0.138 == 0.138.0）；三段式正常比较
     assert has_custom("0.138.0-alpha.1")
     assert has_custom("0.138.0+build.1")
@@ -220,6 +223,21 @@ def test_client_version_parsing():
     assert has_custom("0.139")
     assert has_custom("1.0.0")
     assert not has_custom("0.137.99")
+    # 前导 v / V 与空白
+    assert has_custom("v0.140.0")
+    assert has_custom(" v0.138.0 ")
+    assert has_custom("V0.138.0")
+    assert not has_custom("v0.137.9")
+    assert not has_custom("vv0.138.0")
+    # 四段版本按数值逐段比较（缺失段补 0）
+    assert has_custom("0.138.0.1")
+    assert has_custom("v0.138.0.1")
+    assert not has_custom("0.137.9.99")
+    # 缺失段补 0：1 == 1.0.0
+    assert has_custom("1")
+    assert has_custom("1.0.0")
+    assert has_custom("v1")
+    assert has_custom("1.0.9")
 
 
 def test_reasoning_efforts_normalization_and_default(tmp_path):
