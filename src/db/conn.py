@@ -69,6 +69,10 @@ class Database:
         self._conns: list[tuple[weakref.ref[threading.Thread],
                                sqlite3.Connection]] = []
         self._lock = threading.Lock()
+        # 进程内写串行化锁（issue #305）：`transaction()` 最外层先拿它再
+        # `BEGIN IMMEDIATE`，让同进程所有写者排队而不是在 SQLite 层抢写锁
+        # 撞 `busy_timeout`。可重入：同线程嵌套 `transaction()` 复用外层。
+        self._write_lock = threading.RLock()
         # 连接「代」：`close()` 递增。各线程缓存的连接带着建立时的代号，代号
         # 落后即视为已失效并重连——这样 `close()` 关掉**所有**线程的连接之后，
         # 任何线程下次 `connect()` 都会自动拿到新连接，而不是踩到已关闭的旧句柄。
@@ -187,22 +191,35 @@ class Database:
         一个协程在用。**嵌套调用只有最外层提交/回滚**（`tx_depth` 计数）：
         否则内层退出时的无条件 `commit()` 会把外层尚未写完的工作提前提交，
         内层异常时的 `rollback()` 又会丢弃外层的未提交写入。
+
+        最外层还先拿进程内的 `_write_lock`（issue #305）：同进程多个写者
+        （请求收尾 / 统计 / retention / 后台任务）在 SQLite 层抢写锁时，
+        `busy_timeout` 只是等待上限、竞争仍在；进程内排队把等待变成纯锁等待，
+        不再出现 `database is locked`。只串行化写，读路径走只读池 / WAL 不受影响。
         """
         conn = self.connect()
         depth = getattr(self._local, "tx_depth", 0)
-        if depth == 0 and not conn.in_transaction:
-            conn.execute("BEGIN IMMEDIATE")
-        self._local.tx_depth = depth + 1
-        try:
-            yield conn
-        except BaseException:
-            if depth == 0:
-                conn.rollback()
-            raise
-        finally:
-            self._local.tx_depth = depth
+        locked = False
         if depth == 0:
-            conn.commit()
+            self._write_lock.acquire()
+            locked = True
+        try:
+            if depth == 0 and not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            self._local.tx_depth = depth + 1
+            try:
+                yield conn
+            except BaseException:
+                if depth == 0:
+                    conn.rollback()
+                raise
+            finally:
+                self._local.tx_depth = depth
+            if depth == 0:
+                conn.commit()
+        finally:
+            if locked:
+                self._write_lock.release()
 
 
 #: 只读池容量默认值：日志/统计查询并发度有限，4 条连接足够错开长查询，
