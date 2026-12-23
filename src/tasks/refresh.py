@@ -12,14 +12,13 @@ import logging
 import time
 from collections.abc import Callable
 
-import httpx
-
 from ..db.crypto import CredentialDecryptError
 from ..db.repo import CredentialRepository
 from ..error_text import error_text
 from ..provider.base import UpstreamReloginRequired
 from ..request_context import credential_scope
 from . import TaskReport
+from .egress import is_egress_error
 from .failure_ledger import (
     DECRYPT_HINT,
     KIND_CREDENTIAL_DECRYPT,
@@ -120,7 +119,7 @@ class RefreshTask:
                                    candidate.credential_id, error_text(error))
                     # 只落错误类别，不落异常原文（可能含上游响应）。
                     # 出口代理不可用是本机链路问题，不记到凭证失败账本。
-                    if not _is_egress_error(error):
+                    if not is_egress_error(error):
                         self._record_failure(candidate.credential_id, KIND_PROBE_FAILED)
                     report.failed += 1
                     continue
@@ -145,10 +144,3 @@ def _needs_refresh(provider, data: dict, skew_seconds: int, now: int) -> bool:
     needs = getattr(credential, "needs_refresh", None)
     return bool(needs(skew_seconds, now)) if callable(needs) else False
 
-
-def _is_egress_error(error: BaseException) -> bool:
-    """出口代理不可用（本地链路问题）的异常 → True（同 quota_probe 口径）。"""
-    kinds = (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout)
-    if isinstance(error, kinds):
-        return True
-    return isinstance(error.__cause__, kinds)
