@@ -55,7 +55,8 @@ logger = logging.getLogger(__name__)
 # 与 `/v1/tools/search` 的默认值一致（Codex 的 `web_search` 不带条数配置）
 _WEB_SEARCH_RESULTS = 5
 
-# 检索结果回填到 `web_search_call.results`：只留对客户端有用的三个字段
+# 检索结果回填到 `web_search_call.results`：只留对客户端有用的字段
+# （`date` 必带：DSH 校验要求 string | null）
 _RESULT_FIELDS = ("title", "url", "snippet")
 
 # `POST /v1/responses/compact`：Codex CLI 长会话会请求服务端压缩。本服务不做
@@ -77,9 +78,16 @@ _SESSION_DISABLED = ("previous_response_id is not supported: server-side session
 
 
 def _sources(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """上游命中 → 出口条目（`title` / `url` / `snippet`，缺字段即空串）。"""
-    return [{key: str(item.get(key) or "") for key in _RESULT_FIELDS}
-            for item in results if isinstance(item, dict)]
+    """上游命中 → 出口条目（`title` / `url` / `snippet` 缺字段即空串；`date` 为 string | null）。"""
+    sources = []
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        source = {key: str(item.get(key) or "") for key in _RESULT_FIELDS}
+        date = item.get("date")
+        source["date"] = date if isinstance(date, str) else None
+        sources.append(source)
+    return sources
 
 
 def _inject_instructions(chat_request: ChatRequest, query: str,
