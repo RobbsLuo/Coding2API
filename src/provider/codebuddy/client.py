@@ -1080,7 +1080,9 @@ class CodeBuddyProvider:
                                     and is_after_tools_refusal(event)):
                                 fixed = repair_after_tools(current)
                                 if fixed is not None:
-                                    remember_after_tools(model)
+                                    # 与 HTTP 路径 / apply_remembered_after_tools
+                                    # 同口径：按凭证桶记忆，勿落默认桶。
+                                    remember_after_tools(model, key)
                                     retry_payload = fixed
                                     break
                             if event.kind is not EventKind.ERROR:

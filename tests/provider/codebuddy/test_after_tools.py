@@ -259,9 +259,13 @@ async def test_provider_stream_chat_repairs_in_stream_error_event_once():
     from tests.provider.codebuddy._support import client as _client
 
     calls = {"n": 0}
+    bodies: list[dict] = []
 
-    def handler(_request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
         calls["n"] += 1
+        bodies.append(json.loads(request.content))
         if calls["n"] == 1:
             return httpx.Response(200, text=_sse({"error": {
                 "code": 11153, "msg": "the conversation must end with a user message"}}))
@@ -274,6 +278,19 @@ async def test_provider_stream_chat_repairs_in_stream_error_event_once():
     assert calls["n"] == 2
     assert any(e.content == "ok" for e in events)
     assert all(e.kind is not EventKind.ERROR for e in events)
+    # 流内重试的记忆必须落当前凭证桶，默认桶不得命中（回归：曾漏传 key）
+    assert "" not in _AFTER_TOOLS_MODELS
+    assert len(_AFTER_TOOLS_MODELS) == 1
+    (bucket,) = _AFTER_TOOLS_MODELS.values()
+    assert list(bucket) == ["glm-5.2"]
+    # 记忆生效：同凭证再次请求一步到位，只发一次上游
+    calls["n"] = 0
+    bodies.clear()
+    [e async for e in provider.stream_chat(
+        {"bearer_token": "t"}, _after_tools_payload(), "glm-5.2")]
+    assert calls["n"] == 1
+    assert [m["role"] for m in bodies[0]["messages"]] == [
+        "user", "tool", "assistant", "user"]
 
 
 async def test_provider_stream_chat_http_11153_unfixable_raises_without_retry():
