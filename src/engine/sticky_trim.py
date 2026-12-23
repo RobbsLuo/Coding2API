@@ -112,12 +112,17 @@ class StickyTrimmer:
         reserve_for_output: float = DEFAULT_RESERVE_FOR_OUTPUT,
         min_keep_messages: int = DEFAULT_MIN_KEEP_MESSAGES,
         safety_ratio: float = DEFAULT_SAFETY_RATIO,
+        estimate_scale: float = 1.0,
     ) -> TrimOutcome:
-        """压缩入参消息；未超预算时原样返回（零拷贝，并清掉旧边界）。"""
+        """压缩入参消息；未超预算时原样返回（零拷贝，并清掉旧边界）。
+
+        `estimate_scale` 同 `compress_messages`（usage 校准系数，调用方保证 > 0）。
+        """
         if max_input_tokens <= 0:
             self._seen.pop(key, None)
             return TrimOutcome(messages, trimmed=False, reason="no_limit")
-        budget = max_input_tokens * safety_ratio - reserve_for_output
+        budget = ((max_input_tokens * safety_ratio - reserve_for_output)
+                  / estimate_scale)
         if budget <= 0:
             self._seen.pop(key, None)
             return TrimOutcome(messages, trimmed=False, reason="no_budget")

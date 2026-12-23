@@ -111,6 +111,7 @@ from .db.repo import (
     UserRepository,
 )
 from .db.response_session_repo import ResponseSessionRepository
+from .db.token_calibration import TokenCalibrationRepository
 from .engine.affinity import ConversationAffinity
 from .engine.cost import CostRanking, cost_rows
 from .engine.executor import Executor, ExecutorDeps
@@ -914,9 +915,14 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     # 先于 StatsCollector 创建：写入回调要 `invalidate()` 它，让「刚观测到的
     # 真扣费」立刻参与选号，而不是等 600s 快照 TTL。
     paid_models = PaidModelRepository(db)
+    # 压缩预算的 usage 校准（issue #331）：按 (渠道, 模型) 聚合真实
+    # `input_tokens / input_tokens_estimate` 中位数；写入回调同时让它失效，
+    # 新样本不必等 600s TTL 才参与（与 paid_models 同一节奏）。
+    token_calibration = TokenCalibrationRepository(db)
     stats_collector = StatsCollector(
         db, prices=lambda: price_table, usd_cny_rate=lambda: runtime.usd_cny_rate,
-        on_record=live_events.publish, on_write=paid_models.invalidate)
+        on_record=live_events.publish,
+        on_write=lambda: (paid_models.invalidate(), token_calibration.invalidate()))
     # 凭证级限额护栏：配置表 + 当日用量聚合注入 LimitGuard（快照缓存），
     # executor 选号前用它过滤触顶候选；管理台改完 invalidate() 立即生效。
     limits_repo = LimitsRepository(db)
@@ -1023,7 +1029,8 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                                      # 开关与四个参数每请求现读（热更）
                                      context_compress=build_context_compressor(
                                          model_cache, model_aliases, runtime,
-                                         stats=compress_stats),
+                                         stats=compress_stats,
+                                         calibration=token_calibration.factor),
                                      # 前缀缓存诊断（默认关）：命中率异常时
                                      # 在管理台打开，日志里就能看到前缀在哪条
                                      # 消息分叉、压缩是否每轮都在裁

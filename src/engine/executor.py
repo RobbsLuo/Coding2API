@@ -58,6 +58,7 @@ from ..request_context import (
 )
 from ..stats.query import CONTENT_REJECTED_ERROR_TYPE
 from . import privacy
+from .compress import estimate_messages
 from .continuation import ContinuationStream
 from .model_resolver import (
     ModelTarget,
@@ -1625,6 +1626,8 @@ class Executor:
             # 前缀诊断报告压缩后的载荷（见 _debug_prefix）：压缩每轮裁一条
             # 就会让上游只能命中 system 段，这里记录的就是上游实际看到的前缀
             self._debug_prefix(credential_id, provider_id, target.model, payload)
+            # 记下本次出站载荷的输入估算（成功/断开/失败行带出，供 usage 校准）
+            state.input_estimate = _payload_input_estimate(payload)
             # 显式持有迭代器并在 finally 里关闭：下面两处 `break`（流内错误）
             # 只跳出 `async for`，不会关闭上游 async generator，provider 的
             # 节流名额归还（pacer.release 在其 finally 里）会推迟到 GC。
@@ -2343,6 +2346,7 @@ class Executor:
             model=target.model, ok=not (truncated or abnormal_finish),
             **fields,
             **_usage_fields(usage),
+            input_tokens_estimate=state.input_estimate,
             ttfb_ms=state.ttfb_ms(), latency_ms=_elapsed_ms(state.started))
         self._check_usage_consistency(
             provider_id=provider_id, credential_id=credential_id, model=target.model,
@@ -2364,6 +2368,7 @@ class Executor:
             username=state.username, provider=provider_id, credential_id=credential_id,
             model=target.model, ok=False, error_type="empty_output",
             **_usage_fields(usage),
+            input_tokens_estimate=state.input_estimate,
             ttfb_ms=state.ttfb_ms(), latency_ms=_elapsed_ms(state.started))
 
     def _check_usage_consistency(self, *, provider_id: str, credential_id: str,
@@ -2414,6 +2419,7 @@ class Executor:
             credential_id=state.credential_id, model=target.model, ok=False,
             error_type="client_disconnect",
             **_usage_fields(usage),
+            input_tokens_estimate=state.input_estimate,
             ttfb_ms=state.ttfb_ms(), latency_ms=_elapsed_ms(state.started))
 
     def _record_complete_disconnect(self, *, username: str, provider_id: str,
@@ -2742,6 +2748,7 @@ class Executor:
                 # 非流式：`complete()` 会把它当 400 上抛（与 preflight 同一出口）
                 raise image_error
             self._debug_prefix(credential_id, provider_id, target.model, payload)
+            input_estimate = _payload_input_estimate(payload)
             events: list[Event] = []
             # 上游自报模型名（首个带 model 的事件）：只用于静默替换观测
             observed_model: str | None = None
@@ -3032,6 +3039,7 @@ class Executor:
                         credit=(usage_event.credit if usage_event else None),
                         credit_estimated=bool(usage_event.credit_estimated)
                         if usage_event else False,
+                        input_tokens_estimate=input_estimate,
                         ttfb_ms=(int((first_event_at - started) * 1000)
                                  if first_event_at is not None else None),
                         latency_ms=_elapsed_ms(started))
@@ -3977,6 +3985,10 @@ class _StreamState:
     empty_retried: bool = False
     # 首字前链路瞬态已同号重开过（每链项只重开一次，与 empty_retried 分开计数）
     reopen_retried: bool = False
+    # 本次尝试发往上游的输入 token 估算（`engine.compress.estimate_messages`）：
+    # 落库为 `usage_events.input_tokens_estimate`，与真实 `input_tokens` 的比值
+    # 用于按 (渠道, 模型) 校准压缩预算（issue #331）。None = 未计算（无 messages）
+    input_estimate: float | None = None
 
     def mark_first_byte(self) -> None:
         if self._first_byte_at is None:
@@ -4413,6 +4425,22 @@ def _stream_error_frame(translator: StreamSink | None, message: str, code: str) 
 def _usage_field(usage: object, name: str) -> object:
     """上游可能完全没有 usage 帧，统计字段要容忍缺失。"""
     return getattr(usage, name, None) if usage is not None else None
+
+
+def _payload_input_estimate(payload: dict[str, Any] | None) -> float | None:
+    """出站 payload 的输入 token 估算（供 `usage_events.input_tokens_estimate`）。
+
+    只数 `messages`（与 `/v1/messages/count_tokens` 同口径），不算 tools /
+    system prompt 之外的协议字段；估算偏低/偏高由校准系数收敛。无 messages 或
+    估算为 0（空消息）返回 None，不把 0 写进比值分母。
+    """
+    if not isinstance(payload, dict):
+        return None
+    messages = payload.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return None
+    value = estimate_messages(messages)
+    return value if value > 0 else None
 
 
 def _usage_fields(usage: object) -> dict[str, Any]:

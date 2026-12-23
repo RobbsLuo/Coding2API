@@ -165,7 +165,11 @@ SCHEMA_NAME = "schema.sql"
 # EXISTS 对老库同样生效），无需迁移动作；老库升级后表为空 = 无渠道覆盖，全部
 # 回落全局/env，行为与补表前一致。当前仅小浣熊 3 项（聊天节流 / 并发上限 /
 # 按需登录），其余 key 仍为全局项。
-SCHEMA_VERSION = 53
+# 54：usage_events 新增 input_tokens_estimate（发出请求时的输入 token 估算，与
+# 上游真实 input_tokens 的比值用于按 (渠道, 模型) 校准上下文压缩预算，见
+# db/token_calibration.py）。老库补 NULL = 历史行未采集，校准只用升级后的样本，
+# 样本不足回退系数 1.0，不改变既有压缩行为。
+SCHEMA_VERSION = 54
 
 # (表, 列定义)：历史库升级时逐条补列
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -271,6 +275,9 @@ _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     # 签到结果「需网页端手动领取」标记：老库补 0 = 历史行仍按普通失败/成功统计，
     # 不回填（升级前无法区分「未配侧车」与真失败）；升级后的新记录才带标记。
     ("checkin_events", "manual_required INTEGER NOT NULL DEFAULT 0"),
+    # 输入 token 估算（压缩预算 usage 校准的数据源）：老库补 NULL = 历史行未
+    # 采集，不回溯；校准只用升级后的成功明细，样本不足回退 1.0。
+    ("usage_events", "input_tokens_estimate REAL"),
 )
 
 # 已废弃的表：schema.sql 里已删定义，但老库里可能还留着，必须显式清理。

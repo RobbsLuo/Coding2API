@@ -8,9 +8,9 @@
 
 策略（刻意保守，只做确定性裁剪、不做启发式猜测）：
 
-1. 估算 token：中文按 0.55 tok/字、数字 0.33、其他 0.25——沿用实测口径。
-   「3 字符 ≈ 1 token」的英文口径会把中文低估约 1.6 倍，反而「以为装得下、
-   其实装不下」，压缩根本不触发。
+1. 估算 token：中文按 1.0 tok/字、数字 0.33、其他 0.25——原 0.55 对中文/JSON
+   系统性低估近 2 倍（issue #331），中文为主的长会话会「以为装得下、其实装不下」，
+   压缩根本不触发。残留的按渠道偏差由 `api/context.py` 的 usage 校准系数收敛。
 2. 超过「模型上限 × safety_ratio − reserve_for_output」时从**最老**的消息
    开始丢弃；`system` 永远保留（丢了会改变模型行为），至少保留最近 N 条
    （保证当前这轮对话完整）。保留集合**必须是连续后缀**：跳着留（捞更老的
@@ -19,17 +19,20 @@
 3. `assistant.tool_calls` 与其 `tool` 结果同生共死：按「组」处理，只删一半
    会让上游报 tool_call_id 找不到。
 4. 裁剪后仍超限（system / 最近 N 条本身太大）→ 截断最长的那条消息内容
-   （留头尾 + 标记），而不是整条丢弃。
+   （留头尾 + 标记），而不是整条丢弃。但 JSON / 围栏代码块等「截断即损坏」
+   的结构化内容不适用头尾拼接（JSON 会变非法文本、代码会断成两截函数体），
+   改为整条内容替换为占位说明，详见 `_truncate_content`。
 
 纯函数模块：输入输出都是消息列表，不依赖 Request / Services，便于直测。
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 # token 估算权（实测口径，见模块 docstring）
-_CJK_WEIGHT = 0.55
+_CJK_WEIGHT = 1.0
 _DIGIT_WEIGHT = 0.33
 _OTHER_WEIGHT = 0.25
 
@@ -38,10 +41,18 @@ DEFAULT_RESERVE_FOR_OUTPUT = 4096
 DEFAULT_MIN_KEEP_MESSAGES = 4
 DEFAULT_SAFETY_RATIO = 0.95
 
-# 单条消息内容被截断时保留的头尾字符数，以及插入的显式标记
+# 单条消息内容被截断时保留的头尾字符数，以及插入的显式标记。
+# 标记保留旧关键词「内容过长已截断」，并写明省略的字符数与头尾保留范围，
+# 避免模型把拼接后的头尾误当成连续原文。
 _TRUNCATE_HEAD = 4000
 _TRUNCATE_TAIL = 4000
-_TRUNCATE_MARKER = "\n…[内容过长已截断]…\n"
+_TRUNCATE_MARKER = (
+    "\n…[内容过长已截断：中间 {omitted} 字符已省略"
+    "（保留头 {head} + 尾 {tail} 字符）]…\n")
+# 结构化内容（JSON / 围栏代码块）无法安全截断时整条内容换成的占位说明
+_OMIT_PLACEHOLDER = (
+    "[内容过长已截断：原始 {kind} 内容共 {length} 字符，"
+    "截断会破坏结构，已整条省略]")
 
 
 def _is_cjk(code: int) -> bool:
@@ -160,19 +171,52 @@ def _has_non_text_part(content: Any) -> bool:
         for part in content)
 
 
+def _structured_kind(text: str) -> str | None:
+    """判断文本是否属于「截断即损坏」的结构化内容，返回类型名或 None。
+
+    只做确定性检测，不猜测：
+    - JSON：去掉前导空白后以 `{` / `[` 开头且整段 `json.loads` 成功——
+      头尾拼接后中间缺一截，必然变成非法 JSON 且模型看不出丢了什么；
+    - 围栏代码块：含 ``` 或 ~~~——截断会把函数体/类定义切成前后两段，
+      中间逻辑静默消失，比整条省略更危险。
+
+    解析失败（本来就是坏的 JSON 文本）或普通文本归为 None，仍走头尾截断。
+    """
+    if text.lstrip()[:1] in ("{", "["):
+        try:
+            json.loads(text)
+        except (ValueError, RecursionError):
+            pass
+        else:
+            return "JSON"
+    if "```" in text or "~~~" in text:
+        return "代码块"
+    return None
+
+
 def _truncate_content(content: Any) -> Any:
     """单条消息内容截断：字符串直接截；part 数组整体降级为纯文本。
 
-    **含图片的 content 不截**：截 base64 只会得到一段无效 data URL（上游照样
-    400），不如原样留给上游裁决；返回同一对象，调用方据此 `continue` 跳过。
+    策略（保守，优先别产出半截结构）：
+    - **含图片的 content 不截**：截 base64 只会得到一段无效 data URL（上游照样
+      400），不如原样留给上游裁决；返回同一对象，调用方据此 `continue` 跳过。
+    - JSON / 围栏代码块等结构化内容**整条省略**并留占位说明（含类型与原始长度）。
+      头 4000 + 尾 4000 会把 JSON 截成非法文本、把代码截成两段无关联的半截函数，
+      保留半截比整条丢更糟；占位保留原消息 role/位置，不破坏 tool_calls 配对。
+    - 普通长文本保留头尾，标记写明中间省略的字符数与保留范围。
     """
     if _has_non_text_part(content):
         return content
     text = _content_text(content)
     if len(text) <= _TRUNCATE_HEAD + _TRUNCATE_TAIL:
         return content
-    truncated = text[:_TRUNCATE_HEAD] + _TRUNCATE_MARKER + text[-_TRUNCATE_TAIL:]
-    return truncated
+    kind = _structured_kind(text)
+    if kind is not None:
+        return _OMIT_PLACEHOLDER.format(kind=kind, length=len(text))
+    omitted = len(text) - _TRUNCATE_HEAD - _TRUNCATE_TAIL
+    marker = _TRUNCATE_MARKER.format(omitted=omitted, head=_TRUNCATE_HEAD,
+                                     tail=_TRUNCATE_TAIL)
+    return text[:_TRUNCATE_HEAD] + marker + text[-_TRUNCATE_TAIL:]
 
 
 def _truncate_to_budget(messages: list[dict[str, Any]],
@@ -286,14 +330,17 @@ def compress_messages(
     reserve_for_output: int = DEFAULT_RESERVE_FOR_OUTPUT,
     min_keep_messages: int = DEFAULT_MIN_KEEP_MESSAGES,
     safety_ratio: float = DEFAULT_SAFETY_RATIO,
+    estimate_scale: float = 1.0,
 ) -> list[dict[str, Any]]:
     """把消息列表裁到模型输入上限之内；未超限时**原样返回**（零拷贝）。
 
-    返回新列表，不修改入参（仅对超限单条做浅拷贝替换）。
+    `estimate_scale` 是 usage 校准系数（真实 input_tokens / 估算值，见
+    `api/context.py`）：估算偏低时 >1，等价于把预算除以它，而不是改静态
+    权重去猜每个渠道的分词器。调用方保证 > 0。
     """
     if max_input_tokens <= 0:
         return messages
-    budget = max_input_tokens * safety_ratio - reserve_for_output
+    budget = (max_input_tokens * safety_ratio - reserve_for_output) / estimate_scale
     if budget <= 0 or estimate_messages(messages) <= budget:
         return messages
 

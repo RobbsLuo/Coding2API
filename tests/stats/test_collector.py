@@ -206,6 +206,22 @@ def test_stats_record_handles_negative_and_bool_tokens(stats):
     assert row["input_tokens"] is None and row["output_tokens"] is None
     assert row["latency_ms"] is None and row["credit"] is None
 
+def test_stats_record_persists_input_estimate_for_calibration(stats):
+    """`input_tokens_estimate` 落库：非法值（NaN / 负 / bool）存 NULL。"""
+    collector, query = stats
+    collector.record(username="u", provider="trae", model="m", ok=True,
+                     input_tokens=20, input_tokens_estimate=10.5, now=1100)
+    collector.record(username="u", provider="trae", model="m", ok=True,
+                     input_tokens=20, input_tokens_estimate=float("nan"), now=1100)
+    collector.record(username="u", provider="trae", model="m", ok=True,
+                     input_tokens=20, input_tokens_estimate=True, now=1100)
+    collector.record(username="u", provider="trae", model="m", ok=True,
+                     input_tokens=20, input_tokens_estimate=-1.0, now=1100)
+    rows = query._db.connect().execute(
+        "SELECT input_tokens_estimate FROM usage_events ORDER BY rowid").fetchall()
+    assert [row["input_tokens_estimate"] for row in rows] == [10.5, None, None, None]
+
+
 def test_stats_record_rejects_non_finite_credit(stats):
     """L1：NaN/Inf 不进聚合（污染不可回滚），落库为 NULL。"""
     collector, query = stats

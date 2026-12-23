@@ -162,7 +162,11 @@ CREATE TABLE IF NOT EXISTS usage_events (
     -- token / credit / 成本四列为 NULL，`error_type` 记 'cache_hit'。单列存是
     -- 为了能在小时汇总里数命中率（明细按保留期（默认 45 天，配置项
     -- `RETENTION_DAYS`）裁剪后仍要能算）。
-    cache_hit        INTEGER NOT NULL DEFAULT 0
+    cache_hit        INTEGER NOT NULL DEFAULT 0,
+    -- 发出该请求时的输入 token 估算（`engine/compress.estimate_messages` 口径）：
+    -- 与 `input_tokens`（上游真实值）的比值中位数用于按 (渠道, 模型) 校准压缩
+    -- 预算（issue #331）。NULL = 老库历史行 / 无 messages（不回填）。
+    input_tokens_estimate REAL
 );
 
 CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(ts);
