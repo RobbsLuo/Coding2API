@@ -81,6 +81,17 @@ _DROPPED_ITEM_TYPES = ("reasoning", "compaction")
 # 必带 `web_search`，且客户端不会降级重试。
 _WEB_SEARCH_TOOL_TYPES = ("web_search", "web_search_preview")
 
+# 续接轮 input 末尾的显式工具输出 item 类型（Responses 协议里
+# `message` 之外会被本模块接受的只有 `function_call_output` /
+# `custom_tool_call_output`，其余是 Codex 可能发来的工具输出变体）。
+# Codex 实际发送的工具输出项也可能省略 `type`（形如
+# `{"call_id": …, "output": …}`），故另按 `call_id` + `output` 组合识别，
+# 见 `_last_item_is_tool_output`。
+_TOOL_OUTPUT_ITEM_TYPES = frozenset((
+    "function_call_output", "custom_tool_call_output",
+    "web_search_call_output", "local_shell_call_output",
+))
+
 # custom（freeform）工具桥接成 chat function 时的固定参数说明：模型把整段
 # 自由文本输入放进 `input` 字符串字段，出口再还原成 `custom_tool_call.input`。
 _CUSTOM_TOOL_NOTE = (
@@ -394,12 +405,18 @@ def _map_tools(tools: Any) -> tuple[list[dict[str, Any]], frozenset[str]]:
 
 
 def web_search_query(body: Any) -> str | None:
-    """请求带托管检索工具时返回检索词；不带 → None。
+    """请求带托管检索工具时返回检索词；不带或无需检索 → None。
 
     查 `tools` 里有没有 `web_search` / `web_search_preview`，有则取**最后一条
     user 消息**的文本当 query（多轮历史里最后一条就是本轮意图）。带工具却拿
     不到文本（纯图片 / 没有 user 消息）时显式 400：本网关得先有检索词才能
     执行，静默跳过等于把「检索结果」退化成「模型凭空回答」。
+
+    同一 turn 内工具结果回传的续接轮（`input` 末尾是工具输出项）返回 None：
+    Codex 每次工具回传都是一条全新的 `/v1/responses` 请求且 `tools` 始终带
+    `web_search`，而 `input` 里原 user 消息仍在；照旧取最后一条 user 文本会
+    每轮重搜同一句话并回填 `web_search_call`，导致 UI 刷屏、额度浪费。
+    检索结果在首轮（末尾是 user 消息时）已注入上下文。
     """
     if not isinstance(body, dict):
         return None
@@ -409,12 +426,31 @@ def web_search_query(body: Any) -> str | None:
     if not any(isinstance(tool, dict) and tool.get("type") in _WEB_SEARCH_TOOL_TYPES
                for tool in tools):
         return None
-    query = _latest_user_text(body.get("input"))
+    raw_input = body.get("input")
+    if _last_item_is_tool_output(raw_input):
+        return None
+    query = _latest_user_text(raw_input)
     if query is None:
         raise InvalidRequest(
             "web_search needs a text user message: this gateway runs the search "
             "itself, so there is nothing to search for")
     return query
+
+
+def _last_item_is_tool_output(raw_input: Any) -> bool:
+    """`input` 末尾是不是工具输出项（= 同一 turn 的续接轮，不是新用户输入）。
+
+    只认最后一条：历史里夹着旧的 function_call_output 但末尾是新 user 消息时
+    仍算新一轮，照常检索。字符串 / 空 / 非数组 input 一律 False。
+    """
+    if not isinstance(raw_input, list) or not raw_input:
+        return False
+    last = raw_input[-1]
+    if not isinstance(last, dict):
+        return False
+    if last.get("type") in _TOOL_OUTPUT_ITEM_TYPES:
+        return True
+    return last.get("type") is None and "call_id" in last and "output" in last
 
 
 def _latest_user_text(raw_input: Any) -> str | None:
