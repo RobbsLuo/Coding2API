@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from typing import Any
 
 from ...engine.sse import SSE_DONE, format_openai_frame
@@ -38,9 +39,12 @@ class UpstreamStreamError(Exception):
     SSE 流里，走的正是这条路。
     """
 
-    def __init__(self, event: Event) -> None:
+    def __init__(self, event: Event, now: Callable[[], int | float] | None = None) -> None:
         super().__init__(event.error_message or "upstream stream error")
         self.event = event
+        # 时钟来源可注入（Qoder 的 `QoderClient._now`），缺省仍走 time.time()，
+        # 保持无参构造兼容；注入后流内 retry_at 与 HTTP 路径同一时间基准。
+        self._now = now
 
     def kind(self) -> ErrKind:
         return event_error_kind(self.event)
@@ -52,14 +56,20 @@ class UpstreamStreamError(Exception):
         上游把 `Retry-After` 类提示包在 HTTP 200 的流内错误里时（Qoder
         `insufficient_quota` 等），没有 HTTP 头可解析；没有这个属性，executor
         的 `_note_upstream_error` 只能看到 `retry_at=None`，退回常量冷却，
-        HTTP 与流内两条路径的行为会不一致。按需换算为 `now + seconds`。
+        HTTP 与流内两条路径的行为会不一致。
+
+        时间基准：事件自带 `retry_at`（provider 用其注入时钟换算）优先；否则
+        用构造传入的 `now`；都缺时回退 `time.time()`。按需换算为 `now + seconds`。
         """
+        if self.event.retry_at is not None:
+            return self.event.retry_at
         seconds = self.event.retry_after_seconds
         if not isinstance(seconds, (int, float)) or isinstance(seconds, bool):
             return None
         if seconds <= 0:
             return None
-        return int(time.time() + seconds)
+        base = self._now() if self._now is not None else time.time()
+        return int(base + seconds)
 
 
 def error_payload(message: str, code: str, status: int) -> dict[str, Any]:

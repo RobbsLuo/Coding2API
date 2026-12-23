@@ -423,7 +423,8 @@ class QoderClient(LazyClients):
                 return [Event(kind=EventKind.ERROR, error_code=envelope.status,
                               error_message=envelope.body[:2000],
                               error_kind=ErrKind.QUEUE,
-                              retry_after_seconds=queue_wait)]
+                              retry_after_seconds=queue_wait,
+                              retry_at=int(self._now() + queue_wait))]
             # 信封错误与 HTTP 错误必须同一判据：早先这里直接调
             # `classify_error_code`，403 不看会话失效标记就判 DEAD——「每日计费
             # 次数用尽」这类次日自愈的号被硬禁用（实测 2026-10-27 15:39）。
@@ -437,7 +438,9 @@ class QoderClient(LazyClients):
             # 永久丢失，排障时等于没打。放宽到 2000。
             return [Event(kind=EventKind.ERROR, error_code=envelope.status,
                           error_message=envelope.body[:2000], error_kind=kind,
-                          retry_after_seconds=retry_after)]
+                          retry_after_seconds=retry_after,
+                          retry_at=(int(self._now() + retry_after)
+                                    if retry_after is not None else None))]
         if envelope.body == "[DONE]":
             return []
         # 保活帧：上游发 `body:"null"`（外层 200、内层 JSON null）保活，

@@ -1923,9 +1923,14 @@ class AlertRepository:
 
         同一 `(rule, scope)` 可能有多行（静默窗过后仍命中会再记一条提醒）：
         调用方按键去重、以最后一行为准。
+
+        带上 `ts` / `delivered` / `delivery_error`：`AlertTask` 重建时据此判断
+        该周期上次是否投递成功——失败行不写入抑制标记，并按其 `ts` 套用静默窗
+        限速重试。
         """
         rows = self._db.connect().execute(
-            "SELECT rule, scope, severity, message, detail FROM alert_events "
+            "SELECT ts, rule, scope, severity, message, detail, delivered, "
+            "delivery_error FROM alert_events "
             "WHERE resolved_at IS NULL ORDER BY ts, id").fetchall()
         return [dict(row) for row in rows]
 

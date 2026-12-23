@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import re
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -106,19 +107,36 @@ def prepare_body(payload: dict[str, Any], model: str) -> dict[str, Any]:
     return body
 
 
-#: 采样参数约束按模型名匹配（大小写不敏感）：`kimi-k3` 或 `kimi_k3`。
-_SAMPLING_CONSTRAINTS = ("kimi-k3", "kimi_k3")
 #: Kimi-K3 采样参数约束：仅当请求体**显式包含**该键且数值不等于期望值时才改写。
 #: 未提供不新增；bool / 非数值不处理；其他模型不动。
 _KIMI_K3_CONSTRAINTS: dict[str, float | int] = {
     "top_p": 0.95, "presence_penalty": 0, "frequency_penalty": 0,
 }
 
+#: 模型名分段归一分隔符：下划线 / 点 / 空白统一成连字符（小写在前）。
+_MODEL_SEP = re.compile(r"[_.\s]+")
+
+
+def _is_kimi_k3(model: str) -> bool:
+    """`model` 是否 Kimi-K3：按**规范化后的独立分段**判定，不做子串包含。
+
+    先规范化模型名：小写、去掉渠道 / 厂商前缀（路径 `vendor/model` 与冒号
+    `vendor:model` 取末段，小浣熊的 `sn-` 厂商前缀），再把 `_` / `.` / 空白
+    统一成连字符。**只有**规范化后等于 `kimi-k3` 或以 `kimi-k3-` 开头（版本 /
+    变体后缀）才算命中——`kimi-k30`、`kimi-k3x`、`not-kimi-k3`、
+    `my-kimi-k3-old` 这些只含子串的名字不会被误判改写采样参数。
+    """
+    name = str(model or "").strip().lower()
+    name = name.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+    if name.startswith("sn-"):
+        name = name[len("sn-"):]
+    name = _MODEL_SEP.sub("-", name)
+    return name == "kimi-k3" or name.startswith("kimi-k3-")
+
 
 def _apply_sampling_constraints(body: dict[str, Any], model: str) -> None:
     """按模型名改写已知采样参数约束（Kimi-K3 只认 `top_p=0.95`、惩罚项 0）。"""
-    lowered = str(model or "").strip().lower()
-    if not any(token in lowered for token in _SAMPLING_CONSTRAINTS):
+    if not _is_kimi_k3(model):
         return
     for key, want in _KIMI_K3_CONSTRAINTS.items():
         if key not in body:

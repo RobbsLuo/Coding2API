@@ -68,7 +68,9 @@ def test_prepare_body_keeps_engine_injected_include_usage():
 
 def test_prepare_body_kimi_k3_sampling_constraints():
     """Kimi-K3：显式提供的 top_p / 惩罚项按约束改写；未提供不新增。"""
-    for model in ("kimi-k3", "Kimi-K3.1-Pro", "sn-kimi_k3", "KIMI_K3_TEST"):
+    for model in ("kimi-k3", "Kimi_K3", "kimi-k3-preview", "provider:kimi-k3",
+                  "moonshotai/kimi-k3", "Kimi-K3.1-Pro", "sn-kimi_k3",
+                  "KIMI_K3_TEST"):
         body = prepare_body({
             "messages": [{"role": "user", "content": "hi"}],
             "top_p": 0.7, "presence_penalty": 0.5, "frequency_penalty": 0.3,
@@ -82,6 +84,19 @@ def test_prepare_body_kimi_k3_sampling_constraints():
     assert "top_p" not in body
     assert "presence_penalty" not in body
     assert "frequency_penalty" not in body
+
+
+def test_prepare_body_non_kimi_k3_substring_not_rewritten():
+    """仅含子串、非独立分段的名字不被误判改写（COD-313 回归）。"""
+    for model in ("kimi-k30", "not-kimi-k3", "kimi-k3x", "my-kimi-k3-old",
+                  "kimi-k2.7", "sn-glm-5-3"):
+        body = prepare_body({
+            "messages": [{"role": "user", "content": "hi"}],
+            "top_p": 0.7, "presence_penalty": 0.5, "frequency_penalty": 0.3,
+        }, model)
+        assert body["top_p"] == 0.7
+        assert body["presence_penalty"] == 0.5
+        assert body["frequency_penalty"] == 0.3
 
 
 def test_prepare_body_kimi_k3_keeps_expected_and_non_numeric_values():

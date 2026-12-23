@@ -1856,6 +1856,14 @@ class Executor:
                     # 缓存写回：只存完整成功响应（截断/异常结束不缓存）。
                     if not truncated and not abnormal_finish:
                         self._cache_put(cache_key_value, recorded_events)
+                    if truncated:
+                        # 截断不能补 finish()（会伪造 stop/length 让客户端误以为
+                        # 回答完整）；按出口协议补一帧 error 收尾（COD-316）。
+                        emitted = True
+                        yield state.translator.error_frame(
+                            "upstream stream ended before terminal event "
+                            "(truncated)", "truncated_stream")
+                        return
                     for frame in state.translator.finish():
                         emitted = True
                         yield frame

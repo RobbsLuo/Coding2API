@@ -160,23 +160,36 @@ class BackgroundFailureLedger:
         「成功即恢复」仍然成立：本轮没再失败的旧记录照旧清掉，只是不再清
         掉本轮新产生的那批。比较用整秒（计数本身就是整秒精度），本轮同一
         秒内记的失败按「保留」处理——宁可晚一轮清，也不吞掉失败。
+
+        恢复库里的告警行按 `(规则, 任务前缀)` 查 `unresolved()` 批量 resolve，
+        不依赖内存 `recorded`：重启后进程内存清空，历史未恢复行照样能在本
+        任务下一次成功时收尾（COD-307）。
         """
         keep_from = None if keep_since is None else int(keep_since)
         keys = [key for key, entry in self._entries.items()
                 if key[0] == task
                 and (keep_from is None or entry["last_ts"] < keep_from)]
         removed = [self._entries.pop(key) for key in keys]
-        # 「成功即恢复」：任务成功一轮且本轮不再失败的三元组，除了删聚合记录，
-        # 还要把它落过的告警行标记恢复。否则账本告警永远停在未恢复，侧栏角标
-        # 只靠进程重启时的 AlertTask 重建才能收尾。
+        # 「成功即恢复」：按 (规则, 任务前缀) 直接查库批量恢复该任务的账本告警行，
+        # 不再依赖内存里的 `entry['recorded']`。重启后 `_entries` 为空、`recorded`
+        # 标志丢失，只靠内存永远收尾不了重启前留下的未恢复行（COD-307）；库里的
+        # `resolved_at IS NULL` 才是跨重启的事实。
+        # 排除本轮仍失败（`last_ts >= keep_since`）而被保留的条目对应的 scope：凭证
+        # 解不开时任务照常「成功」返回报告，本轮刚落的告警行不能提前标恢复。
+        # 用 `任务:` 前缀精确匹配，其它任务/其它规则的未恢复行概不误伤。
         if self._alerts is not None:
             now = int(self._now())
-            for entry in removed:
-                if entry["recorded"]:
-                    self._alerts.resolve(
-                        RULE,
-                        f"{entry['task']}:{entry['credential']}:{entry['kind']}",
-                        now=now)
+            prefix = f"{task}:"
+            keep_scopes = {
+                f"{entry['task']}:{entry['credential']}:{entry['kind']}"
+                for entry in self._entries.values()
+                if entry["task"] == task
+            }
+            for row in self._alerts.unresolved():
+                scope = str(row.get("scope") or "")
+                if (row.get("rule") == RULE and scope.startswith(prefix)
+                        and scope not in keep_scopes):
+                    self._alerts.resolve(RULE, scope, now=now)
         return len(removed)
 
     def _label(self, entry: dict[str, Any]) -> str:

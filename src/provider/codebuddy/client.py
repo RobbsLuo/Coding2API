@@ -1058,7 +1058,7 @@ class CodeBuddyProvider:
         credential = CodeBuddyCredential.from_dict(credential_data)
         key = _pacer_key(self.id, credential)
         # 该模型确认过 11153 形态问题 → 出站前直接补空 assistant（不改调用方 payload）
-        current = apply_remembered_after_tools(model, payload)
+        current = apply_remembered_after_tools(model, payload, key)
         retried = False
         # 一次请求只占一次轮转预算：11153 是同请求的形态抢救（不罚号），
         # 重试必须复用这层 paced 上下文，再次进入会多扣一次渠道配额
@@ -1092,7 +1092,7 @@ class CodeBuddyProvider:
                     if not retried and not visible and is_after_tools_refusal(error):
                         fixed = repair_after_tools(current)
                         if fixed is not None:
-                            remember_after_tools(model)
+                            remember_after_tools(model, key)
                             current = fixed
                             retried = True
                             continue

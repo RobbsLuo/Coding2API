@@ -158,15 +158,31 @@ def test_upstream_stream_error_kind_defaults_to_other():
     error = UpstreamStreamError(Event(kind=EventKind.ERROR, error_message="boom"))
     assert error.kind() is ErrKind.OTHER
 
-def test_upstream_stream_error_retry_at_from_event_seconds(monkeypatch):
-    """流内信封的 `retry_after_seconds` 经 `.retry_at` 交给调度器（与 HTTP 头同口径）。"""
-    from src.compat.openai import errors as errors_mod
+def test_upstream_stream_error_retry_at_from_event_seconds():
+    """流内信封的 `retry_after_seconds` 经 `.retry_at` 交给调度器（与 HTTP 头同口径）。
 
-    monkeypatch.setattr(errors_mod.time, "time", lambda: 1_000_000.9)
+    时间基准由构造注入，测试不再 monkeypatch 全局 time。
+    """
     error = UpstreamStreamError(Event(
         kind=EventKind.ERROR, error_message="quota",
-        retry_after_seconds=1800.0))
+        retry_after_seconds=1800.0), now=lambda: 1_000_000.9)
     assert error.retry_at == 1_001_800
+
+def test_upstream_stream_error_retry_at_prefers_event_retry_at():
+    """事件自带 `retry_at`（provider 用注入时钟换算）时优先，不再回退 time.time()。"""
+    error = UpstreamStreamError(Event(
+        kind=EventKind.ERROR, error_message="quota",
+        retry_after_seconds=1800.0, retry_at=1_001_800), now=lambda: 5)
+    assert error.retry_at == 1_001_800
+
+def test_upstream_stream_error_retry_at_default_now_falls_back(monkeypatch):
+    """未注入 now 且事件无 `retry_at`：默认仍走 time.time()，保持无参构造兼容。"""
+    from src.compat.openai import errors as errors_mod
+
+    monkeypatch.setattr(errors_mod.time, "time", lambda: 500.5)
+    error = UpstreamStreamError(Event(
+        kind=EventKind.ERROR, retry_after_seconds=10))
+    assert error.retry_at == 510
 
 def test_upstream_stream_error_retry_at_none_without_positive_seconds():
     assert UpstreamStreamError(Event(kind=EventKind.ERROR)).retry_at is None
@@ -223,3 +239,64 @@ def test_stream_chunk_choices_carry_null_logprobs_for_strict_clients():
             continue
         chunk = _StrictStreamChunk.model_validate(json.loads(frame.decode()[6:]))
         assert chunk.choices[0].logprobs is None
+
+def test_aggregate_backfills_name_from_later_fragment():
+    """首片无 name 但带 arguments，后到分片补 name，arguments 按序拼接。"""
+    events = [
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c1", "index": 0,
+                           "function": {"arguments": '{"a"'}}]),
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c1", "index": 0,
+                           "function": {"name": "lookup", "arguments": ":1}"}}]),
+        Event(kind=EventKind.FINISH, finish_reason="tool_calls"),
+    ]
+    call = aggregate(events, "m")["choices"][0]["message"]["tool_calls"][0]
+    assert call["function"]["name"] == "lookup"
+    assert call["function"]["arguments"] == '{"a":1}'
+
+def test_aggregate_keeps_first_name_and_ignores_later_different_name():
+    """首片已有 name 时后续分片即使带不同 name 也不覆盖。"""
+    events = [
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c1", "index": 0,
+                           "function": {"name": "first", "arguments": "{"}}]),
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c1", "index": 0,
+                           "function": {"name": "second", "arguments": "}"}}]),
+    ]
+    call = aggregate(events, "m")["choices"][0]["message"]["tool_calls"][0]
+    assert call["function"]["name"] == "first"
+    assert call["function"]["arguments"] == "{}"
+
+def test_aggregate_name_backfill_is_per_index():
+    """多 tool_call 分片各自归并，name 只从属于自身 index，不串号。"""
+    events = [
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c1", "index": 0,
+                           "function": {"arguments": '{"x"'}}]),
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c2", "index": 1,
+                           "function": {"name": "other", "arguments": "{}"}}]),
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c1", "index": 0,
+                           "function": {"name": "lookup", "arguments": ":1}"}}]),
+    ]
+    calls = aggregate(events, "m")["choices"][0]["message"]["tool_calls"]
+    assert calls[0]["function"]["name"] == "lookup"
+    assert calls[0]["function"]["arguments"] == '{"x":1}'
+    assert calls[1]["function"]["name"] == "other"
+
+def test_aggregate_keeps_nameless_when_no_fragment_has_name():
+    """全程无 name 时不应凭空造 name，arguments 仍按序拼接。"""
+    events = [
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c1", "index": 0,
+                           "function": {"arguments": '{"a"'}}]),
+        Event(kind=EventKind.TOOL_CALLS,
+              tool_calls=[{"id": "c1", "index": 0,
+                           "function": {"arguments": ":1}"}}]),
+    ]
+    call = aggregate(events, "m")["choices"][0]["message"]["tool_calls"][0]
+    assert "name" not in call["function"]
+    assert call["function"]["arguments"] == '{"a":1}'
