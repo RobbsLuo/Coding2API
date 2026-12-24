@@ -167,6 +167,7 @@ _HOURLY_METRIC_COLUMNS: tuple[str, ...] = (
     "input_tokens", "output_tokens", "reasoning_tokens",
     "cached_tokens", "cached_known", "cached_input_tokens",
     "cache_creation_tokens",
+    "tool_calls", "tool_ok_count",
     "credit_sum", "credit_known", "credit_estimated_known",
     "cost_usd_sum", "cost_cny_sum", "cost_known",
 )
@@ -210,13 +211,18 @@ _HOURLY_ROLLUP_EXPRESSIONS = {
     "error_type": "COALESCE(error_type, '')",
     # 内容拒绝只留明细、不进成功率分母（见 CONTENT_REJECTED_ERROR_TYPE）
     "requests": ("COUNT(*) - SUM(CASE WHEN error_type = '"
-                 f"{CONTENT_REJECTED_ERROR_TYPE}' THEN 1 ELSE 0 END)"),
-    "ok_count": "SUM(ok)",
+                 f"{CONTENT_REJECTED_ERROR_TYPE}' OR tool_type IS NOT NULL"
+                 " THEN 1 ELSE 0 END)"),
+    "ok_count": "SUM(CASE WHEN tool_type IS NULL THEN ok ELSE 0 END)",
     "input_tokens": "COALESCE(SUM(input_tokens), 0)",
     "output_tokens": "COALESCE(SUM(output_tokens), 0)",
     "reasoning_tokens": "COALESCE(SUM(reasoning_tokens), 0)",
     "cached_tokens": "COALESCE(SUM(cached_tokens), 0)",
     "cache_creation_tokens": "COALESCE(SUM(cache_creation_tokens), 0)",
+    "tool_calls": "COALESCE(SUM(tool_calls), 0)",
+    "tool_ok_count": (
+        "COALESCE(SUM(CASE WHEN tool_calls > 0 AND ok = 1 THEN tool_calls"
+        " ELSE 0 END), 0)"),
     "cached_known": "SUM(CASE WHEN cached_tokens IS NULL THEN 0 ELSE 1 END)",
     "cached_input_tokens": (
         "COALESCE(SUM(CASE WHEN cached_tokens IS NOT NULL"
@@ -234,8 +240,10 @@ _HOURLY_ROLLUP_EXPRESSIONS = {
         "SUM(CASE WHEN cost_usd IS NULL"
         " AND (input_tokens IS NOT NULL OR output_tokens IS NOT NULL)"
         " THEN 1 ELSE 0 END)"),
-    "latency_sum": "COALESCE(SUM(CASE WHEN ok = 1 THEN latency_ms END), 0)",
-    "ttfb_sum": "COALESCE(SUM(CASE WHEN ok = 1 THEN ttfb_ms END), 0)",
+    "latency_sum": ("COALESCE(SUM(CASE WHEN ok = 1 AND tool_type IS NULL"
+                    " THEN latency_ms END), 0)"),
+    "ttfb_sum": ("COALESCE(SUM(CASE WHEN ok = 1 AND tool_type IS NULL"
+                 " THEN ttfb_ms END), 0)"),
     "cache_hits": "COALESCE(SUM(cache_hit), 0)",
 }
 
@@ -375,6 +383,10 @@ class UsageEvent:
     cache_hit: bool = False
     #: 发出请求时的输入 token 估算（与上游真实 input_tokens 的比值做压缩校准）
     input_tokens_estimate: float | None = None
+    #: 工具计量（COD-335）：正常推理行为 None；web_search 等托管工具每次调用一行
+    tool_type: str | None = None
+    tool_calls: int = 0
+    tool_results: int = 0
 
 def _hourly_values(event: UsageEvent) -> dict[str, Any]:
     """一条明细在各小时列上的增量取值（两张表共用，`usage_hourly` 用不到 4 个差异列）。
@@ -394,14 +406,17 @@ def _hourly_values(event: UsageEvent) -> dict[str, Any]:
         "credential_id": event.credential_id or "",
         "api_key_id": event.api_key_id or "",
         "error_type": event.error_type or "",
-        # 与 `_HOURLY_ROLLUP_EXPRESSIONS` 同口径：内容拒绝不占成功率分母
-        "requests": 0 if event.error_type == CONTENT_REJECTED_ERROR_TYPE else 1,
-        "ok_count": int(event.ok),
+        # 与 `_HOURLY_ROLLUP_EXPRESSIONS` 同口径：内容拒绝与工具行不占请求数/成功率
+        "requests": (0 if event.error_type == CONTENT_REJECTED_ERROR_TYPE
+                     or event.tool_type else 1),
+        "ok_count": int(event.ok) if not event.tool_type else 0,
         "input_tokens": event.input_tokens or 0,
         "output_tokens": event.output_tokens or 0,
         "reasoning_tokens": event.reasoning_tokens or 0,
         "cached_tokens": event.cached_tokens or 0,
         "cache_creation_tokens": event.cache_creation_tokens or 0,
+        "tool_calls": event.tool_calls,
+        "tool_ok_count": event.tool_calls if event.ok and event.tool_type else 0,
         "cached_known": 1 if cached_known else 0,
         "cached_input_tokens": (event.input_tokens or 0) if cached_known else 0,
         "credit_sum": event.credit or 0.0,
@@ -413,8 +428,10 @@ def _hourly_values(event: UsageEvent) -> dict[str, Any]:
         "cost_unknown": (1 if event.cost_usd is None
                          and (event.input_tokens is not None
                               or event.output_tokens is not None) else 0),
-        "latency_sum": (event.latency_ms or 0) if event.ok else 0,
-        "ttfb_sum": (event.ttfb_ms or 0) if event.ok else 0,
+        "latency_sum": ((event.latency_ms or 0)
+                        if event.ok and not event.tool_type else 0),
+        "ttfb_sum": ((event.ttfb_ms or 0)
+                     if event.ok and not event.tool_type else 0),
         "cache_hits": 1 if event.cache_hit else 0,
     }
 
@@ -511,6 +528,9 @@ class StatsCollector:
         ttfb_ms: int | None = None,
         cache_hit: bool = False,
         input_tokens_estimate: float | None = None,
+        tool_type: str | None = None,
+        tool_calls: int = 0,
+        tool_results: int = 0,
         now: int | None = None,
     ) -> None:
         """写入单条脱敏明细。
@@ -531,7 +551,9 @@ class StatsCollector:
             cached_tokens_effective=cached_tokens_effective,
             credit=credit, credit_estimated=credit_estimated,
             latency_ms=latency_ms, ttfb_ms=ttfb_ms, cache_hit=cache_hit,
-            input_tokens_estimate=input_tokens_estimate, now=now,
+            input_tokens_estimate=input_tokens_estimate,
+            tool_type=tool_type, tool_calls=tool_calls,
+            tool_results=tool_results, now=now,
         )
         if not event.ok and event.error_type is not None:
             key = (event.provider, event.error_type)
@@ -559,6 +581,9 @@ class StatsCollector:
         ttfb_ms: int | None = None,
         cache_hit: bool = False,
         input_tokens_estimate: float | None = None,
+        tool_type: str | None = None,
+        tool_calls: int = 0,
+        tool_results: int = 0,
         now: int | None = None,
     ) -> UsageEvent:
         """把一次调用的入参规整成待写事件（脱敏/归一/定成本都在这里）。"""
@@ -603,6 +628,10 @@ class StatsCollector:
             cache_hit=bool(cache_hit),
             # 输入估算：与真实 input_tokens 的比值用于按 (渠道, 模型) 校准压缩预算
             input_tokens_estimate=_float_or_none(input_tokens_estimate),
+            tool_type=(tool_type if isinstance(tool_type, str) and tool_type
+                       else None),
+            tool_calls=max(0, int(tool_calls or 0)),
+            tool_results=max(0, int(tool_results or 0)),
         )
 
     def _submit(self, event: UsageEvent) -> None:
@@ -671,15 +700,17 @@ class StatsCollector:
                     "ok, error_type, input_tokens, output_tokens, reasoning_tokens, cached_tokens, "
                     "cache_creation_tokens, "
                     "credit, credit_estimated, cost_usd, cost_cny, latency_ms, ttfb_ms, "
-                    "request_id, api_key_id, cache_hit, input_tokens_estimate) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "request_id, api_key_id, cache_hit, input_tokens_estimate, "
+                    "tool_type, tool_calls, tool_results) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (event.id, event.ts, event.username, event.provider, event.credential_id,
                      event.model, int(event.ok), event.error_type, event.input_tokens,
                      event.output_tokens, event.reasoning_tokens, event.cached_tokens,
                      event.cache_creation_tokens,
                      event.credit, int(event.credit_estimated), event.cost_usd, event.cost_cny,
                      event.latency_ms, event.ttfb_ms, event.request_id, event.api_key_id,
-                     int(event.cache_hit), event.input_tokens_estimate),
+                     int(event.cache_hit), event.input_tokens_estimate,
+                     event.tool_type, event.tool_calls, event.tool_results),
                 )
                 # 当前小时增量累加：总览/图表都读小时表，不能等 5 分钟一轮的
                 # retention rollup 才可见（否则刚发生的请求统计页面显示 0）。
@@ -767,6 +798,9 @@ class StatsCollector:
             "tps_visible": visible_tps,
             "request_id": event.request_id,
             "cache_hit": int(event.cache_hit),
+            "tool_type": event.tool_type,
+            "tool_calls": event.tool_calls,
+            "tool_results": event.tool_results,
         }
         try:
             self._on_record(payload)
@@ -811,7 +845,8 @@ class StatsCollector:
             "SELECT COUNT(*) AS requests, "
             f"COALESCE(SUM(CASE WHEN ok = 0 AND {upstream_only} "
             "THEN 1 ELSE 0 END), 0) AS failed "
-            "FROM usage_events WHERE ts >= ?", (since,)).fetchone()
+            "FROM usage_events WHERE ts >= ? AND tool_type IS NULL",
+            (since,)).fetchone()
         return int(row["requests"] or 0), int(row["failed"] or 0)
 
     def window_dead_channels(self, *, since: int,

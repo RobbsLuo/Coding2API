@@ -1609,3 +1609,25 @@ def test_retention_days_drives_window_days_and_follows_hot_reload(stats):
     assert live_query.retention_days == 30
     current["days"] = 90
     assert live_query.percentile_timeline(username="u", since=0)["window_days"] == 90
+
+
+def test_errors_and_key_usage_ignore_tool_rows(stats):
+    """失败排行与 Key/用户日用量不把工具计量行算成请求或失败。"""
+    collector, query = stats
+    now = 1_700_000_000
+    collector.record(username="u", provider="codebuddy", model="m", ok=False,
+                     error_type="upstream_error", tool_type="web_search",
+                     tool_calls=1, now=now)
+    assert query.errors(since=now - 10) == []
+    repo = query._db.connect()
+    repo.execute(
+        "INSERT INTO usage_events (id, ts, username, provider, model, ok, "
+        "error_type, tool_type, tool_calls, tool_results, api_key_id) "
+        "VALUES ('e1', ?, 'u', 'codebuddy', 'm', 0, 'upstream_error', "
+        "'web_search', 1, 0, 'k1')", (now,))
+    repo.commit()
+    from src.db.key_usage import KeyUsageRepository
+    usage = KeyUsageRepository(query._db)
+    assert usage.for_key("k1", since=now - 10).requests == 0
+    assert usage.for_user("u", since=now - 10).requests == 0
+    assert usage.map_for(["k1"], since=now - 10) == {}

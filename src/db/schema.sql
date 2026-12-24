@@ -166,7 +166,13 @@ CREATE TABLE IF NOT EXISTS usage_events (
     -- 发出该请求时的输入 token 估算（`engine/compress.estimate_messages` 口径）：
     -- 与 `input_tokens`（上游真实值）的比值中位数用于按 (渠道, 模型) 校准压缩
     -- 预算（issue #331）。NULL = 老库历史行 / 无 messages（不回填）。
-    input_tokens_estimate REAL
+    input_tokens_estimate REAL,
+    -- 工具计量（COD-335）：普通推理请求为 NULL/0；网关代执行的托管工具
+    -- （目前只有 web_search）每次实际调用记一行，tool_calls=调用次数（当前恒 1），
+    -- tool_results=返回结果条数（不落查询与结果正文）。
+    tool_type         TEXT,
+    tool_calls        INTEGER NOT NULL DEFAULT 0,
+    tool_results      INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(ts);
@@ -195,6 +201,9 @@ CREATE TABLE IF NOT EXISTS usage_hourly (
     -- 对「cached_input_tokens=0 且 cached_known>0」回退用 input_tokens 兜底。
     cached_input_tokens INTEGER NOT NULL DEFAULT 0,
     cache_creation_tokens INTEGER NOT NULL DEFAULT 0,  -- 写入缓存的输入 token 之和（Anthropic 口径）
+    -- 工具调用次数与其中成功次数（COD-335：托管工具/检索计量，独立于请求数）
+    tool_calls    INTEGER NOT NULL DEFAULT 0,
+    tool_ok_count INTEGER NOT NULL DEFAULT 0,
     credit_sum    REAL,
     credit_known  INTEGER NOT NULL DEFAULT 0,
     credit_estimated_known INTEGER NOT NULL DEFAULT 0,  -- 其中推算值条数（>0 时该值标 ≈）
@@ -244,6 +253,9 @@ CREATE TABLE IF NOT EXISTS usage_hourly_dim (
     cached_known  INTEGER NOT NULL DEFAULT 0,
     cached_input_tokens INTEGER NOT NULL DEFAULT 0,
     cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+    -- 工具调用次数与其中成功次数（COD-335：托管工具/检索计量，独立于请求数）
+    tool_calls    INTEGER NOT NULL DEFAULT 0,
+    tool_ok_count INTEGER NOT NULL DEFAULT 0,
     credit_sum    REAL,
     credit_known  INTEGER NOT NULL DEFAULT 0,
     credit_estimated_known INTEGER NOT NULL DEFAULT 0,

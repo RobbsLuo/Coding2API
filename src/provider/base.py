@@ -961,6 +961,8 @@ class Usage:
     # credit 是否为本服务推算（TRAE 按官方单价折算）。
     # True 时展示层标 ≈；上游真给 credit 的渠道恒为 False。
     credit_estimated: bool = False
+    # 上游已上报的 web search 计数（OpenAI Responses tool_usage.web_search.num_requests）
+    web_search_requests: int | None = None
 
 
 @dataclass(slots=True)

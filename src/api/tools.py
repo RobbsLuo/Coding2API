@@ -121,14 +121,18 @@ def _search_providers(services: Services) -> list[tuple[str, Any]]:
     return found
 
 
-async def call_tool(services: Services, call: Any) -> dict[str, Any]:
+async def call_tool(services: Services, call: Any, *,
+                    meta: dict[str, Any] | None = None) -> dict[str, Any]:
     """按健康度顺序尝试凭证：401/403 视为「这个号不可用」→ 换下一个。"""
     providers = _search_providers(services)
     if not providers:
         raise InvalidRequest("no provider supports built-in search/fetch")
     last_error: ToolRejected | None = None
     for provider_id, provider in providers:
-        for _credential_id, credential_data in services.executor.pick_aux((provider_id,)):
+        for credential_id, credential_data in services.executor.pick_aux((provider_id,)):
+            if meta is not None:
+                meta["provider"] = provider_id
+                meta["credential_id"] = credential_id
             try:
                 return await call(provider, credential_data)
             except ToolRejected as error:
@@ -159,7 +163,8 @@ def _with_dates(result: dict[str, Any]) -> dict[str, Any]:
 async def search_web(services: Services, query: str, *, max_results: int = 5,
                      allowed_domains: list[str] | None = None,
                      blocked_domains: list[str] | None = None,
-                     freshness: str | None = None) -> dict[str, Any]:
+                     freshness: str | None = None,
+                     meta: dict[str, Any] | None = None) -> dict[str, Any]:
     """网页搜索：`/v1/tools/search` 与 Responses 的 `web_search` 共用入口。
 
     托管工具（Responses）没有 HTTP 请求可走，必须复用同一条选号 / 换号路径；
@@ -168,7 +173,7 @@ async def search_web(services: Services, query: str, *, max_results: int = 5,
     result = await call_tool(services, lambda provider, data: provider.search_web(
         data, query=query, max_results=max_results,
         allowed_domains=allowed_domains, blocked_domains=blocked_domains,
-        freshness=freshness))
+        freshness=freshness), meta=meta)
     return _with_dates(result)
 
 
