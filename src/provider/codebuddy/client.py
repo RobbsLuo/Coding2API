@@ -455,9 +455,12 @@ class CodeBuddyClient(LazyClients):
                      and policy.rules else None)
             sanitized = sanitize_channel_markers(body, rules)
             if sanitized:
-                logging.getLogger(__name__).warning(
-                    "出站消息命中伪装客户端指纹，已中和 %s 处（上游 11128 内容风控）",
-                    sanitized)
+                # 正常自愈（出站前中和已完成、请求照常发上游），不是异常或
+                # 失败：每轮对话都会重发历史、持续命中，WARNING 会刷屏淹没真正
+                # 的告警（issue #351）。真正被 11128 拒绝由错误分类/冻结链路处理。
+                logging.getLogger(__name__).info(
+                    "出站消息命中伪装客户端指纹，已中和 %s 处并继续出站"
+                    "（上游 11128 内容风控）", sanitized)
         # 官方 CLI 请求的标准特征字段；缺失会被渠道风控判定非官方调用（11128）
         body.setdefault("enable_thinking", True)
         # 缺 reasoning_effort 时上游退化成「可见推演」：思考整段写进

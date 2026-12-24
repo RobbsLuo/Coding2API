@@ -176,6 +176,8 @@ class Services:
     # 日志落库（`log_events`）：`/api/logs` 在内存环为空（刚重启）或要按
     # `request_id` 回溯时读它。None = 只有内存环（测试替身）。
     log_repo: Any = None
+    # 统计采集器（COD-335：Responses 网关代执行的 web_search 落 tool 计量事件）。
+    stats: Any = None
 
 
 def get_services(request: Request) -> Services:

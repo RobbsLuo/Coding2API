@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import sqlite3
 import time
+from contextlib import contextmanager
 
 import pytest
 
@@ -108,3 +109,32 @@ def test_factor_returns_one_for_non_finite_or_non_positive_repo_value(db, monkey
         ("trae", "inf"): math.inf})
     for model in ("nan", "zero", "neg", "inf"):
         assert repo.factor("trae", model) == 1.0
+
+
+class _RecordingPool:
+    """记录借出次数的只读池替身，连接直接复用测试库。"""
+
+    def __init__(self, conn):
+        self._conn = conn
+        self.calls = 0
+
+    @contextmanager
+    def connection(self):
+        self.calls += 1
+        yield self._conn
+
+
+def test_query_uses_injected_read_pool_not_main_connection(db, monkeypatch):
+    """注入只读池后 _query() 只走池连接，不碰主写连接（COD-330）。"""
+    now = int(time.time())
+    for _ in range(MIN_SAMPLES):
+        _record(db, model="glm-5.2", real=100, estimate=50, now=now)
+    pool = _RecordingPool(db.connect())
+    repo = TokenCalibrationRepository(db, read_pool=pool)
+
+    def boom():
+        raise AssertionError("主写连接不应被读取路径使用")
+
+    monkeypatch.setattr(db, "connect", boom)
+    assert repo.factor("trae", "glm-5.2") == pytest.approx(2.0)
+    assert pool.calls == 1

@@ -1,1 +1,1 @@
-[{"candidates":[{"content":{"parts":[{"text":"中国的首都是北京。"}]}}]},{"candidates":[{"content":{"parts":[{"text":""}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":3,"thoughtsTokenCount":1,"cachedContentTokenCount":1}}]
+[{"candidates":[{"content":{"parts":[{"text":"中国"}],"role":"model"},"index":0}]},{"candidates":[{"content":{"parts":[{"text":"的首都是北京。"}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":8,"totalTokenCount":20}}]

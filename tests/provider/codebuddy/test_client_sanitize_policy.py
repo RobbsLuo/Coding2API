@@ -239,14 +239,15 @@ async def test_custom_strip_rule_with_strong_marker_fires():
     assert "strong anchor" not in out and "keep" in out and "tail" in out
 
 
-async def test_sanitize_warning_logs_hit_count(caplog):
-    """命中仍要告警（排障信号）：自定义规则命中同样计数。"""
+async def test_sanitize_info_logs_hit_count(caplog):
+    """命中仍要留痕（排障信号），但按 INFO 而非 WARNING（#351）：自定义规则同样计数。"""
     def policy():
         return SanitizePolicy(rules=(SanitizeRule(source="FP", target=""),))
     client, captured = _capture_client(policy)
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         await _send(client, _fresh_payload("FP FP"))
-    assert any("已中和 2 处" in record.getMessage() for record in caplog.records)
+    hits = [r for r in caplog.records if "已中和 2 处" in r.getMessage()]
+    assert hits and all(r.levelno == logging.INFO for r in hits)
 
 
 # --------------------------------------------------------------- 规则入口

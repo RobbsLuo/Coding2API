@@ -112,6 +112,8 @@ _METRIC_AGGREGATES = f"""
                    COALESCE(SUM({_cache_denominator()}), 0) AS cached_input_tokens,
                    SUM(cost_cny_sum) AS cost_cny_sum,
                    SUM(cost_known) AS cost_known,
+                   SUM(tool_calls) AS tool_calls,
+                   SUM(tool_ok_count) AS tool_ok_count,
                    SUM(latency_sum) AS latency_sum,
                    SUM(ttfb_sum) AS ttfb_sum"""
 
@@ -799,6 +801,8 @@ class StatsQuery:
                    SUM(cost_usd_sum) AS cost_usd_sum,
                    SUM(cost_cny_sum) AS cost_cny_sum,
                    SUM(cost_known) AS cost_known,
+                   SUM(tool_calls) AS tool_calls,
+                   SUM(tool_ok_count) AS tool_ok_count,
                    SUM(latency_sum) AS latency_sum,
                    SUM(ttfb_sum) AS ttfb_sum
             FROM usage_hourly {where}
@@ -857,6 +861,8 @@ class StatsQuery:
             # 拿到 token 却定不了价的请求数：成本只是**下限**的证据。配额靠它
             # fail closed（`key_quota`），面板靠它区分「真免费」与「没定价」。
             "unpriced_requests": int(unpriced or 0),
+            "tool_calls": int(row["tool_calls"] or 0),
+            "tool_ok_count": int(row["tool_ok_count"] or 0),
             "avg_latency_ms": round(row["latency_sum"] / ok_count) if ok_count else None,
             "avg_ttfb_ms": round(row["ttfb_sum"] / ok_count) if ok_count else None,
             "tps": tps,
@@ -1022,6 +1028,8 @@ class StatsQuery:
             "credit_estimated": bool(row["credit_estimated_known"]),
             "cost_usd": row["cost_usd_sum"] if row["cost_known"] else None,
             "cost_cny": row["cost_cny_sum"] if row["cost_known"] else None,
+            "tool_calls": int(row["tool_calls"] or 0),
+            "tool_ok_count": int(row["tool_ok_count"] or 0),
             "avg_latency_ms": round(row["latency_sum"] / ok_count) if ok_count else None,
             "avg_ttfb_ms": round(row["ttfb_sum"] / ok_count) if ok_count else None,
             "tps": tps,
@@ -1095,6 +1103,8 @@ class StatsQuery:
                    SUM(cost_usd_sum) AS cost_usd_sum,
                    SUM(cost_cny_sum) AS cost_cny_sum,
                    SUM(cost_known) AS cost_known,
+                   COALESCE(SUM(tool_calls), 0) AS tool_calls,
+                   COALESCE(SUM(tool_ok_count), 0) AS tool_ok_count,
                    COALESCE(SUM(latency_sum), 0) AS latency_sum,
                    COALESCE(SUM(ttfb_sum), 0) AS ttfb_sum,
                    {provider_expr},
@@ -1360,6 +1370,7 @@ class StatsQuery:
             "e.rowid, e.ts, e.username, e.provider, e.credential_id, e.model, "
             "e.ok, e.error_type, e.input_tokens, e.output_tokens, "
             "e.reasoning_tokens, e.cached_tokens, e.cache_creation_tokens, "
+            "e.tool_type, e.tool_calls, e.tool_results, "
             "e.credit, e.credit_estimated, "
             "e.cost_usd, e.cost_cny, e.latency_ms, "
             f"e.ttfb_ms, e.request_id, e.cache_hit, {_ROW_SPEED_VISIBLE} AS tps_visible, "
@@ -1435,6 +1446,7 @@ class StatsQuery:
             SELECT e.ts, e.username, e.provider, e.credential_id, e.model,
                    e.ok, e.error_type, e.input_tokens, e.output_tokens,
                    e.reasoning_tokens, e.cached_tokens, e.cache_creation_tokens,
+                   e.tool_type, e.tool_calls, e.tool_results,
                    e.credit, e.credit_estimated,
                    e.cost_usd, e.cost_cny, e.ttfb_ms, e.latency_ms, e.request_id,
                    e.cache_hit,
@@ -1533,7 +1545,7 @@ class StatsQuery:
                          AND s.username = e.username AND s.ok = 1)
                    THEN 1 ELSE 0 END) AS rescued,
                    MAX(e.ts) AS last_ts
-            FROM usage_events e {where}
+            FROM usage_events e {where} AND e.tool_type IS NULL
             GROUP BY e.provider, e.model, e.error_type
             ORDER BY failures DESC, e.provider, e.model, e.error_type
             LIMIT ?

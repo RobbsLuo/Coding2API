@@ -1218,3 +1218,48 @@ def test_legacy_db_upgrade_adds_input_tokens_estimate(tmp_path):
 
     assert db.connect().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     db.close()
+
+
+def test_migrate_adds_tool_usage_columns_to_legacy_db(tmp_path):
+    """COD-335：老库补工具计量列（events / hourly / hourly_dim），幂等且可写。"""
+    from src.db.migrate import apply_schema
+
+    db = Database(tmp_path / "legacy_tool.sqlite3")
+    conn = sqlite3.connect(db.path)
+    conn.execute("""
+        CREATE TABLE usage_events (
+            id TEXT PRIMARY KEY, ts INTEGER NOT NULL, username TEXT NOT NULL,
+            provider TEXT NOT NULL, credential_id TEXT, model TEXT NOT NULL,
+            ok INTEGER NOT NULL, error_type TEXT, input_tokens INTEGER,
+            output_tokens INTEGER, reasoning_tokens INTEGER, credit REAL)
+    """)
+    conn.execute("""
+        CREATE TABLE usage_hourly (
+            hour_utc INTEGER NOT NULL, username TEXT NOT NULL,
+            provider TEXT NOT NULL, model TEXT NOT NULL,
+            requests INTEGER NOT NULL DEFAULT 0, ok_count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (hour_utc, username, provider, model))
+    """)
+    conn.execute("""
+        CREATE TABLE usage_hourly_dim (
+            hour_utc INTEGER NOT NULL, username TEXT NOT NULL,
+            provider TEXT NOT NULL, model TEXT NOT NULL,
+            credential_id TEXT NOT NULL DEFAULT '',
+            api_key_id TEXT NOT NULL DEFAULT '',
+            error_type TEXT NOT NULL DEFAULT '',
+            requests INTEGER NOT NULL DEFAULT 0, ok_count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (hour_utc, username, provider, model,
+                         credential_id, api_key_id, error_type))
+    """)
+    conn.commit()
+    conn.close()
+
+    apply_schema(db.connect())
+
+    event_cols = {r[1] for r in db.connect().execute(
+        "PRAGMA table_info(usage_events)")}
+    assert {"tool_type", "tool_calls", "tool_results"} <= event_cols
+    for table in ("usage_hourly", "usage_hourly_dim"):
+        cols = {r[1] for r in db.connect().execute(f"PRAGMA table_info({table})")}
+        assert {"tool_calls", "tool_ok_count"} <= cols, table
+    apply_schema(db.connect())                      # 二次执行幂等

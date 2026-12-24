@@ -918,7 +918,8 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
     # 压缩预算的 usage 校准（issue #331）：按 (渠道, 模型) 聚合真实
     # `input_tokens / input_tokens_estimate` 中位数；写入回调同时让它失效，
     # 新样本不必等 600s TTL 才参与（与 paid_models 同一节奏）。
-    token_calibration = TokenCalibrationRepository(db)
+    # 只读池与 stats/log 同口径（COD-330）：校准扫描走只读连接，不占主写连接。
+    token_calibration = TokenCalibrationRepository(db, read_pool=read_pool)
     stats_collector = StatsCollector(
         db, prices=lambda: price_table, usd_cny_rate=lambda: runtime.usd_cny_rate,
         on_record=live_events.publish,
@@ -1408,6 +1409,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
         hourly_backfill=app.state.hourly_backfill,
         login_throttle=app.state.login_throttle,
         live_events=live_events,
+        stats=stats_collector,
         log_buffer=log_buffer,
         log_repo=log_repo,
         upstream_auth=app.state.upstream_auth,

@@ -1,10 +1,9 @@
-data: {"id":"chatcmpl-shape-7","object":"chat.completion.chunk","model":"zen-free","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"让我想想"},"finish_reason":null}]}
+data: {"id":"chatcmpl-shape-zen","object":"chat.completion.chunk","model":"glm-5","choices":[{"index":0,"delta":{"role":"assistant","content":"中国","reasoning_content":"让我想想"},"finish_reason":null}]}
 
-data: {"id":"chatcmpl-shape-7","object":"chat.completion.chunk","model":"zen-free","choices":[{"index":0,"delta":{"content":"中国的首都是"},"finish_reason":null}]}
+data: {"id":"chatcmpl-shape-zen","object":"chat.completion.chunk","model":"glm-5","choices":[{"index":0,"delta":{"content":"的首都是北京。"},"finish_reason":"stop"}]}
 
-data: {"id":"chatcmpl-shape-7","object":"chat.completion.chunk","model":"zen-free","choices":[{"index":0,"delta":{"content":"北京。"},"finish_reason":"stop"}]}
-
-data: {"id":"chatcmpl-shape-7","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":2,"completion_tokens":4,"prompt_tokens_details":{"cached_tokens":0}}}
+data: {"id":"chatcmpl-shape-zen","object":"chat.completion.chunk","model":"glm-5","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":8,"prompt_tokens_details":{"cached_tokens":4}}}
 
 data: [DONE]
 
+data: {"choices":[],"cost":"0"}
