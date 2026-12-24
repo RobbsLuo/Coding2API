@@ -334,6 +334,18 @@ class Candidate:
         model_until = self.model_cooling_until(model)
         return not (model_until is not None and model_until > now)
 
+    @property
+    def exhausted(self) -> bool:
+        """已探明额度耗尽（余额确认为 0）。
+
+        只认**有具体数值**的 `quota_remaining <= 0`：`health == -1` 还包括
+        「总量缺失」这一支（如 copilot 无限额度返回 `remaining=None,total=None`
+        时 `health_score` 也判 -1），那并不是「用完了」，拿它当不可选会误杀
+        无限量号。未探测（None）同样不算——未知不等于用完了（与 `health_score`
+        三态口径一致）。
+        """
+        return self.quota_remaining is not None and self.quota_remaining <= 0
+
 
 @dataclass(frozen=True)
 class ErrorOutcome:
@@ -451,6 +463,16 @@ class Scheduler:
             c for c in candidates
             if c.is_selectable(now) and c.credential_id not in tried
         ]
+        # 已探明额度耗尽（`quota_remaining <= 0`）的号：只要池里还有**没耗尽**的
+        # 候选，就不选它（issue #352）——否则 CodeArts 这类「余额按天重置、到期
+        # 积分排序靠前」的渠道会在积分烧光后仍被优先挑中，反复撞上游 400。
+        # 池里**全是**耗尽号时保留原行为（照常可选）：此时选一个去试，让本次
+        # 请求以 400/额度错误收口并冷却到次日 04:00（`_credit_if_exhausted` 会
+        # 把本地已探明耗尽的 kind 升为 CREDIT），比直接 503 更能保留「也许刚好
+        # 恢复」的机会，且不会把「无可用」变成没有 Retry-After 的裸 503。
+        healthy = [c for c in pool if not c.exhausted]
+        if healthy:
+            pool = healthy
         if not pool:
             return None
         pinned = [c for c in pool if c.pinned]

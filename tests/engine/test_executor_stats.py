@@ -32,8 +32,10 @@ def _exec_with_stats(repo_tuple, script, collector, **kw):
     from src.engine.executor import Executor, ExecutorDeps
     from src.engine.scheduler import Scheduler
 
+    provider_id = kw.pop("provider_id", "codebuddy")
+
     class Streaming:
-        id = "codebuddy"
+        id = provider_id
 
         def __init__(self) -> None:
             self.calls = 0
@@ -56,7 +58,7 @@ def _exec_with_stats(repo_tuple, script, collector, **kw):
     if streaming.probe is not None:
         streaming.probe_quota = streaming.probe
     executor = Executor(ExecutorDeps(
-        providers={"codebuddy": streaming}, credentials=credentials,
+        providers={provider_id: streaming}, credentials=credentials,
         scheduler=Scheduler(**kw), default_model="glm-5.2", stats=collector))
     return executor
 
@@ -953,6 +955,74 @@ async def test_credit_if_exhausted_short_circuits_non_dead_and_known_exhaustion(
     assert await executor._credit_if_exhausted(ErrKind.DEAD, cid,
                                                "codebuddy") is ErrKind.CREDIT
     assert calls == []
+
+
+async def test_codearts_invalid_probes_quota_and_turns_credit_when_drained(repo):
+    """#352：codearts 无余额字段，400/INVALID 可能就是积分耗尽 → 现场复探。
+
+    复探为 0 → 升级 CREDIT（冷却到次日 04:00，写回 quota_remaining=0），
+    不再当作「请求无效」跳过上游后反复撞。
+    """
+    credentials, _db = repo
+    cid = credentials.add(provider="codearts",
+                          credential_data={"ak": "a", "sk": "b"})
+    credentials.save_quota(cid, Quota(remaining=1000, total=1000, probed_at=1))
+    calls: list[int] = []
+
+    async def probe(_data):
+        calls.append(1)
+        return Quota(remaining=0, total=1000, probed_at=int(time.time()))
+
+    executor = _exec_with_stats(repo, [], None, probe=probe, provider_id="codearts")
+    assert await executor._credit_if_exhausted(
+        ErrKind.INVALID, cid, "codearts") is ErrKind.CREDIT
+    assert len(calls) == 1
+    assert credentials.candidates()[0].quota_remaining == 0
+
+
+async def test_codearts_invalid_keeps_invalid_when_quota_still_positive(repo):
+    """复探仍是正数 → 真的只是请求无效，保持 INVALID（不误冷却）。"""
+    credentials, _db = repo
+    cid = credentials.add(provider="codearts",
+                          credential_data={"ak": "a", "sk": "b"})
+    credentials.save_quota(cid, Quota(remaining=1000, total=1000, probed_at=1))
+
+    async def probe(_data):
+        return Quota(remaining=1000, total=1000, probed_at=int(time.time()))
+
+    executor = _exec_with_stats(repo, [], None, probe=probe, provider_id="codearts")
+    assert await executor._credit_if_exhausted(
+        ErrKind.INVALID, cid, "codearts") is ErrKind.INVALID
+
+
+async def test_other_provider_invalid_does_not_probe(repo):
+    """非「无余额字段」渠道的 INVALID 不出网探额（只 codearts 需要，#352）。"""
+    credentials, _db = repo
+    cid = credentials.add(provider="codebuddy",
+                          credential_data={"bearer_token": "t"})
+    calls: list[int] = []
+
+    async def probe(_data):
+        calls.append(1)
+        return Quota(remaining=0, total=0, probed_at=int(time.time()))
+
+    executor = _exec_with_stats(repo, [], None, probe=probe)
+    assert await executor._credit_if_exhausted(
+        ErrKind.INVALID, cid, "codebuddy") is ErrKind.INVALID
+    assert calls == []
+
+
+def test_live_quota_probe_applies_scope():
+    """只有 codearts 的 INVALID/PLAN/CREDIT 触发现场复探。"""
+    from src.engine.executor import _live_quota_probe_applies
+
+    assert _live_quota_probe_applies("codearts", ErrKind.INVALID)
+    assert _live_quota_probe_applies("codearts", ErrKind.PLAN)
+    assert _live_quota_probe_applies("codearts", ErrKind.CREDIT)
+    assert not _live_quota_probe_applies("codearts", ErrKind.SOFT)
+    assert not _live_quota_probe_applies("codearts", ErrKind.BLOCKED)
+    assert not _live_quota_probe_applies("codearts", None)
+    assert not _live_quota_probe_applies("codebuddy", ErrKind.INVALID)
 
 
 async def test_stream_dead_with_stale_quota_probes_and_records_rate_limit(repo):
