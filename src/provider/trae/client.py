@@ -10,7 +10,9 @@ import hashlib
 import json
 import logging
 import math
+import secrets
 import time
+import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -53,6 +55,7 @@ from .events import (
     AGENT_HOST,
     AGENT_TASK_CLIENT_VERSION,
     AGENT_TASK_CLIENT_VERSION_CODE,
+    AGENT_TASK_DEVICE_BRAND,
     APP_ID,
     CLIENT_ID,
     DEVICE_BRAND,
@@ -347,9 +350,18 @@ def solo_headers(credential: TraeCredential, *, stream: bool = True) -> dict[str
     return headers
 
 
-def agent_task_headers(credential: TraeCredential, *, pin: str, at: str) -> dict[str, str]:
-    """create_agent_task 请求头：沿用 SOLO 身份头，覆盖 3.4.x 桌面版本与加密字段。"""
+def agent_task_headers(
+    credential: TraeCredential, *, pin: str, at: str,
+    now_ms: int | None = None, trace: str | None = None,
+) -> dict[str, str]:
+    """create_agent_task 请求头（对齐参考 f3f2fb47 buildAgentTaskHeaders）。
+
+    沿用 SOLO 身份头，覆盖 3.4.x 桌面版本、平台/渠道头、链路追踪与加密字段。
+    """
     headers = solo_headers(credential)
+    trace_id = trace or secrets.token_hex(16)
+    span = secrets.token_hex(8)
+    requested_ms = int(time.time() * 1000) if now_ms is None else now_ms
     headers.update({
         "Content-Type": "application/json",
         "Accept": "*/*",
@@ -359,10 +371,27 @@ def agent_task_headers(credential: TraeCredential, *, pin: str, at: str) -> dict
         "X-Ide-Version": AGENT_TASK_CLIENT_VERSION,
         "X-Ide-Version-Code": AGENT_TASK_CLIENT_VERSION_CODE,
         "X-App-Version-Code": AGENT_TASK_CLIENT_VERSION_CODE,
+        "X-Ide-Version-Type": "stable",
+        "X-Plugin-Channel": "stable_cn",
+        "Package-Type": "stable_cn",
         "X-Device-Type": "windows",
+        "X-Device-Cpu": "Intel",
         "X-OS-Version": OS_VERSION,
+        "X-Device-Brand": AGENT_TASK_DEVICE_BRAND,
+        "Request-Traffic-Type": "prod",
+        "X-User-Region": "CN",
+        "X-Harness": "1",
+        "X-Bridge-Transport": "aha",
+        "X-Agent-Host-Type": "0",
+        "X-Lgw-Req-Sdk-Type": "3",
+        "X-Custom-Trace-Id": trace_id,
+        "Traceparent": f"00-{trace_id}-{span}-01",
+        "X-Flow-Traceparent": f"04-{trace_id}-{span}-01",
+        "X-Request-Id": f"req_{uuid.uuid4()}",
+        "X-Trae-Request-Id": str(uuid.uuid4()),
         "X-Request-Pin": pin,
         "X-Requested-At": at,
+        "X-Requested-At-Ms": str(requested_ms),
     })
     return headers
 

@@ -329,6 +329,27 @@ def frame_model(frame: SSEFrame) -> str | None:
 # 事件翻译成与 llm_utils_chat **同一套 SOLO SSE**（output/token_usage/done/error），
 # 交给 parse_all_events 复用，保证两通道产出同一批中立事件。
 
+AGENT_TASK_DEVICE_BRAND = "All%20Series"
+AGENT_TASK_OLD_IMAGE = "[历史图片]"
+TOOL_RESULT_FOLLOWUP_NOTE = (
+    "[System] The tool result(s) above are the completed results of the tool calls "
+    "made for this turn. Do NOT call the same tool with the same arguments again. "
+    "If you now have enough information to answer the user, reply directly in plain text. "
+    "Only call a tool if a DIFFERENT tool or new information is still required to "
+    "complete the user's request.")
+_SCHEMA_CONSTRAINT_KEYS = frozenset({
+    "type", "enum", "anyOf", "oneOf", "allOf", "$ref", "const", "prefixItems",
+    "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+    "minLength", "maxLength", "pattern", "format",
+    "items", "minItems", "maxItems", "uniqueItems", "contains", "minContains", "maxContains",
+    "properties", "additionalProperties", "patternProperties", "required",
+    "minProperties", "maxProperties", "dependentRequired", "dependentSchemas", "propertyNames",
+    "not", "if", "then", "else", "$defs", "definitions",
+})
+_IMAGE_PART_TYPES = frozenset({"image_url", "image", "input_image"})
+_TEXT_PART_TYPES = frozenset({"text", "input_text", "output_text"})
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
 # 上游终止原因 → SOLO done 的 finish_reason（与 llm_utils_chat 对齐）
 _AGENT_TASK_FINISH = {
     "end_turn": "stop", "stop": "stop", "tool_use": "tool_calls",
@@ -340,67 +361,268 @@ _AGENT_TASK_DONE_EVENTS = frozenset({"turn_completion", "done", "chat_done"})
 
 
 def _message_text(content: Any) -> str:
-    """OpenAI message.content（字符串或分片数组）→ 纯文本。"""
-    if isinstance(content, str):
-        return content
-    if not isinstance(content, list):
-        return ""
-    parts: list[str] = []
-    for part in content:
+    """OpenAI message.content（字符串或分片数组）→ 纯文本（对齐参考 said()）。"""
+    if content is None:
+        parts: list[Any] = []
+    elif isinstance(content, str):
+        parts = [content]
+    elif isinstance(content, list):
+        parts = content
+    else:
+        parts = [content]
+    out: list[str] = []
+    for part in parts:
         if isinstance(part, str):
-            parts.append(part)
-        elif isinstance(part, dict) and isinstance(part.get("text"), str):
-            parts.append(part["text"])
-    return "\n".join(parts)
+            out.append(part)
+            continue
+        if not isinstance(part, dict):
+            continue
+        if part.get("type") in _IMAGE_PART_TYPES or part.get("image_url") is not None:
+            out.append(AGENT_TASK_OLD_IMAGE)
+            continue
+        if part.get("type") in _TEXT_PART_TYPES or ("type" not in part and "text" in part):
+            out.append(str(part.get("text") or part.get("content") or ""))
+    return "\n".join(p for p in out if p).strip()
 
 
-def _flatten_agent_task_messages(messages: Any) -> tuple[str, str] | None:
-    """messages → (prompt, system)。无任何对话块返回 None（无法构造请求）。"""
+def _flatten_agent_task_messages(messages: Any) -> tuple[str, str, bool] | None:
+    """messages → (prompt, system, has_tool_results)。无任何对话块返回 None。"""
     if not isinstance(messages, list):
         return None
-    system: list[str] = []
-    blocks: list[str] = []
+    names: dict[str, str] = {}
     for message in messages:
         if not isinstance(message, dict):
             continue
-        text = _message_text(message.get("content"))
-        if not text:
+        calls = message.get("tool_calls")
+        for call in calls if isinstance(calls, list) else []:
+            function = call.get("function") if isinstance(call, dict) else None
+            if (isinstance(call, dict) and call.get("id")
+                    and isinstance(function, dict) and function.get("name")):
+                names[str(call["id"])] = str(function["name"])
+    blocks: list[str] = []
+    system: list[str] = []
+    has_tool_results = False
+    for message in messages:
+        if not isinstance(message, dict):
             continue
-        if message.get("role") == "system":
-            system.append(text)
+        role = str(message.get("role") or "user").lower()
+        if role in ("system", "developer"):
+            text = _message_text(message.get("content"))
+            if text:
+                system.append(text)
+            continue
+        if role == "user":
+            blocks.append("User: " + _message_text(message.get("content")))
+        elif role == "assistant":
+            text = _message_text(message.get("content"))
+            out = f"Assistant: {text}" if text else "Assistant:"
+            calls = message.get("tool_calls")
+            for call in calls if isinstance(calls, list) else []:
+                if not isinstance(call, dict):
+                    continue
+                fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+                name = str(fn.get("name") or call.get("name") or "").strip()
+                args = fn.get("arguments")
+                if isinstance(args, (dict, list)):
+                    args = json.dumps(args, ensure_ascii=False)
+                out += (f"\n[Assistant called tool {name} (call_id={call.get('id') or ''}) "
+                        f"with arguments: {'' if args is None else args}]")
+            blocks.append(out)
+        elif role in ("tool", "function"):
+            has_tool_results = True
+            call_id = str(message.get("tool_call_id") or "")
+            name = str(message.get("name") or names.get(call_id) or "").strip()
+            suffix = f", name={name}" if name else ""
+            blocks.append(f"Tool result (call_id={call_id}{suffix}):\n"
+                          + _message_text(message.get("content")))
         else:
-            blocks.append(f"{message.get('role')}: {text}")
+            blocks.append(f"{role}: {_message_text(message.get('content'))}")
     if not blocks:
         return None
-    return "\n\n".join(blocks), "\n\n".join(system)
+    return "\n\n".join(blocks), "\n\n".join(system), has_tool_results
+
+
+def _sanitize_tool_schema(node: Any, *, root: bool = True) -> Any:
+    """工具参数 schema 归一为 `type: object` 的 JSON Schema 对象。
+
+    对齐参考 f3f2fb47 的 sanitizeToolSchema：根级剥 $schema/$id，裸 schema 补
+    object/properties，object 缺 properties 补空，array 缺 items 补默认项。
+    """
+    if not isinstance(node, dict):
+        return node
+    out = dict(node)
+    if root:
+        out.pop("$schema", None)
+        out.pop("$id", None)
+    if out.get("type") is None and not any(key in out for key in _SCHEMA_CONSTRAINT_KEYS):
+        out = {**out, "type": "object", "properties": {}}
+    types = out.get("type") if isinstance(out.get("type"), list) else [out.get("type")]
+    if "object" in types and "properties" not in out:
+        out = {**out, "properties": {}}
+    if "array" in types and "items" not in out and "prefixItems" not in out:
+        out = {**out, "items": {"type": "object", "properties": {}}}
+    for key in ("additionalProperties", "additionalItems", "not", "if", "then", "else",
+                "contains", "propertyNames"):
+        child = out.get(key)
+        if isinstance(child, dict):
+            out[key] = _sanitize_tool_schema(child, root=False)
+    for key in ("properties", "patternProperties", "$defs", "definitions", "dependentSchemas"):
+        bag = out.get(key)
+        if isinstance(bag, dict):
+            out[key] = {name: _sanitize_tool_schema(value, root=False)
+                        for name, value in bag.items()}
+    for key in ("anyOf", "oneOf", "allOf", "prefixItems", "items"):
+        items = out.get(key)
+        if isinstance(items, list):
+            out[key] = [_sanitize_tool_schema(item, root=False) for item in items]
+    if isinstance(out.get("items"), dict):
+        out["items"] = _sanitize_tool_schema(out["items"], root=False)
+    return out
+
+
+def _normalize_agent_tools(tools: Any) -> list[dict[str, Any]]:
+    """OpenAI tools → 归一后的工具列表（空名跳过，schema 归一到 object）。"""
+    if not isinstance(tools, list) or not tools:
+        return []
+    out: list[dict[str, Any]] = []
+    for raw in tools:
+        if not isinstance(raw, dict):
+            continue
+        inner = raw.get("function") if isinstance(raw.get("function"), dict) else raw
+        name = str(inner.get("name") or "").strip()
+        if not name:
+            continue
+        rp = inner.get("parameters")
+        schema_input = rp if isinstance(rp, dict) else {"type": "object", "properties": {}}
+        cleaned = _sanitize_tool_schema(schema_input)
+        if cleaned.get("type") == "object":
+            parameters = cleaned
+        elif "properties" in cleaned or "required" in cleaned:
+            parameters = {**cleaned, "type": "object"}
+            parameters.setdefault("properties", {})
+        else:
+            parameters = {"type": "object", "properties": {}}
+        out.append({"name": name, "description": str(inner.get("description") or ""),
+                    "parameters": parameters})
+    return out
+
+
+def _normalize_agent_tool_choice(choice: Any) -> str | None:
+    """OpenAI tool_choice → offeredOf 认识的字符串（none / auto / required / 函数名）。"""
+    if isinstance(choice, str):
+        return choice
+    if isinstance(choice, dict):
+        kind = str(choice.get("type") or "").lower().strip()
+        if kind in ("none", "auto", "required"):
+            return kind
+        if kind == "function":
+            fn = choice.get("function")
+            name = fn.get("name") if isinstance(fn, dict) else None
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+            fallback = choice.get("name")
+            return fallback.strip() if isinstance(fallback, str) and fallback.strip() else "auto"
+    return None
+
+
+def _offered_tools(tools: list[dict[str, Any]], choice: str | None) -> list[dict[str, Any]]:
+    if choice == "none":
+        return []
+    only = choice if choice and choice not in ("auto", "required", "any") else ""
+    out: dict[str, dict[str, Any]] = {}
+    for tool in tools:
+        name = tool["name"]
+        if name in out or (only and name != only):
+            continue
+        out[name] = tool
+    return list(out.values())
+
+
+def _agent_tools_of(
+    tools: list[dict[str, Any]], choice: str | None,
+) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    """工具声明 → (mcp_tool_list, mcp_tool_name)；后者必须是 map（数组会被上游 400 拒）。"""
+    entries = [{
+        "name": tool["name"],
+        "full_label": "client_" + tool["name"],
+        "description": tool["description"],
+        "input_schema": json.dumps(tool["parameters"], ensure_ascii=False),
+    } for tool in _offered_tools(tools, choice)]
+    if not entries:
+        return [], {}
+    return ([{"server_name": "client", "defer_loading_server_name": "client",
+              "tools": entries}],
+            {"client": [entry["name"] for entry in entries]})
+
+
+def _agent_tool_note(names: list[str]) -> str:
+    if not names:
+        return ""
+    joined = ", ".join(names)
+    return (f"Available tools: {joined}.\n"
+            "Only these can be run in this conversation. Call one through run_mcp, "
+            "with server_name \"client\" and tool_name exactly as written here. "
+            "A call to any other name fails, even if an earlier turn made one.")
 
 
 def build_agent_task_body(
     payload: dict[str, Any], model: str, *, uid: str = "", device_id: str = "",
     token: str = "", conversation_id: str = "", now: datetime | None = None,
 ) -> dict[str, Any] | None:
-    """OpenAI 请求体 → create_agent_task 请求体（未加密）。
+    """OpenAI 请求体 → create_agent_task 请求体（未加密，对齐参考 v3Body + toolsOf）。
 
-    仅覆盖纯文本对话（工具 / 图片属另一层，本通道首版不处理）。messages 无任何
-    对话块时返回 None，由调用方按协议违规处理。
+    messages 无任何对话块时返回 None，由调用方按协议违规处理。
     """
     flat = _flatten_agent_task_messages(payload.get("messages"))
     if flat is None:
         return None
-    prompt, system = flat
+    prompt, system, has_tool_results = flat
+    tools = _normalize_agent_tools(payload.get("tools"))
+    choice = _normalize_agent_tool_choice(payload.get("tool_choice"))
+    tool_list, tool_names = _agent_tools_of(tools, choice)
+    followup = TOOL_RESULT_FOLLOWUP_NOTE if has_tool_results else ""
+    prompt = "\n\n".join(part for part in (
+        prompt, _agent_tool_note(tool_names.get("client", [])), followup) if part)
     query = json.dumps([{"type": "text", "data": {"content": prompt}}], ensure_ascii=False)
     moment = (now or datetime.now(UTC)).astimezone(timezone(timedelta(hours=8)))
     variables = {
         "agent_name": "Agent", "agent_type": "solo_agent", "is_solo_mode": True,
+        "is_in_chat_mode": False, "is_in_plan_v2": True,
         "finish_tool_name": "finish", "response_can_be_text": True,
-        "native_function_call": True, "powered_by": model,
-        "date": moment.strftime("%Y-%m-%d"),
-        "current_time": moment.strftime("%Y%m%d %H:%M:%S, %A"),
-        "user_timezone": "Asia/Shanghai", "custom_agent_prompt": system or None,
-        "system_type": "Windows", "locale": "zh-cn", "language_settings": "zh-cn",
-        "os_version": OS_VERSION,
+        "native_function_call": True, "is_auto_mode": False,
+        "powered_by": model, "date": moment.strftime("%Y-%m-%d"),
+        "current_time": f"{moment.strftime('%Y%m%d')} 00:00:00, {_WEEKDAYS[moment.weekday()]}",
+        "user_timezone": "Asia/Shanghai",
+        "workspace_folder": "", "workspace_folders": "", "workspace_rule": "",
+        "global_rule": "", "left_turns": None, "enable_multi_agent_reader": False,
+        "sub_agents": None, "parent_agent_instruction": None, "user_auto_run_prompt": None,
+        "custom_agent_prompt": system or None, "system_type": "Windows",
+        "locale": "zh-cn", "language_settings": "zh-cn",
+        "environment_context": "", "os_version": OS_VERSION, "available_commands": None,
+        "actived_environments": "", "supported_environments": "", "init_env_enabled": "true",
+        "has_terminal_info": True, "max_terminals_count": 5, "available_terminals_count": 0,
+        "available_terminals": (
+            "<available_terminal>\nNo available terminals. Running command will "
+            "automatically create a new terminal.\n</available_terminal>"),
+        "terminal_shell_type": "powershell7+", "memory_info": None,
+        "project_chat_memory_folder": "", "chat_memory_folder": "",
+        "project_id_for_chat_memory": "", "enable_chat_memory_with_history": False,
+        "enable_todo_list": True, "empty_todo_list": True,
+        "current_filename": "", "brand": "Trae", "hash_workspace": False,
+        "hash_code": 0, "hash_file": 0, "hash_folder": 0,
+        "is_command": False, "identifier": "", "is_inline_chat": False,
+        "badge_clickable": True, "workspace_path": "", "file_path": None,
+        "is_workspace_folder_changed": False, "is_worktree": False, "home_dir": "",
+        "unique_user_id": str(device_id or uid),
+        "workspace_id": "", "user_data_dir": "", "skills_dir": None,
+        "vm_session_base_dir": None, "work_dir": None, "upload_dir": None,
+        "design_libraries_dir": None, "enable_terminal_tool": None, "enable_plan_mode": None,
+        "language": "", "raw_input": prompt, "input": prompt, "doc_type": "",
+        "sandbox_mode_enabled": "true", "sandbox_filesystem_config": "",
+        "sandbox_network_config": None, "ralph_loop_context": None,
+        "is_scheduled_task": None,
     }
-    return {
+    body: dict[str, Any] = {
         "agent_id": None, "tunnel_id": None, "is_custom_model": False, "provider": "",
         "conversation_id": conversation_id or str(uuid.uuid4()),
         "session_id": secrets.token_hex(12),
@@ -417,7 +639,7 @@ def build_agent_task_body(
             "messages": [{"type": "text", "text_content": prompt}], "query": query,
         },
         "history_id_list": [], "missing_history": None, "available_tool_list": [],
-        "mcp_tool_list": [], "mcp_tool_name": {},
+        "mcp_tool_list": tool_list, "mcp_tool_name": tool_names,
         "render_context": {
             "variables": json.dumps(variables, ensure_ascii=False), "references": {},
         },
@@ -439,6 +661,12 @@ def build_agent_task_body(
         "raw_rules": ([{"file_path": "SYSTEM_INSTRUCTIONS.md", "content": system,
                         "rule_type": "always_apply"}] if system else []),
     }
+    effort = payload.get("reasoning_effort")
+    if isinstance(effort, str):
+        trimmed = effort.strip()
+        if trimmed and trimmed.lower() not in ("off", "none"):
+            body["reasoning_effort_level"] = trimmed
+    return body
 
 
 def seal_agent_task_body(
@@ -494,7 +722,8 @@ def translate_agent_task_frame(frame: SSEFrame) -> SSEFrame | None:
         return SSEFrame(event="error", data=json.dumps(
             {"code": payload.get("code"), "message": message}, ensure_ascii=False))
     if name in _AGENT_TASK_OUTPUT_EVENTS:
-        text = payload.get("thought") or payload.get("response") or payload.get("content")
+        text = (payload.get("thought") if name == "thought"
+                else payload.get("response") or payload.get("content"))
         reasoning = payload.get("reasoning_content")
         out: dict[str, Any] = {}
         if isinstance(text, str) and text:
@@ -510,4 +739,4 @@ def translate_agent_task_frame(frame: SSEFrame) -> SSEFrame | None:
         return SSEFrame(event="token_usage", data=json.dumps(source, ensure_ascii=False))
     reason = _AGENT_TASK_FINISH.get(
         str(payload.get("finish_reason") or payload.get("stop_reason") or "").strip().lower())
-    return SSEFrame(event="done", data=json.dumps({"finish_reason": reason}))
+    return SSEFrame(event="done", data=json.dumps({"finish_reason": reason or "stop"}))

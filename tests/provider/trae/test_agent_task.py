@@ -82,7 +82,7 @@ def test_translate_error_usage_done():
         "finish_reason": "stop"}
     assert json.loads(_translate("done", '{"stop_reason":"max_tokens"}').data) == {
         "finish_reason": "length"}
-    assert json.loads(_translate("chat_done", "{}").data) == {"finish_reason": None}
+    assert json.loads(_translate("chat_done", "{}").data) == {"finish_reason": "stop"}
 
 
 # ------------------------------------------------------------- 请求构造
@@ -100,8 +100,8 @@ def test_build_agent_task_body_text():
     assert body["model_name"] == "glm-5.2"
     assert body["user_id"] == "u1" and body["device_id"] == "d1"
     assert body["extra"]["auth_token"] == "tok"
-    assert body["user_input"]["messages"][0]["text_content"] == "user: hi\nthere"
-    assert json.loads(body["query"])[0]["data"]["content"] == "user: hi\nthere"
+    assert body["user_input"]["messages"][0]["text_content"] == "User: hi\nthere"
+    assert json.loads(body["query"])[0]["data"]["content"] == "User: hi\nthere"
     assert body["raw_rules"][0]["content"] == "sys"
     variables = json.loads(body["render_context"]["variables"])
     assert variables["powered_by"] == "glm-5.2"
@@ -117,18 +117,19 @@ def test_build_agent_task_body_defaults():
     assert json.loads(body["render_context"]["variables"])["custom_agent_prompt"] is None
 
 
-@pytest.mark.parametrize("messages", [
-    None, "x", [], ["notdict"], [{"role": "system", "content": "s"}],
-    [{"role": "user", "content": ""}],
-    [{"role": "user"}],
-    [{"role": "user", "content": [1, {"foo": 2}, {"text": "ok"}]}],
+@pytest.mark.parametrize("messages,expected", [
+    (None, None), ("x", None), ([], None), (["notdict"], None),
+    ([{"role": "system", "content": "s"}], None),
+    ([{"role": "user", "content": ""}], "User: "),
+    ([{"role": "user"}], "User: "),
+    ([{"role": "user", "content": [1, {"foo": 2}, {"text": "ok"}]}], "User: ok"),
 ])
-def test_build_agent_task_body_message_shapes(messages):
+def test_build_agent_task_body_message_shapes(messages, expected):
     body = trae_events.build_agent_task_body({"messages": messages}, "m")
-    if messages == [{"role": "user", "content": [1, {"foo": 2}, {"text": "ok"}]}]:
-        assert body["user_input"]["messages"][0]["text_content"] == "user: ok"
-    else:
+    if expected is None:
         assert body is None
+    else:
+        assert body["user_input"]["messages"][0]["text_content"] == expected
 
 
 def test_seal_unseal_roundtrip():
@@ -208,3 +209,166 @@ async def test_agent_task_empty_messages_is_protocol_violation():
     with pytest.raises(base.UpstreamProtocolViolation):
         [e async for e in client.stream_chat(
             TraeCredential(access_token="a"), {"messages": []}, "m")]
+
+
+# ------------------------------------------------- 对齐参考 f3f2fb47 的请求/头契约
+
+def test_agent_task_headers_match_reference():
+    from src.provider.trae.client import agent_task_headers
+    from src.provider.trae.credential import TraeCredential as Cred
+    headers = agent_task_headers(
+        Cred(access_token="tok", uid="u1"), pin="p1", at="1700000000",
+        now_ms=1700000000123, trace="a" * 32)
+    assert headers["User-Agent"] == "TraeClient/TTNet"
+    assert headers["App-Version"] == "3.4.38"
+    assert headers["X-Ide-Version-Code"] == "20261124"
+    assert headers["X-Ide-Version-Type"] == "stable"
+    assert headers["X-Plugin-Channel"] == "stable_cn"
+    assert headers["Package-Type"] == "stable_cn"
+    assert headers["X-Device-Cpu"] == "Intel"
+    assert headers["X-Device-Brand"] == "All%20Series"
+    assert headers["X-User-Region"] == "CN"
+    assert headers["X-Harness"] == "1"
+    assert headers["X-Bridge-Transport"] == "aha"
+    assert headers["X-Agent-Host-Type"] == "0"
+    assert headers["X-Lgw-Req-Sdk-Type"] == "3"
+    assert headers["X-Custom-Trace-Id"] == "a" * 32
+    assert headers["Traceparent"].startswith("00-" + "a" * 32 + "-")
+    assert headers["X-Flow-Traceparent"].startswith("04-" + "a" * 32 + "-")
+    assert headers["X-Request-Id"].startswith("req_")
+    assert headers["X-Trae-Request-Id"]
+    assert headers["X-Request-Pin"] == "p1"
+    assert headers["X-Requested-At"] == "1700000000"
+    assert headers["X-Requested-At-Ms"] == "1700000000123"
+    with_ids = agent_task_headers(
+        Cred(access_token="tok", uid="u1", machine_id="m1", device_id="123456"),
+        pin="p", at="1")
+    assert with_ids["X-Machine-Id"] == "m1" and with_ids["X-Device-Id"] == "123456"
+    bare_cred = agent_task_headers(Cred(access_token=""), pin="p", at="1")
+    assert "X-Device-Id" not in bare_cred
+    generated = agent_task_headers(Cred(access_token="tok"), pin="p", at="1")
+    assert len(generated["X-Custom-Trace-Id"]) == 32
+    assert generated["X-Requested-At-Ms"].isdigit()
+
+
+def test_build_agent_task_body_tools_and_followup():
+    payload = {
+        "messages": [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "a", "tool_calls": [
+                {"id": "c1", "type": "function",
+                 "function": {"name": "lookup", "arguments": {"x": 1}}},
+                {"id": "c2", "function": {"name": "noargs"}},
+                {"foo": "bar"},
+            ]},
+            {"role": "tool", "tool_call_id": "c1", "content": "res"},
+            {"role": "function", "name": "noargs", "content": "res2"},
+        ],
+        "tools": [
+            {"type": "function", "function": {
+                "name": "lookup", "description": "d",
+                "parameters": {"$schema": "x", "$id": "y", "properties": {
+                    "q": {"type": "array"}, "r": {"type": ["object", "null"]},
+                    "s": {"type": "object", "properties": {}},
+                    "t": {"minimum": 0},
+                    "u": {"anyOf": [{"type": "string"}],
+                          "additionalProperties": {"type": "object"}},
+                }}}},
+            {"name": "bare", "parameters": "not-dict"},
+            {"type": "function", "function": {"name": ""}},
+            "skip",
+            {"name": "nodict-type", "parameters": {"properties": {"a": {"type": "string"}}}},
+            {"name": "strtype", "parameters": {"type": "string", "required": ["a"]}},
+            {"name": "othertype", "parameters": {"type": "string"}},
+            {"name": "lookup"},
+        ],
+        "tool_choice": {"type": "function", "function": {"name": "lookup"}},
+        "reasoning_effort": "high",
+    }
+    body = trae_events.build_agent_task_body(payload, "m", uid="u", device_id="d")
+    assert body is not None
+    assert body["reasoning_effort_level"] == "high"
+    names = body["mcp_tool_name"]["client"]
+    assert names == ["lookup"]
+    tool = body["mcp_tool_list"][0]["tools"][0]
+    assert tool["full_label"] == "client_lookup" and tool["description"] == "d"
+    schema = json.loads(tool["input_schema"])
+    assert "$schema" not in schema and "$id" not in schema
+    assert schema["properties"]["q"]["items"] == {"type": "object", "properties": {}}
+    assert schema["properties"]["r"]["properties"] == {}
+    assert schema["properties"]["t"] == {"minimum": 0}  # 带约束关键字不补 type
+    assert schema["properties"]["u"]["additionalProperties"] == {"type": "object", "properties": {}}
+    prompt = body["user_input"]["messages"][0]["text_content"]
+    assert "Available tools: lookup." in prompt
+    assert "run_mcp" in prompt and "[System]" in prompt
+    assert "Assistant called tool lookup" in prompt and "Assistant called tool noargs" in prompt
+    assert "Tool result (call_id=c1, name=lookup)" in prompt
+    assert "Tool result (call_id=, name=noargs)" in prompt
+    assert "foo" not in prompt  # 非 dict tool_call 跳过
+
+    bare = trae_events.build_agent_task_body(
+        {"messages": [{"role": "user", "content": "q"}], "tools": [
+            {"name": "bare", "parameters": "x"},
+            {"name": "nodict-type", "parameters": {"properties": {"a": {"type": "string"}}}},
+            {"name": "strtype", "parameters": {"type": "string", "required": ["a"]}},
+            {"name": "othertype", "parameters": {"type": "string"}},
+        ]}, "m")
+    tools = bare["mcp_tool_list"][0]["tools"]
+    schemas = {t["name"]: json.loads(t["input_schema"]) for t in tools}
+    assert schemas["bare"] == {"type": "object", "properties": {}}
+    assert schemas["nodict-type"]["type"] == "object" and schemas["nodict-type"]["properties"]
+    assert schemas["strtype"]["properties"] == {} and schemas["strtype"]["required"] == ["a"]
+    assert schemas["othertype"] == {"type": "object", "properties": {}}
+    assert "reasoning_effort_level" not in bare
+
+    extra = trae_events.build_agent_task_body(
+        {"messages": [
+            {"role": "system", "content": ""},
+            {"role": "assistant", "tool_calls": [1]},
+            {"role": "weird", "content": "w"},
+        ], "tools": [{"name": "x", "parameters": {"description": "d"},
+                      "description": "x"}]}, "m")
+    assert extra["mcp_tool_name"]["client"] == ["x"]
+    assert "weird: w" in extra["user_input"]["messages"][0]["text_content"]
+    assert extra["raw_rules"] == []
+    assert json.loads(extra["mcp_tool_list"][0]["tools"][0]["input_schema"]) == {
+        "description": "d", "type": "object", "properties": {}}
+
+    nested = trae_events._sanitize_tool_schema(
+        {"type": "object", "properties": {"a": 5}}, root=False)
+    assert nested["properties"]["a"] == 5
+
+
+@pytest.mark.parametrize("choice,expected", [
+    ("none", []), ("auto", ["a", "b"]), ("a", ["a"]),
+    ({"type": "none"}, []), ({"type": "auto"}, ["a", "b"]),
+    ({"type": "function", "name": "b"}, ["b"]),
+    ({"type": "function", "function": {}}, ["a", "b"]),
+    ({"type": "weird"}, ["a", "b"]), (None, ["a", "b"]), (123, ["a", "b"]),
+])
+def test_offered_tools_variants(choice, expected):
+    body = trae_events.build_agent_task_body(
+        {"messages": [{"role": "user", "content": "q"}],
+         "tools": [{"name": "a"}, {"name": "b"}, {"name": "a"}],
+         "tool_choice": choice}, "m")
+    assert body["mcp_tool_name"].get("client", []) == expected
+    if not expected:
+        assert body["mcp_tool_list"] == []
+
+
+def test_build_agent_task_body_effort_variants():
+    for effort in ("off", "none", "  ", None, 5):
+        body = trae_events.build_agent_task_body(
+            {"messages": [{"role": "user", "content": "q"}],
+             "reasoning_effort": effort}, "m")
+        assert "reasoning_effort_level" not in body
+
+
+def test_message_text_variants():
+    assert trae_events._message_text(None) == ""
+    assert trae_events._message_text(5) == ""
+    assert trae_events._message_text([
+        {"type": "image_url"}, {"image_url": "x"}, {"type": "input_text", "text": "t"},
+        {"text": "u"}, {"type": "other"}, 3, None,
+    ]) == "[历史图片]\n[历史图片]\nt\nu"
