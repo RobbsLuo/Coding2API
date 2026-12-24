@@ -45,6 +45,7 @@ from ..compat.responses.response import (
     ResponsesStreamTranslator,
     completion_to_response,
 )
+from ..engine.executor import NoHealthyCredential
 from ..provider.codebuddy.tools import ToolRejected
 from .deps import ApiKeyPrincipal, Services, api_key_user, read_json_body
 from .endpoints import dispatch_compat
@@ -190,6 +191,28 @@ class _SessionTurn:
                        max_per_key=self._capacity)
 
 
+def _record_tool(services: Services, principal: ApiKeyPrincipal, model: str,
+                 meta: dict[str, Any], *, ok: bool, results: int,
+                 error_type: str | None, started: float) -> None:
+    """记一条脱敏的 web_search 计量事件（不存查询/结果正文，不落 token/成本）。
+
+    统计是旁路：写失败只告警，绝不影响检索本身与聊天响应。
+    """
+    stats = services.stats
+    if stats is None:
+        return
+    try:
+        stats.record(
+            username=principal.username,
+            provider=str(meta.get("provider") or "unknown"),
+            credential_id=meta.get("credential_id"),
+            model=model, ok=ok, error_type=error_type,
+            latency_ms=int((time.monotonic() - started) * 1000),
+            tool_type="web_search", tool_calls=1, tool_results=results)
+    except Exception as error:  # noqa: BLE001 - 统计失败不影响检索/响应
+        logger.warning("responses: web_search 计量写入失败: %s", error)
+
+
 class _SearchSink:
     """流式出口的检索回填 + 会话落库包装：首个 chunk 之前补一条 `web_search_call`。
 
@@ -267,23 +290,39 @@ def create_router(services: Services) -> APIRouter:
             if not search:
                 return
             query = search[0][0]
+            meta: dict[str, Any] = {}
+            started = time.monotonic()
             try:
                 result = await search_web(services, query,
-                                          max_results=_WEB_SEARCH_RESULTS)
+                                          max_results=_WEB_SEARCH_RESULTS,
+                                          meta=meta)
             except ToolRejected as error:
                 logger.warning("responses: 内置检索被上游拒绝 status=%s: %s",
                                error.status, error.message)
+                _record_tool(services, principal, chat_request.model, meta,
+                             ok=False, results=0, error_type="upstream_error",
+                             started=started)
                 raise InvalidRequest(
                     f"web_search failed: built-in search upstream returned "
                     f"{error.status}") from error
+            except NoHealthyCredential as error:
+                _record_tool(services, principal, chat_request.model, meta,
+                             ok=False, results=0,
+                             error_type="no_healthy_credential",
+                             started=started)
+                raise error
             sources = _sources(result.get("results") or [])
+            _record_tool(services, principal, chat_request.model, meta,
+                         ok=True, results=len(sources), error_type=None,
+                         started=started)
             search[0] = (query, sources)
             _inject_instructions(chat_request, query, sources)
 
         def convert(completion: dict[str, Any]) -> dict[str, Any]:
             payload = completion_to_response(
                 completion, created_at=int(time.time()),
-                custom_tools=custom_tools[0])
+                custom_tools=custom_tools[0],
+                web_search_requests=1 if search else 0)
             if search:
                 query, sources = search[0]
                 payload["output"].insert(0, {
@@ -298,7 +337,8 @@ def create_router(services: Services) -> APIRouter:
 
         def translator_for(model: str) -> Any:
             translator = ResponsesStreamTranslator(
-                model, custom_tools=custom_tools[0])
+                model, custom_tools=custom_tools[0],
+                web_search_requests=1 if search else 0)
             return _SearchSink(translator, search[0] if search else None, turn)
 
         return await dispatch_compat(

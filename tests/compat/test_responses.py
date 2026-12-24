@@ -535,3 +535,85 @@ def test_compact_endpoint_malformed_json_is_same_400(tmp_path):
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "invalid_request"
     assert "not valid JSON" in response.json()["error"]["message"]
+
+
+def test_endpoint_web_search_returns_tool_usage_and_records_event(tmp_path):
+    """COD-335：检索响应 usage 带 tool_usage 计数，且落一条工具计量事件。"""
+    provider = _SearchProvider()
+    app = _app(tmp_path, provider)
+    with TestClient(app) as client:
+        response = client.post("/v1/responses", headers=_auth(app), json={
+            "model": "glm-5.2@codebuddy", "input": "hi",
+            "tools": [{"type": "web_search"}],
+        })
+    assert response.status_code == 200
+    body = response.json()
+    assert body["usage"]["tool_usage"] == {"web_search": {"num_requests": 1}}
+    conn = app.state.stats_collector._db.connect()
+    rows = conn.execute(
+        "SELECT tool_type, tool_calls, tool_results, ok, provider, credential_id, "
+        "api_key_id, error_type FROM usage_events WHERE tool_type IS NOT NULL"
+    ).fetchall()
+    assert len(rows) == 1
+    row = dict(rows[0])
+    assert row["tool_type"] == "web_search" and row["tool_calls"] == 1
+    assert row["tool_results"] == 1 and row["ok"] == 1
+    assert row["provider"] == "codebuddy"
+    assert row["credential_id"] and row["api_key_id"]
+    assert row["error_type"] is None
+
+
+def test_endpoint_web_search_stream_tool_usage_and_failure_event(tmp_path):
+    """流式最终 usage 带 tool_usage；失败检索也落工具计量行并标失败。"""
+    provider = _SearchProvider()
+    app = _app(tmp_path, provider)
+    with TestClient(app) as client:
+        response = client.post("/v1/responses", headers=_auth(app), json={
+            "model": "glm-5.2@codebuddy", "input": "hi", "stream": True,
+            "tools": [{"type": "web_search"}],
+        })
+    completed = [json.loads(line[6:]) for line in response.text.split("\n")
+                 if line.startswith("data: ") and "response.completed" in line][0]
+    assert completed["response"]["usage"]["tool_usage"] == {
+        "web_search": {"num_requests": 1}}
+
+    failing = _app(tmp_path / "fail", _SearchProvider(status=429))
+    with TestClient(failing) as client:
+        response = client.post("/v1/responses", headers=_auth(failing), json={
+            "model": "glm-5.2@codebuddy", "input": "hi",
+            "tools": [{"type": "web_search"}],
+        })
+    assert response.status_code == 400
+    conn = failing.state.stats_collector._db.connect()
+    row = conn.execute(
+        "SELECT tool_type, tool_calls, ok, error_type FROM usage_events "
+        "WHERE tool_type IS NOT NULL").fetchone()
+    assert (row["tool_type"], row["tool_calls"], row["ok"], row["error_type"]) == (
+        "web_search", 1, 0, "upstream_error")
+
+
+def test_endpoint_without_web_search_has_no_tool_usage(tmp_path):
+    """未触发 web_search 的请求：响应无 tool_usage，也不写工具计量行。"""
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post("/v1/responses", headers=_auth(app), json={
+            "model": "glm-5.2@codebuddy", "input": "hi",
+        })
+    assert "tool_usage" not in response.json()["usage"]
+    conn = app.state.stats_collector._db.connect()
+    assert conn.execute(
+        "SELECT COUNT(*) c FROM usage_events WHERE tool_type IS NOT NULL"
+    ).fetchone()["c"] == 0
+
+
+def test_tool_usage_merges_upstream_count_without_double_counting():
+    """上游已报 web_search 计数与网关执行次数取较大值，不叠加。"""
+    from src.compat.responses.response import _usage_payload
+
+    upstream = Usage(input_tokens=1, output_tokens=1, web_search_requests=3)
+    payload = _usage_payload(upstream, web_search_requests=1)
+    assert payload["tool_usage"] == {"web_search": {"num_requests": 3}}
+    payload = _usage_payload(Usage(input_tokens=1, output_tokens=1),
+                             web_search_requests=2)
+    assert payload["tool_usage"] == {"web_search": {"num_requests": 2}}
+    assert "tool_usage" not in _usage_payload(None)

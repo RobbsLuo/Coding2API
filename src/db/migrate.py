@@ -169,7 +169,9 @@ SCHEMA_NAME = "schema.sql"
 # 上游真实 input_tokens 的比值用于按 (渠道, 模型) 校准上下文压缩预算，见
 # db/token_calibration.py）。老库补 NULL = 历史行未采集，校准只用升级后的样本，
 # 样本不足回退系数 1.0，不改变既有压缩行为。
-SCHEMA_VERSION = 54
+# 55（COD-335）：usage_events 新增 tool_type / tool_calls / tool_results；
+# usage_hourly 与 usage_hourly_dim 新增 tool_calls / tool_ok_count（老库补 0）。
+SCHEMA_VERSION = 55
 
 # (表, 列定义)：历史库升级时逐条补列
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -278,6 +280,14 @@ _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     # 输入 token 估算（压缩预算 usage 校准的数据源）：老库补 NULL = 历史行未
     # 采集，不回溯；校准只用升级后的成功明细，样本不足回退 1.0。
     ("usage_events", "input_tokens_estimate REAL"),
+    # 托管工具计量（COD-335）：老库补 NULL/0 = 历史行无工具调用，统计口径不变。
+    ("usage_events", "tool_type TEXT"),
+    ("usage_events", "tool_calls INTEGER NOT NULL DEFAULT 0"),
+    ("usage_events", "tool_results INTEGER NOT NULL DEFAULT 0"),
+    ("usage_hourly", "tool_calls INTEGER NOT NULL DEFAULT 0"),
+    ("usage_hourly", "tool_ok_count INTEGER NOT NULL DEFAULT 0"),
+    ("usage_hourly_dim", "tool_calls INTEGER NOT NULL DEFAULT 0"),
+    ("usage_hourly_dim", "tool_ok_count INTEGER NOT NULL DEFAULT 0"),
 )
 
 # 已废弃的表：schema.sql 里已删定义，但老库里可能还留着，必须显式清理。

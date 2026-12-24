@@ -58,7 +58,7 @@ class KeyUsageRepository:
             "COALESCE(SUM(output_tokens), 0) AS output_tokens, "
             f"{_COST_COLUMNS}"
             "FROM usage_events WHERE api_key_id = ? AND ts >= ? "
-            "AND (? IS NULL OR ts < ?)",
+            "AND (? IS NULL OR ts < ?) AND tool_type IS NULL",
             (key_id, int(since), until, until)).fetchone()
         return _row_usage(row)
 
@@ -79,7 +79,7 @@ class KeyUsageRepository:
             "COALESCE(SUM(output_tokens), 0) AS output_tokens, "
             f"{_COST_COLUMNS}"
             "FROM usage_events WHERE username = ? AND ts >= ? "
-            "AND (? IS NULL OR ts < ?)",
+            "AND (? IS NULL OR ts < ?) AND tool_type IS NULL",
             (username, int(since), until, until)).fetchone()
         return _row_usage(row)
 
@@ -97,7 +97,7 @@ class KeyUsageRepository:
             "COALESCE(SUM(output_tokens), 0) AS output_tokens, "
             f"{_COST_COLUMNS}"
             f"FROM usage_events WHERE api_key_id IN ({placeholders}) AND ts >= ? "
-            "GROUP BY api_key_id", (*ids, int(since))).fetchall()
+            "AND tool_type IS NULL GROUP BY api_key_id", (*ids, int(since))).fetchall()
         return {row["api_key_id"]: _row_usage(row) for row in rows}
 
 

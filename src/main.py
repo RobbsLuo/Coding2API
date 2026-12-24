@@ -1408,6 +1408,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
         hourly_backfill=app.state.hourly_backfill,
         login_throttle=app.state.login_throttle,
         live_events=live_events,
+        stats=stats_collector,
         log_buffer=log_buffer,
         log_repo=log_repo,
         upstream_auth=app.state.upstream_auth,
