@@ -94,6 +94,7 @@ def test_error_frame_4008_quota_exhausted_is_credit():
 @pytest.mark.parametrize(("status", "expected"), [
     (401, ErrKind.DEAD), (404, ErrKind.SOFT), (429, ErrKind.SOFT),
     (500, ErrKind.OTHER), (400, ErrKind.INVALID), (402, ErrKind.CREDIT),
+    (403, ErrKind.OTHER),                       # 无 access_rejected 标记的 403 仍走 OTHER
 ])
 def test_classify_status(status, expected):
     assert trae_events.classify_status(status) is expected
@@ -117,6 +118,13 @@ def test_classify_status_detects_1005_in_body():
      ErrKind.CREDIT),                                # 配额耗尽：HTTP 形态同样判 CREDIT
     (200, b'{"code": 4011, "message": "rate limit"}', ErrKind.ENDPOINT),
     (429, b'{"code": 4011}', ErrKind.ENDPOINT),       # 4011 优先于 429 的通用 SOFT
+    # 403 access_rejected（issue #292）：对话通路被拒，换号/重贴无效 →
+    # RESTRICTED 快速失败并跳过渠道，不落 OTHER 误罚换号。
+    (403, b'{"code":4011,"message":"access_rejected [U002]"}', ErrKind.RESTRICTED),
+    # 无业务码、仅 message 标识同样判（大小写不敏感）。
+    (403, b'{"message":"Access_Rejected"}', ErrKind.RESTRICTED),
+    # 只有 code 4011、无 access_rejected 标记的 403 仍按既有 4011 语义 ENDPOINT。
+    (403, b'{"code": 4011}', ErrKind.ENDPOINT),
 ])
 def test_classify_status_business_codes(status, body, expected):
     assert trae_events.classify_status(status, body) is expected

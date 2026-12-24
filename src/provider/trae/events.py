@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from ...engine.sse import SSEFrame
@@ -243,13 +244,28 @@ def classify_error_code(code: int | None) -> ErrKind:
     return ErrKind.OTHER
 
 
+# 403 对话通路被拒：上游对旧 llm_utils_chat 明文端点返回
+# `{"code":4011,"message":"access_rejected [U002]"}`（issue #292）。
+# 这是端点级拒绝，换号/重贴都无效 → RESTRICTED 快速失败、跳过该渠道，
+# 不能落 OTHER 触发账号级累计 3 次锁 10min、误换健康号。
+# body 里可能同时带业务码 4011，故本判定必须排在 4011→ENDPOINT 之前。
+_ACCESS_REJECTED = re.compile(r"access_rejected", re.I)
+
+
 def classify_status(status: int, body: bytes = b"") -> ErrKind:
     """HTTP 状态码分类（与 CodeBuddy 侧同序，见其 classify_status 的说明）。
 
     body 里的业务码经 business_codes() 提取，与流内 classify_error_code 对齐：
     14018/4008 都是配额耗尽 → CREDIT（等签到恢复）。
+
+    HTTP 403 且 body 标识 `access_rejected`：对话通路被上游拒绝（换号/重贴
+    无效）→ RESTRICTED，对齐 lingxi 的 PermissionDenied 403→RESTRICTED。
+    其余 403 保持既有默认分类。
     """
-    codes = business_codes(body.decode("utf-8", errors="replace"))
+    text = body.decode("utf-8", errors="replace")
+    codes = business_codes(text)
+    if status == 403 and _ACCESS_REJECTED.search(text):
+        return ErrKind.RESTRICTED
     if 4011 in codes:
         # 端点级限流：TRAE 正常走 HTTP 200 + 流内 error 帧，但同一拒绝也可能
         # 出现在非 2xx 信封里（见 classify_error_code 的 4011 说明）。
