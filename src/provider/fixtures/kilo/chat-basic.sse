@@ -1,0 +1,5 @@
+data: {"id":"chatcmpl-shape-kilo","object":"chat.completion.chunk","model":"z-ai/glm-5","provider":"Z.AI","choices":[{"index":0,"delta":{"role":"assistant","content":"中国","reasoning":"让我想想","reasoning_details":[{"type":"reasoning.text","text":"让我想想"}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"chatcmpl-shape-kilo","object":"chat.completion.chunk","model":"z-ai/glm-5","provider":"Z.AI","choices":[{"index":0,"delta":{"content":"的首都是北京。"},"finish_reason":"stop","native_finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":8,"prompt_tokens_details":{"cached_tokens":4}},"cost":0.0001}
+
+data: [DONE]

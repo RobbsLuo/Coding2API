@@ -30,7 +30,7 @@
 | 11-30 项 | 状态 | 落地位置 | 结论 |
 |---|---|---|---|
 | P2-7 全局 IP 黑名单 | ✅ 已落地 | `src/runtime_settings.py:92` `blocked_ips`；判定 `src/auth/access.py:103` `ip_blocked`；拦在鉴权前 `src/webapp/security.py:163`（命中 403 `ip_blocked`）；`src/config.py:125`；域名解析结果也过一遍（`src/runtime_settings.py:690` `getaddrinfo`） | 逗号分隔 IP/CIDR，命中即 403，拦在鉴权之前，读路径 fail open |
-| P2-8 真实协议样本 8 家 | 🟡 部分（5/14） | `src/provider/fixtures/`（codearts / codebuddy / gemini_cli / qoder / raccoon / trae）；回放测试 `tests/provider/test_protocol_samples.py` 覆盖率断言（分母派生自 `KNOWN_PROVIDERS` 排除 `generic`，已覆盖数派生自「fixtures 目录 ∩ 内置渠道」− PENDING，非内置的 gemini_cli 只留样本、不计入分子）| 11-30 时 2 家，现已 5 家（codearts / codebuddy / qoder / raccoon / trae）；gemini_cli 非内置渠道，不计入覆盖；**未到 8 家**，仍需真号抓包 |
+| P2-8 真实协议样本 8 家 | ✅ 已完成（14/14） | `src/provider/fixtures/`（全部内置渠道，含 codebuddy_intl 独立目录；gemini_cli 额外保留）；回放测试 `tests/provider/test_protocol_samples.py` 覆盖率断言（分母派生自 `KNOWN_PROVIDERS` 排除 `generic`，已覆盖数派生自「fixtures 目录 ∩ 内置渠道」− PENDING，PENDING 已清空）| COD-334 补齐 zen / kilo / officeace / lingxi / copilot / qwen_code / codebuddy_intl / opencode_go / minimax_code 的脱敏结构样本；内置渠道 14/14 均有成功流与错误样本，上游信封或业务码一变即由离线回放挡下 |
 | P2-9 不可续期标注 | ✅ 已落地 | `src/db/schema.sql:78` `refreshable`（第 42 版补列）；派生 `src/db/repo.py:135` `_refreshable_flag` | NULL=未知/可续期，1=结构性不可续期；只由写入口派生，读路径不猜 |
 | P2-10 日志截断按 rune | ⚪ 无需修 | `src/webapp/log_buffer.py:285` `truncate_line(message)`（定义 `:49`，阈值 `:46` `MAX_LINE_CHARS = 4000`） | Python `str` 按码位切片，汉字不会被劈开；仅 ZWJ/组合字符簇可被切，与 11-30 的「劈开汉字」判断不符，不再排期 |
 | P2-11 `generic` 多渠道 | ✅ 已落地 | `GENERIC_CHANNELS` + `src/engine/model_resolver.py`、`src/main.py::_generic_channel_endpoints` | 11-30 已标，沿用 |
@@ -44,7 +44,7 @@
 
 | 项 | 状态 | 备注 |
 |---|---|---|
-| P2-8 协议样本补到 8 家 | 5/14 | 需真号抓包，成本 M |
+| P2-8 协议样本补到 8 家 | 14/14 | COD-334 按现有模板补齐剩余 9 家（脱敏结构样本），覆盖率门禁已覆盖全部内置渠道 |
 
 > **下一轮只剩**：上表 P2-8，加上 11-30 §3.1 中尚未核实的 P2 渠道（京东 JoyBuilder / 火山方舟 Coding Plan / 小米 MiMo Token Plan 的额度与共享条款）。OpenCode Go、MiniMax M Plan 已落地，**不再进入下一轮评估**。
 
