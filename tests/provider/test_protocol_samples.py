@@ -29,6 +29,7 @@ import pytest
 from src.engine.model_resolver import KNOWN_PROVIDERS
 from src.provider.base import ErrKind, EventKind, business_codes
 from src.provider.codearts import events as codearts_events
+from src.provider.codebuddy import events as codebuddy_events
 from src.provider.kilo import events as kilo_events
 from src.provider.lingxi import events as lingxi_events
 from src.provider.minimax_code import events as minimax_events
@@ -72,6 +73,17 @@ PENDING: dict[str, str] = {
     "officeace": "P2-8 剩余渠道：签名控制面/模型网关双域，待真号抓包",
     "copilot": "P2-8 剩余渠道：待真号抓包",
 }
+
+
+def _codebuddy_intl_events(text: str) -> list:
+    """CodeBuddy Intl（与 codebuddy 同帧：OpenAI chunk）→ 中立事件。
+
+    一帧可同时带正文与 finish_reason，走 `parse_all_events` 才能拆全。
+    """
+    events: list = []
+    for frame in parse_frames(text):
+        events.extend(codebuddy_events.parse_all_events(frame))
+    return events
 
 
 def _qoder_events(text: str) -> list:
@@ -185,6 +197,7 @@ STREAMS = {
     "lingxi": _lingxi_events,
     "qwen_code": _qwen_code_events,
     "minimax_code": _minimax_events,
+    "codebuddy_intl": _codebuddy_intl_events,
 }
 
 
@@ -393,6 +406,7 @@ SUCCESS_SAMPLES: dict[str, tuple[tuple[str, tuple[object, ...]], ...]] = {
     "lingxi": (("chat-basic.sse", ()),),
     "qwen_code": (("chat-basic.sse", ()),),
     "minimax_code": (("chat-basic.sse", ()),),
+    "codebuddy_intl": (("chat-basic.sse", ()),),
     "opencode_go": (("chat-openai.sse", ("openai",)),
                     ("chat-anthropic.sse", ("anthropic",)),
                     ("chat-gemini.json", ("gemini",))),
