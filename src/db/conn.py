@@ -9,6 +9,7 @@ import os
 import queue
 import sqlite3
 import threading
+import time
 import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -293,19 +294,36 @@ class ReadOnlyPool:
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:
         """借出一条只读连接，退出时归还；超时/关闭则抛 503 异常。"""
-        with self._manage_lock:
-            if self._closed:
-                # 与 `Database.close()` 后的自动重连同口径：同一 app 被再次
-                # 进入 lifespan（测试常见形态）时池要在下次使用前重新填满，
-                # 否则会误报 503。
-                self._closed = False
-                self._fill()
-            generation = self._generation
-        try:
-            conn = self._pool.get(timeout=self._timeout)
-        except queue.Empty:
-            raise ReadOnlyPoolUnavailable(
-                "read-only connection pool exhausted") from None
+        deadline = time.monotonic() + self._timeout
+        while True:
+            with self._manage_lock:
+                if self._closed:
+                    # 与 `Database.close()` 后的自动重连同口径：同一 app 被再次
+                    # 进入 lifespan（测试常见形态）时池要在下次使用前重新填满，
+                    # 否则会误报 503。
+                    self._closed = False
+                    self._fill()
+                generation = self._generation
+                try:
+                    conn = self._pool.get_nowait()
+                except queue.Empty:
+                    conn = None
+            if conn is not None:
+                break
+            # 阻塞等待时不能把 `_manage_lock` 攥在手里（close() 拿不到锁会被
+            # 卡住）；改用短超时轮询，醒来后重新检查关闭/代际，避免 close()
+            # 在「填满队列」与「取出连接」之间排空队列导致阻塞到 acquire 超时。
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ReadOnlyPoolUnavailable(
+                    "read-only connection pool exhausted") from None
+            try:
+                conn = self._pool.get(timeout=min(remaining, 0.5))
+            except queue.Empty:
+                continue
+            with self._manage_lock:
+                generation = self._generation
+            break
         try:
             yield conn
         finally:
