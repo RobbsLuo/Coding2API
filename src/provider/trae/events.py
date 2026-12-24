@@ -8,8 +8,15 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import secrets
+import time
+import uuid
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from ...engine.sse import SSEFrame
 from ...provider.base import (
@@ -37,6 +44,16 @@ DEVICE_BRAND = "83DG"
 OS_VERSION = "Windows 11 Pro"
 FUNCTION = "solo_work_lite"
 EP_CHAT = "/api/agent/v3/llm_utils_chat"
+# 官方桌面客户端对话协议（3.4.x）。上游自 2026-12-23 起对旧 llm_utils_chat 返回
+# 403 access_rejected [U002]，同批账号改打该端点 9/9 正常出字（参考
+# iJetLi/dsh-providers-hub f3f2fb47）。仅作可配置备选通道，默认仍走 llm_utils_chat。
+EP_CHAT_AGENT_TASK = "/api/agent/v3/create_agent_task"
+AGENT_TASK_CLIENT_VERSION = "3.4.38"
+AGENT_TASK_CLIENT_VERSION_CODE = "20261124"
+# 官方桌面客户端 AES-256-GCM 基础密钥：前 8 字节与每请求随机 salt 逐字节异或
+# 派生本次会话密钥；pin=盐 hex、at=秒级时间戳（同时是 AAD）。
+AGENT_TASK_BASE_KEY = bytes.fromhex(
+    "6195f24ca4d430f8a4833de7db8dac37d148a084e7464a351ffa68585c16b955")
 EP_MODELS = "/api/ide/v1/get_detail_param"
 EP_EXCHANGE = "/cloudide/api/v3/trae/oauth/ExchangeToken"
 EP_USER_INFO = "/cloudide/api/v3/trae/GetUserInfo"
@@ -302,3 +319,195 @@ def frame_model(frame: SSEFrame) -> str | None:
         if isinstance(value, str) and value:
             return value
     return None
+
+
+# ------------------------------------------------ create_agent_task 通道
+#
+# 官方 create_agent_task 的事件语义（参考 f3f2fb47 的 v3Parts）：正文增量在
+# thought 事件的 thought 字段、output/message 的 response/content；思考增量在
+# reasoning_content；turn_completion/done/chat_done 是正常结束。这里把上游 agent
+# 事件翻译成与 llm_utils_chat **同一套 SOLO SSE**（output/token_usage/done/error），
+# 交给 parse_all_events 复用，保证两通道产出同一批中立事件。
+
+# 上游终止原因 → SOLO done 的 finish_reason（与 llm_utils_chat 对齐）
+_AGENT_TASK_FINISH = {
+    "end_turn": "stop", "stop": "stop", "tool_use": "tool_calls",
+    "tool_calls": "tool_calls", "max_tokens": "length", "length": "length",
+    "content_filter": "content_filter",
+}
+_AGENT_TASK_OUTPUT_EVENTS = frozenset({"thought", "output", "message"})
+_AGENT_TASK_DONE_EVENTS = frozenset({"turn_completion", "done", "chat_done"})
+
+
+def _message_text(content: Any) -> str:
+    """OpenAI message.content（字符串或分片数组）→ 纯文本。"""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for part in content:
+        if isinstance(part, str):
+            parts.append(part)
+        elif isinstance(part, dict) and isinstance(part.get("text"), str):
+            parts.append(part["text"])
+    return "\n".join(parts)
+
+
+def _flatten_agent_task_messages(messages: Any) -> tuple[str, str] | None:
+    """messages → (prompt, system)。无任何对话块返回 None（无法构造请求）。"""
+    if not isinstance(messages, list):
+        return None
+    system: list[str] = []
+    blocks: list[str] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        text = _message_text(message.get("content"))
+        if not text:
+            continue
+        if message.get("role") == "system":
+            system.append(text)
+        else:
+            blocks.append(f"{message.get('role')}: {text}")
+    if not blocks:
+        return None
+    return "\n\n".join(blocks), "\n\n".join(system)
+
+
+def build_agent_task_body(
+    payload: dict[str, Any], model: str, *, uid: str = "", device_id: str = "",
+    token: str = "", conversation_id: str = "", now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """OpenAI 请求体 → create_agent_task 请求体（未加密）。
+
+    仅覆盖纯文本对话（工具 / 图片属另一层，本通道首版不处理）。messages 无任何
+    对话块时返回 None，由调用方按协议违规处理。
+    """
+    flat = _flatten_agent_task_messages(payload.get("messages"))
+    if flat is None:
+        return None
+    prompt, system = flat
+    query = json.dumps([{"type": "text", "data": {"content": prompt}}], ensure_ascii=False)
+    moment = (now or datetime.now(UTC)).astimezone(timezone(timedelta(hours=8)))
+    variables = {
+        "agent_name": "Agent", "agent_type": "solo_agent", "is_solo_mode": True,
+        "finish_tool_name": "finish", "response_can_be_text": True,
+        "native_function_call": True, "powered_by": model,
+        "date": moment.strftime("%Y-%m-%d"),
+        "current_time": moment.strftime("%Y%m%d %H:%M:%S, %A"),
+        "user_timezone": "Asia/Shanghai", "custom_agent_prompt": system or None,
+        "system_type": "Windows", "locale": "zh-cn", "language_settings": "zh-cn",
+        "os_version": OS_VERSION,
+    }
+    return {
+        "agent_id": None, "tunnel_id": None, "is_custom_model": False, "provider": "",
+        "conversation_id": conversation_id or str(uuid.uuid4()),
+        "session_id": secrets.token_hex(12),
+        "user_id": str(uid), "device_id": str(device_id),
+        "ide_version": AGENT_TASK_CLIENT_VERSION, "plugin_channel": "stable_cn",
+        "agent_type": "solo_agent", "function": "solo_agent", "config_name": model,
+        "model_name": model, "config_source": 1, "agent_version": "v3", "mode_type": 2,
+        "is_solo_mode": True, "session_type": "side_chat",
+        "permission_profile_id": "auto_approval",
+        "extra": {"auth_token": token, "user_scope": "marscode"},
+        "query": query,
+        "user_input": {
+            "id": secrets.token_hex(12),
+            "messages": [{"type": "text", "text_content": prompt}], "query": query,
+        },
+        "history_id_list": [], "missing_history": None, "available_tool_list": [],
+        "mcp_tool_list": [], "mcp_tool_name": {},
+        "render_context": {
+            "variables": json.dumps(variables, ensure_ascii=False), "references": {},
+        },
+        "request_seq": 1, "queue_id": None, "custom_agent_list": [],
+        "custom_subagent_info": {},
+        "extra_config": {
+            "disable_parallel_agent": True, "enable_todo_list": True,
+            "enable_core_memory": False,
+            "enable_ask_user_question_tool_user_config": True,
+            "enable_init_command_user_config": False,
+            "enable_chat_memory_user_config": False,
+            "enable_cloud_memory_client_config": False,
+            "disable_exit_plan_mode_tool": True, "visible_session_ids": None,
+            "hooks_configured": False,
+        },
+        "skill_list": [], "skill_list_changed": False, "access_type": 0,
+        "is_remote_req": False, "mcp_folder_base_path": "",
+        "enable_decouple_model_extra_config": True, "history_message_limit": 600,
+        "raw_rules": ([{"file_path": "SYSTEM_INSTRUCTIONS.md", "content": system,
+                        "rule_type": "always_apply"}] if system else []),
+    }
+
+
+def seal_agent_task_body(
+    plain: str, *, salt: bytes | None = None, nonce: bytes | None = None,
+    at: int | None = None,
+) -> tuple[str, str, str]:
+    """AES-256-GCM 加密请求体：返回 (body, pin, at)。
+
+    body=base64(nonce ‖ ciphertext ‖ tag)，pin=salt hex，at=秒级时间戳（同时作 AAD）。
+    """
+    salt = secrets.token_bytes(8) if salt is None else salt
+    nonce = secrets.token_bytes(12) if nonce is None else nonce
+    at = int(time.time()) if at is None else at
+    key = bytearray(AGENT_TASK_BASE_KEY)
+    for index in range(8):
+        key[index] ^= salt[index]
+    ciphertext = AESGCM(bytes(key)).encrypt(
+        nonce, plain.encode("utf-8"), str(at).encode("ascii"))
+    body = base64.b64encode(nonce + ciphertext).decode("ascii")
+    return body, salt.hex(), str(at)
+
+
+def unseal_agent_task_body(body: str, pin: str, at: str) -> str:
+    """`seal_agent_task_body` 的逆运算（契约测试用，验证请求体可被独立解密）。"""
+    salt = bytes.fromhex(pin)
+    key = bytearray(AGENT_TASK_BASE_KEY)
+    for index in range(8):
+        key[index] ^= salt[index]
+    raw = base64.b64decode(body)
+    plaintext = AESGCM(bytes(key)).decrypt(
+        raw[:12], raw[12:], str(at).encode("ascii"))
+    return plaintext.decode("utf-8")
+
+
+def translate_agent_task_frame(frame: SSEFrame) -> SSEFrame | None:
+    """create_agent_task 上游事件帧 → 同语义 SOLO SSE 帧；无下游语义返回 None。"""
+    name = frame.event.strip()
+    if not frame.data:
+        return None
+    if not (name in _AGENT_TASK_OUTPUT_EVENTS or name == "token_usage"
+            or name == "error" or name in _AGENT_TASK_DONE_EVENTS):
+        return None
+    try:
+        payload = json.loads(frame.data)
+    except json.JSONDecodeError as error:
+        raise UpstreamProtocolViolation(
+            f"unparsable agent-task SSE data for event {name!r}") from error
+    if not isinstance(payload, dict):
+        raise UpstreamProtocolViolation(
+            f"agent-task SSE data for {name!r} is not an object")
+    if name == "error":
+        message = payload.get("message") or payload.get("msg")
+        return SSEFrame(event="error", data=json.dumps(
+            {"code": payload.get("code"), "message": message}, ensure_ascii=False))
+    if name in _AGENT_TASK_OUTPUT_EVENTS:
+        text = payload.get("thought") or payload.get("response") or payload.get("content")
+        reasoning = payload.get("reasoning_content")
+        out: dict[str, Any] = {}
+        if isinstance(text, str) and text:
+            out["response"] = text
+        if isinstance(reasoning, str) and reasoning:
+            out["reasoning_content"] = reasoning
+        if not out:
+            return None
+        return SSEFrame(event="output", data=json.dumps(out, ensure_ascii=False))
+    if name == "token_usage":
+        usage = payload.get("usage")
+        source = usage if isinstance(usage, dict) else payload
+        return SSEFrame(event="token_usage", data=json.dumps(source, ensure_ascii=False))
+    reason = _AGENT_TASK_FINISH.get(
+        str(payload.get("finish_reason") or payload.get("stop_reason") or "").strip().lower())
+    return SSEFrame(event="done", data=json.dumps({"finish_reason": reason}))

@@ -332,6 +332,10 @@ class Settings(BaseSettings):
     # 报表仍记 NULL（不撒谎）。默认 0.95 是上线时的保守起点；后台「缓存命中率
     # 校准」任务会用近 7 天余额差整窗反解并自动回写（生产实测 0.98）。
     trae_assumed_cache_ratio: float = 0.95
+    # TRAE 对话通道选择：`llm_utils_chat`（默认，旧明文通道）或 `create_agent_task`
+    # （官方桌面客户端加密通道）。默认不切换；上游对旧通道返回 403 access_rejected
+    # 时可改此值走新通道，新通道遇 403 access_rejected 会自动回退旧通道。非热更，需重启。
+    trae_chat_transport: str = "llm_utils_chat"
     # token 预刷新的提前量（小时）：距 access token 到期 ≤ 该值就提前换新。
     # 注意它对**短寿命渠道**会被自行封顶（CodeArts STS 只有 2h，见
     # `CodeArtsCredential.refresh_skew_cap_seconds`），所以调大它不会让短寿命

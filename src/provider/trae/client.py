@@ -51,10 +51,13 @@ from .credential import (
 )
 from .events import (
     AGENT_HOST,
+    AGENT_TASK_CLIENT_VERSION,
+    AGENT_TASK_CLIENT_VERSION_CODE,
     APP_ID,
     CLIENT_ID,
     DEVICE_BRAND,
     EP_CHAT,
+    EP_CHAT_AGENT_TASK,
     EP_EXCHANGE,
     EP_MODELS,
     EP_USER_INFO,
@@ -344,6 +347,33 @@ def solo_headers(credential: TraeCredential, *, stream: bool = True) -> dict[str
     return headers
 
 
+def agent_task_headers(credential: TraeCredential, *, pin: str, at: str) -> dict[str, str]:
+    """create_agent_task 请求头：沿用 SOLO 身份头，覆盖 3.4.x 桌面版本与加密字段。"""
+    headers = solo_headers(credential)
+    headers.update({
+        "Content-Type": "application/json",
+        "Accept": "*/*",
+        "User-Agent": "TraeClient/TTNet",
+        "App-Version": AGENT_TASK_CLIENT_VERSION,
+        "X-App-Version": AGENT_TASK_CLIENT_VERSION,
+        "X-Ide-Version": AGENT_TASK_CLIENT_VERSION,
+        "X-Ide-Version-Code": AGENT_TASK_CLIENT_VERSION_CODE,
+        "X-App-Version-Code": AGENT_TASK_CLIENT_VERSION_CODE,
+        "X-Device-Type": "windows",
+        "X-OS-Version": OS_VERSION,
+        "X-Request-Pin": pin,
+        "X-Requested-At": at,
+    })
+    return headers
+
+
+def _is_access_rejected(error: UpstreamHTTPError) -> bool:
+    """403 且 body 含 access_rejected（官方新端点对旧账号的拒绝标记）。"""
+    if error.status != 403:
+        return False
+    return "access_rejected" in error.body.decode("utf-8", errors="replace")
+
+
 def ug_headers(credential: TraeCredential, *, device_id: str = "") -> dict[str, str]:
     """签到/积分端点头（api.trae.cn）。
 
@@ -402,6 +432,7 @@ class TraeClient(LazyClients):
         short_client: httpx.AsyncClient | None = None,
         proxy: str | None = None,
         assumed_cache_ratio: Callable[[], float] | None = None,
+        chat_transport: Callable[[], str] | None = None,
         now: Callable[[], float] = time.monotonic,
     ) -> None:
         self.agent_host = agent_host
@@ -413,6 +444,8 @@ class TraeClient(LazyClients):
         # 热读回调：运行期改配置立刻生效，不必重建客户端。缺省 0 表示
         # 「不推算」，此时未上报的缓存只落 NULL，定价按 0 命中算。
         self._assumed_cache_ratio = assumed_cache_ratio or (lambda: 0.0)
+        # 对话通道热读：默认 llm_utils_chat；配成 create_agent_task 时走官方客户端通道。
+        self._chat_transport = chat_transport or (lambda: "llm_utils_chat")
         self._now = now
         self._last_cache_hit_at: float | None = None
         self._cache_unreported_logged = False
@@ -420,6 +453,23 @@ class TraeClient(LazyClients):
     # ------------------------------------------------------------- 聊天流
 
     async def stream_chat(
+        self, credential: TraeCredential, payload: dict[str, Any], model: str,
+    ) -> AsyncIterator[Event]:
+        """选通道 POST 聊天；create_agent_task 遇 403 access_rejected 自动回退旧通道。"""
+        if self._chat_transport() == "create_agent_task":
+            try:
+                async for event in self._stream_agent_task(credential, payload, model):
+                    yield event
+                return
+            except UpstreamHTTPError as error:
+                if not _is_access_rejected(error):
+                    raise
+                logger.warning(
+                    "TRAE create_agent_task 通道 403 access_rejected，回退 llm_utils_chat")
+        async for event in self._stream_legacy(credential, payload, model):
+            yield event
+
+    async def _stream_legacy(
         self, credential: TraeCredential, payload: dict[str, Any], model: str,
     ) -> AsyncIterator[Event]:
         """POST llm_utils_chat 并逐事件产出中立 Event。非 2xx 抛 UpstreamHTTPError。"""
@@ -442,6 +492,36 @@ class TraeClient(LazyClients):
                 for event in trae_events.parse_all_events(frame):
                     if event.model is None and model_hint is not None:
                         event.model = model_hint
+                    self._normalize_cache_reporting(event)
+                    _fill_estimated_credit(event, model)
+                    yield event
+
+    async def _stream_agent_task(
+        self, credential: TraeCredential, payload: dict[str, Any], model: str,
+    ) -> AsyncIterator[Event]:
+        """POST create_agent_task 并逐事件产出中立 Event（复用 SOLO 事件解析）。"""
+        body = trae_events.build_agent_task_body(
+            payload, model, uid=credential.uid or "",
+            device_id=_normalized_device_id(credential),
+            token=credential.access_token or "")
+        if body is None:
+            raise UpstreamProtocolViolation("create_agent_task: messages 无可对话内容")
+        sealed, pin, at = trae_events.seal_agent_task_body(
+            json.dumps(body, ensure_ascii=False))
+        url = f"{self.agent_host}{EP_CHAT_AGENT_TASK}"
+        async with self._stream.stream(
+            "POST", url, content=sealed.encode("ascii"),
+            headers=agent_task_headers(credential, pin=pin, at=at),
+        ) as response:
+            if response.status_code >= 400:
+                raw = await base.read_body_bounded(response)
+                raise UpstreamHTTPError(response.status_code, raw,
+                                        **base.retry_hints(response.headers))
+            async for frame in iter_frames(response.aiter_bytes()):
+                translated = trae_events.translate_agent_task_frame(frame)
+                if translated is None:
+                    continue
+                for event in trae_events.parse_all_events(translated):
                     self._normalize_cache_reporting(event)
                     _fill_estimated_credit(event, model)
                     yield event
