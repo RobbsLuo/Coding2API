@@ -660,6 +660,7 @@ uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqli
 | `MODEL_BLOCKLIST` | 见 `src/config.py` | 列表黑名单（fnmatch，仅影响展示），按归一后写法匹配 |
 | `TRAE_ACCOUNT_IDENTITIES` | `0` | TRAE 本账号拥有的访问身份（`0`=免费档，`1/2/3/5/100`=各档付费/团队/内部）。白名单不含本账号身份的会员模型选中必回 1005，故拉取时过滤；留空 = 不过滤。可热更 |
 | `TRAE_ASSUMED_CACHE_RATIO` | `0.95` | TRAE 未上报缓存命中时的假定命中率（`[0,1]`），只影响积分 / 成本估算，报表仍记 NULL。可热更，校准任务自动回写 |
+| `TRAE_CHAT_TRANSPORT` | `llm_utils_chat` | TRAE 对话通道：`llm_utils_chat`（默认，旧明文通道）或 `create_agent_task`（官方桌面客户端加密通道）。新通道遇 403 `access_rejected` 自动回退旧通道并告警。非热更，需重启 |
 | `CACHE_RATIO_INTERVAL_MINUTES` | `360` | 缓存命中率校准周期（下限 60）。用近 7 天余额差整窗反推实际命中率，漂移 ≥0.01 才回写。可热更 |
 | `MODEL_FALLBACK_GROUPS` | `""` | 跨渠道 fallback 组：`组名=成员1,成员2;…`。留空不启用 |
 | `ALLOWED_HOSTS` | 空 | Host 白名单，防 DNS rebinding |

@@ -393,6 +393,51 @@ def test_endpoint_web_search_stream_prepends_item(tmp_path):
     assert completed["response"]["output"][0]["type"] == "web_search_call"
 
 
+def test_endpoint_web_search_no_healthy_credential_records_tool(tmp_path, monkeypatch):
+    """内置检索无可用号：记录 no_healthy_credential 计量并原样上抛 NoHealthyCredential。"""
+    from src.api import responses as api_responses
+    from src.engine.executor import NoHealthyCredential
+
+    async def boom(*_args, **_kwargs):
+        raise NoHealthyCredential("no creds")
+
+    monkeypatch.setattr(api_responses, "search_web", boom)
+    app = _app(tmp_path, _SearchProvider())
+    with TestClient(app) as client:
+        response = client.post("/v1/responses", headers=_auth(app), json={
+            "model": "glm-5.2@codebuddy", "input": "q",
+            "tools": [{"type": "web_search"}],
+        })
+    assert response.status_code == 503
+
+
+def test_record_tool_skips_without_stats_and_swallows_errors(monkeypatch):
+    """计量旁路：无 stats 直接跳过，写失败只告警不影响响应。"""
+    from types import SimpleNamespace
+
+    from src.api import responses as api_responses
+
+    class _NoStats:
+        stats = None
+
+    api_responses._record_tool(
+        _NoStats(), SimpleNamespace(username="u"), "m", {},
+        ok=True, results=1, error_type=None, started=0.0)
+
+    class _BadStats:
+        def record(self, **_kwargs):
+            raise RuntimeError("db down")
+
+    warnings: list[object] = []
+    monkeypatch.setattr(api_responses.logger, "warning",
+                        lambda *args, **_kw: warnings.append(args))
+    api_responses._record_tool(
+        SimpleNamespace(stats=_BadStats()), SimpleNamespace(username="u"), "m",
+        {"provider": "p", "credential_id": 7},
+        ok=False, results=0, error_type="upstream_error", started=0.0)
+    assert warnings
+
+
 def test_endpoint_web_search_failure_is_readable_400(tmp_path):
     app = _app(tmp_path, _SearchProvider(status=429))
     with TestClient(app) as client:

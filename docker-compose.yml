@@ -64,6 +64,8 @@ services:
       # TRAE 未上报缓存命中（2026-10 起恒 0/null）时的假定命中率，只影响积分 /
       # 成本估算；取值 [0,1]，缓存命中率校准任务会用生产余额差自动回写
       TRAE_ASSUMED_CACHE_RATIO: ${TRAE_ASSUMED_CACHE_RATIO:-0.95}
+      # TRAE 对话通道：llm_utils_chat（默认）/ create_agent_task（官方客户端备选）
+      TRAE_CHAT_TRANSPORT: ${TRAE_CHAT_TRANSPORT:-llm_utils_chat}
       # 缓存命中率校准周期（分钟，下限 60）
       CACHE_RATIO_INTERVAL_MINUTES: ${CACHE_RATIO_INTERVAL_MINUTES:-360}
       QUOTA_PROBE_MINUTES: ${QUOTA_PROBE_MINUTES:-60}

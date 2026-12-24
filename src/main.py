@@ -743,7 +743,9 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                               # 积分/成本估算，报表仍记 NULL）；取热更值，校准
                               # 任务回写后下一帧即生效。
                               assumed_cache_ratio=(
-                                  lambda: runtime.trae_assumed_cache_ratio)),
+                                  lambda: runtime.trae_assumed_cache_ratio),
+                              # 对话通道：默认 llm_utils_chat，可配 create_agent_task
+                              chat_transport=lambda: runtime.trae_chat_transport),
             pacer=chat_pacer,
             # 身份取热更值：会员开通后改配置即生效，不必重启（issue #56）
             identities=lambda: runtime.trae_identities),
