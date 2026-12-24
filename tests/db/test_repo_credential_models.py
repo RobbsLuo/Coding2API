@@ -455,3 +455,16 @@ def test_refreshable_legacy_row_undecryptable_is_skipped(repo):
     db.connect().commit()
     row = next(item for item in credentials.list_all() if item["id"] == credential_id)
     assert row["refreshable"] is None
+
+
+def test_candidates_regex_blacklist_and_glob_whitelist(repo):
+    """账号级白名单 glob + 黑名单 re: 混排：选号结果稳定。"""
+    credentials, _db = repo
+    cid = _add(credentials)
+    assert credentials.apply_credential_edit(
+        cid, allowed_models="gpt-*,glm-*",
+        blocked_models="glm-5.3, re:^gpt-4(o|1)$") is not None
+    for order in ("gpt-4o", "gpt-41", "glm-5.3"):
+        assert credentials.candidates(model=order) == []
+    assert {c.credential_id for c in credentials.candidates(model="gpt-4-turbo")} == {cid}
+    assert {c.credential_id for c in credentials.candidates(model="glm-5")} == {cid}

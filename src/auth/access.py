@@ -17,9 +17,13 @@ deps 只负责取「对端地址」和「转发头」两个原始值，策略本
 from __future__ import annotations
 
 import ipaddress
+import logging
+import re
 
 from ..model_naming import split_anthropic_prefix
 from ..provider.naming import model_key_variants, name_matches
+
+logger = logging.getLogger(__name__)
 
 # glob 元字符：带这些字符的模式只按原样匹配（与 `provider.naming.name_matches`
 # 同一口径）。这里显式列出，避免 import 私有常量。
@@ -217,26 +221,51 @@ def model_allowed(model: str | None, allowed_models: str | None, *,
                for pattern in exact_patterns)
 
 
+def _regex_matched(name: str, base: str, pattern: str) -> bool:
+    """`re:` 条目的整串正则匹配（`fullmatch`，默认区分大小写）。
+
+    只剥离开头一次 `re:`；非法正则按不命中处理并记日志，避免脏配置在选号
+    路径上抛未捕获异常。
+    """
+    try:
+        compiled = re.compile(pattern[3:])
+    except re.error as error:
+        logger.warning("模型匹配忽略非法正则条目 %r: %s", pattern, error)
+        return False
+    return any(compiled.fullmatch(candidate) for candidate in (name, base))
+
+
 def model_matched(model: str | None, patterns_text: str | None, *,
                   default_model: str = "") -> bool:
-    """请求模型是否**命中**给定 glob 列表；列表为空 = 不命中。
+    """请求模型是否**命中**给定模式列表；列表为空 = 不命中。
+
+    条目以 `re:` 开头时剥掉前缀按 Python 正则整串匹配（区分大小写，需忽略
+    大小写可写 `re:(?i)...`）；其余条目保持 glob 语义。两种条目混排顺序无关。
 
     与 `model_allowed` 的区别只在「空列表」的语义：那个是白名单（空 = 放行
-    一切），这个是黑名单（空 = 一条都不命中）。匹配逻辑（`@` 后缀剥离、
+    一切），这个是黑名单（空 = 一条都不命中）。glob 匹配逻辑（`@` 后缀剥离、
     大小写不敏感、分隔符变体）与白名单共用，否则两套白名单/黑名单对同一个
     模型名会给出矛盾结论。
     """
-    patterns = [item.lower() for item in split_entries(patterns_text)]
-    if not patterns:
+    raw_patterns = split_entries(patterns_text)
+    if not raw_patterns:
         return False
-    name = (model or "").strip().lower()
-    if not name or name == "auto":
-        name = (default_model or "").strip().lower()
-    if not name or name == "auto":
+    regex_patterns = [p for p in raw_patterns if p.startswith("re:")]
+    patterns = [p.lower() for p in raw_patterns if not p.startswith("re:")]
+    name = (model or "").strip()
+    if not name or name.lower() == "auto":
+        name = (default_model or "").strip()
+    if not name or name.lower() == "auto":
         # 无法确定具体模型名：黑名单 fail open（摘号需要具体模型），
         # 白名单那边 fail closed——方向不同，理由不同，不要合并。
         return False
     base = name.split("@", 1)[0]
+    if any(_regex_matched(name, base, pattern) for pattern in regex_patterns):
+        return True
+    if not patterns:
+        return False
+    name = name.lower()
+    base = base.lower()
     glob_patterns = [p for p in patterns if _GLOB_CHARS & set(p)]
     exact_patterns = [p for p in patterns if not _GLOB_CHARS & set(p)]
     if any(name_matches(candidate, pattern)
