@@ -47,6 +47,7 @@ from ..compat.responses.response import (
 )
 from ..engine.executor import NoHealthyCredential
 from ..provider.codebuddy.tools import ToolRejected
+from ..search_result import normalize_result_date
 from .deps import ApiKeyPrincipal, Services, api_key_user, read_json_body
 from .endpoints import dispatch_compat
 from .tools import search_web
@@ -85,8 +86,7 @@ def _sources(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         source = {key: str(item.get(key) or "") for key in _RESULT_FIELDS}
-        date = item.get("date")
-        source["date"] = date if isinstance(date, str) else None
+        source["date"] = normalize_result_date(item)
         sources.append(source)
     return sources
 

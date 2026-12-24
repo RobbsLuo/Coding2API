@@ -29,6 +29,7 @@ from typing import Any
 import httpx
 
 from ...provider import base
+from ...search_result import normalize_results
 from .credential import CodeBuddyCredential
 
 EP_SEARCH = "/agenttool/v1/search"
@@ -129,17 +130,10 @@ class CodeBuddyTools:
                                    timeout=SEARCH_TIMEOUT_SECONDS)
         data = _envelope(payload)
         results = data.get("results")
-        # DSH 等消费者要求结果条目必带 `date`（string | null）；上游字段通常缺失，
-        # 统一补 `date: null`，非字符串值也归一为 null 以免客户端校验失败。
-        items: list[dict[str, Any]] = []
-        for item in results or []:
-            if not isinstance(item, dict):
-                continue
-            date = item.get("date")
-            items.append({**item, "date": date if isinstance(date, str) else None})
+        # 口径见 `search_result.normalize_results`：条目必带 `date`（string | null）。
         return {
             "provider": data.get("provider") or "",
-            "results": items,
+            "results": normalize_results(results),
             "total_results": data.get("total_results") or 0,
             "response_time_ms": data.get("response_time_ms") or 0,
         }
