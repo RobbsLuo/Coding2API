@@ -83,9 +83,9 @@
 > **状态订正（12-11）**：MiniMax M Plan ✅ **已落地**，不再是 P1 待接——落地路径 `src/provider/minimax_code/`（`client.py` / `oauth.py` / `credential.py` / `events.py`；桌面端 OAuth 通道）+ 公开 M Plan Key 走 `GENERIC_CHANNELS`（`api.minimax.cn/anthropic#anthropic`）。已进 `KNOWN_PROVIDERS`。上表「阻塞」列保留为历史记录，后续不再重复评估。
 
 | **P1** | **Command Code Provider** | $15/月 + 按量零加价（Go $1 / Pro $20） | `api.commandcode.ai/provider/v1/{chat/completions,responses,messages,models}`；OpenAI + Anthropic 双信封，`x-cmd-zdr: 1` 走零保留（`commandcode.ai/docs/provider`） | ToS 明文 personal / non-transferable → **共享池红，只能单账号自用** | 单账号形态与本仓「公共池」定位冲突，需产品决策 |
-| **P2** | 京东 JoyBuilder | Lite ¥19.9 | 官方 OpenAI + Anthropic，聚合 DeepSeek-V3.2 / GLM-5 / Kimi-K2.5 / Qwen3-Coder | `[未核实]` | 额度与共享条款未核 |
-| **P2** | 火山方舟 Coding Plan | ¥40 / ¥200 | 官方双协议、10+ 模型 | 高 | 2026 持续超售，400/429 频繁（稳定性风险） |
-| **P2** | 小米 MiMo Token Plan | ¥39–659 | 官方 OpenAI 兼容（`mimo.mi.com`） | `[未核实]` | 额度数值未核 |
+| **P2** | 京东 JoyBuilder | Lite ¥19.9 | 官方 OpenAI + Anthropic，聚合 DeepSeek-V3.2 / GLM-5 / Kimi-K2.5 / Qwen3-Coder | `[未核实]` | 额度与共享条款未核（证据核实见 §3.4） |
+| **P2** | 火山方舟 Coding Plan | ¥40 / ¥200 | 官方双协议、10+ 模型 | 高 | 2026 持续超售，400/429 频繁（稳定性风险；证据核实见 §3.4） |
+| **P2** | 小米 MiMo Token Plan | ¥39–659 | 官方 OpenAI 兼容（`mimo.mi.com`） | `[未核实]` | 额度数值未核（证据核实见 §3.4） |
 
 ### 3.2 不接（本轮复核结论）
 
@@ -105,6 +105,38 @@
 
 跟踪仓活跃度（11-23 → 11-30，实拉）：`OmniRoute` 91.2k（11-30）、`litellm` 64.1k（11-30）、`CLIProxyAPI` 59.7k（11-29）、`new-api` 52.7k（11-27）、`9router` 32.9k（11-23 起停）、`workbuddy-manager` 3.1k（11-29）、`workbuddy2api-panel` 1.58k（11-29）、`ccLoad` 449（11-29）、`dsh-providers-hub` 200（11-29）、`CliRelay` 1.07k（11-27）。**无仓库触发 30 天剔除线**，watchlist 维持 A8 + B12。
 
+### 3.4 三家候选渠道证据核实（COD-336）
+
+> 背景：§3.1 表中京东 JoyBuilder / 火山方舟 Coding Plan / 小米 MiMo Token Plan 三条仍标 `[未核实]`，额度与共享条款是排期前置。本轮（COD-336）无新上游证据，未取得官方价目与条款原文，以下按固定五字段如实登记，**未取到的一律写「未核实」并注明原因，不作无出处推断**，`[未核实]` 标记保留。判定规则（PO 定）：① 官方条款明文允许账号共享；② 入口为公开协议且非高风险逆向；③ 有明确额度与计费口径。**三条全满足才评估新增内置渠道，仅部分满足登记 `GENERIC_CHANNELS` 由用户自备凭证，都不满足则暂不接入。**
+
+| 渠道 | 定价与额度口径 | 共享与转售条款 | 鉴权与接口形态 | 稳定性与风控记录 | 实名/企业资质 | 抓取日期 |
+|---|---|---|---|---|---|---|
+| 京东 JoyBuilder | Lite ¥19.9（沿用 11-30 记录）；具体额度未核实 | 未核实（无官方条款原文） | 官方 OpenAI + Anthropic 双协议，聚合 DeepSeek-V3.2 / GLM-5 / Kimi-K2.5 / Qwen3-Coder（沿用 11-30 记录） | 未核实 | 未核实 | 未抓取（本轮无新上游原文） |
+| 火山方舟 Coding Plan | ¥40 / ¥200（沿用 11-30 记录）；额度上限未核实 | 未核实（无官方条款原文） | 官方 OpenAI + Anthropic 双协议、10+ 模型（沿用 11-30 记录） | 高：2026 持续超售，400/429 频繁（沿用 11-30 记录） | 未核实 | 未抓取（本轮无新上游原文） |
+| 小米 MiMo Token Plan | ¥39–659（沿用 11-30 记录）；额度数值未核实 | 未核实（无官方条款原文） | 官方 OpenAI 兼容（`mimo.mi.com`，沿用 11-30 记录） | 未核实 | 未核实 | 未抓取（本轮无新上游原文） |
+
+**逐条结论（对照判定规则）**
+
+| 渠道 | ①共享 | ②公开协议 | ③额度/计费 | 结论 | 依据 |
+|---|---|---|---|---|---|
+| 京东 JoyBuilder | ❌未核实 | ✅ | ❌未核实 | `GENERIC_CHANNELS`（候补） | 仅满足②；①③缺原文，不新增内置渠道，先登记为用户自备凭证 |
+| 火山方舟 Coding Plan | ❌未核实 | ✅ | △有价目、额度与超售未核 | `GENERIC_CHANNELS`（候补） | 仅满足②；稳定性高风险，即便登记通用上游也需用户自行承担 429 |
+| 小米 MiMo Token Plan | ❌未核实 | ✅ | ❌未核实 | `GENERIC_CHANNELS`（候补） | 仅满足②；①③缺原文 |
+
+> 本轮**不接入、不新增内置渠道**（与 PO 决策一致）。三家均只有②成立，①③须拿到官方原文后复核；结论统一为 `GENERIC_CHANNELS` 候补，用户自备凭证可先用。
+
+**证据完整度排序与下一轮动作**
+
+1. 火山方舟 Coding Plan：②明确且有价目与稳定性观测，完整度最高 → 补①共享条款原文 + ③各档额度上限。
+2. 小米 MiMo Token Plan：②明确 + 已知端点 `mimo.mi.com` → 补①条款 + ③各档额度数值。
+3. 京东 JoyBuilder：仅②与 Lite 价，资料最少 → 补①条款 + ③额度。
+
+| 动作 | 责任人 | 复查时间点 |
+|---|---|---|
+| 拉取三家官方价目与共享/转售条款原文，回填五字段 | PO（产品；需登录/企业资质时走运营） | 下一轮扫描（2026-12-14） |
+| 拿真号确认鉴权头与模型目录，补 `GENERIC_CHANNELS` 配置示例 | builder | 下一轮扫描（2026-12-14） |
+| 未取得项继续标 `[未核实]`/`[无法核实]` 并列复查，不阻塞其他渠道 | PO | 每轮扫描 |
+
 ---
 
 ## 4. 建议顺序
@@ -123,6 +155,6 @@
 1. ~~OpenCode Go：`x-opencode-session` 缺失是否 400；Go 与 Console 付费档模型目录差集；Teams 席位制下「一个 Key 多人用」是否被 abuse 检测命中。~~ **已核实并落地（12-11）**：缺失会话头即 `400 MissingSessionID`（`src/provider/opencode_go/client.py` 模块文档记录）；Go 有独立模型目录 `GET /inference/go/v1/models`。
 2. ~~MiniMax M Plan 多人共享条款原文；积分→token 汇率。~~ **已落地（12-11）**：见 `src/provider/minimax_code/` 模块文档——每日签到积分为 Code 桌面端独有额度，公开 M Plan Key 走 `GENERIC_CHANNELS`，两条通道分开处理。
 3. Command Code Provider 单账号能否稳定承载现有流量。
-4. 京东 / 火山 / 小米三家的额度数值与共享条款。
+4. 京东 / 火山 / 小米三家的额度数值与共享条款（COD-336 已按五字段登记，见 §3.4；本轮无新上游原文，未核实项保留）。
 5. 本仓 11 渠道是否有 `/v1/embeddings`（决定 embeddings 出口做不做）。
 6. 图像生成：免费号是否放行、`usage.credit` 与 `data[]` 成功形状。
