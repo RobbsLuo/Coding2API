@@ -660,3 +660,51 @@ def test_web_search_query_skips_assistant_message():
         {"role": "assistant", "content": "answer"},
         {"role": "user", "content": "next"},
     ]}) == "next"
+
+
+def test_web_search_query_skips_tool_continuation_round():
+    """续接轮（input 末尾是工具输出项）不重复检索。
+
+    Codex 同一 turn 内每次工具结果回传都是新请求且 tools 始终带
+    `web_search`；末尾是工具输出时视为续接轮，返回 None，避免每轮重搜
+    并回填 `web_search_call`（UI 刷屏、额度浪费）。
+    """
+    # Codex 实际形态：工具输出项省略 type，按 call_id + output 识别。
+    assert web_search_query({"tools": [{"type": "web_search"}], "input": [
+        {"type": "message", "role": "user", "content": "帮我把破甲的删掉"},
+        {"type": "function_call", "call_id": "c1", "name": "exec"},
+        {"call_id": "c1", "output": [{"type": "input_text", "text": "done"}]},
+    ]}) is None
+    # 显式 type 的工具输出项同样跳过（含 web_search 自身类型的输出）。
+    for item_type in ("function_call_output", "custom_tool_call_output",
+                      "web_search_call_output", "local_shell_call_output"):
+        assert web_search_query({"tools": [{"type": "web_search"}], "input": [
+            {"type": "message", "role": "user", "content": "q"},
+            {"type": item_type, "call_id": "c1", "output": "x"},
+        ]}) is None
+    # 续接轮里没有历史 user 文本也不报 400：本轮本就不检索。
+    assert web_search_query({"tools": [{"type": "web_search"}], "input": [
+        {"type": "function_call_output", "call_id": "c1", "output": "x"},
+    ]}) is None
+
+
+def test_web_search_query_still_searches_on_new_user_turn():
+    """历史里有旧工具输出、但末尾是新 user 消息时照常检索。"""
+    assert web_search_query({"tools": [{"type": "web_search"}], "input": [
+        {"type": "message", "role": "user", "content": "old"},
+        {"type": "function_call_output", "call_id": "c1", "output": "x"},
+        {"type": "message", "role": "user", "content": "new question"},
+    ]}) == "new question"
+
+
+def test_web_search_query_tolerates_odd_input_tail():
+    """非对象尾项 / 缺字段对象不误判为续接轮；异常 input 仍按原口径 400。"""
+    assert web_search_query({"tools": [{"type": "web_search"}], "input": [
+        {"role": "user", "content": "q"}, "junk"]}) == "q"
+    # 无 type 但缺 call_id / output 的对象不是工具输出项。
+    assert web_search_query({"tools": [{"type": "web_search"}], "input": [
+        {"role": "user", "content": "q"}, {"call_id": "c1"}]}) == "q"
+    with pytest.raises(InvalidRequest, match="web_search needs a text user message"):
+        web_search_query({"tools": [{"type": "web_search"}], "input": []})
+    with pytest.raises(InvalidRequest, match="web_search needs a text user message"):
+        web_search_query({"tools": [{"type": "web_search"}], "input": {"not": "list"}})

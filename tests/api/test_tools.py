@@ -101,9 +101,24 @@ async def test_search_sends_expected_body_and_normalizes_results():
     assert seen["allowed_domains"] == ["ok.com"]
     assert seen["freshness"] == "pw"
     assert result["provider"] == "bing"
-    assert len(result["results"]) == 1                 # 非 dict 项被滤掉
+    assert result["results"] == [
+        {"title": "T", "url": "https://a", "snippet": "S", "date": None}]  # 缺 date 补 null
     assert result["total_results"] == 2
     assert result["response_time_ms"] == 123
+
+
+async def test_search_keeps_string_date_and_normalizes_non_string():
+    """DSH 要求 `date` 为 string | null：上游 string 原样保留，其它类型归一为 null。"""
+    payload = {"code": 0, "data": {"results": [
+        {"title": "a", "date": "2026-01-02"},
+        {"title": "b", "date": 20260102},
+        {"title": "c", "date": None}]}}
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    result = await _client(handler).tools.search(_credential(), query="q")
+    assert [item["date"] for item in result["results"]] == ["2026-01-02", None, None]
 
 
 async def test_search_omits_optional_keys_when_absent():
@@ -243,9 +258,22 @@ def test_endpoint_search_and_fetch(tmp_path):
         fetched = client.post("/v1/fetch", headers=headers, json={
             "url": "https://a", "prompt": "sum", "max_length": 100})
     assert searched.status_code == 200
-    assert searched.json()["results"] == [{"title": "hello"}]
+    assert searched.json()["results"] == [{"title": "hello", "date": None}]
     assert fetched.status_code == 200
     assert fetched.json()["content"] == "sum|100"
+
+
+def test_endpoint_tools_fetch_alias(tmp_path):
+    """`/v1/tools/fetch` 与 `/v1/fetch` 是同一 handler（DSH 默认拼前者）。"""
+    provider = _ToolProvider()
+    app = _app(tmp_path, provider)
+    with TestClient(app) as client:
+        headers = _auth(app)
+        fetched = client.post("/v1/tools/fetch", headers=headers, json={
+            "url": "https://a", "prompt": "sum", "max_length": 100})
+    assert fetched.status_code == 200
+    assert fetched.json() == {"url": "https://a", "content": "sum|100",
+                              "content_type": "text/html"}
 
 
 def test_alpha_search_matches_tools_search_and_exposes_alpha_fields(tmp_path):
@@ -283,7 +311,26 @@ def test_alpha_search_keeps_upstream_text_and_skips_non_objects(tmp_path):
         response = client.post("/v1/alpha/search", headers=_auth(app),
                                json={"query": "q"})
     assert response.status_code == 200
-    assert response.json()["results"] == [{"title": "a", "snippet": "s", "text": "t"}]
+    assert response.json()["results"] == [
+        {"title": "a", "snippet": "s", "text": "t", "date": None}]
+
+
+def test_endpoint_tools_search_keeps_string_date(tmp_path):
+    """上游给了 string `date` → 原样保留；非 string 归一为 null（DSH 校验口径）。"""
+
+    class DatedProvider(_ToolProvider):
+        async def search_web(self, credential_data, **kwargs):
+            return {"provider": "p", "results": [
+                {"title": "a", "date": "2026-01-02"},
+                {"title": "b", "date": 20260102}]}
+
+    app = _app(tmp_path, DatedProvider())
+    with TestClient(app) as client:
+        response = client.post("/v1/tools/search", headers=_auth(app),
+                               json={"query": "q"})
+    assert response.status_code == 200
+    assert [item["date"] for item in response.json()["results"]] == [
+        "2026-01-02", None]
 
 
 def test_alpha_search_accepts_codex_commands_body(tmp_path):
@@ -296,7 +343,8 @@ def test_alpha_search_accepts_codex_commands_body(tmp_path):
                                    {"q": "codex query", "recency": 7}]},
                                    "max_results": 3})
     assert response.status_code == 200
-    assert response.json()["results"] == [{"title": "codex query", "text": ""}]
+    assert response.json()["results"] == [
+        {"title": "codex query", "text": "", "date": None}]
     assert response.json()["output"] == "codex query"
     assert provider.calls == ["t1"]
 
@@ -331,10 +379,13 @@ def test_alpha_search_commands_skips_unusable_and_maps_settings(tmp_path):
             "commands": {"search_query": [{"q": "plain3"}]},
             "settings": {"filters": {"allowed_domains": "x",
                                      "blocked_domains": "y"}}})
-    assert fallthrough.json()["results"] == [{"title": "native", "text": ""}]
-    assert not_list.json()["results"] == [{"title": "native2", "text": ""}]
+    assert fallthrough.json()["results"] == [
+        {"title": "native", "text": "", "date": None}]
+    assert not_list.json()["results"] == [
+        {"title": "native2", "text": "", "date": None}]
     # 取第一个可用的 search_query（`junk`），非对象条目跳过
-    assert filtered.json()["results"] == [{"title": "junk", "text": ""}]
+    assert filtered.json()["results"] == [
+        {"title": "junk", "text": "", "date": None}]
     assert seen[2]["allowed_domains"] == ["ok.com"]
     assert seen[2]["blocked_domains"] == ["bad.com"]
     assert seen[3]["allowed_domains"] is None   # settings 非对象 → 不过滤
@@ -537,6 +588,16 @@ def test_optional_domains_drops_blank_entries_and_returns_none():
     assert _optional_domains({"d": [" a ", "  "]}, "d") == ["a"]
     assert _optional_domains({"d": ["   "]}, "d") is None
     assert _optional_domains({}, "d") is None
+
+
+def test_alpha_search_result_skips_non_object_items():
+    """直接调投影函数（绕过 `_with_dates` 前置过滤）：非对象条目仍须跳过。"""
+    from src.api.tools import _alpha_search_result
+
+    projected = _alpha_search_result({"results": [
+        {"title": "a", "snippet": "s"}, "garbage", 42]})
+    assert projected["results"] == [{"title": "a", "snippet": "s", "text": "s"}]
+    assert projected["output"] == "a\ns"
 
 
 def test_endpoint_fetch_maps_rejection(tmp_path):

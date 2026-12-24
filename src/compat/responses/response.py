@@ -534,8 +534,9 @@ def completion_to_response(
         status, reason = "completed", None
 
     usage = completion.get("usage") or {}
-    prompt = usage.get("prompt_tokens")
-    completion_tokens = usage.get("completion_tokens")
+    prompt = _first_int(usage, "prompt_tokens")
+    completion_tokens = _first_int(usage, "completion_tokens")
+    total_tokens = _first_int(usage, "total_tokens")
     payload = _empty_response(completion.get("model") or "",
                               response_id or _id("resp"),
                               created_at if created_at is not None else int(time.time()),
@@ -560,34 +561,35 @@ def completion_to_response(
     if reasoning is not None:
         output_details["reasoning_tokens"] = reasoning
     payload["usage"] = {
-        "input_tokens": prompt if isinstance(prompt, int) else 0,
+        "input_tokens": prompt if prompt is not None else 0,
         "input_tokens_details": input_details,
-        "output_tokens": completion_tokens if isinstance(completion_tokens, int) else 0,
+        "output_tokens": completion_tokens if completion_tokens is not None else 0,
         "output_tokens_details": output_details,
-        "total_tokens": usage.get("total_tokens")
-        if isinstance(usage.get("total_tokens"), int)
-        else (prompt or 0) + (completion_tokens or 0)
-        if isinstance(prompt, int) or isinstance(completion_tokens, int) else 0,
+        "total_tokens": total_tokens if total_tokens is not None
+        else (prompt or 0) + (completion_tokens or 0),
     }
     if reason is not None:
         payload["incomplete_details"] = {"reason": reason}
     return payload
 
 
+def _non_bool_int(value: Any) -> int | None:
+    """非 bool 的 int 判据；bool 当缺失（不计成 0/1）。"""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def _nested_int(source: dict[str, Any], key: str, inner: str) -> int | None:
     """取嵌套计数；缺失 / null / 非非 bool int 一律 None（不伪装成 0）。"""
     value = source.get(key)
     if isinstance(value, dict):
-        inner_value = value.get(inner)
-        if isinstance(inner_value, int) and not isinstance(inner_value, bool):
-            return inner_value
+        return _non_bool_int(value.get(inner))
     return None
 
 
 def _first_int(source: dict[str, Any], *keys: str) -> int | None:
     """按顺序取顶层别名计数；仅接受非 bool 的 int，缺失/null 继续看下一个。"""
     for key in keys:
-        value = source.get(key)
-        if isinstance(value, int) and not isinstance(value, bool):
-            return value
+        result = _non_bool_int(source.get(key))
+        if result is not None:
+            return result
     return None

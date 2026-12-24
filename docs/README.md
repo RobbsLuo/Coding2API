@@ -31,15 +31,14 @@
 
 ## 三、时点存档（结论已过期或被后续轮次取代，不再更新）
 
-按时间倒序。**最新一轮 = [`oss-feature-migration-scan-2026-12-14.md`](oss-feature-migration-scan-2026-12-14.md)**（12-14 四路扫描：新渠道 0，watchlist 增 2 仓，功能缺口 P1 7 / P2 6；下一轮从这里起步）。
+按时间倒序。**最新一轮 = [`oss-feature-migration-scan-2026-12-06.md`](oss-feature-migration-scan-2026-12-06.md)**（11-30 清单回核：P1 六项全落地，P2 余 8 / 12 / 13 未做；下一轮从这里起步）。
 
 ### 3.1 调研与扫描（最近 3 个月）
 
 | 文件 | 说明 |
 |---|---|
-| [`oss-feature-migration-scan-2026-12-14.md`](oss-feature-migration-scan-2026-12-14.md) | 最新一轮：watchlist 回核 + 新渠道候选 + 新开源反代 + 头部网关特性；下一轮扫描入口 |
+| [`oss-feature-migration-scan-2026-12-06.md`](oss-feature-migration-scan-2026-12-06.md) | 最新一轮：11-30 清单回核（P1 六项全落地，含 P1-5 按模型限流；P2 余 8 / 12 / 13 未做）；下一轮扫描入口 |
 | [`research-2026-12-13-deveco-feasibility.md`](research-2026-12-13-deveco-feasibility.md) | DevEco 渠道可行性（ToS gray，待决策） |
-| [`oss-feature-migration-scan-2026-12-06.md`](oss-feature-migration-scan-2026-12-06.md) | 11-30 清单回核（P1 六项全落地，含 P1-5 按模型限流；P2 余 8 / 12 / 13 未做） |
 | [`oss-feature-migration-scan-2026-11-30.md`](oss-feature-migration-scan-2026-11-30.md) | 上一轮：渠道 0 个「免费+合规+可共享」，P0 = OpenCode Go；功能 P1 6 / P2 8（P1 全部、P2 3 项 + `generic` 多渠道已落地） |
 | [`research-2026-11-23-internal-audit.md`](research-2026-11-23-internal-audit.md) 等 5 篇 | 5 路扩面调研：内部审计 / 渠道（[`channels-vendor`](research-2026-11-23-channels-vendor.md)、[`channels-oss-free`](research-2026-11-23-channels-oss-free.md)）/ 功能（[`features-ecosystem`](research-2026-11-23-features-ecosystem.md)、[`features-gateways`](research-2026-11-23-features-gateways.md)）。可执行项已整理为 `optimization-backlog` |
 | [`zen-console-scan-2026-12-01.md`](zen-console-scan-2026-12-01.md) | Console 付费 Key / Go 接入缺口与免费层 429 实测 |

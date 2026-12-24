@@ -187,16 +187,34 @@ def test_classify_200009_session_dead_http_and_stream():
         assert event.error_kind is ErrKind.DEAD
 
 
-def test_classify_200009_ignores_bare_digits_and_accepts_phrases():
-    """裸数字 200009 不判 DEAD；明确中文文案兜底为 DEAD。"""
+def test_classify_200009_ignores_bare_digits():
+    """裸数字 200009 不判 DEAD（只认 `"code": N` 键值形态）。"""
     assert raccoon_events.classify_status(
         429, b'{"error":{"code":"user_model_rate_limited","message":"200009"}}') \
         is ErrKind.CONCURRENCY
     assert raccoon_events.classify_error(b"request id 200009 failed") \
         is ErrKind.OTHER
+
+
+def test_identity_chinese_phrases_need_auth_context():
+    """中文身份失效文案过宽：仅 401/403 鉴权上下文才算 DEAD。
+
+    普通业务错误 / 用户回显命中同一句话不能硬禁用健康凭证（误判 DEAD 会
+    影响同账号其他凭证），一律降级为临时错误。
+    """
     for phrase in ("登录态已失效", "凭证已失效", "请重新登录"):
-        assert raccoon_events.classify_error(phrase.encode()) is ErrKind.DEAD
+        # 有鉴权失败上下文（403）→ DEAD
         assert raccoon_events.classify_status(403, phrase.encode()) is ErrKind.DEAD
+        # 无鉴权上下文：流内信封（status=None）不判 DEAD
+        assert raccoon_events.classify_error(phrase.encode()) is not ErrKind.DEAD
+        # 非 401/403 的 HTTP 状态一律不判 DEAD
+        assert raccoon_events.classify_status(429, phrase.encode()) is not ErrKind.DEAD
+        assert raccoon_events.classify_status(400, phrase.encode()) is not ErrKind.DEAD
+    # 普通业务错误里夹带该文案也不能把凭证硬禁用
+    assert raccoon_events.classify_status(
+        400, "参数错误：请重新登录后再试".encode()) is ErrKind.INVALID
+    assert raccoon_events.classify_error(
+        "请求参数错误，用户回显：凭证已失效".encode()) is ErrKind.OTHER
 
 
 def test_classify_1000007_credit_http_and_stream():

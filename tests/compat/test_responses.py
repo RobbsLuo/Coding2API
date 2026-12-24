@@ -365,7 +365,8 @@ def test_endpoint_web_search_is_executed_and_backfilled(tmp_path):
     item = body["output"][0]
     assert item["type"] == "web_search_call"
     assert item["action"] == {"type": "search", "query": "what is new?"}
-    assert item["results"] == [{"title": "Doc", "url": "https://d", "snippet": "s"}]
+    assert item["results"] == [
+        {"title": "Doc", "url": "https://d", "snippet": "s", "date": None}]
     assert body["output"][1]["type"] == "message"
     assert provider.queries == ["what is new?"]
     system = provider.last_payload["messages"][0]
@@ -423,6 +424,17 @@ def test_search_sink_prelude_is_idempotent_and_delegates():
         b"web_search_call") == 0
     sink.usage = Usage(input_tokens=1, output_tokens=1)
     assert delegate.usage is sink.usage
+
+
+def test_sources_keeps_string_date_and_skips_non_objects():
+    """`_sources` 输出带 `date`（string 原样保留，缺失/非 string → null），跳过非对象。"""
+    from src.api.responses import _sources
+
+    assert _sources([{"title": "T", "url": "https://d", "date": "2026-01-02"},
+                     "junk",
+                     {"url": "https://e", "date": 1}]) == [
+        {"title": "T", "url": "https://d", "snippet": "", "date": "2026-01-02"},
+        {"title": "", "url": "https://e", "snippet": "", "date": None}]
 
 
 def test_inject_instructions_skips_empty_snippet():

@@ -549,6 +549,41 @@ def test_completion_to_response_usage_omits_missing_details():
         assert payload["usage"]["output_tokens_details"] == {}
 
 
+def test_completion_to_response_bool_usage_counts_treated_as_missing():
+    """bool 型 usage 计数视为缺失，不写成 1/0，也不参与 total。"""
+    payload = completion_to_response({
+        "model": "m",
+        "choices": [{"message": {"content": "x"}}],
+        "usage": {"prompt_tokens": True, "completion_tokens": False,
+                  "total_tokens": True},
+    })
+    assert payload["usage"] == {
+        "input_tokens": 0, "input_tokens_details": {},
+        "output_tokens": 0, "output_tokens_details": {},
+        "total_tokens": 0,
+    }
+
+    # 正常整数仍保留，bool 项被忽略，total 回退到 prompt+completion
+    payload = completion_to_response({
+        "model": "m",
+        "choices": [{"message": {"content": "x"}}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": False,
+                  "total_tokens": True},
+    })
+    assert payload["usage"]["input_tokens"] == 3
+    assert payload["usage"]["output_tokens"] == 0
+    assert payload["usage"]["total_tokens"] == 3
+
+    # 显式正常 total_tokens 优先
+    payload = completion_to_response({
+        "model": "m",
+        "choices": [{"message": {"content": "x"}}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 2,
+                  "total_tokens": 9},
+    })
+    assert payload["usage"]["total_tokens"] == 9
+
+
 def test_completion_to_response_tool_call_ids_unique_and_fallback():
     """空 id/call_id：call_id 生成唯一 call_<...>，item id 按输出下标唯一。"""
     payload = completion_to_response({

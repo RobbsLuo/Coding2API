@@ -7,9 +7,16 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
-from src.api.context import build_context_compressor, context_window_for
+from src.api.context import (
+    CALIBRATION_MAX,
+    CALIBRATION_MIN,
+    build_context_compressor,
+    context_window_for,
+)
 from src.compat.openai.request import ChatRequest
 from src.engine.compress import (
     _content_text,
@@ -34,17 +41,25 @@ def _system(text: str) -> dict:
 
 def test_estimate_tokens_weights_by_character_class():
     assert estimate_tokens("") == 0
-    # 中文 0.55 / 数字 0.33 / 其他 0.25
-    assert estimate_tokens("中") == 0.55
+    # 中文 1.0 / 数字 0.33 / 其他 0.25（issue #331：原 0.55 对中文低估近 2 倍）
+    assert estimate_tokens("中") == 1.0
     assert estimate_tokens("1") == 0.33
     assert estimate_tokens("a") == 0.25
-    assert estimate_tokens("中1a") == 0.55 + 0.33 + 0.25
+    assert estimate_tokens("中1a") == 1.0 + 0.33 + 0.25
 
 
 def test_estimate_tokens_covers_fullwidth_and_cjk_punctuation():
     # 3000 段（CJK 标点）与 FF00 段（全角）同样按中文计权
-    assert estimate_tokens("、") == 0.55
-    assert estimate_tokens("Ａ") == 0.55
+    assert estimate_tokens("、") == 1.0
+    assert estimate_tokens("Ａ") == 1.0
+
+
+def test_estimate_tokens_chinese_and_json_no_longer_underestimate():
+    """issue #331 回归：中文句子 / 中文 JSON 不再被系统性低估近 2 倍。"""
+    sentence = estimate_tokens("你好，请帮我看一下这段代码有什么问题。")
+    assert sentence >= 19.0            # 19 个中文字符，真实约 20 token
+    data = estimate_tokens('{"name":"张三","age":30,"city":"北京"}')
+    assert data >= 11.0                # 原 9.86 偏低；中文 4 字按 1.0 计
 
 
 def test_content_text_handles_parts_and_placeholders():
@@ -113,7 +128,67 @@ def test_truncate_content_short_is_unchanged():
     assert _truncate_content(parts) is parts
 
 
+def test_truncate_content_omits_oversized_json_instead_of_half_json():
+    """JSON 截成头+尾会变非法文本，改为整条省略 + 占位说明（含原长度）。"""
+    payload = json.dumps({"key": "x" * 10_000})
+    out = _truncate_content(payload)
+    assert isinstance(out, str)
+    assert out.startswith("[内容过长已截断")
+    assert "JSON" in out and str(len(payload)) in out
+    assert "x" * 100 not in out
+    with pytest.raises(json.JSONDecodeError):
+        # 占位不是 JSON，但语义明确；核心是不再产出「看起来像 JSON 却解析失败」的半截
+        json.loads(out)
+
+
+def test_truncate_content_omits_oversized_code_fence():
+    """围栏代码块截断会断成两截函数体，改为整条省略并标明类型。"""
+    code = "```python\n" + "def f():\n    pass\n" * 500 + "```"
+    out = _truncate_content(code)
+    assert out.startswith("[内容过长已截断")
+    assert "代码块" in out and str(len(code)) in out
+    assert "def f" not in out
+    # `~~~` 围栏同样识别
+    tilde = "~~~\n" + "x" * 10_000 + "\n~~~"
+    assert "代码块" in _truncate_content(tilde)
+
+
+def test_truncate_content_malformed_json_falls_back_to_head_tail():
+    """本来就解析失败的 `{...` 长文本按普通文本截断，不误判为 JSON。"""
+    bad = "{" + "x" * 10_000
+    out = _truncate_content(bad)
+    assert "内容过长已截断" in out
+    assert "字符已省略" in out and "保留头 4000 + 尾 4000 字符" in out
+    assert out.startswith("{" + "x" * 10)
+    # 普通长文本同样保留头尾并写明省略字符数
+    plain = "a" * 9000
+    out_plain = _truncate_content(plain)
+    assert "字符已省略" in out_plain
+    assert str(9000 - 8000) in out_plain
+
+
+def test_truncate_content_json_recursion_error_falls_back(monkeypatch):
+    """深度嵌套 JSON 解析可能抛 RecursionError：不能冒泡成 500，按普通文本截。"""
+    def boom(*_args, **_kwargs):
+        raise RecursionError("too deep")
+
+    monkeypatch.setattr("src.engine.compress.json.loads", boom)
+    out = _truncate_content("[" + "1," * 5000 + "]")
+    assert "字符已省略" in out
+
+
 # --------------------------------------------------------------- 裁剪
+
+def test_compress_messages_estimate_scale_shrinks_budget():
+    """usage 校准系数 >1：等价于预算除以它，估算偏低的中文会话会触发裁剪。"""
+    messages = [_user("中" * 40), _user("短")]
+    assert compress_messages(messages, max_input_tokens=50, reserve_for_output=0,
+                             min_keep_messages=1, safety_ratio=1.0) is messages
+    trimmed = compress_messages(messages, max_input_tokens=50, reserve_for_output=0,
+                                min_keep_messages=1, safety_ratio=1.0,
+                                estimate_scale=2.0)
+    assert trimmed == [_user("短")]
+
 
 def test_compress_noop_when_under_limit():
     messages = [_user("hi")]
@@ -328,6 +403,63 @@ def test_context_window_floor_still_requires_known_model():
     assert context_window_for({}, {}, "trae", "glm-5.2") is None
 
 
+def test_context_window_caps_lingxi_to_measured_ceiling():
+    """灵犀声明 1M 但实测 ~14.2w 即 400，压缩预算压到 100K（issue #330）。
+
+    回归场景：上下文 14.2w token 时按声明值算预算 ~992K 永不压缩，请求
+    白撞 3 个账号后返回 InvalidArgument 再换渠道。
+    """
+    cache = {"lingxi": {
+        "deepseek-v4.1-flash": Model(id="a", max_input_tokens=1_048_576),
+        "doubao_seed_2_1_pro_260628": Model(id="b", max_input_tokens=262144)}}
+    aliases = {"lingxi": {"deepseek-v4.1-flash": "deepseek-v4.1-flash",
+                          "doubao_seed_2_1_pro_260628": "doubao_seed_2_1_pro_260628"}}
+    assert context_window_for(cache, aliases, "lingxi", "deepseek-v4.1-flash") == 100_000
+    assert context_window_for(cache, aliases, "lingxi",
+                              "doubao_seed_2_1_pro_260628") == 100_000
+
+
+def test_context_window_ceiling_never_raises_a_smaller_declared_value():
+    """上限只压不抬：声明值本来就小于 100K 时保留声明值。"""
+    cache = {"lingxi": {"small": Model(id="s", max_input_tokens=32_000)}}
+    assert context_window_for(cache, {"lingxi": {"small": "small"}},
+                              "lingxi", "small") == 32_000
+
+
+def test_context_window_ceiling_is_channel_scoped():
+    """压制只对登记过的渠道生效，不污染其它渠道的预算。"""
+    cache = {"codebuddy": {"m": Model(id="m", max_input_tokens=1_048_576)}}
+    assert context_window_for(cache, {"codebuddy": {"m": "m"}},
+                              "codebuddy", "m") == 1_048_576
+
+
+def test_context_window_ceiling_still_requires_known_model():
+    """未知模型不因上限表而被赋予窗口（保持 None → 不压缩）。"""
+    assert context_window_for({"lingxi": {}}, {"lingxi": {}},
+                              "lingxi", "deepseek-v4.1-flash") is None
+    assert context_window_for({}, {}, "lingxi", "deepseek-v4.1-flash") is None
+    assert context_window_for(
+        {"lingxi": {"m": Model(id="m", max_input_tokens=None)}},
+        {"lingxi": {"m": "m"}}, "lingxi", "m") is None
+
+
+def test_context_window_floor_and_ceiling_together(monkeypatch):
+    """同一渠道同时登记下限与上限时：先 min(声明值, 上限) 再 max(..., 下限)。
+
+    构造一个同时出现两表的渠道（先用 ceilings 模拟）：声明 1M 被压到 100K，
+    再被 floor 抬到 200K（下限 > 上限时以下限为准，保持「至少敢用下限」语义）。
+    """
+    from src.api import context as ctx
+    monkeypatch.setitem(ctx._CHANNEL_WINDOW_FLOOR, "hybrid", 200_000)
+    monkeypatch.setitem(ctx._CHANNEL_WINDOW_CEILING, "hybrid", 100_000)
+    cache = {"hybrid": {"m": Model(id="m", max_input_tokens=1_048_576),
+                        "low": Model(id="l", max_input_tokens=50_000)}}
+    # 声明值 > ceiling：先压到 100K，再抬到 floor 200K
+    assert context_window_for(cache, {}, "hybrid", "m") == 200_000
+    # 声明值 < ceiling：保持 50K，再抬到 floor 200K
+    assert context_window_for(cache, {}, "hybrid", "low") == 200_000
+
+
 def test_compressor_disabled_is_noop():
     cache = {"codebuddy": {"m": Model(id="m", max_input_tokens=1)}}
     compress = build_context_compressor(
@@ -394,6 +526,59 @@ def test_compressor_under_budget_is_noop():
         cache, {"codebuddy": {"m": "m"}}, _SettingsStub())
     payload = {"messages": messages}
     assert compress("codebuddy", "m", payload) is payload
+
+
+def test_compressor_chinese_history_triggers_with_calibrated_window():
+    """issue #331 场景：中文为主的长会话按校准后的预算被裁剪，而不是漏压。"""
+    cache = {"codebuddy": {"m": Model(id="m", max_input_tokens=200)}}
+    settings = _SettingsStub(min_keep=1, ratio=1.0, reserve=0)
+    base = build_context_compressor(cache, {"codebuddy": {"m": "m"}}, settings)
+    # 旧权重 0.55 时 150 字仅 82.5 token，未超 200 → 漏压；按 1.0 后 150 token
+    # 仍装得下，只有超出窗口的才触发：构造 250 字 → 触发并只留最新一条。
+    messages = [_user("中" * 250), _user("最新问题")]
+    out = base("codebuddy", "m", {"messages": messages})
+    assert out["messages"] == [_user("最新问题")]
+    # 刚好低于窗口的历史（150 token < 200）无校准原样发；校准 2.0 时预算
+    # 减半（100）→ 触发裁剪。
+    borderline = [_user("中" * 150), _user("短")]
+    assert base("codebuddy", "m", {"messages": borderline}) is not None
+    payload = {"messages": borderline}
+    assert base("codebuddy", "m", payload) is payload
+    calibrated = build_context_compressor(
+        cache, {"codebuddy": {"m": "m"}}, settings,
+        calibration=lambda _p, _m: 2.0)
+    assert calibrated("codebuddy", "m", payload)["messages"] == [_user("短")]
+
+
+def test_compressor_calibration_failures_and_bounds_fall_back_to_one():
+    """校准取值器异常 / 非正 / 非有限 → 1.0；越界 → 钳到 [0.8, 2.0]。"""
+    cache = {"codebuddy": {"m": Model(id="m", max_input_tokens=100)}}
+    settings = _SettingsStub(min_keep=1, ratio=1.0, reserve=0)
+    messages = [_user("中" * 90), _user("短")]
+    baseline = build_context_compressor(cache, {"codebuddy": {"m": "m"}}, settings)
+
+    def boom(_p, _m):
+        raise RuntimeError("calibration down")
+
+    for bad in (boom, lambda _p, _m: float("nan"),
+                lambda _p, _m: float("inf"), lambda _p, _m: 0.0,
+                lambda _p, _m: -1.0):
+        compress = build_context_compressor(
+            cache, {"codebuddy": {"m": "m"}}, settings, calibration=bad)
+        assert compress("codebuddy", "m", {"messages": messages}) == baseline(
+            "codebuddy", "m", {"messages": messages})
+
+    # 钳制：>2 与 <0.8 被收进 [0.8, 2.0]，等价于按边界值计算
+    for raw, bound in ((100.0, CALIBRATION_MAX), (0.01, CALIBRATION_MIN)):
+        clamped = build_context_compressor(
+            cache, {"codebuddy": {"m": "m"}}, settings,
+            calibration=lambda _p, _m, b=bound: b)
+        extreme = build_context_compressor(
+            cache, {"codebuddy": {"m": "m"}}, settings,
+            calibration=lambda _p, _m, v=raw: v)
+        payload = {"messages": messages}
+        assert extreme("codebuddy", "m", payload) == clamped(
+            "codebuddy", "m", payload)
 
 
 def test_compressor_uses_per_channel_window_and_returns_fresh_payload():

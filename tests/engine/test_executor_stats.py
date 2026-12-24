@@ -1040,6 +1040,51 @@ def test_error_detail_includes_exception_class_for_empty_message():
     assert _error_detail(None) == "-"
 
 
+def test_payload_input_estimate_counts_messages_only():
+    """估算只数 messages：空 / 非 list / 零估算返回 None，不把 0 当分母。"""
+    from src.engine.executor import _payload_input_estimate
+
+    assert _payload_input_estimate(None) is None
+    assert _payload_input_estimate({}) is None
+    assert _payload_input_estimate({"messages": "x"}) is None
+    assert _payload_input_estimate({"messages": []}) is None
+    assert _payload_input_estimate({"messages": [{"role": "user", "content": ""}]}) is None
+    value = _payload_input_estimate(
+        {"messages": [{"role": "user", "content": "中" * 10}]})
+    assert value == pytest.approx(10.0)
+
+
+async def test_success_rows_record_input_estimate_for_calibration(repo):
+    """成功 / 空输出 / 断开三条落库路径都带出站输入估算（issue #331 数据源）。"""
+    from src.compat.openai.request import parse_chat_request
+    from src.provider.base import Event, EventKind, Usage
+
+    messages = [{"role": "user", "content": "中" * 10}]
+    request = parse_chat_request({"messages": messages, "stream": True})
+    expected = pytest.approx(10.0)
+
+    credentials, _db = repo
+    credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"})
+    collector = RecordingCollector()
+    executor = _exec_with_stats(
+        repo, [[Event(kind=EventKind.CONTENT, content="hi"),
+                Event(kind=EventKind.USAGE, usage=Usage(11, 22, 3)),
+                Event(kind=EventKind.FINISH, finish_reason="stop")]], collector)
+    chunks = [frame async for frame in executor.stream(request, username="alice")]
+    assert chunks
+    assert collector.events[-1]["input_tokens_estimate"] == expected
+
+    # 非流式成功路径同样带出
+    collector.events.clear()
+    executor = _exec_with_stats(
+        repo, [[Event(kind=EventKind.CONTENT, content="hi"),
+                Event(kind=EventKind.USAGE, usage=Usage(11, 22, 3)),
+                Event(kind=EventKind.FINISH, finish_reason="stop")]], collector)
+    nonstream = parse_chat_request({"messages": messages})
+    await executor.complete(nonstream, username="alice")
+    assert collector.events[-1]["input_tokens_estimate"] == expected
+
+
 def test_usage_field_tolerates_missing_usage():
     from src.engine.executor import _usage_field
 

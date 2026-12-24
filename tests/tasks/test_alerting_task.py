@@ -34,17 +34,29 @@ async def test_alert_task_fires_and_records_without_webhook(tmp_path):
     db.close()
 
 async def test_alert_task_silences_repeats_until_resolved(tmp_path):
-    """同一告警周期内只落一次：静默窗过了也仍是 suppressed，不再产生提醒行。
+    """投递成功的周期内只落一次：静默窗过了也仍是 suppressed，不再产生提醒行。
 
     旧实现按静默窗（默认 30 分钟）放行提醒行：持续数小时的状态（`credit_expiring`
     每 30 分钟一条、`task_failed` 每小时一条）会把 `/api/alerts` 刷出几百条未恢复
     行、侧栏角标飙到三位数。现在确认恢复前不重复落库 / 推送。
+
+    抑制的前提是「上一次投递成功」——未配 webhook、投递失败不抑制（见
+    `test_alert_task_retries_after_delivery_failure`），故这里配一个成功 webhook。
     """
+    calls: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(json.loads(request.content))
+        return httpx.Response(200)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     creds = _StubCredentials(counts={"total": 1, "ready": 0})
     task, alerts, db = _task(
         tmp_path, credentials=creds,
+        webhook_url=lambda: "https://hook.example/a", client=client,
         silence_minutes=lambda: 30, clear_ticks=lambda: 1, now=lambda: 1000)
-    assert (await task.run_once())["fired"] == 1
+    first = await task.run_once()
+    assert first["fired"] == 1 and first["delivered"] == 1
     # 静默窗内：命中但被抑制，不再落库
     second = await task.run_once()
     assert second == {"evaluated": 1, "fired": 0, "suppressed": 1, "pending": 0,
@@ -64,6 +76,7 @@ async def test_alert_task_silences_repeats_until_resolved(tmp_path):
     task._now = lambda: 1000 + 60 * 60
     assert (await task.run_once())["fired"] == 1
     assert len(alerts.recent()) == 2
+    await client.aclose()
     db.close()
 
 async def test_alert_task_silence_zero_always_fires(tmp_path):
@@ -73,6 +86,83 @@ async def test_alert_task_silence_zero_always_fires(tmp_path):
     await task.run_once()
     await task.run_once()
     assert len(alerts.recent()) == 2
+    db.close()
+
+
+async def test_alert_task_delivery_failure_retries_after_silence_until_success(tmp_path):
+    """投递失败（delivered=False, delivery_error 非空）不写入抑制标记：
+
+    失败后按既有静默窗限速重试：窗内不重投（避免每轮刷未恢复行），窗过继续
+    重投直到投递成功；成功后按原逻辑在静默窗内/过期后都不再重复落库/推送。
+    """
+    state = {"fail": True}
+    calls: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(json.loads(request.content))
+        return httpx.Response(500 if state["fail"] else 200)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    task, alerts, db = _task(
+        tmp_path, credentials=_StubCredentials(counts={"total": 1, "ready": 0}),
+        webhook_url=lambda: "https://hook.example/a", client=client,
+        silence_minutes=lambda: 30, clear_ticks=lambda: 1, now=lambda: 1000)
+    # 第一轮：投递失败 → 落库一行（delivered=0 + delivery_error），不写入抑制标记
+    first = await task.run_once()
+    assert first == {"evaluated": 1, "fired": 1, "suppressed": 0, "pending": 0,
+                     "resolved": 0, "delivered": 0}
+    row = alerts.recent()[0]
+    assert row["delivered"] == 0 and row["delivery_error"] is not None
+    # 静默窗内（10 分钟 < 30 分钟）：限速抑制，不重复落库/投递
+    task._now = lambda: 1000 + 10 * 60
+    within = await task.run_once()
+    assert within["fired"] == 0 and within["suppressed"] == 1
+    assert len(alerts.recent()) == 1 and len(calls) == 1
+    # 静默窗过后仍在故障中 → 重投（仍失败），继续不写入抑制标记
+    task._now = lambda: 1000 + 30 * 60
+    second = await task.run_once()
+    assert second["fired"] == 1 and second["suppressed"] == 0
+    assert second["delivered"] == 0
+    assert len(alerts.recent()) == 2
+    # webhook 恢复 → 再投一次成功，此后才进入抑制
+    state["fail"] = False
+    task._now = lambda: 1000 + 60 * 60
+    third = await task.run_once()
+    assert third["fired"] == 1 and third["delivered"] == 1 and third["suppressed"] == 0
+    assert alerts.recent()[0]["delivered"] == 1
+    assert alerts.recent()[0]["delivery_error"] is None
+    # 投递成功后的抑制行为：静默窗内、静默窗过期后都不再重复落库/推送
+    task._now = lambda: 1000 + 90 * 60
+    fourth = await task.run_once()
+    assert fourth["fired"] == 0 and fourth["suppressed"] == 1
+    assert len(alerts.recent()) == 3
+    assert len(calls) == 3               # 2 次失败 + 1 次成功；被抑制的轮次没再发
+    # 确认恢复 → 恢复通知外推，抑制标记解除
+    creds = task._credentials
+    creds._counts = {"total": 1, "ready": 1}
+    done = await task.run_once()
+    assert done["resolved"] == 1
+    assert alerts.recent()[0]["resolved_at"] == 1000 + 90 * 60
+    assert task._delivered == set() and task._failed_at == {}
+    await client.aclose()
+    db.close()
+
+
+async def test_alert_task_no_webhook_counts_as_notified_not_failure(tmp_path):
+    """未配置任何外推渠道（仅站内）：不算投递失败，周期内只落一行不刷未恢复行。"""
+    task, alerts, db = _task(
+        tmp_path, credentials=_StubCredentials(counts={"total": 1, "ready": 0}),
+        silence_minutes=lambda: 30, clear_ticks=lambda: 1, now=lambda: 1000)
+    first = await task.run_once()
+    assert first["fired"] == 1 and first["suppressed"] == 0
+    assert alerts.recent()[0]["delivery_error"] is None
+    # 静默窗内、静默窗过期后都抑制：未恢复行始终只有一条
+    assert (await task.run_once())["suppressed"] == 1
+    task._now = lambda: 1000 + 30 * 60
+    later = await task.run_once()
+    assert later["fired"] == 0 and later["suppressed"] == 1
+    assert len(alerts.recent()) == 1
+    assert task._delivered == {"pool_empty:pool"} and task._failed_at == {}
     db.close()
 
 async def test_alert_task_delivers_to_webhook(tmp_path):
@@ -592,17 +682,94 @@ async def test_alert_task_rehydrate_skips_background_failure_ledger_rows(tmp_pat
 
 
 async def test_alert_task_rehydrated_entry_respects_silence_window(tmp_path):
-    """重建的「告警中」条目仍受静默窗约束：窗口内再次命中不重复落库。"""
+    """重建的「告警中」条目仍受静默窗约束：窗口内再次命中不重复落库。
+
+    重建的抑制条件同样要求「上次投递成功」，故这里落库时带 `delivered=True`。
+    """
     task, alerts, db = _task_after_restart(
         tmp_path,
         [dict(rule="pool_empty", severity=SEVERITY_CRITICAL, scope="pool",
-              message="旧", now=1000)],
+              message="旧", delivered=True, now=1000)],
         credentials=_StubCredentials(counts={"total": 1, "ready": 0}),  # 仍命中
         silence_minutes=lambda: 30, now=lambda: 1000)
     report = await task.run_once()
     assert report == {"evaluated": 1, "fired": 0, "suppressed": 1, "pending": 0,
                       "resolved": 0, "delivered": 0}
     assert len(alerts.recent()) == 1
+    db.close()
+
+
+async def test_alert_task_rehydrated_failed_delivery_retries_after_silence(tmp_path):
+    """重启重建：上次投递失败的未恢复行不写入抑制标记，按失败时刻套静默窗限速重投。"""
+    task, alerts, db = _task_after_restart(
+        tmp_path,
+        [dict(rule="pool_empty", severity=SEVERITY_CRITICAL, scope="pool",
+              message="旧", delivered=False, delivery_error="HTTPStatusError",
+              now=1000)],
+        credentials=_StubCredentials(counts={"total": 1, "ready": 0}),  # 仍命中
+        silence_minutes=lambda: 30, clear_ticks=lambda: 1, now=lambda: 1000)
+    assert list(task._active) == ["pool_empty:pool"]
+    assert task._delivered == set()
+    assert task._failed_at == {"pool_empty:pool": 1000}
+    # 仍在静默窗内：限速抑制，不重复落库
+    assert (await task.run_once())["suppressed"] == 1
+    assert len(alerts.recent()) == 1
+    # 静默窗过后：允许重投
+    task._now = lambda: 1000 + 30 * 60
+    report = await task.run_once()
+    assert report["fired"] == 1 and report["suppressed"] == 0
+    assert len(alerts.recent()) == 2
+    db.close()
+
+
+async def test_alert_task_rehydrated_history_resolve_does_not_imply_delivered(tmp_path):
+    """重启重建：历史 resolved 只代表上一周期，不能把本周期失败行当成已成功投递。
+
+    本周期最后一行 `delivered=False` 且 `delivery_error` 非空 → 不写入抑制标记，
+    按该行 `ts` 套静默窗限速重试。
+    """
+    from src.db.conn import Database
+    from src.db.migrate import apply_schema
+    from src.db.repo import AlertRepository
+
+    db = Database(tmp_path / "alert.sqlite3")
+    apply_schema(db.connect())
+    seed = AlertRepository(db)
+    seed.record(rule="pool_empty", severity=SEVERITY_CRITICAL, scope="pool",
+                message="旧周期", delivered=False,
+                delivery_error="HTTPStatusError", now=100)
+    seed.resolve("pool_empty", "pool", now=200)
+    seed.record(rule="pool_empty", severity=SEVERITY_CRITICAL, scope="pool",
+                message="新周期", delivered=False,
+                delivery_error="HTTPStatusError", now=300)
+    from src.tasks.alerting import AlertTask
+    from src.tasks.status import TaskStatusStore
+    from tests.tasks._alerting_support import StubStats
+
+    task = AlertTask(
+        _StubCredentials(counts={"total": 1, "ready": 0}), seed, StubStats(),
+        task_status=TaskStatusStore(), silence_minutes=lambda: 30, now=lambda: 1000)
+    assert list(task._active) == ["pool_empty:pool"]
+    assert task._delivered == set()
+    assert task._failed_at == {"pool_empty:pool": 300}
+    # 静默窗内（1000 - 300 < 1800）限速抑制
+    assert (await task.run_once())["suppressed"] == 1
+    # 静默窗过后允许重投
+    task._now = lambda: 300 + 30 * 60
+    report = await task.run_once()
+    assert report["fired"] == 1 and report["suppressed"] == 0
+    db.close()
+
+
+async def test_alert_task_rehydrated_delivered_row_is_suppressed(tmp_path):
+    """重启重建：当前未恢复行 `delivered=True` → 写入抑制标记。"""
+    task, alerts, db = _task_after_restart(
+        tmp_path,
+        [dict(rule="pool_empty", severity=SEVERITY_CRITICAL, scope="pool",
+              message="已投递", delivered=True, now=1000)],
+        credentials=_StubCredentials(counts={"total": 1, "ready": 0}),
+        silence_minutes=lambda: 30, now=lambda: 1000)
+    assert task._delivered == {"pool_empty:pool"}
     db.close()
 
 
@@ -959,8 +1126,12 @@ async def test_alert_task_reports_dead_channel(tmp_path):
     """渠道零成功进入告警；静默窗内不重复落库。"""
     stats = _DeadChannelStats([
         {"provider": "officeace", "requests": 551, "last_ok": 1793000000}])
+    # 抑制只对「上次投递成功」生效：用成功 webhook 让第一轮进入抑制态
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200)))
     task, alerts, db = _task(
         tmp_path, stats=stats, now=lambda: 1794000000,
+        webhook_url=lambda: "https://hook.example/a", client=client,
         channel_dead_min_requests=lambda: 20,
         channel_dead_window_minutes=lambda: 60)
     report = await task.run_once()
@@ -969,6 +1140,7 @@ async def test_alert_task_reports_dead_channel(tmp_path):
     assert stats.calls == [{"since": 1794000000 - 60 * 60, "min_requests": 20}]
     # 第二轮仍在静默窗内 → 抑制
     assert (await task.run_once())["suppressed"] == 1
+    await client.aclose()
     db.close()
 
 
@@ -1037,12 +1209,15 @@ async def test_alert_task_credit_expiring_dedups_and_advances_tier(tmp_path):
     creds = _StubCredentials(ladders=[
         {"id": "cred_a", "provider": "codebuddy", "nickname": "主账号",
          "quota_expiry_ladder": ladder}])
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200)))
     task, alerts, db = _task(
         tmp_path, credentials=creds, now=lambda: now,
+        webhook_url=lambda: "https://hook.example/a", client=client,
         credit_expiry_window_seconds=lambda: 36 * 3600,
         silence_minutes=lambda: 30)
     report = await task.run_once()
-    assert report["fired"] == 2
+    assert report["fired"] == 2 and report["delivered"] == 2
     rows = alerts.recent()
     assert {r["scope"] for r in rows} == {f"cred_a:{now + 3600}",
                                           f"cred_a:{now + 7200}"}
@@ -1054,6 +1229,7 @@ async def test_alert_task_credit_expiring_dedups_and_advances_tier(tmp_path):
     # 模拟重启：新 AlertTask 从 alert_events 重建 _active，同档位不再重发
     restarted, alerts2, db2 = _task(
         tmp_path, credentials=creds, now=lambda: now,
+        webhook_url=lambda: "https://hook.example/a", client=client,
         credit_expiry_window_seconds=lambda: 36 * 3600,
         silence_minutes=lambda: 30)
     report2 = await restarted.run_once()
@@ -1069,6 +1245,7 @@ async def test_alert_task_credit_expiring_dedups_and_advances_tier(tmp_path):
     report3 = await restarted.run_once()
     assert report3["fired"] == 1
     assert alerts2.recent()[0]["scope"] == f"cred_a:{later + 7200}"
+    await client.aclose()
     db.close()
     db2.close()
 

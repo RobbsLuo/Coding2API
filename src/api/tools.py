@@ -1,4 +1,5 @@
-"""内置检索工具的对外出口：`POST /v1/tools/search` 与 `POST /v1/fetch`。
+"""内置检索工具的对外出口：`POST /v1/tools/search` 与 `POST /v1/fetch`
+（别名 `POST /v1/tools/fetch`，兼容 DSH 默认路径）。
 
 上游端点是 CodeBuddy 官方 CLI 真实在打的 `/agenttool/v1/search` /
 `/agenttool/v1/webfetch`（见 `provider/codebuddy/tools.py` 的模块文档），
@@ -140,6 +141,21 @@ async def call_tool(services: Services, call: Any) -> dict[str, Any]:
     raise NoHealthyCredential("no healthy credential for built-in tools")
 
 
+def _with_dates(result: dict[str, Any]) -> dict[str, Any]:
+    """搜索结果条目统一带 `date`（string | null）。
+
+    DSH 等消费者校验 `date` 必为 string 或 null，缺失（undefined）会判无效；
+    上游字段通常缺失或类型不一，出口层统一补齐，避免每条出口各写一遍。
+    """
+    items: list[dict[str, Any]] = []
+    for item in result.get("results") or []:
+        if not isinstance(item, dict):
+            continue
+        date = item.get("date")
+        items.append({**item, "date": date if isinstance(date, str) else None})
+    return {**result, "results": items}
+
+
 async def search_web(services: Services, query: str, *, max_results: int = 5,
                      allowed_domains: list[str] | None = None,
                      blocked_domains: list[str] | None = None,
@@ -149,10 +165,11 @@ async def search_web(services: Services, query: str, *, max_results: int = 5,
     托管工具（Responses）没有 HTTP 请求可走，必须复用同一条选号 / 换号路径；
     否则两处各写一份凭证轮换口径，必然分叉。
     """
-    return await call_tool(services, lambda provider, data: provider.search_web(
+    result = await call_tool(services, lambda provider, data: provider.search_web(
         data, query=query, max_results=max_results,
         allowed_domains=allowed_domains, blocked_domains=blocked_domains,
         freshness=freshness))
+    return _with_dates(result)
 
 
 def _parsed_search(body: dict[str, Any]) -> dict[str, Any]:
@@ -295,9 +312,14 @@ def create_router(services: Services) -> APIRouter:
             return _rejection(error)
 
     @router.post("/v1/fetch")
+    @router.post("/v1/tools/fetch")
     async def fetch_url(request: Request,
                         principal: ApiKeyPrincipal = Depends(api_key_user)):
-        """网页抓取：`{url, prompt?, max_length?}` → `{url, content, content_type}`。"""
+        """网页抓取：`{url, prompt?, max_length?}` → `{url, content, content_type}`。
+
+        同时注册 `/v1/fetch`（本仓原有路径）与 `/v1/tools/fetch`（DSH 默认拼接的
+        路径）：两者共用同一 handler，鉴权 / 配额 / SSRF 校验不分叉。
+        """
         body = await read_json_body(request)
         if not isinstance(body, dict):
             raise InvalidRequest("request body must be a JSON object")

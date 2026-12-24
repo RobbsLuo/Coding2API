@@ -1184,3 +1184,37 @@ def test_legacy_db_upgrade_adds_provider_settings_table(tmp_path):
 
     assert db.connect().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     db.close()
+
+
+def test_legacy_db_upgrade_adds_input_tokens_estimate(tmp_path):
+    """老库升级（v54）：usage_events 补 input_tokens_estimate，历史行为 NULL。"""
+    db = Database(tmp_path / "legacy-calib.sqlite3")
+    conn = sqlite3.connect(db.path)
+    conn.execute("""
+        CREATE TABLE usage_events (
+            id TEXT PRIMARY KEY, ts INTEGER NOT NULL, username TEXT NOT NULL,
+            provider TEXT NOT NULL, model TEXT NOT NULL, ok INTEGER NOT NULL,
+            input_tokens INTEGER)
+    """)
+    conn.execute("INSERT INTO usage_events (id, ts, username, provider, model, ok,"
+                 " input_tokens) VALUES ('old', 1, 'u', 'trae', 'm', 1, 100)")
+    conn.commit()
+    conn.close()
+    apply_schema(db.connect())
+    columns = {row[1] for row in db.connect().execute(
+        "PRAGMA table_info(usage_events)")}
+    assert "input_tokens_estimate" in columns
+    assert db.connect().execute(
+        "SELECT input_tokens_estimate FROM usage_events WHERE id = 'old'"
+    ).fetchone()[0] is None
+    # 补列后可写可读
+    db.connect().execute(
+        "UPDATE usage_events SET input_tokens_estimate = 50.5 WHERE id = 'old'")
+    db.connect().commit()
+    assert db.connect().execute(
+        "SELECT input_tokens_estimate FROM usage_events WHERE id = 'old'"
+    ).fetchone()[0] == 50.5
+    from src.db.migrate import SCHEMA_VERSION
+
+    assert db.connect().execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    db.close()

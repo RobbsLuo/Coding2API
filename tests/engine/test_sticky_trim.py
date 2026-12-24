@@ -190,6 +190,17 @@ def test_memory_is_bounded_lru():
 
 # ------------------------------------------------------- trim_to_budget 起点
 
+def test_estimate_scale_shrinks_budget_for_underestimated_prompts():
+    """usage 校准系数 >1（估算偏低）时预算除以它，原本「装得下」的历史会被裁。"""
+    trimmer = StickyTrimmer()
+    messages = _history(8)                      # 每条约 100 token
+    base = _settings(max_input_tokens=1500)
+    assert trimmer.compress("k-base", messages, **base).messages is messages
+    scaled = trimmer.compress("k-scaled", messages, estimate_scale=2.0, **base)
+    assert scaled.messages is not messages
+    assert scaled.trimmed is True
+
+
 def test_trim_to_budget_reports_first_kept_body_index():
     messages = [_sys(), _user("a" * 400), _user("b" * 400), _user("c" * 400)]
     trimmed, start = trim_to_budget(messages, budget=1, min_keep_messages=1)

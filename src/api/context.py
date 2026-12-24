@@ -12,13 +12,22 @@
 上下文；因此本功能对未知模型是零副作用的。
 
 **声明值 ≠ 实际可用量**：上游目录里的 `max_input_tokens` 是模型自报的声明值，
-个别渠道严重低估（TRAE 声明 200K/232K，实测可吃约 1M token）。压缩预算用
-`_CHANNEL_WINDOW_FLOOR` 抬到实测下限，但 `/v1/models` 对外宣告仍用声明值——
-客户端的保守认知与我们的实际裁剪阈值分开，既不虚假承诺，也不主动制造有损压缩。
+个别渠道严重低估（TRAE 声明 200K/232K，实测可吃约 1M token），压缩预算用
+`_CHANNEL_WINDOW_FLOOR` 抬到实测下限；另有个别渠道**严重高估**（灵犀声明 1M，
+实测约 8.7 万 token 成功、14.2 万 token 报 400 `InvalidArgument`），压缩预算用
+`_CHANNEL_WINDOW_CEILING` 压下去，否则压缩阈值 ~992K 永不触发、请求白撞账号
+再换渠道。两表都只调压缩预算，`/v1/models` 对外宣告仍用声明值——客户端的保守
+认知与我们的实际裁剪阈值分开，既不虚假承诺，也不主动制造有损压缩。
+
+**估算校准（issue #331）**：静态权重对国产模型的中文/JSON 仍可能偏低；预算
+再除以按 (渠道, 模型) 从真实 usage 聚合的校准系数（中位数、钳制 0.8–2.0、
+样本 < 20 回退 1.0，见 `db/token_calibration.py`）。未装配 / 无样本时系数 1.0，
+行为与不做校准逐字节一致。
 """
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -46,6 +55,11 @@ logger = logging.getLogger(__name__)
 #: 逐字符跑 `estimate_tokens` 在 16MB 请求体上是千万级 Python 迭代，会把事件
 #: 循环卡住（与 `engine/compress.py` 的图片 part 估算同一取舍）。
 _TOKENS_PER_CHAR = 0.25
+
+#: 估算校准系数的钳制区间（与 `db/token_calibration.py` 同口径；闭包侧再兜一层，
+#: 注入的取值器也不该把预算打飞）。
+CALIBRATION_MIN = 0.8
+CALIBRATION_MAX = 2.0
 
 
 @dataclass
@@ -216,6 +230,16 @@ def _string_content_chars(messages: Any) -> int:
 # `safety_ratio` 后实际预算约 992K，低于实测通过点。
 _CHANNEL_WINDOW_FLOOR: dict[str, int] = {"trae": 1_048_576}
 
+# 渠道实际窗口上限（同样只用于**压缩预算**，不影响 `/v1/models` 对外宣告）。
+#
+# 与 `_CHANNEL_WINDOW_FLOOR` 对称：目录声明值可能严重高估实际可接受量。
+# 灵犀（issue #330）声明 1,048,576，但实测上下文约 8.7 万 token 成功、
+# 约 14.2 万 token 返回 `400 {"code":"InvalidArgument","message":"参数错误"}`。
+# 按声明值算压缩预算约 992K，长上下文从不触发压缩，请求白撞 3 个账号再换渠道。
+# 阈值 100_000 落在 [8.7w 成功, 14.2w 失败] 区间内，偏保守取整；**待实测二分确认**
+# 灵犀真实上限后再收紧/放宽。经 `safety_ratio` 后实际预算约 95K，低于成功点。
+_CHANNEL_WINDOW_CEILING: dict[str, int] = {"lingxi": 100_000}
+
 
 def context_window_for(cache: dict[str, dict[str, Any]],
                        aliases: dict[str, dict[str, str]],
@@ -226,8 +250,9 @@ def context_window_for(cache: dict[str, dict[str, Any]],
     归一名，这里再剥一层不伤直调方）。查不到 / 值非法（≤0、非 int、bool）
     视为未知，返回 None。
 
-    查到后按 `_CHANNEL_WINDOW_FLOOR` 抬到渠道实测下限：该表只描述「压缩时
-    敢用多大预算」，不影响对外宣告。
+    查到后按 `_CHANNEL_WINDOW_CEILING` 压到渠道实测上限，再按
+    `_CHANNEL_WINDOW_FLOOR` 抬到渠道实测下限（先压后抬，两表都只描述
+    「压缩时敢用多大预算」，不影响对外宣告）。
     """
     name = (model or "").strip()
     if "@" in name:
@@ -245,15 +270,36 @@ def context_window_for(cache: dict[str, dict[str, Any]],
         value = getattr(entry, "max_input_tokens", None)
         # bool 是 int 子类，显式排除；<=0 视为未上报
         if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            ceiling = _CHANNEL_WINDOW_CEILING.get(provider_id)
+            if ceiling is not None and value > ceiling:
+                value = ceiling
             return max(value, _CHANNEL_WINDOW_FLOOR.get(provider_id, 0))
     return None
+
+
+def _calibrated_scale(calibration: Callable[[str, str], float] | None,
+                      provider_id: str, model: str) -> float:
+    """取校准系数；未装配 / 异常 / 非法值一律回退 1.0（校准不能弄崩压缩）。"""
+    if calibration is None:
+        return 1.0
+    try:
+        value = float(calibration(provider_id, model))
+    except Exception as error:  # noqa: BLE001 - 校准是增益，失败回退静态口径
+        logger.warning("token 校准系数读取失败（provider=%s model=%s）: %s",
+                       provider_id, model, error)
+        return 1.0
+    if not (value > 0.0) or not math.isfinite(value):
+        return 1.0
+    return min(max(value, CALIBRATION_MIN), CALIBRATION_MAX)
 
 
 def build_context_compressor(
         cache: dict[str, dict[str, Any]],
         aliases: dict[str, dict[str, str]],
         settings: Any,
-        stats: CompressStats | None = None) -> Callable[[str, str, dict], dict]:
+        stats: CompressStats | None = None,
+        calibration: Callable[[str, str], float] | None = None
+) -> Callable[[str, str, dict], dict]:
     """构造 `(provider_id, model, payload) → payload` 的压缩闭包。
 
     `settings` 传运行态覆盖层（`RuntimeSettings`）：开关与四个参数每轮
@@ -263,6 +309,9 @@ def build_context_compressor(
     `stats` 是收益计数器（默认进程级 `COMPRESS_STATS`）：触发次数 / 省下的
     字符与 token / 原地不变次数，由 `/metrics` 与 `/api/stats/compression`
     同源读取。只计数、不改行为——开关关闭时载荷仍逐字节不变。
+
+    `calibration` 是 `(provider_id, model) → 系数` 的 usage 校准器（默认
+    None = 不校准，系数 1.0）：预算除以它，估算偏低时提前触发裁剪。
     """
     counters = stats if stats is not None else COMPRESS_STATS
     # 粘性裁剪的边界记忆（进程内，按会话+渠道）：压缩闭包每次请求都会调用，
@@ -307,6 +356,7 @@ def build_context_compressor(
                 "reserve_for_output": int(settings.context_compress_reserve_tokens),
                 "min_keep_messages": int(settings.context_compress_min_keep_messages),
                 "safety_ratio": float(settings.context_compress_safety_ratio),
+                "estimate_scale": _calibrated_scale(calibration, provider_id, model),
             }
             if settings.context_compress_sticky_enabled:
                 # 粘性裁剪：裁剪边界跨轮保持，前缀不变 → 上游缓存能命中（见

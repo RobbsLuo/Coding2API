@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from typing import Any
 
 from ..config import live
@@ -604,7 +605,8 @@ def _group_order(sort: str | None, order: str | None) -> str:
 
 class StatsQuery:
     def __init__(self, db, *, cache_assumption=None,
-                 retention_days: int | Callable[[], int] = 45) -> None:
+                 retention_days: int | Callable[[], int] = 45,
+                 read_pool=None) -> None:
         """`cache_assumption(provider) -> 0..1 | None`：上游不上报缓存时的
         假定命中率（TRAE 由校准任务回写）。只用于**展示**的 `≈` 值，不改变
         `cached_tokens`（仍为 NULL = 未上报），也不进任何聚合分母。
@@ -615,6 +617,9 @@ class StatsQuery:
         避免界面承诺与实际清理周期静默分叉。
         """
         self._db = db
+        # 只读池（COD-321）：所有统计查询（SELECT）走它，与写事务隔离；
+        # None 时保持旧行为直接走主连接（兼容旧测试/独立构造）。
+        self._read_pool = read_pool
         self._cache_assumption = cache_assumption
         self._retention_days = live(retention_days)
 
@@ -622,6 +627,27 @@ class StatsQuery:
     def retention_days(self) -> int:
         """明细保留期（天）：读时现取，热更后新请求即生效。"""
         return int(self._retention_days())
+
+    @contextmanager
+    def _connection(self):
+        """只读连接上下文：有只读池则借出并在退出时归还，否则走主连接。
+
+        只读池不可用（拿不到连接超时）时 `ReadOnlyPoolUnavailable` 原样
+        上抛，由异常处理器映射成 503，**不**静默回退主连接。
+        """
+        if self._read_pool is not None:
+            with self._read_pool.connection() as conn:
+                yield conn
+        else:
+            yield self._db.connect()
+
+    def _all(self, sql, params=()):
+        with self._connection() as conn:
+            return conn.execute(sql, params).fetchall()
+
+    def _one(self, sql, params=()):
+        with self._connection() as conn:
+            return conn.execute(sql, params).fetchone()
 
     def _assumed_cache_rate(self, provider: str | None,
                             cached_tokens: int | None) -> float | None:
@@ -756,7 +782,7 @@ class StatsQuery:
         # 探测行（`username='system'`）不算用户用量（口径见 `_probe_excluded`）。
         where = _exclude_probes(where)
 
-        row = self._db.connect().execute(
+        row = self._one(
             f"""
             SELECT COALESCE(SUM(requests), 0) AS requests,
                    COALESCE(SUM(ok_count), 0) AS ok_count,
@@ -776,28 +802,28 @@ class StatsQuery:
                    SUM(latency_sum) AS latency_sum,
                    SUM(ttfb_sum) AS ttfb_sum
             FROM usage_hourly {where}
-            """, params).fetchone()
+            """, params)
         # 输出速度单独读明细（口径见 docstring）：作用域与时间窗与上面一致，
         # 但取值列是明细的 `ts`（半开区间两端同 `_where` 的 ts 语义）。
         speed_where, speed_params = self._where(
             username=username, provider=provider, ok=1,
             since=since, since_col="ts", until=until, until_col="ts")
         speed_where = _exclude_probes(speed_where)
-        speed = self._db.connect().execute(
+        speed = self._one(
             f"""
             SELECT
                 {_speed_aggregates(indent="                ", ref="")}
             FROM usage_events {speed_where}
-            """, speed_params).fetchone()
+            """, speed_params)
         tps, tps_visible, tps_estimated = _speed_value(
             speed["speed_tokens"], speed["speed_visible_tokens"], speed["speed_gen_ms"],
             speed["est_tokens"], speed["est_visible_tokens"], speed["est_ms"])
         # 无价请求数单独读 `usage_hourly_dim`：`cost_unknown` 只在那张表里
         # （见 `stats.collector._HOURLY_DIM_ONLY_COLUMNS`）。WHERE / 时间窗直接复用
         # 上面那份 `where` / `params`，所以它与成本同窗、同作用域、同排除探测行。
-        unpriced = self._db.connect().execute(
+        unpriced = self._one(
             f"SELECT COALESCE(SUM(cost_unknown), 0) AS cost_unknown "
-            f"FROM usage_hourly_dim {where}", params).fetchone()["cost_unknown"]
+            f"FROM usage_hourly_dim {where}", params)["cost_unknown"]
         requests = row["requests"] or 0
         ok_count = row["ok_count"] or 0
         # 命中率分母：上报过缓存的输入量（未上报的不进分母，见 _cache_denominator）
@@ -845,11 +871,11 @@ class StatsQuery:
         用它算累计计数器会随裁剪下降。返回 (provider, model, requests, ok_count)，
         由调用方拆成 status=ok / error 两条样本。排序稳定（provider, model）。
         """
-        rows = self._db.connect().execute(
+        rows = self._all(
             "SELECT provider, model, COALESCE(SUM(requests), 0) AS requests, "
             "COALESCE(SUM(ok_count), 0) AS ok_count "
             f"FROM usage_hourly WHERE {_probe_excluded()} GROUP BY provider, model "
-            "ORDER BY provider, model").fetchall()
+            "ORDER BY provider, model")
         return [(row["provider"], row["model"], int(row["requests"]),
                  int(row["ok_count"])) for row in rows]
 
@@ -864,12 +890,12 @@ class StatsQuery:
         刻意不引 `prometheus_client`（见模块文档）。平均值 + `_sum` / `_count`
         已足够看趋势，分位仍在统计页按窗口查明细。
         """
-        rows = self._db.connect().execute(
+        rows = self._all(
             "SELECT provider, COALESCE(SUM(latency_sum), 0) AS latency_sum, "
             "COALESCE(SUM(ttfb_sum), 0) AS ttfb_sum, "
             "COALESCE(SUM(ok_count), 0) AS ok_count "
             f"FROM usage_hourly WHERE {_probe_excluded()} "
-            "GROUP BY provider ORDER BY provider").fetchall()
+            "GROUP BY provider ORDER BY provider")
         return [(row["provider"],
                  int(row["latency_sum"]) / int(row["ok_count"]),
                  int(row["ttfb_sum"]) / int(row["ok_count"]),
@@ -882,14 +908,14 @@ class StatsQuery:
         返回 (provider, input, output, reasoning, cached)，排序稳定（provider）。
         与 requests 同为 `usage_hourly`（永久）上的累计值。
         """
-        rows = self._db.connect().execute(
+        rows = self._all(
             "SELECT provider, "
             "COALESCE(SUM(input_tokens), 0) AS input_tokens, "
             "COALESCE(SUM(output_tokens), 0) AS output_tokens, "
             "COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens, "
             "COALESCE(SUM(cached_tokens), 0) AS cached_tokens "
             f"FROM usage_hourly WHERE {_probe_excluded()} "
-            "GROUP BY provider ORDER BY provider").fetchall()
+            "GROUP BY provider ORDER BY provider")
         return [(row["provider"], int(row["input_tokens"]), int(row["output_tokens"]),
                  int(row["reasoning_tokens"]), int(row["cached_tokens"]))
                 for row in rows]
@@ -916,13 +942,13 @@ class StatsQuery:
         （只有请求被拒的样本，`rejected_failures`）。
         """
         placeholders = ",".join("?" * len(FAILURE_ERROR_TYPES))
-        rows = self._db.connect().execute(
+        rows = self._all(
             "SELECT provider, model, error_type, COUNT(*) AS failures, "
             "MAX(ts) AS last_failed_at "
             "FROM usage_events "
             f"WHERE ts >= ? AND error_type IN ({placeholders}) "
             "GROUP BY provider, model, error_type",
-            (since, *FAILURE_ERROR_TYPES)).fetchall()
+            (since, *FAILURE_ERROR_TYPES))
         groups: dict[tuple[str, str], dict[str, Any]] = {}
         for row in rows:
             entry = groups.setdefault(
@@ -1053,7 +1079,7 @@ class StatsQuery:
         provider_expr = ("MAX(provider) AS provider" if key == "credential_id"
                          else "NULL AS provider")
         group_expr = key_expr or key
-        rows = self._db.connect().execute(
+        rows = self._all(
             f"""
             SELECT {group_expr} AS group_key, COALESCE(SUM(requests), 0) AS requests,
                    COALESCE(SUM(ok_count), 0) AS ok_count,
@@ -1077,7 +1103,7 @@ class StatsQuery:
             FROM {table}
             {join}
             {where} GROUP BY {group_expr} ORDER BY {_group_order(sort, order)}
-            """, [*join_params, *params]).fetchall()
+            """, [*join_params, *params])
         return self._annotate_assumed(
             [self._group_row(row, key, ("provider",) if key == "credential_id" else ())
              for row in rows])
@@ -1139,8 +1165,8 @@ class StatsQuery:
                                     key_expr=_MODEL_GROUP_EXPR)
         ownership = {
             row["id"]: (row["username"], row["name"])
-            for row in self._db.connect().execute(
-                "SELECT id, username, name FROM api_keys").fetchall()
+            for row in self._all(
+                "SELECT id, username, name FROM api_keys")
         }
         for row in keys:
             owner, name = ownership.get(row["api_key_id"], (None, None))
@@ -1192,9 +1218,9 @@ class StatsQuery:
         placeholders = ",".join("?" * len(ids))
         nicknames = {
             row["id"]: row["nickname"]
-            for row in self._db.connect().execute(
+            for row in self._all(
                 f"SELECT id, nickname FROM credentials WHERE id IN ({placeholders})",
-                ids).fetchall()
+                ids)
         }
         for row in rows:
             row["credential_name"] = nicknames.get(row.get("credential_id")) or None
@@ -1228,21 +1254,21 @@ class StatsQuery:
         where, params = self._where(username=username, since=since, since_col="hour_utc",
                                     until=until, until_col="hour_utc")
         where = _exclude_probes(where)
-        rows = self._db.connect().execute(
+        rows = self._all(
             f"""
             SELECT hour_utc, provider,{_METRIC_AGGREGATES}
             FROM usage_hourly {where}
             GROUP BY hour_utc, provider
             ORDER BY hour_utc
-            """, params).fetchall()
+            """, params)
         # 全渠道合计：均值/比率必须重新相除，不能把各渠道的值相加
-        total_rows = self._db.connect().execute(
+        total_rows = self._all(
             f"""
             SELECT hour_utc,{_METRIC_AGGREGATES}
             FROM usage_hourly {where}
             GROUP BY hour_utc
             ORDER BY hour_utc
-            """, params).fetchall()
+            """, params)
         raw: dict[int, dict[str, Any]] = {}
         totals: dict[int, Any] = {}
         providers: set[str] = set()
@@ -1344,14 +1370,14 @@ class StatsQuery:
         if cursor_mode:
             where, params = self._where(username=username, since=since, until=until,
                                         before=before, alias="e.", **filters)
-            rows = self._db.connect().execute(
+            rows = self._all(
                 f"""
                 SELECT {columns}
                 FROM usage_events e
                 LEFT JOIN credentials c ON c.id = e.credential_id
                 {where}
                 ORDER BY {clause} LIMIT ?
-                """, [*params, limit + 1]).fetchall()
+                """, [*params, limit + 1])
             has_more = len(rows) > limit
             page = rows[:limit]
             return {
@@ -1362,16 +1388,16 @@ class StatsQuery:
         # offset 模式：before 不参与（游标语义仅对 rowid 降序成立）
         where, params = self._where(username=username, since=since, until=until,
                                     alias="e.", **filters)
-        total = self._db.connect().execute(
-            f"SELECT COUNT(*) AS n FROM usage_events e {where}", params).fetchone()["n"]
-        rows = self._db.connect().execute(
+        total = self._one(
+            f"SELECT COUNT(*) AS n FROM usage_events e {where}", params)["n"]
+        rows = self._all(
             f"""
             SELECT {columns}
             FROM usage_events e
             LEFT JOIN credentials c ON c.id = e.credential_id
             {where}
             ORDER BY {clause} LIMIT ? OFFSET ?
-            """, [*params, limit, max(0, offset)]).fetchall()
+            """, [*params, limit, max(0, offset)])
         return {
             "events": self._annotate_events([dict(row) for row in rows]),
             "next_before": None,
@@ -1404,7 +1430,7 @@ class StatsQuery:
             username=username, since=since, until=until, alias="e.",
             provider=provider, model=model, credential_id=credential_id, ok=ok)
         name_expr = ("NULLIF(c.nickname, '')" if include_credential_name else "NULL")
-        rows = self._db.connect().execute(
+        rows = self._all(
             f"""
             SELECT e.ts, e.username, e.provider, e.credential_id, e.model,
                    e.ok, e.error_type, e.input_tokens, e.output_tokens,
@@ -1418,7 +1444,7 @@ class StatsQuery:
             LEFT JOIN credentials c ON c.id = e.credential_id
             {where}
             ORDER BY e.rowid ASC LIMIT ?
-            """, [*params, limit + 1]).fetchall()
+            """, [*params, limit + 1])
         return [dict(row) for row in rows]
 
     def errors(self, *, username: str | None = None, since: int | None = None,
@@ -1498,7 +1524,7 @@ class StatsQuery:
         # 与告警同口径剔除客户端断连（`<>` 会漏 NULL，见 `not_non_upstream_sql`）
         upstream_only = not_non_upstream_sql("e.")
         where = f"{where} AND {upstream_only}" if where else f"WHERE {upstream_only}"
-        rows = self._db.connect().execute(
+        rows = self._all(
             f"""
             SELECT e.provider, e.model, e.error_type, COUNT(*) AS failures,
                    SUM(CASE WHEN EXISTS (
@@ -1511,7 +1537,7 @@ class StatsQuery:
             GROUP BY e.provider, e.model, e.error_type
             ORDER BY failures DESC, e.provider, e.model, e.error_type
             LIMIT ?
-            """, [*params, max(1, limit)]).fetchall()
+            """, [*params, max(1, limit)])
         return [{"provider": row["provider"], "model": row["model"],
                  "error_type": row["error_type"], "failures": int(row["failures"]),
                  "rescued": int(row["rescued"]),
@@ -1535,9 +1561,9 @@ class StatsQuery:
                                     since=since, since_col="ts",
                                     until=until, until_col="ts", ok=0, alias="e.")
         where = f"{where} AND {predicate}" if where else f"WHERE {predicate}"
-        row = self._db.connect().execute(
+        row = self._one(
             f"SELECT COUNT(*) AS failures FROM usage_events e {where}",
-            params).fetchone()
+            params)
         return int(row["failures"] or 0)
 
     def client_disconnect_count(self, *, username: str | None = None,
@@ -1629,14 +1655,14 @@ class StatsQuery:
             if value is not None:
                 clauses.append(f"{column} = ?")
                 params.append(value)
-        rows = self._db.connect().execute(
+        rows = self._all(
             f"""
             SELECT hour_utc, error_type, SUM(requests - ok_count) AS failures
             FROM usage_hourly_dim
             WHERE {' AND '.join(clauses)}
             GROUP BY hour_utc, error_type
             ORDER BY hour_utc, error_type
-            """, params).fetchall()
+            """, params)
         by_hour: dict[int, list[dict[str, Any]]] = {}
         totals: dict[str | None, int] = {}
         failures_total = 0
@@ -1685,13 +1711,13 @@ class StatsQuery:
         where, params = self._where(username=username, since=since, since_col="hour_utc",
                                     until=until, until_col="hour_utc")
         where = _exclude_probes(where)
-        rows = self._db.connect().execute(
+        rows = self._all(
             f"""
             SELECT hour_utc, model,{_METRIC_AGGREGATES}
             FROM usage_hourly {where}
             GROUP BY hour_utc, model
             ORDER BY hour_utc
-            """, params).fetchall()
+            """, params)
         totals: dict[str, int] = {}
         series: dict[str, dict[int, Any]] = {}
         observed: dict[int, dict[str, Any]] = {}
@@ -1738,7 +1764,7 @@ class StatsQuery:
         column = "ttfb_ms" if metric == "ttfb" else "latency_ms"
         where, params = self._where(username=username, ok=1, since=since, until=until)
         clause = f"AND {where[6:]}" if where else ""
-        rows = self._db.connect().execute(
+        rows = self._all(
             f"""
             SELECT hour_utc,
                    MAX(CASE WHEN rn = (50 * n + 99) / 100 THEN val END) AS p50,
@@ -1757,7 +1783,7 @@ class StatsQuery:
             ) AS ranked
             GROUP BY hour_utc
             ORDER BY hour_utc
-            """, params).fetchall()
+            """, params)
         observed = {row["hour_utc"]: True for row in rows}
         by_hour = {row["hour_utc"]: row for row in rows}
         points = []

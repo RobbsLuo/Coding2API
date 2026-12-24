@@ -7,6 +7,8 @@ import pytest
 from src.provider.base import ErrKind, Event, EventKind
 from src.provider.codebuddy import events as cb_events
 from src.provider.codebuddy.after_tools import (
+    _AFTER_TOOLS_MODELS,
+    AFTER_TOOLS_MODEL_LIMIT,
     _reset_after_tools_memory,
     apply_remembered_after_tools,
     is_after_tools_refusal,
@@ -104,6 +106,82 @@ def test_remember_and_apply():
     assert apply_remembered_after_tools("m", bad) is bad
 
 
+def test_after_tools_model_limit_is_bounded_lru():
+    assert AFTER_TOOLS_MODEL_LIMIT == 256
+    payload = {"messages": [{"role": "tool"}, {"role": "user"}]}
+    # 命中刷新顺序：先写 m0..m255，再访问 m0，随后写入新模型应淘汰 m1 而非 m0
+    for i in range(AFTER_TOOLS_MODEL_LIMIT):
+        remember_after_tools(f"m{i}", "cred")
+    assert len(_AFTER_TOOLS_MODELS["cred"]) == AFTER_TOOLS_MODEL_LIMIT
+    assert apply_remembered_after_tools("m0", payload, "cred") is not payload
+    remember_after_tools("fresh", "cred")
+    assert len(_AFTER_TOOLS_MODELS["cred"]) == AFTER_TOOLS_MODEL_LIMIT
+    assert "m0" in _AFTER_TOOLS_MODELS["cred"]
+    assert "m1" not in _AFTER_TOOLS_MODELS["cred"]
+    assert "fresh" in _AFTER_TOOLS_MODELS["cred"]
+    assert apply_remembered_after_tools("m1", payload, "cred") is payload
+
+
+def test_after_tools_memory_isolated_per_credential():
+    payload = {"messages": [{"role": "tool"}, {"role": "user"}]}
+    remember_after_tools("m", "cred-a")
+    assert apply_remembered_after_tools("m", payload, "cred-a") is not payload
+    # 凭证 B 不受 A 的记忆影响
+    assert apply_remembered_after_tools("m", payload, "cred-b") is payload
+    assert "cred-b" not in _AFTER_TOOLS_MODELS
+    # 非字符串/空白凭证键归入默认桶
+    remember_after_tools("m2", None)
+    assert apply_remembered_after_tools("m2", payload, None) is not payload
+    assert apply_remembered_after_tools("m2", payload, 5) is not payload
+    assert apply_remembered_after_tools("m2", payload, "  ") is not payload
+    assert apply_remembered_after_tools("m2", payload, "cred-a") is payload
+    assert apply_remembered_after_tools("m", payload) is payload
+    assert set(_AFTER_TOOLS_MODELS) == {"cred-a", ""}
+    # 空白模型名不建桶
+    remember_after_tools("  ", "cred-empty")
+    assert "cred-empty" not in _AFTER_TOOLS_MODELS
+
+
+async def test_provider_stream_chat_memory_isolated_per_credential():
+    import json
+
+    import httpx
+
+    from src.provider.codebuddy.client import CodeBuddyProvider
+    from tests.provider.codebuddy._support import client as _client
+
+    seen: list[list[str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        roles = [m["role"] for m in body["messages"]]
+        seen.append(roles)
+        if roles == ["user", "tool", "user"]:
+            return httpx.Response(400, content=(
+                b'{"code":11153,"msg":"the conversation must end with a user message"}'))
+        return httpx.Response(200, text=_sse(
+            {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}))
+
+    provider = CodeBuddyProvider(client=_client(handler))
+    payload = _after_tools_payload()
+
+    async def run(token: str) -> None:
+        [e async for e in provider.stream_chat({"bearer_token": token}, payload, "glm-5.2")]
+
+    await run("a")
+    # 凭证 A 已记住 → 一步到位，首个请求即带空 assistant
+    seen.clear()
+    await run("a")
+    assert seen == [["user", "tool", "assistant", "user"]]
+    # 凭证 B 未记住 → 首次仍按原形态（不带空 assistant），命中后再修复
+    seen.clear()
+    await run("b")
+    assert seen[0] == ["user", "tool", "user"]
+    # 两个凭证各自独立成桶，互不共享记忆
+    assert len(_AFTER_TOOLS_MODELS) == 2
+    assert all(list(v) == ["glm-5.2"] for v in _AFTER_TOOLS_MODELS.values())
+
+
 def test_events_classify_11153_as_invalid():
     body = b'{"code":11153,"msg":"the conversation must end with a user message"}'
     assert cb_events.classify_status(400, body) is ErrKind.INVALID
@@ -181,9 +259,13 @@ async def test_provider_stream_chat_repairs_in_stream_error_event_once():
     from tests.provider.codebuddy._support import client as _client
 
     calls = {"n": 0}
+    bodies: list[dict] = []
 
-    def handler(_request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
         calls["n"] += 1
+        bodies.append(json.loads(request.content))
         if calls["n"] == 1:
             return httpx.Response(200, text=_sse({"error": {
                 "code": 11153, "msg": "the conversation must end with a user message"}}))
@@ -196,6 +278,19 @@ async def test_provider_stream_chat_repairs_in_stream_error_event_once():
     assert calls["n"] == 2
     assert any(e.content == "ok" for e in events)
     assert all(e.kind is not EventKind.ERROR for e in events)
+    # 流内重试的记忆必须落当前凭证桶，默认桶不得命中（回归：曾漏传 key）
+    assert "" not in _AFTER_TOOLS_MODELS
+    assert len(_AFTER_TOOLS_MODELS) == 1
+    (bucket,) = _AFTER_TOOLS_MODELS.values()
+    assert list(bucket) == ["glm-5.2"]
+    # 记忆生效：同凭证再次请求一步到位，只发一次上游
+    calls["n"] = 0
+    bodies.clear()
+    [e async for e in provider.stream_chat(
+        {"bearer_token": "t"}, _after_tools_payload(), "glm-5.2")]
+    assert calls["n"] == 1
+    assert [m["role"] for m in bodies[0]["messages"]] == [
+        "user", "tool", "assistant", "user"]
 
 
 async def test_provider_stream_chat_http_11153_unfixable_raises_without_retry():
@@ -338,3 +433,121 @@ async def test_provider_stream_chat_http_11153_remembered_shape_unfixable_raises
         [e async for e in provider.stream_chat(
             {"bearer_token": "t"}, {"messages": [{"role": "assistant"}]}, "glm-5.2")]
     assert calls["n"] == 1
+
+
+# ------------------------------- 11153 重试：轮转预算只扣一次 / 不重复产出
+
+class _RecordingPacer:
+    """只实现 wait_turn/release 的替身（与生产 paced 同接口）。"""
+
+    def __init__(self) -> None:
+        self.waits: list[str | None] = []
+        self.releases: list[str | None] = []
+
+    async def wait_turn(self, key: str | None = None) -> None:
+        self.waits.append(key)
+
+    def release(self, key: str | None = None) -> None:
+        self.releases.append(key)
+
+
+async def test_provider_stream_chat_11153_retry_reuses_single_paced_budget():
+    import httpx
+
+    from src.provider.codebuddy.client import CodeBuddyProvider
+    from tests.provider.codebuddy._support import client as _client
+
+    pacer = _RecordingPacer()
+    calls = {"n": 0}
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(200, text=_sse({"error": {
+                "code": 11153, "msg": "the conversation must end with a user message"}}))
+        return httpx.Response(200, text=_sse(
+            {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}))
+
+    provider = CodeBuddyProvider(client=_client(handler), pacer=pacer)
+    events = [e async for e in provider.stream_chat(
+        {"bearer_token": "t"}, _after_tools_payload(), "glm-7-no-pace")]
+    assert calls["n"] == 2
+    assert any(e.content == "ok" for e in events)
+    # 一次用户请求只占一次轮转预算（重试复用外层 paced 上下文）
+    assert len(pacer.waits) == 1
+    assert len(pacer.releases) == 1
+
+
+async def test_provider_stream_chat_in_stream_11153_after_visible_no_retry():
+    import httpx
+
+    from src.provider.codebuddy.client import CodeBuddyProvider
+    from tests.provider.codebuddy._support import client as _client
+
+    calls = {"n": 0}
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(200, text=_sse(
+                {"choices": [{"delta": {"content": "半段"}, "finish_reason": "stop"}]},
+                {"error": {"code": 11153,
+                           "msg": "the conversation must end with a user message"}}))
+        return httpx.Response(200, text=_sse(
+            {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}))
+
+    provider = CodeBuddyProvider(client=_client(handler))
+    events = [e async for e in provider.stream_chat(
+        {"bearer_token": "t"}, _after_tools_payload(), "glm-7-visible")]
+    # 已 yield 可见内容 → 不再重发，ERROR 事件透出收尾
+    assert calls["n"] == 1
+    contents = [e.content for e in events if e.kind is EventKind.CONTENT]
+    assert contents == ["半段"]
+    assert events[-1].kind is EventKind.ERROR
+    assert events[-1].error_kind is ErrKind.INVALID
+
+
+async def test_provider_stream_chat_in_stream_11153_after_reasoning_no_retry():
+    import httpx
+
+    from src.provider.codebuddy.client import CodeBuddyProvider
+    from tests.provider.codebuddy._support import client as _client
+
+    calls = {"n": 0}
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(200, text=_sse(
+            {"choices": [{"delta": {"reasoning_content": "想"}}]},
+            {"error": {"code": 11153,
+                       "msg": "the conversation must end with a user message"}}))
+
+    provider = CodeBuddyProvider(client=_client(handler))
+    events = [e async for e in provider.stream_chat(
+        {"bearer_token": "t"}, _after_tools_payload(), "glm-7-reason")]
+    assert calls["n"] == 1
+    assert [e.kind for e in events] == [EventKind.REASONING, EventKind.ERROR]
+
+
+async def test_provider_stream_chat_http_11153_after_empty_answer_event_retries():
+    """只收到空事件（无可见内容）：「空事件」不算已产出，HTTP 11153 仍可重试。"""
+    import httpx
+
+    from src.provider.codebuddy.client import CodeBuddyProvider
+    from tests.provider.codebuddy._support import client as _client
+
+    calls = {"n": 0}
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(400, content=(
+                b'{"code":11153,"msg":"the conversation must end with a user message"}'))
+        return httpx.Response(200, text=_sse(
+            {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}))
+
+    provider = CodeBuddyProvider(client=_client(handler))
+    events = [e async for e in provider.stream_chat(
+        {"bearer_token": "t"}, _after_tools_payload(), "glm-7-visible")]
+    assert calls["n"] == 2
+    assert any(e.content == "ok" for e in events)

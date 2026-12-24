@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import os
+import queue
 import sqlite3
 import threading
 import weakref
@@ -67,6 +69,10 @@ class Database:
         self._conns: list[tuple[weakref.ref[threading.Thread],
                                sqlite3.Connection]] = []
         self._lock = threading.Lock()
+        # 进程内写串行化锁（issue #305）：`transaction()` 最外层先拿它再
+        # `BEGIN IMMEDIATE`，让同进程所有写者排队而不是在 SQLite 层抢写锁
+        # 撞 `busy_timeout`。可重入：同线程嵌套 `transaction()` 复用外层。
+        self._write_lock = threading.RLock()
         # 连接「代」：`close()` 递增。各线程缓存的连接带着建立时的代号，代号
         # 落后即视为已失效并重连——这样 `close()` 关掉**所有**线程的连接之后，
         # 任何线程下次 `connect()` 都会自动拿到新连接，而不是踩到已关闭的旧句柄。
@@ -185,19 +191,140 @@ class Database:
         一个协程在用。**嵌套调用只有最外层提交/回滚**（`tx_depth` 计数）：
         否则内层退出时的无条件 `commit()` 会把外层尚未写完的工作提前提交，
         内层异常时的 `rollback()` 又会丢弃外层的未提交写入。
+
+        最外层还先拿进程内的 `_write_lock`（issue #305）：同进程多个写者
+        （请求收尾 / 统计 / retention / 后台任务）在 SQLite 层抢写锁时，
+        `busy_timeout` 只是等待上限、竞争仍在；进程内排队把等待变成纯锁等待，
+        不再出现 `database is locked`。只串行化写，读路径走只读池 / WAL 不受影响。
         """
         conn = self.connect()
         depth = getattr(self._local, "tx_depth", 0)
-        if depth == 0 and not conn.in_transaction:
-            conn.execute("BEGIN IMMEDIATE")
-        self._local.tx_depth = depth + 1
+        locked = False
+        if depth == 0:
+            self._write_lock.acquire()
+            locked = True
+        try:
+            if depth == 0 and not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            self._local.tx_depth = depth + 1
+            try:
+                yield conn
+            except BaseException:
+                if depth == 0:
+                    conn.rollback()
+                raise
+            finally:
+                self._local.tx_depth = depth
+            if depth == 0:
+                conn.commit()
+        finally:
+            if locked:
+                self._write_lock.release()
+
+
+#: 只读池容量默认值：日志/统计查询并发度有限，4 条连接足够错开长查询，
+#: 又不至于把主库的只读 fd 放大太多。
+DEFAULT_READ_ONLY_POOL_SIZE = 4
+
+#: 只读池获取连接默认超时（秒）：与主连接 `BUSY_TIMEOUT_MS` 同量级，
+#: 拿不到连接说明只读池被慢查询占死，此时该查询按 503 快速失败而不是
+#: 无限排队把请求线程也堆住。
+DEFAULT_READ_ONLY_POOL_TIMEOUT = 30.0
+
+
+class ReadOnlyPoolUnavailable(Exception):
+    """只读池在超时内拿不到连接（被慢查询占满或池已关闭）→ 端点回 503。"""
+
+
+def _env_number(name: str, default: float, cast: type) -> float:
+    """读环境变量覆盖池参数；缺省/非法回落到默认（保证向后兼容）。"""
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return cast(raw)
+    except ValueError:
+        return default
+
+
+class ReadOnlyPool:
+    """日志/统计等只读查询用的有界连接池。
+
+    与写连接隔离：每条连接都以 `mode=ro` URI 打开，只读、不参与主写的
+    `BEGIN IMMEDIATE` 取锁，因此高并发下读查询不会再和写事务争同一把锁。
+    池在构造时一次性建好 `size` 条连接（库必须已存在），`connection()`
+    借出、退出时归还；超时拿不到抛 `ReadOnlyPoolUnavailable`。
+    """
+
+    def __init__(self, path: str | Path, *, size: int | None = None,
+                 acquire_timeout: float | None = None,
+                 strict_permissions: bool = True) -> None:
+        self.path = str(path)
+        self._size = max(1, int(size) if size is not None else int(
+            _env_number("READ_ONLY_POOL_SIZE", DEFAULT_READ_ONLY_POOL_SIZE, int)))
+        self._timeout = max(0.0, float(acquire_timeout) if acquire_timeout is not None
+                            else float(_env_number(
+                                "READ_ONLY_POOL_TIMEOUT", DEFAULT_READ_ONLY_POOL_TIMEOUT, float)))
+        self._strict_permissions = strict_permissions
+        self._closed = False
+        self._manage_lock = threading.Lock()
+        # 预建满池：借还走 Queue 的阻塞语义，逻辑最简、分支最少。
+        self._pool: queue.Queue[sqlite3.Connection] = queue.Queue(maxsize=self._size)
+        self._fill()
+
+    def _fill(self) -> None:
+        """把空闲池填满到 `_size`（首次构造与关闭后重新启用时用）。"""
+        for _ in range(self._size - self._pool.qsize()):
+            self._pool.put(self._new_conn())
+
+    def _new_conn(self) -> sqlite3.Connection:
+        """打开一条只读连接（不建目录、不改文件属性——只读无副作用）。"""
+        conn = sqlite3.connect(
+            f"file:{Path(self.path).resolve()}?mode=ro",
+            check_same_thread=False, uri=True)
+        conn.row_factory = sqlite3.Row
+        for pragma in READ_ONLY_PRAGMAS:
+            conn.execute(pragma)
+        return conn
+
+    @contextmanager
+    def connection(self) -> Iterator[sqlite3.Connection]:
+        """借出一条只读连接，退出时归还；超时/关闭则抛 503 异常。"""
+        with self._manage_lock:
+            if self._closed:
+                # 与 `Database.close()` 后的自动重连同口径：同一 app 被再次
+                # 进入 lifespan（测试常见形态）时池要在下次使用前重新填满，
+                # 否则会误报 503。
+                self._closed = False
+                self._fill()
+        try:
+            conn = self._pool.get(timeout=self._timeout)
+        except queue.Empty:
+            raise ReadOnlyPoolUnavailable(
+                "read-only connection pool exhausted") from None
         try:
             yield conn
-        except BaseException:
-            if depth == 0:
-                conn.rollback()
-            raise
         finally:
-            self._local.tx_depth = depth
-        if depth == 0:
-            conn.commit()
+            if self._closed:
+                conn.close()
+            else:
+                self._pool.put(conn)
+
+    def close(self) -> None:
+        """关闭池中所有空闲连接，并标记关闭（在途连接归还时自行关闭）。"""
+        with self._manage_lock:
+            self._closed = True
+            while True:
+                try:
+                    conn = self._pool.get_nowait()
+                except queue.Empty:
+                    break
+                conn.close()
+
+    @property
+    def size(self) -> int:
+        return self._size
+
+    @property
+    def timeout(self) -> float:
+        return self._timeout
