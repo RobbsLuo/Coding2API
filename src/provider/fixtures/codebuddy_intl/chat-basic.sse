@@ -1,0 +1,5 @@
+data: {"id":"chatcmpl-shape-intl","created":1,"model":"glm-5.2","choices":[{"index":0,"delta":{"role":"assistant","content":"中国"},"finish_reason":null}]}
+
+data: {"choices":[{"delta":{"content":"的首都是北京。"},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":7}}
+
+data: [DONE]
