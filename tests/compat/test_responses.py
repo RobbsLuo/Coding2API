@@ -637,6 +637,69 @@ def test_endpoint_web_search_stream_tool_usage_and_failure_event(tmp_path):
         "web_search", 1, 0, "upstream_error")
 
 
+def test_endpoint_web_search_without_healthy_credential_records_failure(tmp_path):
+    """COD-335：检索无可用凭证 → 503，并落一条 no_healthy_credential 工具计量。"""
+    provider = _SearchProvider()
+    app = _app(tmp_path, provider)
+    for candidate in app.state.credentials.candidates(["codebuddy"]):
+        app.state.credentials.delete(candidate.credential_id)
+    with TestClient(app) as client:
+        response = client.post("/v1/responses", headers=_auth(app), json={
+            "model": "glm-5.2@codebuddy", "input": "hi",
+            "tools": [{"type": "web_search"}],
+        })
+    assert response.status_code == 503
+    conn = app.state.stats_collector._db.connect()
+    row = conn.execute(
+        "SELECT tool_type, tool_calls, tool_results, ok, error_type "
+        "FROM usage_events WHERE tool_type IS NOT NULL").fetchone()
+    assert (row["tool_type"], row["tool_calls"], row["tool_results"], row["ok"],
+            row["error_type"]) == ("web_search", 1, 0, 0, "no_healthy_credential")
+    assert provider.queries == []
+
+
+def test_search_metric_is_noop_without_stats_and_swallows_write_errors(tmp_path):
+    """`_record_tool`：未接统计时直接返回；统计写失败只告警不回滚检索。"""
+    from src.api.responses import _record_tool
+
+    class _Principal:
+        username = "root"
+
+    class _Stats:
+        def __init__(self, boom: bool) -> None:
+            self.boom = boom
+            self.rows: list[dict] = []
+
+        def record(self, **row):
+            if self.boom:
+                raise RuntimeError("disk full")
+            self.rows.append(row)
+
+    services = _app(tmp_path, _SearchProvider()).state.services
+
+    # stats 为 None（测试替身/未接统计）：不做任何记账
+    services.stats = None
+    _record_tool(services, _Principal(), "glm-5.2@codebuddy",
+                 {}, ok=True, results=0, error_type=None, started=0.0)
+    # stats 写失败只告警，不把异常抛给检索链路
+    services.stats = _Stats(True)
+    _record_tool(services, _Principal(), "glm-5.2@codebuddy",
+                 {}, ok=True, results=0, error_type=None, started=0.0)
+    # 正常写入路径：ok / 计数落库
+    stats = _Stats(False)
+    services.stats = stats
+    _record_tool(services, _Principal(), "glm-5.2@codebuddy",
+                 {"provider": "codebuddy", "credential_id": "c1"},
+                 ok=True, results=2, error_type=None, started=0.0)
+    row = stats.rows[0]
+    assert row["latency_ms"] >= 0
+    assert {**row, "latency_ms": 0} == {
+        "username": "root", "provider": "codebuddy", "credential_id": "c1",
+        "model": "glm-5.2@codebuddy", "ok": True, "error_type": None,
+        "latency_ms": 0, "tool_type": "web_search", "tool_calls": 1,
+        "tool_results": 2}
+
+
 def test_endpoint_without_web_search_has_no_tool_usage(tmp_path):
     """未触发 web_search 的请求：响应无 tool_usage，也不写工具计量行。"""
     app = _app(tmp_path)
