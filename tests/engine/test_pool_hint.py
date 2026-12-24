@@ -100,6 +100,36 @@ def test_breakdown_uses_model_scope_for_model_cooldowns(repo):
     db.close()
 
 
+def test_breakdown_counts_exhausted_as_cooling(repo):
+    """已探明耗尽（quota_remaining=0）归 cooling，不当成仍然可选（#352）。"""
+    from src.provider.base import Quota
+
+    credentials, db = repo
+    drained = credentials.add(provider="trae", credential_data={"accessToken": "x"})
+    credentials.save_quota(drained, Quota(remaining=0, total=1000, probed_at=1))
+
+    executor = _executor(credentials)
+    counts = executor._no_pick_breakdown(_TARGET, set())
+    assert counts == {"cooling": 1}
+    db.close()
+
+
+def test_selectable_excludes_exhausted_when_healthy_exists(repo):
+    """`_selectable`：有健康号时排除已探明耗尽的号（#352）。"""
+    from src.provider.base import Quota
+
+    credentials, db = repo
+    drained = credentials.add(provider="trae", credential_data={"accessToken": "x"})
+    credentials.save_quota(drained, Quota(remaining=0, total=1000, probed_at=1))
+    credentials.add(provider="trae", credential_data={"accessToken": "y"})
+
+    executor = _executor(credentials)
+    selected = executor._selectable(
+        executor._scope().all_rows(["trae"]), _TARGET, int(time.time()))
+    assert [c.quota_remaining for c in selected] == [None]
+    db.close()
+
+
 def test_pool_hint_lists_only_non_zero_and_handles_empty_pool(repo):
     credentials, db = repo
     executor = _executor(credentials)

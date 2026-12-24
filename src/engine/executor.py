@@ -117,6 +117,13 @@ RESTRICTED_PROVIDER_PAUSE_BY_PROVIDER: dict[str, int] = {
 # 只影响「复探失败 / 复探仍是正数」两种情形（结论都是 DEAD，去重安全）：
 # 复探出 0 会立刻写回，后续请求在 `_quota_exhausted` 处就短路，不会进这里。
 DEAD_QUOTA_PROBE_TTL_SECONDS = 60.0
+# 请求失败（400 INVALID / PLAN 等）现场复探额度的触发渠道：这些渠道的聊天流
+# **不携带余额字段**，余额只能靠周期探额按频率刷新（codearts 默认 60 分钟一轮），
+# 积分被几分钟烧光后本地 `quota_remaining` 仍为正数、`health` 仍是 known，调度器
+# 继续选中该渠道，客户端持续拿到 400（issue #352 实测：反复 `InvalidArgument`
+# 直到周期探额偶然写回 0）。只限这些渠道：其它渠道的额度来自响应 `usage`/探活，
+# 为每次 400 现场出网探额只会放大无意义的请求，且可能把 400 参数错误判成额度问题。
+_LIVE_QUOTA_PROBE_PROVIDERS = frozenset({"codearts"})
 # 响应缓存命中的统计标记（`usage_events.error_type`）：成功行的 `error_type`
 # 平时为 NULL，命中时填这个受控字符串供统计页/明细/导出筛选（见
 # `stats/collector.CONTROLLED_ERROR_TYPES`）。
@@ -913,6 +920,10 @@ class Executor:
         「归到哪类」会自相矛盾。`selectable` 是最后剩下的那一类：它 > 0 而
         `_pick` 仍返回 None，说明还有本函数看不到的闸门（半开探测位被别的请求
         占着 / 粘性绑定失效），按「自检」看待。
+
+        已探明额度耗尽（`candidate.exhausted`，#352）与账号级冷却同档归为
+        `cooling`：对调度而言都是「这个号现在不可选、要等其他号或等签到恢复」。
+        多拆一类只会让既有 `cooling=…` 文案/测试口径分叉，且用户处置相同。
         """
         registered = self._registered(target)
         now = int(time.time())
@@ -932,7 +943,10 @@ class Executor:
                 bump("disabled")
             elif not candidate.enabled:
                 bump("paused")
-            elif account_until is not None and account_until > now:
+            elif (account_until is not None and account_until > now) \
+                    or candidate.exhausted:
+                # 账号级冷却与「已探明耗尽」同归 cooling：对调度而言都是
+                # 「这个号现在不可选、要等其它号或等签到恢复」（#352）。
                 bump("cooling")
             elif model_until is not None and model_until > now:
                 bump("model_cooled")
@@ -3426,11 +3440,28 @@ class Executor:
         （`quota_remaining` 还是正数或未探测）时必须现场复探一次：积分是分钟级
         烧完的，而周期探额 60 分钟一轮，401 往往早于下一次探测（见
         `_probe_quota_now`）。复探失败＝证据仍不明 → 保持 DEAD。
+
+        **本地已探明耗尽时，DEAD 与「额度相关分类」都升为 CREDIT**（issue #352）：
+        余额已确认为 0（或 health-exhausted），无论是 400 INVALID、PLAN、CREDIT
+        还是 DEAD，都只说明这个号已经没额度——「跳过上游 / 零冷却 / 12h PLAN 冷却」
+        都不对；升为 CREDIT 才会冷却到次日 04:00 签到恢复，避免每轮请求继续
+        撞它。未探明耗尽（正数 / 未知）时保持原 kind，只有 DEAD 才走现场复探
+        （`_live_quota_probe_applies`）。
+
+        **与余额无关的分类在查库前就返回**：SOFT / REQUEST / NETWORK / MODEL 等
+        早退既保持旧行为（零查询），也不破坏「一次请求只读一次候选表」的
+        P2-17 纪律——否则每次轮换都因 `_quota_exhausted` 多读一遍。
         """
-        if kind is not ErrKind.DEAD:
+        if kind is not ErrKind.DEAD and not _live_quota_probe_applies(provider_id, kind):
             return kind
         if self._quota_exhausted(credential_id, provider_id):
             return ErrKind.CREDIT
+        if kind is not ErrKind.DEAD:
+            # 无余额字段的渠道（codearts）：400 / INVALID 也可能是积分耗尽，
+            # 现场复探一次；探明 0 就按耗尽收口（CREDIT）。（#352）
+            if await self._probe_quota_now(credential_id, provider_id):
+                return ErrKind.CREDIT
+            return kind
         return _dead_as_credit(
             quota_exhausted=await self._probe_quota_now(credential_id, provider_id))
 
@@ -3611,6 +3642,10 @@ class Executor:
         最后扣掉**本请求自己刚写进库**的冷却/禁用（候选快照的本地排除集合）：
         快照行里的 `cooling_until` 是请求开始时的值，不扣的话本请求刚打冷却的
         号会在同一请求里被再选一次（旧实现靠每次重读库来避免这点）。
+
+        已探明额度耗尽（`Candidate.exhausted`，#352）的凭证：只要池里还有没耗尽的
+        候选就排除它（与「冷却中」同属「现在不该打上游」）；池里全是耗尽号时
+        保留它们（详见下方 `selected` 处的注释）。
         """
         rates = self._model_rates(target)
         guard = self._deps.limits
@@ -3624,6 +3659,11 @@ class Executor:
             and (guard is None or not guard.blocked(c, target.model))
             and (inflight is None or not inflight.blocked(c.credential_id))
         ]
+        # 已探明额度耗尽（`quota_remaining <= 0`，#352）：只要还有没耗尽的候选，
+        # 就把耗尽号排除，避免反复撞上游 400；池里全是耗尽号时保留它们去试一次
+        # （让请求以额度错误收口并冷却到次日，见 `Scheduler.select` 同段注释）。
+        if any(not c.exhausted for c in selected):
+            selected = [c for c in selected if not c.exhausted]
         if inflight is not None:
             selected = [replace(c, inflight=inflight.count(c.credential_id))
                         for c in selected]
@@ -4481,6 +4521,20 @@ def _reject_message(model: str, last_error: Exception | None,
     if suggestions:
         message += f" (similar available models: {', '.join(suggestions)})"
     return message
+
+
+def _live_quota_probe_applies(provider_id: str, kind: ErrKind | None) -> bool:
+    """该渠道的非 DEAD 失败是否值得现场复探额度（issue #352）。
+
+    只限 `_LIVE_QUOTA_PROBE_PROVIDERS` 的**额度可能耗尽**类错误：`INVALID`
+    （上游用 400 报余额不足 / 不明原因）、`PLAN`（权益耗尽）与 `CREDIT`（已
+    明确是额度类，若本地缓存仍是正数则复探刷新）。其它 kind（SOFT 限流、
+    MODEL 模型限流、BLOCKED 模型无权限、CAPABILITY 多模态不匹配等）都与余额
+    无关，复探只会白打上游。
+    """
+    if provider_id not in _LIVE_QUOTA_PROBE_PROVIDERS:
+        return False
+    return kind in (ErrKind.INVALID, ErrKind.PLAN, ErrKind.CREDIT)
 
 
 def _dead_as_credit(*, quota_exhausted: bool) -> ErrKind:

@@ -1,0 +1,5 @@
+data: {"id":"chatcmpl-shape-go","object":"chat.completion.chunk","model":"kimi-k3","choices":[{"index":0,"delta":{"role":"assistant","content":"中国"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-shape-go","object":"chat.completion.chunk","model":"kimi-k3","choices":[{"index":0,"delta":{"content":"的首都是北京。"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":8}}
+
+data: [DONE]

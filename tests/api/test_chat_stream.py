@@ -396,13 +396,14 @@ async def test_stream_chat_sanitizes_markers_and_warns(caplog):
         capture_handler.body = _json.loads(request.read())  # type: ignore[attr-defined]
         return httpx.Response(200, text=fixture("chat-basic.sse"))
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         [e async for e in _client(capture_handler).stream_chat(
             CodeBuddyCredential(bearer_token="t"), fresh_payload(), "m")]
         body = capture_handler.body  # type: ignore[attr-defined]
     assert body["messages"][1]["content"] == "见 [external-client-identity]"
     assert body["messages"][2]["content"] == "hi"     # user 原样
-    assert any("伪装客户端指纹" in r.getMessage() for r in caplog.records)
+    hits = [r for r in caplog.records if "伪装客户端指纹" in r.getMessage()]
+    assert hits and all(r.levelno == logging.INFO for r in hits)  # #351：自愈是 INFO
 
     def passthrough_handler(request: httpx.Request) -> httpx.Response:
         passthrough_handler.body = _json.loads(request.read())  # type: ignore[attr-defined]
@@ -411,7 +412,7 @@ async def test_stream_chat_sanitizes_markers_and_warns(caplog):
     client = _client(passthrough_handler)
     client.sanitize_markers = False
     caplog.clear()
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         [e async for e in client.stream_chat(
             CodeBuddyCredential(bearer_token="t"), fresh_payload(), "m")]
         body = passthrough_handler.body  # type: ignore[attr-defined]

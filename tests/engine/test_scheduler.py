@@ -79,7 +79,27 @@ def test_select_known_desc_then_unknown_then_exhausted():
     assert s.select([c for c in pool if c.credential_id != "high"], set(), NOW) == "low"
     assert s.select([c for c in pool if c.credential_id not in ("high", "low")], set(),
                     NOW) == "unknown"
+    # 池里全是耗尽号时仍可选（保留「也许刚恢复」的尝试机会，并让请求以额度
+    # 错误收口、冷却到次日 04:00），所以这里恢复旧断言。
     assert s.select([cand("dead", health=EXHAUSTED)], set(), NOW) == "dead"
+
+
+def test_select_skips_exhausted_when_a_healthy_candidate_exists():
+    """已探明耗尽（余额 0）的号在池里还有健康号时不再被选中（#352）。
+
+    修复前 exhausted 只排在排序末尾，池里只剩耗尽的 CodeArts 时仍会被反复
+    选中撞 400；修复后只要有非耗尽候选就把它挡在外面。
+    """
+    s = Scheduler()
+    pool = [cand("drained", quota_remaining=0.0),
+            cand("healthy", quota_remaining=500.0)]
+    assert s.select(pool, set(), NOW) == "healthy"
+    # 余额未知（None）不算耗尽：仍参与排序，不会被当成「用完」排除
+    pool = [cand("drained", quota_remaining=0.0), cand("unknown", health=None)]
+    assert s.select(pool, set(), NOW) == "unknown"
+    # 全池耗尽：保留最后一个作为「去试一次」的候选（随后按额度错误冷却）
+    pool = [cand("a", quota_remaining=0.0), cand("b", quota_remaining=0.0)]
+    assert s.select(pool, set(), NOW) in {"a", "b"}
 
 def test_select_health_tie_prefers_more_remaining():
     """健康度一致时，账户剩余积分多者优先。"""
@@ -90,9 +110,13 @@ def test_select_health_tie_prefers_more_remaining():
     pool = [cand("unknown", health=95), cand("some", health=95, quota_remaining=1.0)]
     assert Scheduler().select(pool, set(), NOW) == "some"
     # 余额只作健康度的打平键，不越级压过低健康度
-    pool = [cand("healthier", health=90, quota_remaining=0.0),
+    pool = [cand("healthier", health=90, quota_remaining=10.0),
             cand("wealthier", health=80, quota_remaining=1000.0)]
     assert Scheduler().select(pool, set(), NOW) == "healthier"
+    # 余额为 0 = 已探明耗尽：池里还有健康号时被排除（#352），哪怕健康度更高
+    pool = [cand("drained", health=90, quota_remaining=0.0),
+            cand("poorer", health=80, quota_remaining=1000.0)]
+    assert Scheduler().select(pool, set(), NOW) == "poorer"
 
 def test_select_excludes_tried_and_disabled_and_cooling():
     s = Scheduler()
