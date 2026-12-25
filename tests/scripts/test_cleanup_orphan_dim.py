@@ -194,6 +194,41 @@ def test_main_preview_apply_and_idempotent(db, capsys):
     assert "没有需要清理的孤儿失败分组" not in out
 
 
+def _downgrade_to_v54(conn) -> None:
+    """把 v55 库改回 COD-335 前的 v54 形态：删掉 tool_* 列并回写版本号。
+
+    模拟落后于当前代码的生产快照：老库没有 tool_type/tool_calls/tool_ok_count，
+    而重算 SQL 由当前 collector 生成，会引用这些列——清理脚本若不在写路径先迁移
+    就会 `no such column` 崩。
+    """
+    for column in ("tool_type", "tool_calls", "tool_results"):
+        conn.execute(f"ALTER TABLE usage_events DROP COLUMN {column}")
+    for table in ("usage_hourly", "usage_hourly_dim"):
+        conn.execute(f"ALTER TABLE {table} DROP COLUMN tool_calls")
+        conn.execute(f"ALTER TABLE {table} DROP COLUMN tool_ok_count")
+    conn.execute("PRAGMA user_version = 54")
+    conn.commit()
+
+
+def test_apply_migrates_legacy_snapshot_missing_tool_columns(db, capsys):
+    """生产快照落后（缺 tool_* 列）时，apply 先迁移再清理，不能崩在 no such column。"""
+    database, collector = db
+    _seed(collector, now=1_800_000_000)
+    conn = database.connect()
+    _downgrade_to_v54(conn)
+    assert collector._db.connect().execute(
+        "PRAGMA user_version").fetchone()[0] == 54
+    db_path = Path(database.path)
+    database.close()
+
+    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 4
+    assert "已删除 1 条汇总行" in capsys.readouterr().out
+    conn = sqlite3.connect(str(db_path))
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 55
+    assert CLEANUP.failure_totals(
+        conn, oldest=CLEANUP.oldest_detail_hour(conn)) == (0, 0)
+
+
 def test_main_reports_empty_dataset_and_missing_db(db, tmp_path, capsys):
     """空库 → 只读取证 + 「无数据·无法判定」exit 3（明细为空时孤儿无从判定）。"""
     database, _collector = db
