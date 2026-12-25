@@ -586,6 +586,22 @@ uv run python scripts/purge_failure_stats.py --db <快照副本> --provider qode
 
 `matches` 用独立退出码而非 0：巡检脚本照旧 `set -e` 就能把「有待清理行」当成需要人工确认的状态，同时不会和空库的 3 混起来；`invalid_arg` 用 2（与 argparse 用法错误同码），让「参数打错」与「确实没有脏数据」按退出码即可分辨。空库与无匹配路径一律不写 `audit_events`。
 
+**生产库巡检快照（Docker named volume，COD-342）**：仓库内 `data/coding2api.sqlite3` 是开发基线（三张用量表 0 行、仅 `log_events`），据它预览只会得到 `empty_dataset`（COD-292），**禁止直接用仓库 `data/` 空库做巡检预览**。生产库在运行容器 `coding2api-coding2api-1` 的 named volume `coding2api_coding2api-data`（容器内 `/app/data/coding2api.sqlite3`）。巡检固定走「容器内一致性快照 → 拉到宿主机临时副本 → `mode=ro` 只读预览 → 用完删除」：
+```bash
+# 1. 容器内 VACUUM INTO 生成一致性快照（WAL 下别直接 docker cp 主库，会丢未 checkpoint 事务）
+docker exec coding2api-coding2api-1 python scripts/backup_db.py --keep 7
+# 2. 把最新快照拉到宿主机（巡检临时副本 + 定期备份留到宿主机目录）
+mkdir -p data/tmp data/backups
+SNAP=$(docker exec coding2api-coding2api-1 sh -c 'ls -t /app/data/backups/coding2api-*.sqlite3 | head -1')
+docker cp "coding2api-coding2api-1:$SNAP" data/tmp/prod-snapshot.sqlite3   # 巡检临时副本
+docker cp "coding2api-coding2api-1:$SNAP" data/backups/                     # 定期备份留到宿主机目录
+# 3. 只读预览（mode=ro，不写库、不迁移、不碰 docker 卷）
+uv run python scripts/purge_failure_stats.py --db data/tmp/prod-snapshot.sqlite3 --all
+# 4. 用完删除临时副本（data/tmp/ 不入库；绝不覆盖仓库内 data/coding2api.sqlite3）
+rm -f data/tmp/prod-snapshot.sqlite3
+```
+生产库各表基线参考：`usage_events≈205446`、`usage_hourly=3552`、`usage_hourly_dim=6671`、`alert_events≈743`、`audit_events≈362`；预览得到的是这些非空结果而非 `empty_dataset` 才说明取到的是生产数据。临时副本只读打开、用完即删，不写 docker 卷内生产库、不触发迁移，生产容器 `coding2api-coding2api-1` 保持运行。
+
 恢复（**先停服**）：
 ```bash
 uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqlite3            # 预览：只校验

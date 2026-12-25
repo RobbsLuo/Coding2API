@@ -509,6 +509,22 @@ Preview is read-only by default (`mode=ro`: no file writes, no WAL, no backup ar
 
 All four cleanup scripts first collect read-only evidence — absolute DB path, file size, mtime and row counts of `usage_events` / `usage_hourly` / `usage_hourly_dim` (three detail-deleting scripts) or `credential_model_cooldowns` (`cleanup_stale_blocked.py`) — and then print one of four conclusion states (same contract in all four scripts): `empty_dataset` "无数据·无法判定" (exit 3, the local DB is empty and proves nothing; not a script failure), `no_matches` "有数据·无需清理" (exit 0, data present but nothing matched, and the arguments are valid), `invalid_arg` "参数取值无效" (exit 2: either checked after opening the DB — `--provider` is not among the DB's `DISTINCT provider`, or `--error-type` is not in the `CONTROLLED_ERROR_TYPES` whitelist, a typo must never read as "already clean", the empty-DB case included — or an illegal/invalid explicit `--state` value, same contract in all four scripts, no `IndexError`) and `matches` "有待清理行" (exit 4, data present and rows are pending, both in preview and `--apply`). `invalid_arg` uses exit 2 (same code as argparse usage errors), so a mistyped argument is distinguishable from "there really is nothing to purge". Empty DBs and no-match runs never write `audit_events`.
 
+**Production inspection snapshot (Docker named volume, COD-342)**: the in-repo `data/coding2api.sqlite3` is a dev baseline (all three usage tables empty, only `log_events`), so previewing it yields only `empty_dataset` (COD-292). **Never preview against the in-repo empty `data/` DB.** The production DB lives in the running container `coding2api-coding2api-1`'s named volume `coding2api_coding2api-data` (in-container `/app/data/coding2api.sqlite3`). Inspection always follows "consistent in-container snapshot → pull a host temp copy → `mode=ro` read-only preview → delete afterwards":
+```bash
+# 1. VACUUM INTO a consistent snapshot inside the container (do NOT docker cp the live WAL DB: un-checkpointed txns would be lost)
+docker exec coding2api-coding2api-1 python scripts/backup_db.py --keep 7
+# 2. Pull the newest snapshot to the host (inspection temp copy + periodic backup into a host dir)
+mkdir -p data/tmp data/backups
+SNAP=$(docker exec coding2api-coding2api-1 sh -c 'ls -t /app/data/backups/coding2api-*.sqlite3 | head -1')
+docker cp "coding2api-coding2api-1:$SNAP" data/tmp/prod-snapshot.sqlite3   # inspection temp copy
+docker cp "coding2api-coding2api-1:$SNAP" data/backups/                     # periodic backup kept on host
+# 3. Read-only preview (mode=ro: no DB writes, no migration, no touching the docker volume)
+uv run python scripts/purge_failure_stats.py --db data/tmp/prod-snapshot.sqlite3 --all
+# 4. Delete the temp copy (data/tmp/ is never committed; never overwrite the in-repo data/coding2api.sqlite3)
+rm -f data/tmp/prod-snapshot.sqlite3
+```
+Production row-count baselines: `usage_events≈205446`, `usage_hourly=3552`, `usage_hourly_dim=6671`, `alert_events≈743`, `audit_events≈362`. A preview returning these non-empty numbers instead of `empty_dataset` confirms you are reading production data. The temp copy is opened read-only and deleted afterwards: no writes to the production DB in the docker volume, no migration, and the container `coding2api-coding2api-1` keeps running.
+
 Restore (**stop the service first**):
 
 ```bash
