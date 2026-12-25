@@ -43,6 +43,16 @@ ORDER BY n DESC
 LIMIT ?
 """
 
+#: 点名基线的合计数：跨 username × model 求和，不能被 `LIMIT` 或明细末行截断。
+TOTAL_SQL = """
+SELECT provider, error_type, COUNT(*) AS n,
+       MIN(datetime(ts, 'unixepoch', 'localtime')) AS first_seen,
+       MAX(datetime(ts, 'unixepoch', 'localtime')) AS last_seen
+FROM usage_events
+WHERE ok = 0 AND ts >= ? AND ts < ?
+GROUP BY provider, error_type
+"""
+
 
 def _to_epoch(text: str) -> int:
     """本地时间字符串 → unix 秒（与 sqlite `datetime(...,'localtime')` 同口径）。"""
@@ -78,6 +88,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         since, until = _resolve_window(conn, args)
         rows = conn.execute(GROUP_SQL, (since, until, args.top)).fetchall()
+        totals = conn.execute(TOTAL_SQL, (since, until)).fetchall()
     finally:
         conn.close()
 
@@ -89,10 +100,12 @@ def main(argv: list[str] | None = None) -> int:
     for provider, etype, user, model, n, first, last in rows:
         print(f"{provider:<16}{etype:<22}{user:<10}{model:<24}{n:>6}  {first} -> {last}")
 
-    print("\n点名基线核对：")
-    by_key = {(p, e): n for p, e, _u, _m, n, _f, _l in rows}
+    print("\n点名基线核对（跨 user × model 合计）：")
+    by_key = {(p, e): (n, first, last) for p, e, n, first, last in totals}
     for provider, etype in NAMED_BASELINES:
-        print(f"  {provider:<10}{etype:<24}{by_key.get((provider, etype), 0):>6}")
+        n, first, last = by_key.get((provider, etype), (0, "-", "-"))
+        span = f"{first} -> {last}" if n else "-"
+        print(f"  {provider:<10}{etype:<24}{n:>6}  {span}")
     return 0
 
 
