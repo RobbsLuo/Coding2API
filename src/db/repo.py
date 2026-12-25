@@ -700,9 +700,10 @@ class CredentialRepository:
                 conn.execute(
                     "UPDATE credentials SET cooling_until = COALESCE(?, cooling_until), "
                     "cooling_kind = COALESCE(?, cooling_kind), "
+                    "health = COALESCE(?, health), "
                     "err_count = ? WHERE id = ?",
                     (outcome.cooling_until, outcome.cooling_kind or None,
-                     outcome.err_count, credential_id))
+                     outcome.health, outcome.err_count, credential_id))
                 # 只有真的**新写/推后**了账号级冷却才落时间线：
                 # `cooling_until=None` 表示本次不动冷却，写一条会被读成
                 # 「此刻刚进冷却」，与库里的旧值自相矛盾。
@@ -1298,6 +1299,22 @@ class CredentialRepository:
         if row is None or not row["nickname"]:
             return None
         return str(row["nickname"])
+
+    def restricted_credentials(self, now: int | None = None) -> list[dict[str, Any]]:
+        """当前处于「账号被上游风控限制」冷却中的凭证（运维告警用）。
+
+        只读 `cooling_kind = restricted` 且尚未到期的启用凭证：这类失败即使
+        冷却会自动到期，也没有「自动登录恢复」动作（200108/200109 是账号级
+        风控，重登无效），必须让人看到而不是在归因面板里持续刷数。
+        """
+        moment = _now(now)
+        rows = self._db.connect().execute(
+            "SELECT id AS credential_id, provider, nickname, cooling_until, err_count "
+            "FROM credentials WHERE enabled = 1 AND disabled = 0 "
+            "AND cooling_kind = ? AND cooling_until IS NOT NULL AND cooling_until > ? "
+            "ORDER BY cooling_until DESC",
+            (ErrKind.RESTRICTED.value, moment)).fetchall()
+        return [dict(row) for row in rows]
 
     def list_all(
         self, *, expiring_window: int = 0, expiring_secondary_window: int = 0,

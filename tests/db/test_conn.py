@@ -673,3 +673,18 @@ def test_read_pool_return_when_queue_full_closes_connection(tmp_path):
         assert pool._pool.qsize() == 1
     finally:
         pool.close()
+
+
+def test_read_only_pool_exhausted_raise_is_deterministic(monkeypatch, tmp_path):
+    """池空且截止时刻已过 → ReadOnlyPoolUnavailable（不依赖真实等待）。"""
+    path = _seed(tmp_path / "pool.sqlite3")
+    pool = ReadOnlyPool(path, size=1, acquire_timeout=1)
+    # 第一次借出只读一次 monotonic（deadline）；第二次借出读两次：
+    # deadline = 0 + 1，随后 remaining = 10 - 1 > 0? 不行，要 > deadline。
+    ticks = iter([0.0, 0.0, 10.0])
+    monkeypatch.setattr("src.db.conn.time.monotonic", lambda: next(ticks))
+    try:
+        with pool.connection(), pytest.raises(ReadOnlyPoolUnavailable), pool.connection():
+            pass  # pragma: no cover - 借不到连接就会抛
+    finally:
+        pool.close()

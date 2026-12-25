@@ -57,7 +57,7 @@ class Usage:
 | `CREDIT` | 余额不足 402 / `14018` | 冷却到次日 04:00（等签到） |
 | `SOFT` | 限流 / 404 | 60s，不累计错误数 |
 | `DEAD` | session 失效 | 硬禁用 `disabled=1`；额度证据成立时先降级 `CREDIT` |
-| `RESTRICTED` | 风控 `11140` | 账号级 2h 起指数冷却，封顶 7 天；当前请求不再换号 |
+| `RESTRICTED` | 风控 `11140` / raccoon `200108` `200109` | 账号级指数冷却（raccoon 3h 起、24h 封顶）；凭证 health 降到 0；当前请求不再换号，并落入 `credential_restricted` 告警 |
 | `OTHER` | 其他 4xx/5xx | 累计，连续 3 次 → 10m |
 | `INVALID` | 请求无效 / 上游无此模型 | 不冷却，跳过该上游；全拒 → 400 |
 | `MODEL` | `429+6004` | 只冷却 `(凭证, 模型)`，10m 起翻倍封顶 2h |
@@ -68,7 +68,7 @@ class Usage:
 | `CONTEXT` | `11115 prompt is too long` | 同 REQUEST，统计独立成类 |
 | `CAPABILITY` | CodeArts `001001020` | 同 INVALID，统计独立成类 |
 | `NETWORK` | 本机网络 / DNS 失败 | 零动作，不惩罚凭证 |
-| `ENDPOINT` | 端点级限流 `4011` | 零动作（不冷却、不累计），命中即跳过整个渠道 |
+| `ENDPOINT` | 端点级限流 `4011` | 零凭证惩罚（不冷却、不累计），命中即跳过整个渠道；按端点进程内背压 60s 起翻倍、封顶 5min，期间调度跳过该渠道 |
 | `QUEUE` | `isQueued` / `RESOURCE_LIMIT` | 等 `retryAfterSeconds` 后原号重开 |
 
 `MODEL_SCOPED_KINDS = {MODEL, BLOCKED, CONCURRENCY}` 只写 `credential_model_cooldowns`；`NO_PENALTY_KINDS = {REQUEST, CONTEXT, NETWORK, ENDPOINT}`。账号级冷却出现 → 清该凭证模型级条目。

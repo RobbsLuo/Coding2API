@@ -277,6 +277,7 @@ def evaluate_alerts(
     dead_channels: list[dict[str, Any]] | None = None,
     checkin_failures: list[dict[str, Any]] | None = None,
     checkin_fail_min_streak: int = 0,
+    restricted_credentials: list[dict[str, Any]] | None = None,
     credit_expiries: list[dict[str, Any]] | None = None,
     credit_expiry_window_seconds: int = 0,
     now: int = 0,
@@ -444,6 +445,25 @@ def evaluate_alerts(
                     "streak": streak,
                     "message": row.get("message") or "",
                     "threshold": checkin_fail_min_streak},
+            pii=(nickname,) if nickname else (),
+        ))
+
+    # 账号被上游风控限制（RESTRICTED）：冷却只是一段等待，若没有自动登录
+    # 恢复动作（raccoon 200108/200109 重登也无效），会持续「冷却到期→再撞」
+    # 的循环。按凭证落一条告警，让运维能看到并决定换号/申诉。
+    for row in restricted_credentials or ():
+        credential_id = str(row.get("credential_id") or "")
+        nickname = str(row.get("nickname") or "")
+        provider = str(row.get("provider") or "")
+        label = nickname or credential_id
+        until = int(row.get("cooling_until") or 0)
+        alerts.append(Alert(
+            rule="credential_restricted", severity=SEVERITY_WARNING,
+            scope=credential_id,
+            message=(f"凭证「{label}」被上游风控限制，已降级并冷却至 "
+                     f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(until))}"),
+            detail={"credential_id": credential_id, "nickname": nickname,
+                    "provider": provider, "cooling_until": until},
             pii=(nickname,) if nickname else (),
         ))
 
@@ -687,6 +707,9 @@ class AlertTask:
             dead_channels=dead_channels,
             checkin_failures=checkin_failures,
             checkin_fail_min_streak=fail_min_streak,
+            restricted_credentials=(restricted_lookup(now)
+                                if callable(restricted_lookup := getattr(
+                                    self._credentials, "restricted_credentials", None)) else []),
             credit_expiries=credit_expiries,
             credit_expiry_window_seconds=credit_window,
             now=now,

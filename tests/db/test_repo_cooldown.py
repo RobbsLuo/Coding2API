@@ -335,3 +335,24 @@ def test_cool_provider_cools_whole_channel_without_disabling(repo):
     assert rows[second]["cooling_until"] == far          # 更晚的冷却不被缩短
     assert rows[other]["cooling_until"] is None          # 其它渠道不受影响
     assert all(row["disabled"] == 0 for row in rows.values())
+
+def test_save_error_restricted_degrades_health_and_lists_active(repo):
+    """RESTRICTED 落库时把 health 降到 0；restricted_credentials 只列生效中的。"""
+    credentials, db = repo
+    cid = credentials.add(provider="raccoon", credential_data={"access_token": "t"})
+    credentials.save_error(cid, ErrorOutcome(
+        cooling_until=9999, cooling_kind=ErrKind.RESTRICTED.value,
+        health=0, err_count=1))
+    row = db.connect().execute(
+        "SELECT health, cooling_kind FROM credentials WHERE id = ?", (cid,)).fetchone()
+    assert row["health"] == 0 and row["cooling_kind"] == "restricted"
+
+    active = credentials.restricted_credentials(1000)
+    assert [item["credential_id"] for item in active] == [cid]
+    assert active[0]["provider"] == "raccoon"
+    assert credentials.restricted_credentials(20000) == []   # 冷却到期不再报
+
+    other = credentials.add(provider="raccoon", credential_data={"access_token": "u"})
+    credentials.save_error(other, ErrorOutcome(
+        cooling_until=9999, cooling_kind="soft", health=50, err_count=1))
+    assert [item["credential_id"] for item in credentials.restricted_credentials(1000)] == [cid]
