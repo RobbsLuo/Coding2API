@@ -14,7 +14,12 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from ..config import live
-from ..provider.base import MODEL_SCOPED_KINDS, NO_PENALTY_KINDS, ErrKind
+from ..provider.base import (
+    MODEL_SCOPED_KINDS,
+    NO_PENALTY_KINDS,
+    QUEUE_MAX_WAIT_SECONDS,
+    ErrKind,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -70,12 +75,14 @@ MAX_ROTATE = 3
 # 冷却来源属于「上游点名恢复时刻」的分类：人工 `revive` **保留**这些冷却
 # （清掉只会立刻再撞一次上游），要强制清除须显式 `force=True`。
 # 不含 MODEL/BLOCKED/CONCURRENCY（模型级条目，revive 一律清）、REQUEST/CONTEXT/
-# NETWORK/UPSTREAM_PROTOCOL/CAPABILITY/QUEUE/ENDPOINT（零冷却）、OTHER（本地累计冷却，清掉无害）。
+# NETWORK/UPSTREAM_PROTOCOL/CAPABILITY/ENDPOINT（零冷却）、OTHER（本地累计冷却，清掉无害）。
+# QUEUE 在**上游点名等待秒数**时会写一段短冷却（见 `note_error` 的 QUEUE 分支），
+# 恢复时也保留——它同样是上游点名的恢复时刻，清掉会让并发请求立刻再撞一次。
 # 与 `note_error` 里写 `cooling_kind` 的分支必须同步：漏一处，该类的冷却
 # 就会被 revive 静默解掉。
 UPSTREAM_COOLDOWN_KINDS = frozenset({
     ErrKind.SOFT.value, ErrKind.CREDIT.value,
-    ErrKind.PLAN.value, ErrKind.RESTRICTED.value,
+    ErrKind.PLAN.value, ErrKind.RESTRICTED.value, ErrKind.QUEUE.value,
 })
 # 模型级限流（6004）软冷却基数与封顶（有界指数退避）
 MODEL_COOLDOWN_SECONDS = 600
@@ -565,8 +572,10 @@ class Scheduler:
                             账号，换号重试；留痕由 executor 落 `usage_events`
         UPSTREAM_SERVER → 零动作：裸上游 5xx（无业务码，CodeBuddy 500/502/503），
                             不是账号的问题，只换号、不冷却、不累计
-        QUEUE   → 零动作：上游只是排队，等 `retryAfterSeconds` 后原号重开；
-                           写冷却会让「等 5 秒」变成「锁 60 秒并换号」
+        QUEUE   → 上游排队：不累计 err_count；若上游点名了等待秒数（`retry_at`），
+                           把凭证记一段短冷却（≤ `QUEUE_MAX_WAIT_SECONDS`），
+                           让同渠道其它请求在等待期内不要反复选中它。当前请求
+                           仍由 executor `pin` 原号等待后重开，不受这条冷却影响。
 
         `retry_at` 是上游 `Retry-After` 解析出的恢复时刻（epoch 秒，见
         `provider.base.parse_retry_after`）。命中时用 `clamp_retry_at` 双端
@@ -580,9 +589,15 @@ class Scheduler:
             # NETWORK（本机 DNS/连接失败）同理，见 NO_PENALTY_KINDS。
             return ErrorOutcome(err_count=candidate.err_count)
         if kind is ErrKind.QUEUE:
-            # 排队不是失败：不冷却、不累计。真正的「等多久再打」由 executor
-            # 按上游点名的秒数在原号上等，调度器只负责别惩罚这个号。
-            return ErrorOutcome(err_count=candidate.err_count)
+            # 排队不是失败：不累计 err_count。上游点名了等待时长时，写一段
+            # **短冷却**（不超过本轮等待上限）：同渠道其它请求在等待期内不要
+            # 反复选中它撞上游。当前请求由 executor pin 原号等待重开，不受
+            # 这条冷却约束，所以不会把「等 5 秒」变成「锁 60 秒并换号」。
+            if retry_at is None or retry_at <= now:
+                return ErrorOutcome(err_count=candidate.err_count)
+            until = min(retry_at, now + int(QUEUE_MAX_WAIT_SECONDS))
+            return ErrorOutcome(cooling_until=until, cooling_kind=kind.value,
+                                err_count=candidate.err_count)
         if kind is ErrKind.DEAD:
             return ErrorOutcome(disabled=True, err_count=0)
         if kind is ErrKind.RESTRICTED:

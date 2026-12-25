@@ -688,3 +688,31 @@ def test_read_only_pool_exhausted_raise_is_deterministic(monkeypatch, tmp_path):
             pass  # pragma: no cover - 借不到连接就会抛
     finally:
         pool.close()
+
+
+def test_read_pool_blocking_wait_gets_returned_connection(tmp_path):
+    """池空时阻塞等待，另一借出方归还后拿到连接并记录代际（覆盖等待分支）。"""
+    path = _seed(tmp_path / "pool.sqlite3")
+    pool = ReadOnlyPool(path, size=1, acquire_timeout=5)
+    try:
+        first = pool.connection()
+        first_conn = first.__enter__()
+        got: list[int] = []
+        started = threading.Event()
+
+        def waiter() -> None:
+            started.set()
+            with pool.connection() as conn:
+                got.append(conn.execute("SELECT x FROM t").fetchone()[0])
+
+        t = threading.Thread(target=waiter)
+        t.start()
+        assert started.wait(5)
+        first.__exit__(None, None, None)
+        t.join(5)
+        assert not t.is_alive()
+        assert got == [1]
+        assert pool._pool.qsize() == 1
+        assert first_conn is not None
+    finally:
+        pool.close()

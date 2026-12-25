@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import re
 import socket
 import ssl
@@ -1719,8 +1720,9 @@ class Executor:
                             _event_kind(event), credential_id, provider_id)
                         if kind is ErrKind.QUEUE:
                             # 排队：上游点名「等 N 秒再来」。未出帧时在原号上
-                            # 重开，不冷却、不换号、不占轮换预算；已出帧则
-                            # 无法重开（半截输出不可回滚），按 SOFT 收尾。
+                            # 重开（pin 原号），但把这段时间记成凭证冷却，避免
+                            # 同渠道其它请求反复选中它撞上游；已出帧则无法
+                            # 重开（半截输出不可回滚），按 SOFT 收尾。
                             plan = self._plan_queue_restart(
                                 event.retry_after_seconds, emitted=emitted,
                                 rounds=queue_rounds, attempts=attempts,
@@ -1731,6 +1733,10 @@ class Executor:
                                 attempts = plan.attempts
                                 pinned = plan.pinned
                                 queued_wait = plan.wait
+                                self._note_queue_wait(
+                                    credential_id, provider_id, target.model,
+                                    plan.wait, username=state.username,
+                                    started=state.started)
                                 broke_out = True
                                 break
                             # 排队轮次耗尽/已出帧：按原逻辑降级 SOFT，不触发首字前
@@ -1796,7 +1802,8 @@ class Executor:
                             provider_id, credential_id, kind,
                             event.error_code, event.error_message)
                         attributed = self._note_upstream_error(
-                            credential_id, kind, provider_id, target.model, event,
+                            credential_id, kind, provider_id, target.model,
+                            wrapped_stream_error,
                             username=state.username, started=state.started) or attributed
                         last_error = wrapped_stream_error
                         broke_out = True
@@ -1929,7 +1936,8 @@ class Executor:
                         raise
                     if kind is ErrKind.QUEUE:
                         # 排队也可能以 HTTP 403 + 排队 body 的形式抛出（见
-                        # qoder.events.classify_status）：同样在原号上等后重开。
+                        # qoder.events.classify_status）：同样在原号上等后重开，
+                        # 并在等待期内把凭证记成短冷却，避免并发请求继续撞。
                         plan = self._plan_queue_restart(
                             getattr(error, "retry_after_seconds", None),
                             emitted=emitted, rounds=queue_rounds, attempts=attempts,
@@ -1940,6 +1948,10 @@ class Executor:
                             attempts = plan.attempts
                             pinned = plan.pinned
                             queued_wait = plan.wait
+                            self._note_queue_wait(
+                                credential_id, provider_id, target.model,
+                                plan.wait, username=state.username,
+                                started=state.started)
                         else:
                             kind = ErrKind.SOFT
                             logger.warning("上游 %s 排队但无法重开（凭证 %s）: %s",
@@ -2833,6 +2845,9 @@ class Executor:
                                 provider_id=provider_id, credential_id=credential_id,
                                 credential_data=credential_data)
                             if plan is not None:
+                                self._note_queue_wait(
+                                    credential_id, provider_id, target.model,
+                                    plan.wait, username=username, started=started)
                                 raise _Queued(plan)
                             # 轮次用尽：降级为普通瞬态错误，交给既有路径处理
                             event = replace(event, error_kind=ErrKind.SOFT)
@@ -2933,6 +2948,9 @@ class Executor:
                             attempts = plan.attempts
                             pinned = plan.pinned
                             queued_wait = plan.wait
+                            self._note_queue_wait(
+                                credential_id, provider_id, target.model,
+                                plan.wait, username=username, started=started)
                         else:
                             logger.warning("上游 %s 排队但无法重开（凭证 %s）: %s",
                                            provider_id, credential_id, _error_detail(error))
@@ -3741,7 +3759,8 @@ class Executor:
     def _note_upstream_error(self, credential_id: str, kind: ErrKind,
                              provider_id: str, model: str,
                              error: Exception | None = None, *,
-                             username: str, started: float) -> bool:
+                             username: str, started: float,
+                             retry_at: int | None = None) -> bool:
         """对一次上游错误作出反应：记账 + 落库（DEAD/RESTRICTED 另落一条统计）。
         REQUEST / CONTEXT / NETWORK 类零动作。
 
@@ -3782,11 +3801,13 @@ class Executor:
             scope = self._model_scope(provider_id, model)
             self._deps.half_open.reset(credential_id, "")
             self._deps.half_open.reset(credential_id, scope)
+        now = int(time.time())
+        moment = retry_at if retry_at is not None else getattr(error, "retry_at", None)
         outcome = self._deps.scheduler.note_error(
             self._candidate_or_none(credential_id, provider_id),
-            kind, int(time.time()),
+            kind, now,
             model=self._model_scope(provider_id, model),
-            retry_at=getattr(error, "retry_at", None))
+            retry_at=moment)
         if kind is ErrKind.DEAD:
             # 401/403 不都是 session 过期：11140 是账号被上游风控限制，管理台
             # 看到 "session dead" 会误以为是重登能解决的事。原因由 provider 识别。
@@ -3962,6 +3983,23 @@ class Executor:
             return None
         wait = QUEUE_DEFAULT_WAIT_SECONDS if retry_after is None else float(retry_after)
         return min(max(wait, 0.0), QUEUE_MAX_WAIT_SECONDS)
+
+    def _note_queue_wait(self, credential_id: str, provider_id: str, model: str,
+                         wait: float, *, username: str, started: float) -> None:
+        """排队等待期间给凭证记一段短冷却（issue #359）。
+
+        上游已明确排队时，同渠道其它请求不应继续选中这条凭证撞上游；但**当前
+        请求**仍通过 `pinned` 在原号上等待重开，`pinned` 跳过选号，不受冷却
+        影响。冷却长度就是本轮实际等待（已被 `QUEUE_MAX_WAIT_SECONDS` 封顶），
+        所以等待结束后自然到期，不会把刚成功的号多锁一段时间。
+        """
+        if wait <= 0:
+            return
+        now = int(time.time())
+        self._note_upstream_error(
+            credential_id, ErrKind.QUEUE, provider_id, model, None,
+            username=username, started=started,
+            retry_at=now + max(1, int(math.ceil(wait))))
 
     def _plan_queue_restart(
         self, retry_after: float | None, *, emitted: bool, rounds: int,

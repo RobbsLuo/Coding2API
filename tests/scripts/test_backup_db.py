@@ -162,3 +162,6 @@ def test_backup_script_help_documents_snapshot_then_preview_order(capsys):
     assert "先取快照，再只读预览" in out
     assert "purge_failure_stats.py --db" in out
     assert "cleanup_invalid_stats.py --db" in out
+    # COD-342：Docker named volume 生产库须先在容器内生成快照再 docker cp。
+    assert "docker exec coding2api-coding2api-1 python scripts/backup_db.py" in out
+    assert "docker cp" in out

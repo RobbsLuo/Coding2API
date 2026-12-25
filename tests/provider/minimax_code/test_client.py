@@ -24,6 +24,7 @@ from src.provider.minimax_code.client import (
     EP_TOKEN_PLAN_CREDIT,
     MAVIS_ROOT,
     MiniMaxCodeClient,
+    _has_today_signin_grant,
     _quota_from_ledger,
     _quota_from_membership,
     _quota_from_remains,
@@ -593,9 +594,14 @@ async def test_checkin_status_and_claim():
             assert request.method == "GET"
             assert request.headers["Authorization"] == "Bearer at"
             assert "yy" in request.headers and "x-signature" in request.headers
+            assert request.headers["User-Agent"].startswith("MiniMaxAgent Mozilla/5.0")
+            assert request.headers["X-Mavis-Desktop-Channel"] == "desktop"
             return httpx.Response(200, json={"data": {"scene": 2, "days": []}})
         if request.url.path == EP_SIGNIN_CLAIM:
             assert request.method == "POST"
+            assert request.headers["User-Agent"].startswith("MiniMaxAgent Mozilla/5.0")
+            assert request.headers["X-Mavis-Desktop-Channel"] == "desktop"
+            assert request.url.params["desktop_version"] == "3.1.27"
             return httpx.Response(200, json={"data": {
                 "claim_result": 2, "points": 400}})
         return httpx.Response(404)
@@ -608,6 +614,57 @@ async def test_checkin_status_and_claim():
     assert result.ok is True
     assert result.already_checked_in is True
     assert result.credit == 400.0
+
+
+async def test_checkin_verifies_ledger_and_rejects_synthetic_success():
+    """claim_result=1 但账本没有今天的入账 → 不报成功（issue #364）。"""
+    now_ms = 1_700_000_000_000
+
+    def ledger(body):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == EP_SIGNIN_CLAIM:
+                return httpx.Response(200, json={"data": {
+                    "claim_result": 1, "points": 400}})
+            if request.url.path == "/minimax-cloud/api/v1/credit/details":
+                assert request.headers["User-Agent"].startswith("MiniMaxAgent Mozilla/5.0")
+                return (httpx.Response(404) if body is None
+                        else httpx.Response(200, json=body))
+            return httpx.Response(404)
+        return handler
+
+    cred = MiniMaxCodeCredential(access_token="at", account_id="u1",
+                                 real_user_id="123456789")
+    granted = {"credit_type": 2, "granted_amount": "400.00",
+               "remaining_amount": "400.00", "granted_at_ms": now_ms}
+    ok = await _client(ledger({"data": {"total_count": 1, "details": [granted]}}),
+                       now_ms=lambda: now_ms).checkin(cred)
+    assert ok.ok is True and ok.credit == 400.0 and not ok.already_checked_in
+
+    synthetic = await _client(ledger({"data": {"total_count": 0, "details": []}}),
+                              now_ms=lambda: now_ms).checkin(cred)
+    assert synthetic.ok is False and synthetic.credit is None
+    assert not synthetic.already_checked_in and "未入账" in synthetic.message
+
+    unreadable = await _client(ledger(None), now_ms=lambda: now_ms).checkin(cred)
+    assert unreadable.ok is True and unreadable.credit is None
+    assert "未能复核" in unreadable.message
+
+    def already(body):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == EP_SIGNIN_CLAIM:
+                return httpx.Response(200, json={"data": {
+                    "claim_result": 2, "points": 400}})
+            if request.url.path == "/minimax-cloud/api/v1/credit/details":
+                return httpx.Response(200, json=body)
+            return httpx.Response(404)
+        return handler
+
+    false_already = await _client(already({"total_count": 0}),
+                                  now_ms=lambda: now_ms).checkin(cred)
+    assert false_already.ok is False and "今日已签" in false_already.message
+    true_already = await _client(already({"details": [granted]}),
+                                 now_ms=lambda: now_ms).checkin(cred)
+    assert true_already.ok is True and true_already.already_checked_in is True
 
 
 async def test_checkin_maps_business_error_and_http_error():
@@ -707,7 +764,7 @@ def test_query_order_and_signature_match_upstream_vectors(monkeypatch):
         mm_client._path_with_query("/minimax-cloud/api/v1/signin/status",
                                    gateway_query))
     assert headers == {
-        "yy": "0dcf7e176b0b833d84b0c667568b6b1a",
+        "yy": "480db826d39059d4c3e403cac44c3133",
         "x-timestamp": "1796771889",
         "x-signature": "6561f4e4c8a6e3452663e951040dee40",
     }
@@ -745,6 +802,37 @@ def test_quota_from_ledger_distinguishes_empty_ledger_from_failure():
     # 形状不可读 → 未知
     assert _quota_from_ledger({}) is None
     assert _quota_from_ledger({"details": "junk"}) is None
+    # issue #364 的真实响应包在 data 里：两种形状都要能读。
+    wrapped = _quota_from_ledger({"data": {"total_count": 1, "details": [
+        {"granted_amount": "400.00", "remaining_amount": "400.00",
+         "expire_at_ms": 1_799_337_600_000}]}})
+    assert wrapped is not None and wrapped.remaining == 400.0
+    assert _quota_from_ledger({"data": {"total_count": 0}}) is not None
+
+
+def test_has_today_signin_grant_recognizes_only_todays_credit():
+    """账本复核：只认北京时间的签到发放；读不到= None，可读但无= False。"""
+    now = 1_700_000_000_000
+    today_grant = {"credit_type": 2, "granted_amount": "400.00",
+                   "remaining_amount": "400.00", "granted_at_ms": now}
+    old_grant = {"credit_type": 2, "granted_amount": "400.00",
+                 "remaining_amount": "400.00", "granted_at_ms": now - 3 * 86400_000}
+    assert _has_today_signin_grant(None, now) is None
+    assert _has_today_signin_grant({"total_count": 0}, now) is False
+    assert _has_today_signin_grant({}, now) is None
+    assert _has_today_signin_grant({"details": "junk"}, now) is None
+    assert _has_today_signin_grant({"data": {"total_count": 0}}, now) is False
+    assert _has_today_signin_grant({"details": [today_grant]}, now) is True
+    assert _has_today_signin_grant({"data": {"details": [today_grant]}}, now) is True
+    # 非签到赠额 / 过去入账 / 非正发放 / 脏条目都不算今天签到
+    assert _has_today_signin_grant({"details": [
+        {**today_grant, "credit_type": 1}]}, now) is False
+    assert _has_today_signin_grant({"details": [old_grant]}, now) is False
+    assert _has_today_signin_grant({"details": [
+        {"credit_type": 2, "granted_amount": "0", "granted_at_ms": now}]}, now) is False
+    assert _has_today_signin_grant({"details": [
+        {"credit_type": 2, "granted_amount": "400", "granted_at_ms": 0}]}, now) is False
+    assert _has_today_signin_grant({"details": ["junk", today_grant]}, now) is True
 
 
 async def test_credit_ledger_uses_real_user_id_and_degrades_on_failure():

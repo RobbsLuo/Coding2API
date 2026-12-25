@@ -207,7 +207,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 
 - **额度与签到**：`/api/v2/quota/usage`；签到为活动制 `/sash/api/v1/me/campaigns`（积分累积），旧 `daily-check-in` 仅回退。**活动每日 10:00（UTC+8）刷新**，领取后 30 天有效。签到端点国内/国际同形（`/sash/api/v1/me/campaigns` 与 `.../claim`），主机按**凭证区域**（realm，缺失时按 `domain` 推断）自动选：CN 凭证打 `openapi.qoder.com.cn`、intl 凭证打 `openapi.qoder.sh`，国际版每日 100 Credits 走同一套流程。区域缺失/未知时回落国内主机。
 - **逐包到期（网页 Cookie）**：`/api/v2/quota/usage` 只给两桶汇总（顶层 `expiresAt` 是周期重置哨兵 `9999-12-31`）。网页账号页 `GET {website}/api/v2/me/usages/big_model_credits` 才有逐包 `expires_at`，但只认网页登录会话（device token 401）。凭证行「更多 → 网页 Cookie」粘贴后改走网页接口：明细按包展开、到期阶梯参与「快过期先用」。Cookie 加密落库、不回显、导出不含；过期（401）时静默回退汇总口径。
-- **端点**：默认国内版（`openapi.qoder.com.cn` + `gateway.qoder.com.cn`）。业务端点主机以**凭证区域**为准，`QODER_API_ENDPOINT` 只是「凭证没声明区域时」的兜底主机（老数据 / 手工配置），不能用来把国内凭证改道国际站；推理网关同理，国际站改 `QODER_GATEWAY_ENDPOINT=https://api1.qoder.sh`。`QODER_ALLOWED_ENDPOINTS` 默认已含两站主机。**错误语义**：自身节点故障包成 400（`[FAIL]node:…`）→ 只冷却该模型；流中 `body:"null"` 保活帧跳过；「排队中」包成 403 且标记藏在序列化字符串里 → 等上游点名秒数后原号重开；「每日计费次数用尽」（403 `code 110`）→ 额度类，冷却到次日 04:00，不硬禁用。
+- **端点**：默认国内版（`openapi.qoder.com.cn` + `gateway.qoder.com.cn`）。业务端点主机以**凭证区域**为准，`QODER_API_ENDPOINT` 只是「凭证没声明区域时」的兜底主机（老数据 / 手工配置），不能用来把国内凭证改道国际站；推理网关同理，国际站改 `QODER_GATEWAY_ENDPOINT=https://api1.qoder.sh`。`QODER_ALLOWED_ENDPOINTS` 默认已含两站主机。**错误语义**：自身节点故障包成 400（`[FAIL]node:…`）→ 只冷却该模型；流中 `body:"null"` 保活帧跳过；「排队中」包成 403 且标记藏在序列化字符串里 → 等上游点名秒数后原号重开，并把这段时间写成凭证短冷却（`cooling_kind=queue`），并发请求在等待期内不会反复选中它；「每日计费次数用尽」（403 `code 110`）→ 额度类，冷却到次日 04:00，不硬禁用。
 
 ### CodeArts（`codearts`）
 
@@ -276,7 +276,7 @@ MiniMax Code 桌面端的 OAuth 档（PROPOSAL §8.4）。**与「M Plan 订阅 
 - **聊天**：`{region host}/mavis/api/v1/llm/v1/messages`，标准 Anthropic Messages （复用 `provider/generic/protocol.py` 的载荷翻译与 SSE 解析）。头族伪装官方桌面端（`X-Mavis-*` / `MiniMaxAgent` UA）。`M3.1-Flash` / `M4` 是 `forced_on` 模型，上游拒绝 `thinking.type=disabled`；请求没显式带 `thinking` 时自动补 `{"type": "adaptive"}`（否则会被当成关闭思考回 400）。
 - **模型**：先读上游公开目录 `{region host}/mavis/api/v1/models?region=&buildEnv=prod` （桌面端同款，按 `model_order` / `whitelist` 过滤 `enabled:false`），再按当前凭证的 `get_membership_info.model_display.access_state` 只保留 `available`—— 免费档的 `M4` 标 `upgrade`，展示出来也只会 402。目录/会员接口失败才回落内置静态表；`MINIMAX_CODE_MODELS` 可整体覆盖，格式 `id:名称:上下文:输出` （名称与两个数字可省略）。免费积分实际只能打 `M3.1-Flash`，`M4` / `M3` 需要 M Plan 或购买积分。
 - **额度**：四级兜底。① 现行路径 `token_plan_credit`（OAuth）取 `sk-cp-` 计划 key，再读 `{open-platform}/v1/token_plan/remains`（M Plan 的 5h/周窗口）；② 旧 `coding_plan/remains`（OAuth + `X-Group-Id`）；③ **积分账本** `{matrix}/minimax-cloud/api/v1/credit/details`——免费账号的唯一真实余额，逐笔给 `granted_amount` / `remaining_amount` / `expire_at_ms`，因此还能生成 **到期阶梯**（调度优先花快过期的积分）；④ 汇总 `get_membership_info.op_credit_summary.total_remaining_amount` 兜底（`token_plan_credit` 的 `total_credits` 对免费号恒为 0，不能拿它判余额）。 M Plan 窗口响应是 `model_remains[]` 的**百分比**口径（`current_interval_*` 5 小时窗、`current_weekly_*` 周窗；兼容老协议的 `*_used_percent` 字符串与 `usage_count` 剩余量），取最紧的窗口当整体额度；全部来源都失败才返回**未知** （`probe_failed`），绝不返回「已耗尽」。
-- **签到**：`signin/status` / `signin/claim`（主机 `agent.minimaxi.com`）。query 里的 `user_id` **必须是数字 `realUserID`**（官方 `resolveAuth` 以它为签到前提）—— 传短 `userID` 或空串时上游仍回 200，但发放会落到别的口径，表现正是「签到成功、积分账本里没有这笔」。响应缺 `data` 或缺 `claim_result` 都视为协议违规而非「已签到」——否则任务会按成功封账到当天，用户当天再也签不了。**刷新**：refresh_token 一次性轮转 → 整份写回。
+- **签到**：`signin/status` / `signin/claim`（主机 `agent.minimaxi.com`）。query 里的 `user_id` **必须是数字 `realUserID`**（官方 `resolveAuth` 以它为签到前提）—— 传短 `userID` 或空串时上游仍回 200，但发放会落到别的口径，表现正是「签到成功、积分账本里没有这笔」。签到/积分请求必须使用**桌面端浏览器 UA**（`MiniMaxAgent Mozilla/5.0 … MiniMax/3.1.27 …` + `X-Mavis-Desktop-Channel: desktop`，`desktop_version=3.1.27`）：2026-12-17 起网关按 UA 把脚本请求降级为「合成成功」回执，积分不入账。响应缺 `data` 或缺 `claim_result` 都视为协议违规；`claim_result=1/2` 后还要复核 `credit/details` 是否有**北京时间今天**的签到发放，没有则按失败处理，不封账到当天。**刷新**：refresh_token 一次性轮转 → 整份写回。
 - **错误分类**：401/403 → `DEAD`；402 → `CREDIT`，但账号**还有积分**时会降级为模型级 `BLOCKED`——免费号请求 M4 回 402 时 M3.1-Flash 同一时刻可用，按账号级冷却会把整个号锁到次日 04:00；400/404/422 → `INVALID`；429 → `SOFT`；5xx → `OTHER`；业务码 `1000048` → 需重新登录。**ToS 灰区**：复用桌面端 OAuth 并伪装官方头族，官方 FAQ 只说「可多工具同时使用、额度共享」，未明确允许第三方中转，见 `provider/tos.py`。
 
 ### 通用上游（`generic`，可选）
@@ -500,7 +500,7 @@ curl -X POST http://127.0.0.1:8000/v1/fetch \
   - `scripts/cleanup_invalid_stats.py`：保守判定，只删「本上游对该模型从无成功、另一上游有成功」的 `invalid_request` 组；确认参数 `--apply`。
   - `scripts/purge_failure_stats.py`：按 `--provider` / `--error-type` / `--days` 显式条件删；`--all` 无条件删全部失败明细，最危险，必须 `--apply --yes` 同时确认。`--days` 切点整点向上对齐；明细已不全的小时跳过重算、汇总保持原值并打 warning 说明跳过原因。**`content_rejected` 是内容拒绝的逐行申诉凭证**（真实归因在 `access_freezes`）：**凡本次删除实际覆盖到它**（判定看预览分组里是否出现该 `error_type`，所以 `--provider` / `--days` 命中同样算）都在 stderr 打印警示行，`--apply` 还额外要求 `--yes`，未给则退出码 2、一条不删；显式 `--error-type content_rejected` 缺 `--yes` 在打开数据库前就拒绝。删完也说明 `access_freezes` 计数仍保留（与 `cleanup_invalid_stats.py` 对该类数据的保护口径对齐）。
   - `scripts/cleanup_orphan_dim.py`：只清 `usage_hourly_dim` 里的孤儿失败分组，不动明细；**一次性历史修复工具**——`scripts/_common.sync_hourly` 已在每次删明细时清同一区间的孤儿，日常无需运行。确认参数 `--apply`。
-  - `scripts/cleanup_stale_blocked.py`（**第四个清理脚本**）：真删的是 **`credential_model_cooldowns`** 里 `reason='blocked'` 且「该渠道的模型目录（`data/model_catalog.json`）里没有这个模型」的行（那种行是请求扇出留下的噪声：该渠道本来就没有这个模型，缓存拦不到任何东西）。它不碰 `usage_events`、不改汇总。默认只预览，确认参数 `--apply`（先备份再删除，备份失败不删且非 0 退出）；取证只看 `credential_model_cooldowns`，四态与退出码和其余三个一致，无目录快照=无判据，按「无数据·无法判定」处理。
+  - `scripts/cleanup_stale_blocked.py`（**第四个清理脚本**）：真删的是 **`credential_model_cooldowns`** 里 `reason='blocked'` 且「该渠道的模型目录（`data/model_catalog.json`）里没有这个模型」的行（那种行是请求扇出留下的噪声：该渠道本来就没有这个模型，缓存拦不到任何东西）。它不碰 `usage_events`、不改汇总。默认只预览，确认参数 `--apply`（先备份再删除，备份失败不删且非 0 退出）；取证只看 `credential_model_cooldowns`，四态与退出码和其余三个一致，无目录快照=无判据，按「无数据·无法判定」处理。预览/执行时还会额外列出「仍在生效、非 `blocked` 的模型冷却」（额度探测 / 限流产生，本脚本按设计不清理，删除会让调度器重撞同一批失败），供运维判断 cooldown 是否反复触发——反复出现时人工确认对应凭证的额度探测失败原因（COD-343）。
   - 四个脚本默认**只预览、不写库**，确认后再加 `--apply`（写库前备份；`purge_failure_stats.py --all` 另需 `--yes`，`cleanup_stale_blocked.py --all` 只删「目录里有」的负缓存、无 `--yes`）。删除不可逆：失败明细没了，救援数（`failures − rescued`）一并丢失，该小时的 `requests` 会下降、成功率会「变好」——这是删数据的必然结果。`--apply` 会与删除同事务写一条审计（动作 `stats.purge_failure` / `stats.cleanup_invalid` / `stats.cleanup_orphan_dim` / `stats.cleanup_stale_blocked`，`actor` 记 `system:script:<脚本名>`，`detail` 含基础八键 `filter` / `deleted` / `now` / `backup` / `db` / `groups` / `range` / `script`，`purge_failure_stats.py` 另有可选键 `skipped_hours`（ISO8601 UTC 小时串，无跳过为 `[]`；回答「哪些小时的汇总没跟着明细一起变」），其中 `db` 与 `backup` 都是绝对路径且同目录、`groups` 记命中分组与各分组删除数、`range` 记筛选下界与命中时间范围、`script` 记脚本名）——「删的是哪个库、删了什么、按什么条件、备份是哪份」直接查 `audit_events` 即可回答（`select action, detail from audit_events where action like 'stats.%'`），回滚仍靠那条备份（路径就在 `detail.backup` 里）。
 ### 积分与签到记录
 
@@ -586,6 +586,22 @@ uv run python scripts/purge_failure_stats.py --db <快照副本> --provider qode
 | 有待清理行 | `matches` | 4 | 有数据且有待删行（预览与 `--apply` 均如此） |
 
 `matches` 用独立退出码而非 0：巡检脚本照旧 `set -e` 就能把「有待清理行」当成需要人工确认的状态，同时不会和空库的 3 混起来；`invalid_arg` 用 2（与 argparse 用法错误同码），让「参数打错」与「确实没有脏数据」按退出码即可分辨。空库与无匹配路径一律不写 `audit_events`。
+
+**生产库巡检快照（Docker named volume，COD-342）**：仓库内 `data/coding2api.sqlite3` 是开发基线（三张用量表 0 行、仅 `log_events`），据它预览只会得到 `empty_dataset`（COD-292），**禁止直接用仓库 `data/` 空库做巡检预览**。生产库在运行容器 `coding2api-coding2api-1` 的 named volume `coding2api_coding2api-data`（容器内 `/app/data/coding2api.sqlite3`）。巡检固定走「容器内一致性快照 → 拉到宿主机临时副本 → `mode=ro` 只读预览 → 用完删除」：
+```bash
+# 1. 容器内 VACUUM INTO 生成一致性快照（WAL 下别直接 docker cp 主库，会丢未 checkpoint 事务）
+docker exec coding2api-coding2api-1 python scripts/backup_db.py --keep 7
+# 2. 把最新快照拉到宿主机（巡检临时副本 + 定期备份留到宿主机目录）
+mkdir -p data/tmp data/backups
+SNAP=$(docker exec coding2api-coding2api-1 sh -c 'ls -t /app/data/backups/coding2api-*.sqlite3 | head -1')
+docker cp "coding2api-coding2api-1:$SNAP" data/tmp/prod-snapshot.sqlite3   # 巡检临时副本
+docker cp "coding2api-coding2api-1:$SNAP" data/backups/                     # 定期备份留到宿主机目录
+# 3. 只读预览（mode=ro，不写库、不迁移、不碰 docker 卷）
+uv run python scripts/purge_failure_stats.py --db data/tmp/prod-snapshot.sqlite3 --all
+# 4. 用完删除临时副本（data/tmp/ 不入库；绝不覆盖仓库内 data/coding2api.sqlite3）
+rm -f data/tmp/prod-snapshot.sqlite3
+```
+生产库各表基线参考：`usage_events≈205446`、`usage_hourly=3552`、`usage_hourly_dim=6671`、`alert_events≈743`、`audit_events≈362`；预览得到的是这些非空结果而非 `empty_dataset` 才说明取到的是生产数据。临时副本只读打开、用完即删，不写 docker 卷内生产库、不触发迁移，生产容器 `coding2api-coding2api-1` 保持运行。
 
 恢复（**先停服**）：
 ```bash
