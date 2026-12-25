@@ -135,6 +135,32 @@ def test_classify_status_maps_each_branch():
     assert zen_events.classify_status(500) is ErrKind.OTHER
     assert zen_events.classify_status(426) is ErrKind.OTHER
 
+def test_classify_status_context_overflow_is_context():
+    """Zen 把上下文超限塞进 400 invalid_request_error：必须归 CONTEXT 而不是
+    INVALID（归 INVALID 会把「该精简上下文」读成「参数写错」）。"""
+    body = (
+        b'{"error":{"message":"Your request resulted in more tokens than '
+        b'this model\'s maximum context length allows.",'
+        b'"type":"invalid_request_error","code":"context_length_exceeded"}}'
+    )
+    assert zen_events.classify_status(400, body) is ErrKind.CONTEXT
+    assert zen_events.classify_status(422, b"maximum context length") is ErrKind.CONTEXT
+    # 普通 400 仍归 INVALID（不误伤模型名/参数错误）。
+    assert zen_events.classify_status(400, b'{"error":{"code":"bad_model"}}') is ErrKind.INVALID
+
+
+def test_parse_frame_error_envelope_context_overflow_is_context():
+    """流内 error 帧的 context_length_exceeded（字符串码）也归 CONTEXT。"""
+    event = zen_events.parse_frame(frame({"error": {
+        "code": "context_length_exceeded",
+        "message": "Your request resulted in more tokens than maximum"}}))
+    assert event is not None and event.error_kind is ErrKind.CONTEXT
+    event2 = zen_events.parse_frame(frame({"error": {
+        "code": "invalid_request_error",
+        "message": "maximum context length exceeded"}}))
+    assert event2 is not None and event2.error_kind is ErrKind.CONTEXT
+
+
 def test_classify_error_code_maps_each_branch():
     assert zen_events.classify_error_code(401) is ErrKind.INVALID
     assert zen_events.classify_error_code(429) is ErrKind.SOFT

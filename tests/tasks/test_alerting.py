@@ -373,3 +373,15 @@ def test_evaluate_credit_expiring_window_boundary_and_disabled():
     assert _no_alerts(credit_expiries=rows, now=now) == []
     assert _no_alerts(credit_expiries=None,
                       credit_expiry_window_seconds=3600, now=now) == []
+
+def test_evaluate_restricted_credentials_warns():
+    """账号被上游风控限制：按凭证告警，避免「冷却到期→再撞」无人可见。"""
+    alerts = _no_alerts(restricted_credentials=[{
+        "credential_id": "cred_a", "nickname": "主账号", "provider": "raccoon",
+        "cooling_until": 1700000000, "err_count": 2}])
+    assert len(alerts) == 1
+    alert = alerts[0]
+    assert alert.rule == "credential_restricted"
+    assert alert.severity == SEVERITY_WARNING
+    assert alert.scope == "cred_a" and "主账号" in alert.message
+    assert alert.detail["cooling_until"] == 1700000000

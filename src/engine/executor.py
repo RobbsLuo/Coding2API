@@ -113,6 +113,13 @@ RESTRICTED_PROVIDER_PAUSE_SECONDS = 24 * 3600
 RESTRICTED_PROVIDER_PAUSE_BY_PROVIDER: dict[str, int] = {
     "raccoon": 3600,
 }
+# 端点级限流（TRAE `llm_utils_chat` 的 4011 / 403 `access_rejected`）的
+# **按端点背压**：命中一次后该渠道在进程内暂停调度，期间不再把新请求送上去
+# 撞同一条拒绝。只跳过、不冷却凭证（换号/重登对通路级拒绝无效），也不做
+# 全局降并发；连续命中在同一窗口内翻倍，封顶 5 分钟。重启即清空——它只是
+# 「别把一次上游拒绝复制成 N 次」的加速器，不是凭证健康状态。
+ENDPOINT_BACKOFF_SECONDS = 60
+ENDPOINT_BACKOFF_MAX_SECONDS = 300
 # DEAD 现场复探额度的节流窗口（秒）：重负载下同一凭证会**同时**收到多个 401
 # （正是积分被烧光的场景），不去重就会对同一账号并发打 N 次订阅接口。
 # 只影响「复探失败 / 复探仍是正数」两种情形（结论都是 DEAD，去重安全）：
@@ -735,6 +742,10 @@ class Executor:
         # 否则单一租户/单一凭证的两个请求就能把整渠道暂停 24h。只在进程内，
         # 重启丢失无所谓——它只是「别让剩余号继续撞」的加速器。
         self._restricted_hits: dict[str, tuple[int, set[str]]] = {}
+        # provider → (暂停截止, 连续命中次数)：端点级限流的进程内背压，见
+        # `ENDPOINT_BACKOFF_SECONDS`。与 `_restricted_hits` 一样只做加速器，
+        # 不写凭证冷却（`note_error` 对 ENDPOINT 仍是零动作）。
+        self._endpoint_blocked: dict[str, tuple[int, int]] = {}
         # 半开探测：`_select` 选中后、`_lease` 登记前暂存 key（同一事件循环
         # 内同步传递，不会有并发交错）；`_probe_leases` 是请求存活期间的
         # 探测位（按凭证分组，先进后出释放）。
@@ -3669,9 +3680,14 @@ class Executor:
         guard = self._deps.limits
         inflight = self._deps.inflight
         scope = self._scope() if scope is None else scope
+        endpoint_blocked = {
+            provider for provider, (until, _hits) in self._endpoint_blocked.items()
+            if until > now
+        }
         selected = [
             c for c in candidates
-            if c.is_selectable(now, self._model_scope(c.provider, target.model))
+            if c.provider not in endpoint_blocked
+            and c.is_selectable(now, self._model_scope(c.provider, target.model))
             and not scope.penalized(c.credential_id,
                                     self._model_scope(c.provider, target.model), now)
             and (guard is None or not guard.blocked(c, target.model))
@@ -3923,8 +3939,15 @@ class Executor:
         （同池零消耗的冷号同样被拒，见 issue #205），同渠道每个号都会回同一条，
         逐个换号只会把一次上游拒绝复制成 N 次尝试、并把整池写进冷却。
         """
-        logger.warning("上游 %s 端点限流（凭证 %s 跳过该渠道，不罚号）: %s",
-                       provider_id, credential_id, _restricted_summary(error))
+        now = int(time.time())
+        previous_until, hits = self._endpoint_blocked.get(provider_id, (0, 0))
+        hits = hits + 1 if previous_until > now else 1
+        duration = min(ENDPOINT_BACKOFF_SECONDS * (2 ** min(hits - 1, 5)),
+                       ENDPOINT_BACKOFF_MAX_SECONDS)
+        self._endpoint_blocked[provider_id] = (now + duration, hits)
+        logger.warning(
+            "上游 %s 端点限流（凭证 %s 跳过该渠道，不罚号，%ds 内不再调度）: %s",
+            provider_id, credential_id, duration, _restricted_summary(error))
         self._skip_provider(provider_id, tried)
 
     def _disabled_reason(self, provider_id: str, error: Exception | None) -> str:

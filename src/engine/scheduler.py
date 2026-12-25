@@ -369,6 +369,9 @@ class ErrorOutcome:
     # 其余本地冷却（清除）。空串 = 本次不写该列。
     cooling_kind: str = ""
     err_count: int = 0
+    # 凭证健康度降级（None = 本次不改）：账号级 RESTRICTED 置 0，让调度排序
+    # 把它排到同档最后；额度探测写回时会恢复真实比值，不是永久禁用。
+    health: int | None = None
     # 模型级条目：model → ModelCooldown（仅 MODEL/BLOCKED 产生），
     # 由调用方按该映射写库；账号级冷却出现时这里恒为空（互斥）
     model_cooldowns: Mapping[str, ModelCooldown] | None = None
@@ -620,11 +623,13 @@ class Scheduler:
                 return ErrorOutcome(
                     cooling_until=until,
                     cooling_kind=kind.value,
+                    health=0,
                     err_count=candidate.err_count)
             return ErrorOutcome(
                 cooling_until=self._cooling_until(
                     candidate, kind, now, retry_at, duration, None),
                 cooling_kind=kind.value,
+                health=0,
                 err_count=level + 1)
         if kind is ErrKind.CREDIT:
             # 「账号还有余额却收到 402」只可能是这个模型单独不够（要购买 /

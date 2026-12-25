@@ -2335,3 +2335,59 @@ async def test_stream_empty_output_retry_does_not_duplicate_done(repo):
     assert body.count(b"data: [DONE]") == 1
     # 收尾帧也只应出现一次
     assert body.count(b'"finish_reason": "stop"') == 1
+
+async def test_endpoint_backpressure_skips_provider_until_cooldown_expires(repo):
+    """TRAE 端点限流后按端点背压：窗口内后续请求不再打该渠道，不罚号。"""
+    from src.compat.openai.request import parse_chat_request
+    from src.engine.executor import ENDPOINT_BACKOFF_MAX_SECONDS, Executor, ExecutorDeps
+    from src.engine.scheduler import Scheduler
+
+    credentials, _db = repo
+    credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    collector = RecordingCollector()
+    limited = Event(kind=EventKind.ERROR, error_kind=ErrKind.ENDPOINT,
+                    error_code=4011, error_message="rate limit")
+
+    class Inband:
+        id = "trae"
+        calls = 0
+
+        async def stream_chat(self, _data, _payload, _model):
+            Inband.calls += 1
+            yield limited
+
+    executor = Executor(ExecutorDeps(
+        providers={"trae": Inband()}, credentials=credentials,
+        scheduler=Scheduler(), default_model="glm-5.2", stats=collector))
+    request = parse_chat_request({"messages": [{"role": "user", "content": "hi"}]})
+
+    with pytest.raises(NoHealthyCredential):
+        await executor.complete(request)
+    assert Inband.calls == 1
+    while (await_until := executor._endpoint_blocked["trae"][0]) > int(time.time()):
+        break
+    assert await_until > int(time.time())
+
+    # 背压窗口内：直接判无可用，不把同一条拒绝再复制一次
+    with pytest.raises(NoHealthyCredential):
+        await executor.complete(parse_chat_request(
+            {"messages": [{"role": "user", "content": "hi"}]}))
+    assert Inband.calls == 1
+    # 未冷却凭证：只跳过渠道，不写账号冷却
+    assert [c.cooling_until for c in credentials.candidates()] == [None]
+
+    # 连续命中翻倍（直接调处置入口覆盖命中链分支），并封顶 5 分钟
+    executor._endpoint_blocked.clear()
+    for _ in range(10):
+        executor._handle_endpoint(provider_id="trae", credential_id="c",
+                                  error=RuntimeError("x"), tried=set())
+    _until, hits = executor._endpoint_blocked["trae"]
+    assert hits == 10
+    assert _until - int(time.time()) <= ENDPOINT_BACKOFF_MAX_SECONDS + 2
+
+    # 窗口过期后允许重新尝试（再撞一次说明确实回到调度了）
+    executor._endpoint_blocked["trae"] = (int(time.time()) - 1, hits)
+    with pytest.raises(NoHealthyCredential):
+        await executor.complete(parse_chat_request(
+            {"messages": [{"role": "user", "content": "hi"}]}))
+    assert Inband.calls == 2

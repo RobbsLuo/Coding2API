@@ -41,20 +41,43 @@ def parse_all_events(frame: SSEFrame) -> list[Event]:
     return openai_events(frame, "Zen", error_event=_error_event, usage=_usage)
 
 
+# 上下文超限的正文/错误码证据。Zen 上游把「请求 token 超过模型窗口」也回
+# HTTP 400 `invalid_request_error`（实测 2026-12-04~25，admin Key 打
+# deepseek-v4.1-flash 全部是这个），带 `code: context_length_exceeded` / 文案
+# `more tokens than this model's maximum context length allows`。归 INVALID 会
+# 让归因面板把「该精简上下文」读成「客户端参数写错」，并按 INVALID 跳过整个
+# 上游——所以单独识别成 CONTEXT（与 CodeBuddy 11115 同一口径）。
+_CONTEXT_OVERFLOW_MARKS: tuple[str, ...] = (
+    "context_length_exceeded",
+    "maximum context length",
+    "resulted in more tokens than",
+)
+
+
+def _is_context_overflow(text: str) -> bool:
+    """错误码/正文是否表示「输入 token 超出模型上下文窗口」。"""
+    lowered = text.lower()
+    return any(mark in lowered for mark in _CONTEXT_OVERFLOW_MARKS)
+
+
 def _error_event(error: dict[str, Any]) -> Event:
     """流内错误信封（OpenAI 兼容网关可能返回 `{"error": {...}}`）。
 
     `error.code` 可能是 int 也可能是字符串（如 `invalid_request_error`）；
-    只有 int 才进 error_code，其余按消息分类。
+    只有 int 才进 error_code，其余按消息分类。上下文超限要单独归 CONTEXT：
+    上游把 `context_length_exceeded` 也塞进 `invalid_request_error` 信封。
     """
     raw_code = error.get("code")
     code = raw_code if isinstance(raw_code, int) and not isinstance(raw_code, bool) else None
     message = error.get("message")
+    kind = classify_error_code(code)
+    if _is_context_overflow(f"{raw_code or ''} {message or ''}"):
+        kind = ErrKind.CONTEXT
     return Event(
         kind=EventKind.ERROR,
         error_code=code,
         error_message=str(message) if message is not None else "",
-        error_kind=classify_error_code(code),
+        error_kind=kind,
     )
 
 
@@ -107,6 +130,9 @@ def classify_status(status: int, body: bytes = b"") -> ErrKind:
     if status == 429:
         return ErrKind.SOFT
     if status in (400, 404, 422):
+        # 上下文超限同样走 400，识别出来归 CONTEXT（换号无用，需精简上下文）。
+        if _is_context_overflow(body.decode("utf-8", "ignore")):
+            return ErrKind.CONTEXT
         return ErrKind.INVALID
     if status == 403:
         return ErrKind.REQUEST

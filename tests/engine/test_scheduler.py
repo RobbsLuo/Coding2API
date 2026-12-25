@@ -979,3 +979,8 @@ def test_select_cost_default_off_is_byte_identical():
             cand("c", health=90, quota_remaining=9.0)]
     assert Scheduler().select(pool, set(), NOW) == "c"
     assert Scheduler().select(pool, set(), NOW, cost_ranks=None) == "c"
+
+def test_note_error_restricted_degrades_health():
+    """RESTRICTED 是凭证级不可用：冷却同时把 health 降到 0（不是禁用）。"""
+    out = Scheduler().note_error(cand(), ErrKind.RESTRICTED, NOW)
+    assert out.health == 0 and not out.disabled

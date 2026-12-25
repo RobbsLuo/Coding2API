@@ -1,0 +1,97 @@
+"""scripts/failure_baseline.py 的分组、窗口与点名基线合计测试（只读）。"""
+
+from __future__ import annotations
+
+import sqlite3
+
+from src.db.conn import Database
+from src.db.migrate import apply_schema
+from tests.helpers.paths import load_script
+
+BASELINE = load_script("failure_baseline")
+
+
+def _seed(path) -> None:
+    """三条点名基线各跨多个 model/user，复现 302 / 184 / 68 的合计口径。"""
+    database = Database(path)
+    apply_schema(database.connect())
+    conn = database.connect()
+    ts = 1_700_000_000
+
+    def add(provider: str, error_type: str, user: str, model: str, n: int) -> None:
+        for i in range(n):
+            conn.execute(
+                "INSERT INTO usage_events (id, ts, username, provider, model, ok, error_type)"
+                " VALUES (?, ?, ?, ?, ?, 0, ?)",
+                (f"{provider}-{error_type}-{user}-{model}-{i}", ts + i, user, provider,
+                 model, error_type),
+            )
+
+    add("zen", "invalid_request", "admin", "glm-4", 2)
+    add("zen", "invalid_request", "admin", "glm-5", 300)
+    add("raccoon", "account_restricted", "admin", "m1", 84)
+    add("raccoon", "account_restricted", "bob", "m2", 100)
+    add("trae", "endpoint_rate_limited", "bob", "m1", 60)
+    add("trae", "endpoint_rate_limited", "bob", "m2", 8)
+    # 成功行与非点名错误不得计入
+    conn.execute(
+        "INSERT INTO usage_events (id, ts, username, provider, model, ok, error_type)"
+        " VALUES (?, ?, ?, ?, ?, 1, NULL)",
+        ("ok-row", ts, "admin", "zen", "glm-4"),
+    )
+    add("qoder", "invalid_request", "admin", "m1", 5)
+    conn.commit()
+    database.close()
+
+
+def test_named_baselines_sum_across_models_and_users(tmp_path, capsys):
+    """点名基线按 (provider, error_type) 合计，不因跨 model/user 或 Top N 截断。"""
+    path = tmp_path / "base.sqlite3"
+    _seed(path)
+    rc = BASELINE.main([
+        "--db", str(path), "--since", "2023-11-01 00:00:00",
+        "--until", "2023-12-01 00:00:00", "--top", "1",
+    ])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "zen" in out and "302" in out
+    assert "184" in out
+    assert "68" in out
+    # 非点名错误不进入基线核对
+    tail = out.split("点名基线核对", 1)[1]
+    assert "qoder" not in tail
+
+
+def test_missing_db_and_empty_window(tmp_path, capsys):
+    """库不存在返回 2；窗口内无失败时基线打印 0 且不带时间范围。"""
+    assert BASELINE.main(["--db", str(tmp_path / "nope.sqlite3")]) == 2
+    assert "库不存在" in capsys.readouterr().err
+
+    path = tmp_path / "empty.sqlite3"
+    _seed(path)
+    rc = BASELINE.main([
+        "--db", str(path), "--since", "2020-01-01 00:00:00",
+        "--until", "2020-01-02 00:00:00",
+    ])
+    assert rc == 0
+    out = capsys.readouterr().out
+    tail = out.split("点名基线核对", 1)[1]
+    assert tail.count("0") >= 3
+
+
+def test_last_hours_anchor_and_read_only(tmp_path, capsys):
+    """--last-hours 以库内最新明细为锚点，且脚本以只读模式打开库。"""
+    path = tmp_path / "anchor.sqlite3"
+    _seed(path)
+    # 只读打开时无法写入：脚本跑完库仍不含额外行
+    conn = sqlite3.connect(path)
+    before = conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0]
+    conn.close()
+
+    rc = BASELINE.main(["--db", str(path), "--last-hours", "24"])
+    assert rc == 0
+    assert "点名基线核对" in capsys.readouterr().out
+    conn = sqlite3.connect(path)
+    after = conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0]
+    conn.close()
+    assert after == before
