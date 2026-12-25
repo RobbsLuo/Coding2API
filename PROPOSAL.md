@@ -26,7 +26,7 @@
 | `codebuddy` | `POST /v2/chat/completions`，**仅流式**；设备码认证 | `11140` 账号级风控（换号/重登无效）；`6004` / `14003` 模型级；`11102` / `11158` / `14401` 负缓存；`11129` schema 拒收；`11115` 上下文超限；`11134` 供应商过载 → QUEUE；`14018` / `1005` 额度耗尽；`11101` + `unsupported content type` 首遇即 INVALID（跳过该上游、不冷却、不换号）；出站 CLI 版本 `CODEBUDDY_CLI_VERSION`（默认 2.190.0，可回退 2.107.0） |
 | `codebuddy_intl` | 同协议、独立账号体系 | 首条必须 system（否则 `400/11128`）；出站指纹对齐官方 CLI（`CODEBUDDY_INTL_CLI_VERSION`，默认 2.190.0）；签到已启用（上游 5.12.5 实测 `active=true` / `credit=25`，2026-12-17 复核），成长中心仍关闭 |
 | `trae` | `POST /api/agent/v3/llm_utils_chat`，仅流式 | 签到须回查积分到账；`1005` / `4008` → CREDIT；`4001` 参数 / 模型不可用；`4011` 端点级限流（整条通路对调用方限流，零账号惩罚、跳过该渠道）；两键 `max_tokens` 都不生效 |
-| `qoder` | 私有 COSY 签名 + 信封 SSE | 保活帧 `body:"null"` 必须跳过；节点故障包成 400 → MODEL；401 一律 DEAD、403 多数 SOFT |
+| `qoder` | 私有 COSY 签名 + 信封 SSE | 保活帧 `body:"null"` 必须跳过；节点故障包成 400 → MODEL；401 一律 DEAD、403 多数 SOFT；排队信号写凭证短冷却（`cooling_kind=queue`） |
 | `codearts` | `SDK-HMAC-SHA256` + DPoP | refresh_token 一次性且与 `client_id` + 私钥绑定；并发 3 会话（`TM.00001041`）；`001001020` 非多模态 → CAPABILITY；`TM.000010051` 无模型权限 → (账号,模型) 负缓存；`81011` 内容安全拒答 → `content_rejected`（不冷却、不重试）；图片 base64 累计 >9.5 MiB 本地 400；额度＝积分 |
 | `officeace` | 聊天 Basic 不过期 / 控制面 V11+SDK 双签名约 2h | 限流走伪 200；`81004` / `81009` 模型级；`max_tokens` 需改写 |
 | `raccoon` | 标准 OpenAI + 网页会话 JWT | 未知模型静默回落默认 → 双层校验；`429 user_model_rate_limited` → CONCURRENCY；`200108` / `200109` 账号级风控 → RESTRICTED（换号换模型无效）；缺 `x-client-device-id` 回 `100002 params_invalid_error`、会话不可信回 `400 200811 device_bind_required`；聊天不带设备头会被判「非官方客户端」风控；Kimi-K3（规范化分段匹配，子串不误伤）采样约束：`top_p`→0.95、`presence_penalty` / `frequency_penalty`→0，仅显式提供时改写 |
@@ -260,7 +260,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 - **协议**：标准 Anthropic Messages，载荷翻译与 SSE 解析直接复用 `provider/generic/protocol.py`，不另写状态机；私有部分只有五族主机（聊天 / OAuth / matrix / open-platform / 签到）与 `X-Mavis-*` 头族。
 - **登录轨**：设备码 + PKCE 走现有 `poll` 轨；两个上游怪癖已处理——无 `device_code` 时轮询参数换 `user_code`、`interval` 是毫秒。
 - **额度**：三级兜底——`token_plan_credit` 取计划 key → `/v1/token_plan/remains`；旧 `coding_plan/remains`（个人 workspace → `op_group_id`）；免费账号用积分余额。响应是 `model_remains[]` 的百分比口径；全部失败才返回**未知**而非「已耗尽」。
-- **签到**：`signin/status|claim`；响应缺 `data` 判协议违规而非「已签到」，避免任务按成功封账到当天。
+- **签到**：`signin/status|claim`；必须使用桌面端浏览器 UA + `X-Mavis-Desktop-Channel`（2026-12-17 起网关按 UA 给脚本回合成成功、积分不入账）；响应缺 `data` 判协议违规而非「已签到」，`claim_result=1/2` 后还要用 `credit/details` 复核北京时间今天的签到入账，没有则按失败处理，避免任务按成功封账到当天。
 - **风险**：ToS 记 `gray`（`provider/tos.py`）。模型表优先读上游公开 `/mavis/api/v1/models`，失败回落静态内置 + `MINIMAX_CODE_MODELS` 覆盖；免费积分实际只能打 `M3.1-Flash`。
 
 ### 8.5 本轮明确不接

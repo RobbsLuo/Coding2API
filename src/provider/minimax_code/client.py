@@ -39,8 +39,10 @@ import hashlib
 import sys
 import time
 from collections.abc import AsyncIterator
+from datetime import datetime
 from typing import Any
 from urllib.parse import quote, urlencode
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -120,12 +122,31 @@ OAUTH_CLIENT_ID = "mcode-public"
 OAUTH_SCOPE = "agent.default"
 OAUTH_AUDIENCE = "agent-backend"
 
-#: 桌面端 UA：聊天与只读接口都用它（官方 `MANAGED_PROVIDER_USER_AGENT`）。
+#: 聊天头族的 UA（官方 `MANAGED_PROVIDER_USER_AGENT`）。
 USER_AGENT = "MiniMaxAgent"
 
+#: 签到 / 积分云端接口的**桌面端浏览器 UA**。
+#: 2026-12-17 起网关按 UA 区分「真客户端」和「脚本」：非浏览器 UA 的
+#: `signin/claim` 只回合成成功回执（HTTP 200 + claim_result/points），积分
+#: 不会进 `credit/details` 账本。官方桌面端 3.1.27 的 UA 形如
+#: `MiniMaxAgent Mozilla/5.0 … MiniMax/3.1.27 Chrome/…`（issue #364）。
+DESKTOP_USER_AGENT_WINDOWS = (
+    "MiniMaxAgent Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) MiniMax/3.1.27 "
+    "Chrome/148.0.7778.280 Safari/537.36"
+)
+DESKTOP_USER_AGENT_MAC = (
+    "MiniMaxAgent Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) MiniMax/3.1.27 "
+    "Chrome/148.0.7778.280 Safari/537.36"
+)
+
 #: gateway query 里的 `desktop_version`（上游取桌面端 `appVersion`）。
-#: 只参与归因、不参与鉴权；与 `version_code=22201` 同一代客户端。
-DESKTOP_VERSION = "2.2.1"
+#: 与 UA 的 `MiniMax/3.1.27` 对齐；`version_code=22201` 是协议版本。
+DESKTOP_VERSION = "3.1.27"
+
+#: 签到按北京时间算「今天」（与 `tasks/checkin` 同一口径）。
+_CN_TZ = ZoneInfo("Asia/Shanghai")
 
 #: 客户端归属头里的两段字面量（官方 `public-gateway.ts` 自称 wire-protocol
 #: 常量，非凭证）。改动需要上游协同发布，故原样保留。
@@ -213,6 +234,12 @@ def _os_name() -> str:
     if sys.platform == "darwin":
         return "darwin"
     return "linux"
+
+
+def _desktop_user_agent() -> str:
+    """签到 / 积分接口的桌面端浏览器 UA（Windows / macOS 两套）。"""
+    return (DESKTOP_USER_AGENT_WINDOWS if sys.platform.startswith("win")
+            else DESKTOP_USER_AGENT_MAC)
 
 
 def _tail_query(region: str, user_id: str, now_ms: int) -> dict[str, str]:
@@ -615,17 +642,13 @@ class MiniMaxCodeClient(LazyClients):
         """`GET /v1/api/user/info` → realUserID（缺失返回空串）。"""
         return (await self._profile(credential, now_ms)).get("id", "")
 
-    async def _credit_ledger(self, credential: MiniMaxCodeCredential,
-                             now_ms: int) -> Quota | None:
-        """`minimax-cloud/credit/details` → 逐笔积分（含到期）。
+    async def _credit_ledger_payload(self, credential: MiniMaxCodeCredential,
+                                     now_ms: int) -> dict[str, Any] | None:
+        """`minimax-cloud/credit/details` → 原始响应体；失败返回 None。
 
-        这是免费账号**唯一的真实余额来源**：`token_plan_credit` 的
-        `total_credits` 对免费号恒为 0，而 `op_credit_summary` 是汇总（没有
-        到期信息）。本接口按批次返回 `granted_amount` / `remaining_amount` /
-        `expire_at_ms`，直接给出到期阶梯。
-
-        `user_id` 必须传数字 `realUserID`（与签到网关同一个值）；拿不到就传空串
-        （上游对空串也能定位当前账号，实测可行）。失败返回 None 交给上层兜底。
+        形状可能是平铺 `{details,total_count}`，也可能包在 `{data:{…}}` 里
+        （issue #364 的真实响应就是后者）；两种都由 `_quota_from_ledger` /
+        `_has_today_signin_grant` 统一解包。请求头与签到同为桌面端浏览器 UA。
         """
         params: dict[str, Any] = {"page_number": 1, "page_size": 100}
         real_id = credential.real_user_id
@@ -640,7 +663,8 @@ class MiniMaxCodeClient(LazyClients):
                 headers={
                     "Accept": "application/json",
                     "Authorization": f"Bearer {credential.access_token}",
-                    "User-Agent": USER_AGENT,
+                    "User-Agent": _desktop_user_agent(),
+                    "X-Mavis-Desktop-Channel": "desktop",
                 },
             )
             if response.status_code >= 400:
@@ -650,7 +674,22 @@ class MiniMaxCodeClient(LazyClients):
             return None
         if _business_code(body) not in (None, 0):
             return None
-        return _quota_from_ledger(body)
+        return body
+
+    async def _credit_ledger(self, credential: MiniMaxCodeCredential,
+                             now_ms: int) -> Quota | None:
+        """`minimax-cloud/credit/details` → 逐笔积分（含到期）。
+
+        这是免费账号**唯一的真实余额来源**：`token_plan_credit` 的
+        `total_credits` 对免费号恒为 0，而 `op_credit_summary` 是汇总（没有
+        到期信息）。本接口按批次返回 `granted_amount` / `remaining_amount` /
+        `expire_at_ms`，直接给出到期阶梯。
+
+        `user_id` 必须传数字 `realUserID`（与签到网关同一个值）；拿不到就传空串
+        （上游对空串也能定位当前账号，实测可行）。失败返回 None 交给上层兜底。
+        """
+        body = await self._credit_ledger_payload(credential, now_ms)
+        return None if body is None else _quota_from_ledger(body)
 
     async def _membership(self, credential: MiniMaxCodeCredential, user_id: str,
                           now_ms: int) -> dict[str, Any]:
@@ -747,6 +786,24 @@ class MiniMaxCodeClient(LazyClients):
         points = data.get("points")
         credit = float(points) if isinstance(points, (int, float)) and not isinstance(
             points, bool) else None
+        # 2026-12-17 起网关会按 UA 把脚本请求降级成「合成成功回执」：HTTP 200、
+        # claim_result 看起来正常，但积分不进 `credit/details` 账本。只信回执
+        # 会把「签到成功、余额 0」封账到当天，必须用服务端账本复核（issue #364）。
+        ledger = await self._credit_ledger_payload(credential, now_ms)
+        granted_today = _has_today_signin_grant(ledger, now_ms)
+        if granted_today is False:
+            message = ("签到回执成功但积分未入账（请求可能被网关降级）"
+                       if result == _SIGNIN_CLAIMED
+                       else "今日已签回执但账本没有今天的入账（请求可能被网关降级）")
+            return CheckinResult(ok=False, code=result, credit=None,
+                                 already_checked_in=False, message=message,
+                                 status=data or None)
+        if result == _SIGNIN_CLAIMED and granted_today is None:
+            # 账本读不到：不伪报 400 分，仍按成功收口（与第三方实现同口径）。
+            return CheckinResult(ok=True, code=result, credit=None,
+                                 already_checked_in=False,
+                                 message="签到回执成功（积分账本暂不可读，未能复核到账）",
+                                 status=data or None)
         # `Claimed = 1` 才是这次真的发放了积分；`AlreadyClaimed = 2` 只是回执
         # 「今天已领过」。`credit` 在两种情况下都带上游给的 points，但只有
         # `1` 能当成本轮新增额度记账。
@@ -776,13 +833,15 @@ class MiniMaxCodeClient(LazyClients):
         is_get = method == "GET"
         body = "" if is_get else _json_dumps(payload)
         query = _gateway_query(self.region, user_id, now_ms)
+        headers = self._signed_headers(
+            credential, body, _path_with_query(path, query), now_ms,
+            is_get=is_get, user_agent=_desktop_user_agent())
+        headers["X-Mavis-Desktop-Channel"] = "desktop"
         response = await self._short.request(
             method, f"{self.gateway}{path}",
             params=query,
             content=body or None,
-            headers=self._signed_headers(
-                credential, body, _path_with_query(path, query), now_ms,
-                is_get=is_get),
+            headers=headers,
         )
         if response.status_code >= 400:
             raise UpstreamHTTPError(response.status_code,
@@ -795,18 +854,22 @@ class MiniMaxCodeClient(LazyClients):
 
     def _signed_headers(self, credential: MiniMaxCodeCredential, body: str,
                         path_with_query: str, now_ms: int, *,
-                        is_get: bool = False) -> dict[str, str]:
+                        is_get: bool = False,
+                        user_agent: str | None = None) -> dict[str, str]:
         """matrix / gateway 族的签名头。
 
         `is_get` 决定两处上游默认值：GET 的 `yy` 用 `{}`、`x-signature` 用空串
         （官方 `input.body ?? '{}'` 与 `input.body ?? ''`）。GET 我们不发 body，
         若两边都按空串算，`yy` 摘要就会与服务端不一致。
+
+        `user_agent` 只给签到/积分这些 minimax-cloud 接口传桌面端浏览器 UA；
+        matrix 账号接口仍用聊天 UA。
         """
         headers = {
             "Accept": "application/json",
             "Content-Type": "application/json",
             "Authorization": f"Bearer {credential.access_token}",
-            "User-Agent": USER_AGENT,
+            "User-Agent": user_agent or USER_AGENT,
         }
         headers.update(_attribution_headers(
             body, "{}" if is_get else body, now_ms, path_with_query))
@@ -949,10 +1012,12 @@ def _quota_from_ledger(body: dict[str, Any]) -> Quota | None:
 
     没有 `details` 字段（或空列表）都算「账本为空」→ 返回 0 余额而不是未知：
     上游明确回 `total_count: 0` 表示这个账号确实没有积分，与「读取失败」不同。
+    响应可能平铺，也可能包在 `data` 里，两种都要认。
     """
-    details = body.get("details")
+    data = body.get("data") if isinstance(body.get("data"), dict) else body
+    details = data.get("details")
     if details is None:
-        total = _number(body.get("total_count"))
+        total = _number(data.get("total_count"))
         if total is None:
             return None
         return Quota(remaining=0.0, total=0.0, probed_at=int(time.time()))
@@ -986,6 +1051,43 @@ def _quota_from_ledger(body: dict[str, Any]) -> Quota | None:
         remaining=remaining_total, total=remaining_total,
         cycle_end=cycle_end, expiry_ladder=ladder or None,
         packages=packages or None, probed_at=int(time.time()))
+
+
+def _cn_day(ms: float | int) -> Any:
+    """epoch 毫秒 → 北京时间日期（签到按北京时间切日）。"""
+    return datetime.fromtimestamp(float(ms) / 1000, _CN_TZ).date()
+
+
+def _has_today_signin_grant(body: dict[str, Any] | None,
+                            now_ms: int) -> bool | None:
+    """账本里是否有「今天发放的签到积分」；账本读不到返回 None。
+
+    `credit_type=2` 是每日签到发放（1 是其它赠额）；字段缺失时按候选处理，
+    避免上游换字段后把真实入账误判为未到账。返回 False 仅在**账本可读、
+    且没有今天的签到入账**时——这正是网关「合成成功」的可观测特征。
+    """
+    if not isinstance(body, dict):
+        return None
+    data = body.get("data") if isinstance(body.get("data"), dict) else body
+    details = data.get("details")
+    if details is None:
+        return False if _number(data.get("total_count")) is not None else None
+    if not isinstance(details, list):
+        return None
+    today = _cn_day(now_ms)
+    for item in details:
+        if not isinstance(item, dict):
+            continue
+        credit_type = item.get("credit_type")
+        if credit_type is not None and _number(credit_type) != 2:
+            continue
+        granted = _number(item.get("granted_amount"))
+        granted_at = _number(item.get("granted_at_ms"))
+        if granted is None or granted <= 0 or granted_at is None or granted_at <= 0:
+            continue
+        if _cn_day(granted_at) == today:
+            return True
+    return False
 
 
 def _quota_from_membership(body: dict[str, Any]) -> Quota | None:

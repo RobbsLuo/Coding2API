@@ -104,6 +104,27 @@ def _disabled_quota_retry_hints(status: int, body: bytes,
     return hints
 
 
+def _queue_retry_hints(status: int, body: bytes,
+                       hints: dict[str, Any], now: int) -> dict[str, Any]:
+    """HTTP 层排队报文 → 补上 `retryAfterSeconds` 恢复提示。
+
+    流内信封在 `_decode_frame` 里已把排队秒数带进 Event；但排队也可能以
+    HTTP 403 + 同形 body 抛出，`base.retry_hints` 只认 `Retry-After` 头，不解析
+    正文中的排队提示。不补的话 executor 会按兜底 5s 等、并把 SOFT 降级写成
+    60s 常量，丢失上游点名的冷却时长（issue #359）。
+    """
+    if status < 400 or (hints.get("retry_at") is not None
+                        or hints.get("retry_after_seconds") is not None):
+        return hints
+    wait = base.parse_queue_hint(body)
+    if wait is None:
+        return hints
+    return {
+        "retry_at": now + int(wait) if wait > 0 else None,
+        "retry_after_seconds": float(wait),
+    }
+
+
 class UpstreamHTTPError(base.UpstreamHTTPError):
     """Qoder 上游非 2xx；kind() 走 Qoder 的状态码规则（401/403 抖动归 SOFT）。"""
 
@@ -388,11 +409,14 @@ class QoderClient(LazyClients):
                                        headers=headers) as response:
             if response.status_code >= 400:
                 body = await base.read_body_bounded(response)
+                now = self._now()
+                hints = _queue_retry_hints(
+                    response.status_code, body,
+                    base.retry_hints(response.headers), now)
                 raise UpstreamHTTPError(
                     response.status_code, body,
                     **_disabled_quota_retry_hints(
-                        response.status_code, body,
-                        base.retry_hints(response.headers), self._now()))
+                        response.status_code, body, hints, now))
             async for frame in iter_frames(response.aiter_bytes()):
                 for event in self._decode_frame(frame):
                     yield event
