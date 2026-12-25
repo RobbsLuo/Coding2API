@@ -70,7 +70,7 @@ body:
     attributes:
       label: 版本
       description: 镜像 tag 或 commit；`/healthz` 的 `version` 与 `git rev-parse --short HEAD` 都行。
-      placeholder: v0.17.0 / 4f23027
+      placeholder: v0.18.0 / 4f23027
     validations:
       required: true
   - type: dropdown

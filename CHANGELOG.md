@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-25
+
 ### Added
 
 - 新增 `GET /codex/models`：Codex 原生模型目录（`{"models":[ModelInfo...]}`，issue #406）。鉴权与 `/v1/models` 同口径（`Authorization: Bearer` 或 `x-api-key`），数据复用 `serve_models`（SWR 刷新 / 缓存合并 / 别名发布 / Key 与用户白名单 / 无凭证渠道不出现），只投影对话条目（跳过 `type=embedding`）。字段按 codex-rs `openai_models.rs` 口径：必填项齐全（含旧版必填的 `base_instructions` / `supports_reasoning_summaries` / `supports_parallel_tool_calls`），`input_modalities` 由 `supports_images` 决定，`context_window` 只在条目有 `context_length` 时写，`supported_reasoning_levels` 取 `reasoning_efforts`（为空时以 `default_effort` 为唯一候选），`off`/`disabled` 归一为 `none`；`?client_version=` 低于 0.138.0 或缺省/脏值时只保留通用档位 `{none,minimal,low,medium,high,xhigh}`。不声明服务端工具。
@@ -198,7 +200,8 @@
 - 登录限流、CSRF、请求体上限、Host 白名单；可选出站脱敏（`PRIVACY_RULES`）。
 - 登录与写操作留审计，凭证加密存储。
 
-[Unreleased]: https://github.com/RobbsLuo/Coding2API/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/RobbsLuo/Coding2API/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/RobbsLuo/Coding2API/releases/tag/v0.18.0
 [0.17.0]: https://github.com/RobbsLuo/Coding2API/releases/tag/v0.17.0
 [0.16.0]: https://github.com/RobbsLuo/Coding2API/releases/tag/v0.16.0
 [0.15.1]: https://github.com/RobbsLuo/Coding2API/releases/tag/v0.15.1
