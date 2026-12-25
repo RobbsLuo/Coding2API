@@ -65,6 +65,11 @@ from src.db.migrate import apply_schema  # noqa: E402
 #: 孤儿分组：`(hour_utc, username, provider, model, error_type, 失败数)`。
 Group = tuple[int, str, str, str, str, int]
 
+#: 已知测试/压测模型白名单（**精确匹配**，不做模糊匹配）：历史联调/压测写进生产
+#: 库的假模型（如 `does-not-exist`）。只删 model 精确等于白名单之一的行，避免误删
+#: 真实业务模型与正常失败归因；后续压测/联调请用独立库或独立 Key（见 --help）。
+TEST_MODEL_NAMES: tuple[str, ...] = ("does-not-exist",)
+
 
 def oldest_detail_hour(conn) -> int | None:
     """明细最老小时（向下取整到整点）；没有明细返回 None。
@@ -130,6 +135,45 @@ def delete_dim_groups(conn, groups: list[Group]) -> int:
     return total
 
 
+def test_model_rows(conn) -> list[Group]:
+    """白名单测试模型在 `usage_hourly_dim` 里的分组（精确匹配，按小时/维度排序）。
+
+    不受 `oldest` 与孤儿判定限制：测试模型行无论明细是否还在都要清掉；
+    失败数沿用孤儿分组同口径（`requests - ok_count`）。
+    """
+    marks = ", ".join("?" * len(TEST_MODEL_NAMES))
+    rows = conn.execute(
+        f"""
+        SELECT hour_utc, username, provider, model, error_type,
+               SUM(requests - ok_count) AS failures
+        FROM usage_hourly_dim
+        WHERE model IN ({marks})
+        GROUP BY hour_utc, username, provider, model, error_type
+        ORDER BY hour_utc, username, provider, model, error_type
+        """, TEST_MODEL_NAMES).fetchall()
+    return [(int(row[0]), row[1], row[2], row[3], row[4], int(row[5]))
+            for row in rows]
+
+
+def delete_test_model_rows(conn) -> tuple[int, int]:
+    """删掉白名单测试模型在明细与两张小时汇总里的全部行。
+
+    返回 `(汇总行数, 三表总行数)`。三张表一起删：只删汇总会在重算时被明细
+    重新写回；只删明细会留下汇总虚高。其他模型的行一行不动。
+    """
+    marks = ", ".join("?" * len(TEST_MODEL_NAMES))
+    summary = 0
+    total = 0
+    for table in ("usage_hourly_dim", "usage_hourly", "usage_events"):
+        removed = conn.execute(
+            f"DELETE FROM {table} WHERE model IN ({marks})",
+            TEST_MODEL_NAMES).rowcount
+        total += removed
+        if table != "usage_events":
+            summary += removed
+    return summary, total
+
+
 def failure_totals(conn, *, oldest: int | None) -> tuple[int, int]:
     """`(汇总失败合计, 明细失败合计)`，都限定在 `oldest` 之后；用来核对差值。"""
     if oldest is None:
@@ -152,6 +196,10 @@ def main(argv: list[str] | None = None) -> int:
             "  1. 取生产一致性快照：uv run python scripts/backup_db.py\n"
             "  2. 只用快照只读列出孤儿失败分组：--db <快照>（默认只预览，不清理）\n"
             "  3. 人工确认后，才在快照副本上加 --apply 执行（删汇总并由明细重算）。\n"
+            "除孤儿失败分组外，还会清理模型名精确命中白名单的测试行："
+            f"{', '.join(TEST_MODEL_NAMES)}（不做模糊匹配，不动其他模型）。\n"
+            "压测/联调请使用独立库或独立 Key，避免把测试流量写进生产库、\n"
+            "污染失败归因面板。\n"
             "结论三态与退出码见模块 docstring（empty_dataset exit 3 /\n"
             "no_matches exit 0 / matches exit 4；invalid_arg exit 2 由 --state 校验触发）。\n"
         ),
@@ -160,10 +208,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db", help="SQLite 路径（默认 DATA_DIR/coding2api.sqlite3）")
     parser.add_argument("--apply", action="store_true",
                         help="实际清理（默认只预览，先备份再删）")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="显式预览（与默认行为一致；列出候选与计数、不写库）")
     parser.add_argument("--state",
                         help="仅用于 CI/巡检自检结论态映射（四脚本同口径，含 invalid_arg），"
                              "不参与数据筛选，也不触发开库")
     args = parser.parse_args(argv)
+    if args.apply and args.dry_run:
+        parser.error("--apply 与 --dry-run 不能同时使用")
     if args.state is not None:
         state_code = validate_state(args.state)
         if state_code is not None:
@@ -182,16 +234,20 @@ def main(argv: list[str] | None = None) -> int:
     counts = evidence(conn, db_path)
     oldest = oldest_detail_hour(conn)
     groups = orphan_groups(conn, oldest=oldest)
+    test_groups = test_model_rows(conn)
     dim_total, event_total = failure_totals(conn, oldest=oldest)
-    if oldest is None:
+    if oldest is None and not test_groups:
         print("明细为空（可能已全部过期），孤儿无从判定，未做任何处理")
         return print_conclusion(
             conclusion_state(counts, matched=False),
             "明细为空时孤儿无法判定：三表全空请先取生产一致性快照；"
             "明细已全部过期则属历史数据，一行未动",
         )
-    since = time.strftime("%Y-%m-%d %H:%M", time.localtime(oldest))
-    print(f"清理区间：{since} 起（明细最老小时）至当前")
+    if oldest is not None:
+        since = time.strftime("%Y-%m-%d %H:%M", time.localtime(oldest))
+        print(f"清理区间：{since} 起（明细最老小时）至当前")
+    else:
+        print("明细为空：仅按测试模型白名单清理，孤儿不做判定")
     for hour, username, provider, model, error_type, failures in groups:
         stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(hour))
         print(f"  {stamp} {username:<12} {provider:<14} {model:<24} "
@@ -199,9 +255,17 @@ def main(argv: list[str] | None = None) -> int:
     total = sum(group[5] for group in groups)
     print(f"共 {total} 条孤儿失败数（{len(groups)} 组，"
           f"{len(affected_keys(groups))} 个 (小时,人,渠道,模型) 行）")
+    if test_groups:
+        print(f"测试模型白名单 {', '.join(TEST_MODEL_NAMES)} 命中 "
+              f"{len(test_groups)} 组（{len(affected_keys(test_groups))} 个"
+              f" (小时,人,渠道,模型) 行）：")
+        for hour, username, provider, model, error_type, failures in test_groups:
+            stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(hour))
+            print(f"  [测试模型] {stamp} {username:<12} {provider:<14} "
+                  f"{model:<24} {error_type or '(未上报)':<22} x{failures}")
     print(f"清理前：汇总失败合计 {dim_total}，明细 ok=0 合计 {event_total}，"
           f"差 {dim_total - event_total}")
-    if not groups:
+    if not groups and not test_groups:
         return print_conclusion(conclusion_state(counts, matched=False))
     exit_code = print_conclusion(conclusion_state(counts, matched=True))
 
@@ -215,11 +279,17 @@ def main(argv: list[str] | None = None) -> int:
     # 就在 `partial_hours`/`sync_hourly_guarded` 里 `no such column` 崩。备份已落盘，
     # 对副本幂等补列到当前 schema 后再清理；只加空列、不改任何明细与汇总取值。
     apply_schema(conn)
-    hours = (groups[0][0], groups[-1][0])
-    deleted = delete_dim_groups(conn, groups)
+    all_groups = groups + test_groups
+    first_ts = min(group[0] for group in all_groups)
+    last_ts = max(group[0] for group in all_groups)
+    hours = (groups[0][0], groups[-1][0]) if groups else (first_ts, last_ts)
+    test_summary, test_deleted = (
+        delete_test_model_rows(conn) if test_groups else (0, 0))
+    deleted = delete_dim_groups(conn, groups) + test_summary
     # 本脚本删的是**汇总行**，明细一条没动，故没有「本次删除」的明细量可抵：
     # `doomed` 留空，区间内汇总 requests 多于现存明细的小时一律判为不全并跳过。
-    skipped = partial_hours(conn, hours, None)
+    # 只命中测试模型时不需要重算汇总（三张表里该模型的行已一起删掉）。
+    skipped = partial_hours(conn, hours, None) if groups else []
     # 先审计后重算：汇总同步的 rollup 会在退出时 commit，审计写在它之后
     # 就落在删除事务之外，写审计失败时删除已无法回滚。
     insert_audit_event(
@@ -230,20 +300,29 @@ def main(argv: list[str] | None = None) -> int:
             filter={"oldest_hour": oldest, "hours": list(hours),
                     "groups": [[hour, username, provider, model, error_type]
                                for hour, username, provider, model,
-                               error_type, _failures in groups]},
+                               error_type, _failures in groups],
+                    "test_model_names": list(TEST_MODEL_NAMES),
+                    "test_model_groups": [
+                        [hour, username, provider, model, error_type]
+                        for hour, username, provider, model,
+                        error_type, _failures in test_groups]},
             # 孤儿分组按整行删，故「各分组删除数」即该组的孤儿失败数（stdout 同值）。
             groups=[{"key": [hour, username, provider, model, error_type],
                      "deleted": failures}
                     for hour, username, provider, model, error_type, failures
-                    in groups],
+                    in all_groups],
             # 清理区间下界是明细最老小时，不是 CLI 筛选；天数为 None。
             window=ts_window(days=None, since=oldest,
-                             first_ts=groups[0][0], last_ts=groups[-1][0]),
+                             first_ts=first_ts, last_ts=last_ts),
             skipped_hours=iso_hours(skipped)))
-    sync_hourly_guarded(conn, hours, None, skipped)
+    if groups:
+        sync_hourly_guarded(conn, hours, None, skipped)
     conn.commit()
     dim_total, event_total = failure_totals(conn, oldest=oldest)
     print(f"已删除 {deleted} 条汇总行并按明细重算（备份: {target}；审计已写入）")
+    if test_deleted:
+        print(f"其中测试模型白名单行 {test_deleted} 条"
+              f"（模型 {', '.join(TEST_MODEL_NAMES)}，明细与两张汇总一并删除）")
     print(f"清理后：汇总失败合计 {dim_total}，明细 ok=0 合计 {event_total}，"
           f"差 {dim_total - event_total}")
     return exit_code

@@ -405,3 +405,97 @@ def test_help_documents_snapshot_then_preview_order(capsys):
     assert "empty_dataset exit 3" in out
     for phrase in ("仅用于 CI/巡检自检结论态映射", "不参与数据筛选", "不触发开库"):
         assert phrase in out
+    # COD-340：白名单与「压测/联调走独立库或独立 Key」提示写进 help。
+    assert "does-not-exist" in out
+    assert "独立库或独立 Key" in out
+
+
+def _seed_test_model(collector: StatsCollector, *, now: int) -> None:
+    """线上现象：dim 里有一条 `does-not-exist` 测试模型失败行（无明细支撑）。"""
+    conn = collector._db.connect()
+    conn.execute(
+        "INSERT INTO usage_hourly_dim (hour_utc, username, provider, model,"
+        " credential_id, api_key_id, error_type, requests, ok_count)"
+        " VALUES (?, 'admin', 'trae', 'does-not-exist', '', '', 'invalid_request', 1, 0)",
+        (now // HOUR * HOUR,))
+    conn.commit()
+
+
+def test_test_model_rows_preview_and_apply(db, capsys):
+    """COD-340：默认 dry-run 列出测试模型候选且库计数不变；--apply 删干净且不动其他模型。"""
+    database, collector = db
+    hour = 1_800_000_000 // HOUR * HOUR
+    _seed(collector, now=hour)          # 真实模型 m 的孤儿 trae 分组（1 失败）
+    _seed_test_model(collector, now=hour)
+    db_path = Path(database.path)
+    database.close()
+    before = sqlite3.connect(str(db_path)).execute(
+        "SELECT COUNT(*) FROM usage_hourly_dim").fetchone()[0]
+
+    assert CLEANUP.main(["--db", str(db_path), "--dry-run"]) == 4
+    out = capsys.readouterr().out
+    assert "[测试模型]" in out and "does-not-exist" in out
+    assert "测试模型白名单 does-not-exist 命中 1 组" in out
+    assert "预览模式" in out
+    conn = sqlite3.connect(str(db_path))
+    assert conn.execute(
+        "SELECT COUNT(*) FROM usage_hourly_dim").fetchone()[0] == before, (
+        "dry-run 不得改库")
+    assert conn.execute(
+        "SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
+
+    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 4
+    out = capsys.readouterr().out
+    assert "其中测试模型白名单行 1 条" in out
+    conn = sqlite3.connect(str(db_path))
+    assert conn.execute(
+        "SELECT COUNT(*) FROM usage_hourly_dim WHERE model = 'does-not-exist'"
+    ).fetchone()[0] == 0, "does-not-exist 分组必须清零"
+    # 非白名单的真实业务模型行仍在（孤儿清理删的是 m 那条，zen 成功行保留）
+    assert conn.execute(
+        "SELECT COUNT(*) FROM usage_hourly_dim WHERE model = 'm'").fetchone()[0] == 1
+    detail = _apply_detail(db_path)
+    assert detail["filter"]["test_model_names"] == ["does-not-exist"]
+    assert detail["filter"]["test_model_groups"] == [
+        [hour, "admin", "trae", "does-not-exist", "invalid_request"]]
+
+
+def test_test_model_rows_apply_only_when_no_events(db, capsys):
+    """明细全过期（oldest 为 None）时，仍按白名单清测试模型行，不动真实历史。"""
+    database, collector = db
+    hour = 1_800_000_000 // HOUR * HOUR
+    _seed(collector, now=hour)
+    _seed_test_model(collector, now=hour)
+    conn = database.connect()
+    conn.execute("DELETE FROM usage_events")
+    conn.commit()
+    db_path = Path(database.path)
+    database.close()
+
+    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 4
+    out = capsys.readouterr().out
+    assert "仅按测试模型白名单清理" in out
+    conn = sqlite3.connect(str(db_path))
+    assert conn.execute(
+        "SELECT COUNT(*) FROM usage_hourly_dim WHERE model = 'does-not-exist'"
+    ).fetchone()[0] == 0
+    # 真实模型的历史汇总行一行未动（明细已空，孤儿无法判定）
+    assert conn.execute(
+        "SELECT COUNT(*) FROM usage_hourly_dim WHERE model = 'm'").fetchone()[0] == 2
+
+
+def test_apply_and_dry_run_are_mutually_exclusive(db, capsys):
+    """--apply 与 --dry-run 同时给 → argparse 用法错误（exit 2），一条不删。"""
+    database, collector = db
+    _seed(collector, now=1_800_000_000)
+    _seed_test_model(collector, now=1_800_000_000)
+    db_path = Path(database.path)
+    database.close()
+
+    with pytest.raises(SystemExit) as exc:
+        CLEANUP.main(["--db", str(db_path), "--apply", "--dry-run"])
+    assert exc.value.code == 2
+    assert "不能同时使用" in capsys.readouterr().err
+    assert sqlite3.connect(str(db_path)).execute(
+        "SELECT COUNT(*) FROM usage_hourly_dim WHERE model = 'does-not-exist'"
+    ).fetchone()[0] == 1
