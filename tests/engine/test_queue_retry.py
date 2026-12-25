@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -235,8 +236,8 @@ def test_parse_queue_hint_huge_integer_is_not_a_queue():
 # ------------------------------------------------------- 调度器零动作
 
 
-def test_scheduler_queue_writes_nothing(repo):
-    """排队绝不惩罚凭证：err_count 不变、不写冷却。"""
+def test_scheduler_queue_writes_nothing_without_wait_hint(repo):
+    """没有上游点名等待秒数时，排队仍是零动作：err_count 不变、不写冷却。"""
     credentials, db = repo
     cid = credentials.add(provider="trae", credential_data={"accessToken": "a"})
     scheduler = Scheduler()
@@ -245,6 +246,28 @@ def test_scheduler_queue_writes_nothing(repo):
     outcome = scheduler.note_error(candidate, ErrKind.QUEUE, 1_700_000_000)
     assert outcome == ErrorOutcome(err_count=candidate.err_count)
     assert outcome.cooling_until is None
+    db.close()
+
+
+def test_scheduler_queue_with_wait_hint_writes_short_cooldown(repo):
+    """上游点名等待 60s → 记 60s 凭证冷却（供并发请求避开），但不累计错误。"""
+    credentials, db = repo
+    cid = credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    candidate = next(c for c in credentials.candidates(["trae"])
+                     if c.credential_id == cid)
+    now = 1_700_000_000
+    outcome = Scheduler().note_error(
+        candidate, ErrKind.QUEUE, now, retry_at=now + 60)
+    assert outcome.cooling_until == now + 60
+    assert outcome.cooling_kind == ErrKind.QUEUE.value
+    assert outcome.err_count == candidate.err_count
+    # 上游点名超过单轮等待上限：只锁本轮实际等待的一分钟，等待结束后重开。
+    longer = Scheduler().note_error(
+        candidate, ErrKind.QUEUE, now, retry_at=now + 7200)
+    assert longer.cooling_until == now + QUEUE_MAX_WAIT_SECONDS
+    # 过去时刻 / 0 秒不写冷却。
+    assert Scheduler().note_error(
+        candidate, ErrKind.QUEUE, now, retry_at=now).cooling_until is None
     db.close()
 
 
@@ -261,10 +284,35 @@ async def test_stream_requeues_on_same_credential(repo, sleeps):
     assert b"ok" in b"".join(frames)
     assert provider.calls == 2
     assert sleeps == [2.0]
-    # 不写冷却：凭证仍然可立即选用
+    # 排队等待期间必须给凭证记短冷却：并发请求不能反复选中它撞上游。
+    # 冷却截止 ≈ 本轮等待结束（测试的假 sleep 不推进真实时钟，故仍在未来）。
     candidate = next(c for c in credentials.candidates(["trae"])
                      if c.credential_id == cid)
-    assert candidate.cooling_until is None
+    assert candidate.cooling_until is not None
+    assert candidate.cooling_until <= int(time.time()) + 2
+    db.close()
+
+
+async def test_stream_queue_records_credential_cooldown_during_wait(repo, monkeypatch):
+    """排队等待期间凭证必须已处于冷却：并发请求不会继续选中它撞上游。"""
+    credentials, db = repo
+    cid = credentials.add(provider="trae", credential_data={"accessToken": "a"})
+    provider = _QueuedProvider(queue_times=1, retry_after=30)
+    observed: list[int | None] = []
+
+    async def fake_sleep(delay, result=None):
+        candidate = next(c for c in credentials.candidates(["trae"])
+                         if c.credential_id == cid)
+        observed.append(candidate.cooling_until)
+        await _REAL_SLEEP(0)
+        return result
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    executor = _executor(credentials, provider)
+    frames = [f async for f in executor.stream(_request())]
+    assert b"ok" in b"".join(frames)
+    assert observed and observed[0] is not None
+    assert observed[0] <= int(time.time()) + 30
     db.close()
 
 

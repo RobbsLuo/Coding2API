@@ -11,6 +11,7 @@
 ### Added
 
 - 新增 `GET /codex/models`：Codex 原生模型目录（`{"models":[ModelInfo...]}`，issue #406）。鉴权与 `/v1/models` 同口径（`Authorization: Bearer` 或 `x-api-key`），数据复用 `serve_models`（SWR 刷新 / 缓存合并 / 别名发布 / Key 与用户白名单 / 无凭证渠道不出现），只投影对话条目（跳过 `type=embedding`）。字段按 codex-rs `openai_models.rs` 口径：必填项齐全（含旧版必填的 `base_instructions` / `supports_reasoning_summaries` / `supports_parallel_tool_calls`），`input_modalities` 由 `supports_images` 决定，`context_window` 只在条目有 `context_length` 时写，`supported_reasoning_levels` 取 `reasoning_efforts`（为空时以 `default_effort` 为唯一候选），`off`/`disabled` 归一为 `none`；`?client_version=` 低于 0.138.0 或缺省/脏值时只保留通用档位 `{none,minimal,low,medium,high,xhigh}`。不声明服务端工具。
+- `scripts/cleanup_stale_blocked.py` 预览/执行时额外列出「仍在生效、非 `blocked` 的模型冷却」（额度探测 / 限流类，按设计不清理，删除会让调度器重撞同一批失败），方便运维判断 cooldown 是否反复触发、人工确认对应凭证的额度探测失败原因（COD-343）；删除范围、四态结论与退出码不变。
 
 ### Changed
 
@@ -20,6 +21,8 @@
 - CodeArts 12 月上游对齐（参考 `niyouqianma/workbuddy2api-hub` 6244944b）：CloudWAF 拦截（同时含 `InferHub.MaaS.003002002.502` 与 `cloudwaf` / `访问被拦截`，HTTP 403/502 或流内）判 `UPSTREAM_SERVER`（零冷却、仅换号），不再被 403 判 `DEAD` 或落 `OTHER` 累计；参数错误 `001001005` / `request param is invalid`、`001001014` / `tool type is invalid`、`001001017` / `length over limit`、`001001028` / `top_p cannot be zero` 归 `INVALID`（HTTP 与流内同口径）；`prepare_body` 本地校验 `top_p` 必须为 (0, 1] 数值（排除 bool），否则本地 400（行为变化：此前 `top_p=20` 会原样透传，现拒绝）。
 - 小浣熊 12 月上游对齐（同上 6244944b）：业务码 `200009` 与「登录态已失效 / 凭证已失效 / 请重新登录」文案归 `DEAD`（只认 `"code": N` 键值与明确文案，HTTP 与流内同源）；业务码 `1000007` 归 `CREDIT`（等次日积分恢复，不硬禁用）；Kimi-K3（模型名含 `kimi-k3` / `kimi_k3`）仅当请求体显式包含时把 `top_p` 改写为 0.95、`presence_penalty` / `frequency_penalty` 改写为 0（未提供不新增、非数值不处理、其他模型不动）。
 - Qoder `insufficient_quota` 禁用模型冷却：429 且响应体 `error.code` / `error.type` 为 `insufficient_quota` 或同时含 `credits are used up` + `disabled` 时，仍归模型级 `MODEL`（只冷却该账号实际请求的模型），无有效 `Retry-After` 时补 30 分钟冷却提示（HTTP 路径经 `UpstreamHTTPError.retry_at` 交给调度器；流内信封经 `Event.retry_after_seconds` → `UpstreamStreamError.retry_at` 同一口径），带 `Retry-After` 沿用上游提示；普通 429 行为不变。
+- Qoder 排队（`10605` + `isQueued` + `retryAfterSeconds`）现在会把上游点名的等待时长写成凭证短冷却（`cooling_until ≈ now + retryAfterSeconds`，单轮封顶 `QUEUE_MAX_WAIT_SECONDS`，`cooling_kind=queue`）：等待期内同渠道其它请求不再反复选中它撞上游；当前请求仍 pin 原号等待后重开。排队轮次耗尽降级 SOFT 时保留上游点名时长为下界；HTTP 403 排队 body 也会补齐 `retry_after_seconds` / `retry_at`（issue #359）。
+- MiniMax Code 签到对齐 2026-12-17 起的网关 UA 门禁：签到 / 积分接口改用桌面端浏览器 UA（`MiniMaxAgent Mozilla/5.0 … MiniMax/3.1.27 …`）与 `x-mavis-desktop-channel: desktop`，`desktop_version` 更新到 `3.1.27`；`credit/details` 同时兼容平铺与 `data` 包裹两种响应形状。签到后复核服务端账本：`claim_result=1/2` 但账本没有北京时间今天的签到入账时不再按成功封账（正是网关「合成成功、不入账」的症状）；账本暂时读不到时保留成功但不伪报积分数（issue #364）。
 
 ### Docs
 
