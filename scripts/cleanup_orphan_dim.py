@@ -60,6 +60,7 @@ from scripts._common import (  # noqa: E402
 )
 from src.audit.actions import ACTION_STATS_CLEANUP_ORPHAN_DIM  # noqa: E402
 from src.db.conn import Database  # noqa: E402
+from src.db.migrate import apply_schema  # noqa: E402
 
 #: 孤儿分组：`(hour_utc, username, provider, model, error_type, 失败数)`。
 Group = tuple[int, str, str, str, str, int]
@@ -209,6 +210,11 @@ def main(argv: list[str] | None = None) -> int:
         return exit_code
 
     target = backup(db_path)
+    # 生产快照可能落后于当前代码（如 COD-335 前的 v54 库缺 tool_type/tool_calls/
+    # tool_ok_count），而重算 SQL 由当前 collector 生成、会引用这些列——不先迁移
+    # 就在 `partial_hours`/`sync_hourly_guarded` 里 `no such column` 崩。备份已落盘，
+    # 对副本幂等补列到当前 schema 后再清理；只加空列、不改任何明细与汇总取值。
+    apply_schema(conn)
     hours = (groups[0][0], groups[-1][0])
     deleted = delete_dim_groups(conn, groups)
     # 本脚本删的是**汇总行**，明细一条没动，故没有「本次删除」的明细量可抵：
