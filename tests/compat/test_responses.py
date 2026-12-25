@@ -393,6 +393,51 @@ def test_endpoint_web_search_stream_prepends_item(tmp_path):
     assert completed["response"]["output"][0]["type"] == "web_search_call"
 
 
+def test_endpoint_web_search_no_healthy_credential_records_tool(tmp_path, monkeypatch):
+    """内置检索无可用号：记录 no_healthy_credential 计量并原样上抛 NoHealthyCredential。"""
+    from src.api import responses as api_responses
+    from src.engine.executor import NoHealthyCredential
+
+    async def boom(*_args, **_kwargs):
+        raise NoHealthyCredential("no creds")
+
+    monkeypatch.setattr(api_responses, "search_web", boom)
+    app = _app(tmp_path, _SearchProvider())
+    with TestClient(app) as client:
+        response = client.post("/v1/responses", headers=_auth(app), json={
+            "model": "glm-5.2@codebuddy", "input": "q",
+            "tools": [{"type": "web_search"}],
+        })
+    assert response.status_code == 503
+
+
+def test_record_tool_skips_without_stats_and_swallows_errors(monkeypatch):
+    """计量旁路：无 stats 直接跳过，写失败只告警不影响响应。"""
+    from types import SimpleNamespace
+
+    from src.api import responses as api_responses
+
+    class _NoStats:
+        stats = None
+
+    api_responses._record_tool(
+        _NoStats(), SimpleNamespace(username="u"), "m", {},
+        ok=True, results=1, error_type=None, started=0.0)
+
+    class _BadStats:
+        def record(self, **_kwargs):
+            raise RuntimeError("db down")
+
+    warnings: list[object] = []
+    monkeypatch.setattr(api_responses.logger, "warning",
+                        lambda *args, **_kw: warnings.append(args))
+    api_responses._record_tool(
+        SimpleNamespace(stats=_BadStats()), SimpleNamespace(username="u"), "m",
+        {"provider": "p", "credential_id": 7},
+        ok=False, results=0, error_type="upstream_error", started=0.0)
+    assert warnings
+
+
 def test_endpoint_web_search_failure_is_readable_400(tmp_path):
     app = _app(tmp_path, _SearchProvider(status=429))
     with TestClient(app) as client:
@@ -535,3 +580,148 @@ def test_compact_endpoint_malformed_json_is_same_400(tmp_path):
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "invalid_request"
     assert "not valid JSON" in response.json()["error"]["message"]
+
+
+def test_endpoint_web_search_returns_tool_usage_and_records_event(tmp_path):
+    """COD-335：检索响应 usage 带 tool_usage 计数，且落一条工具计量事件。"""
+    provider = _SearchProvider()
+    app = _app(tmp_path, provider)
+    with TestClient(app) as client:
+        response = client.post("/v1/responses", headers=_auth(app), json={
+            "model": "glm-5.2@codebuddy", "input": "hi",
+            "tools": [{"type": "web_search"}],
+        })
+    assert response.status_code == 200
+    body = response.json()
+    assert body["usage"]["tool_usage"] == {"web_search": {"num_requests": 1}}
+    conn = app.state.stats_collector._db.connect()
+    rows = conn.execute(
+        "SELECT tool_type, tool_calls, tool_results, ok, provider, credential_id, "
+        "api_key_id, error_type FROM usage_events WHERE tool_type IS NOT NULL"
+    ).fetchall()
+    assert len(rows) == 1
+    row = dict(rows[0])
+    assert row["tool_type"] == "web_search" and row["tool_calls"] == 1
+    assert row["tool_results"] == 1 and row["ok"] == 1
+    assert row["provider"] == "codebuddy"
+    assert row["credential_id"] and row["api_key_id"]
+    assert row["error_type"] is None
+
+
+def test_endpoint_web_search_stream_tool_usage_and_failure_event(tmp_path):
+    """流式最终 usage 带 tool_usage；失败检索也落工具计量行并标失败。"""
+    provider = _SearchProvider()
+    app = _app(tmp_path, provider)
+    with TestClient(app) as client:
+        response = client.post("/v1/responses", headers=_auth(app), json={
+            "model": "glm-5.2@codebuddy", "input": "hi", "stream": True,
+            "tools": [{"type": "web_search"}],
+        })
+    completed = [json.loads(line[6:]) for line in response.text.split("\n")
+                 if line.startswith("data: ") and "response.completed" in line][0]
+    assert completed["response"]["usage"]["tool_usage"] == {
+        "web_search": {"num_requests": 1}}
+
+    failing = _app(tmp_path / "fail", _SearchProvider(status=429))
+    with TestClient(failing) as client:
+        response = client.post("/v1/responses", headers=_auth(failing), json={
+            "model": "glm-5.2@codebuddy", "input": "hi",
+            "tools": [{"type": "web_search"}],
+        })
+    assert response.status_code == 400
+    conn = failing.state.stats_collector._db.connect()
+    row = conn.execute(
+        "SELECT tool_type, tool_calls, ok, error_type FROM usage_events "
+        "WHERE tool_type IS NOT NULL").fetchone()
+    assert (row["tool_type"], row["tool_calls"], row["ok"], row["error_type"]) == (
+        "web_search", 1, 0, "upstream_error")
+
+
+def test_endpoint_web_search_without_healthy_credential_records_failure(tmp_path):
+    """COD-335：检索无可用凭证 → 503，并落一条 no_healthy_credential 工具计量。"""
+    provider = _SearchProvider()
+    app = _app(tmp_path, provider)
+    for candidate in app.state.credentials.candidates(["codebuddy"]):
+        app.state.credentials.delete(candidate.credential_id)
+    with TestClient(app) as client:
+        response = client.post("/v1/responses", headers=_auth(app), json={
+            "model": "glm-5.2@codebuddy", "input": "hi",
+            "tools": [{"type": "web_search"}],
+        })
+    assert response.status_code == 503
+    conn = app.state.stats_collector._db.connect()
+    row = conn.execute(
+        "SELECT tool_type, tool_calls, tool_results, ok, error_type "
+        "FROM usage_events WHERE tool_type IS NOT NULL").fetchone()
+    assert (row["tool_type"], row["tool_calls"], row["tool_results"], row["ok"],
+            row["error_type"]) == ("web_search", 1, 0, 0, "no_healthy_credential")
+    assert provider.queries == []
+
+
+def test_search_metric_is_noop_without_stats_and_swallows_write_errors(tmp_path):
+    """`_record_tool`：未接统计时直接返回；统计写失败只告警不回滚检索。"""
+    from src.api.responses import _record_tool
+
+    class _Principal:
+        username = "root"
+
+    class _Stats:
+        def __init__(self, boom: bool) -> None:
+            self.boom = boom
+            self.rows: list[dict] = []
+
+        def record(self, **row):
+            if self.boom:
+                raise RuntimeError("disk full")
+            self.rows.append(row)
+
+    services = _app(tmp_path, _SearchProvider()).state.services
+
+    # stats 为 None（测试替身/未接统计）：不做任何记账
+    services.stats = None
+    _record_tool(services, _Principal(), "glm-5.2@codebuddy",
+                 {}, ok=True, results=0, error_type=None, started=0.0)
+    # stats 写失败只告警，不把异常抛给检索链路
+    services.stats = _Stats(True)
+    _record_tool(services, _Principal(), "glm-5.2@codebuddy",
+                 {}, ok=True, results=0, error_type=None, started=0.0)
+    # 正常写入路径：ok / 计数落库
+    stats = _Stats(False)
+    services.stats = stats
+    _record_tool(services, _Principal(), "glm-5.2@codebuddy",
+                 {"provider": "codebuddy", "credential_id": "c1"},
+                 ok=True, results=2, error_type=None, started=0.0)
+    row = stats.rows[0]
+    assert row["latency_ms"] >= 0
+    assert {**row, "latency_ms": 0} == {
+        "username": "root", "provider": "codebuddy", "credential_id": "c1",
+        "model": "glm-5.2@codebuddy", "ok": True, "error_type": None,
+        "latency_ms": 0, "tool_type": "web_search", "tool_calls": 1,
+        "tool_results": 2}
+
+
+def test_endpoint_without_web_search_has_no_tool_usage(tmp_path):
+    """未触发 web_search 的请求：响应无 tool_usage，也不写工具计量行。"""
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post("/v1/responses", headers=_auth(app), json={
+            "model": "glm-5.2@codebuddy", "input": "hi",
+        })
+    assert "tool_usage" not in response.json()["usage"]
+    conn = app.state.stats_collector._db.connect()
+    assert conn.execute(
+        "SELECT COUNT(*) c FROM usage_events WHERE tool_type IS NOT NULL"
+    ).fetchone()["c"] == 0
+
+
+def test_tool_usage_merges_upstream_count_without_double_counting():
+    """上游已报 web_search 计数与网关执行次数取较大值，不叠加。"""
+    from src.compat.responses.response import _usage_payload
+
+    upstream = Usage(input_tokens=1, output_tokens=1, web_search_requests=3)
+    payload = _usage_payload(upstream, web_search_requests=1)
+    assert payload["tool_usage"] == {"web_search": {"num_requests": 3}}
+    payload = _usage_payload(Usage(input_tokens=1, output_tokens=1),
+                             web_search_requests=2)
+    assert payload["tool_usage"] == {"web_search": {"num_requests": 2}}
+    assert "tool_usage" not in _usage_payload(None)

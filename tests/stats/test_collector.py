@@ -698,3 +698,43 @@ def test_hourly_rollup_spec_unknown_table_lists_supported():
     message = str(exc.value)
     assert "usage_bogus" in message
     assert "usage_hourly" in message and "usage_hourly_dim" in message
+
+
+def test_tool_usage_event_counts_without_polluting_requests(stats):
+    """COD-335：工具计量行按 tool_calls 汇总，不进入请求数 / 成功率 / 延迟。"""
+    collector, query = stats
+    collector.record(username="u", provider="codebuddy", model="glm-5.2", ok=True,
+                     credential_id="c1", latency_ms=100, input_tokens=10)
+    collector.record(username="u", provider="codebuddy", model="glm-5.2", ok=True,
+                     credential_id="c1", error_type=None, latency_ms=40,
+                     tool_type="web_search", tool_calls=1, tool_results=3)
+    collector.record(username="u", provider="codebuddy", model="glm-5.2", ok=False,
+                     credential_id="c1", error_type="upstream_error", latency_ms=20,
+                     tool_type="web_search", tool_calls=1)
+    overview = query.overview(username="u")
+    assert overview["requests"] == 1 and overview["ok_count"] == 1
+    assert overview["tool_calls"] == 2 and overview["tool_ok_count"] == 1
+    assert overview["avg_latency_ms"] == 100
+    rows = {r["provider"]: r for r in query.by_provider(username="u")}
+    assert rows["codebuddy"]["tool_calls"] == 2
+    assert rows["codebuddy"]["tool_ok_count"] == 1
+    cred = query.by_credential(username="u")[0]
+    assert cred["tool_calls"] == 2 and cred["tool_ok_count"] == 1
+    events = query.events(username="u")["events"]
+    assert [e["tool_type"] for e in events].count("web_search") == 2
+    # rollup 重算后口径一致
+    collector.rollup_hourly()
+    assert query.overview(username="u")["tool_calls"] == 2
+    assert query.overview(username="u")["requests"] == 1
+
+
+def test_tool_event_rejects_bad_shapes_and_non_upstream_failures(stats):
+    """工具行的边界：空 tool_type 归一为 NULL，负计数归零，不计入失败告警。"""
+    collector, query = stats
+    collector.record(username="u", provider="codebuddy", model="m", ok=True,
+                     tool_type="", tool_calls=-1, tool_results=-2)
+    row = query._db.connect().execute(
+        "SELECT tool_type, tool_calls, tool_results FROM usage_events").fetchone()
+    assert row["tool_type"] is None
+    assert row["tool_calls"] == 0 and row["tool_results"] == 0
+    assert query.overview(username="u")["tool_calls"] == 0

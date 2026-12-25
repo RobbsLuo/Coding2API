@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import re
 import socket
 import ssl
@@ -117,6 +118,13 @@ RESTRICTED_PROVIDER_PAUSE_BY_PROVIDER: dict[str, int] = {
 # 只影响「复探失败 / 复探仍是正数」两种情形（结论都是 DEAD，去重安全）：
 # 复探出 0 会立刻写回，后续请求在 `_quota_exhausted` 处就短路，不会进这里。
 DEAD_QUOTA_PROBE_TTL_SECONDS = 60.0
+# 请求失败（400 INVALID / PLAN 等）现场复探额度的触发渠道：这些渠道的聊天流
+# **不携带余额字段**，余额只能靠周期探额按频率刷新（codearts 默认 60 分钟一轮），
+# 积分被几分钟烧光后本地 `quota_remaining` 仍为正数、`health` 仍是 known，调度器
+# 继续选中该渠道，客户端持续拿到 400（issue #352 实测：反复 `InvalidArgument`
+# 直到周期探额偶然写回 0）。只限这些渠道：其它渠道的额度来自响应 `usage`/探活，
+# 为每次 400 现场出网探额只会放大无意义的请求，且可能把 400 参数错误判成额度问题。
+_LIVE_QUOTA_PROBE_PROVIDERS = frozenset({"codearts"})
 # 响应缓存命中的统计标记（`usage_events.error_type`）：成功行的 `error_type`
 # 平时为 NULL，命中时填这个受控字符串供统计页/明细/导出筛选（见
 # `stats/collector.CONTROLLED_ERROR_TYPES`）。
@@ -913,6 +921,10 @@ class Executor:
         「归到哪类」会自相矛盾。`selectable` 是最后剩下的那一类：它 > 0 而
         `_pick` 仍返回 None，说明还有本函数看不到的闸门（半开探测位被别的请求
         占着 / 粘性绑定失效），按「自检」看待。
+
+        已探明额度耗尽（`candidate.exhausted`，#352）与账号级冷却同档归为
+        `cooling`：对调度而言都是「这个号现在不可选、要等其他号或等签到恢复」。
+        多拆一类只会让既有 `cooling=…` 文案/测试口径分叉，且用户处置相同。
         """
         registered = self._registered(target)
         now = int(time.time())
@@ -932,7 +944,10 @@ class Executor:
                 bump("disabled")
             elif not candidate.enabled:
                 bump("paused")
-            elif account_until is not None and account_until > now:
+            elif (account_until is not None and account_until > now) \
+                    or candidate.exhausted:
+                # 账号级冷却与「已探明耗尽」同归 cooling：对调度而言都是
+                # 「这个号现在不可选、要等其它号或等签到恢复」（#352）。
                 bump("cooling")
             elif model_until is not None and model_until > now:
                 bump("model_cooled")
@@ -1694,8 +1709,9 @@ class Executor:
                             _event_kind(event), credential_id, provider_id)
                         if kind is ErrKind.QUEUE:
                             # 排队：上游点名「等 N 秒再来」。未出帧时在原号上
-                            # 重开，不冷却、不换号、不占轮换预算；已出帧则
-                            # 无法重开（半截输出不可回滚），按 SOFT 收尾。
+                            # 重开（pin 原号），但把这段时间记成凭证冷却，避免
+                            # 同渠道其它请求反复选中它撞上游；已出帧则无法
+                            # 重开（半截输出不可回滚），按 SOFT 收尾。
                             plan = self._plan_queue_restart(
                                 event.retry_after_seconds, emitted=emitted,
                                 rounds=queue_rounds, attempts=attempts,
@@ -1706,6 +1722,10 @@ class Executor:
                                 attempts = plan.attempts
                                 pinned = plan.pinned
                                 queued_wait = plan.wait
+                                self._note_queue_wait(
+                                    credential_id, provider_id, target.model,
+                                    plan.wait, username=state.username,
+                                    started=state.started)
                                 broke_out = True
                                 break
                             # 排队轮次耗尽/已出帧：按原逻辑降级 SOFT，不触发首字前
@@ -1771,7 +1791,8 @@ class Executor:
                             provider_id, credential_id, kind,
                             event.error_code, event.error_message)
                         attributed = self._note_upstream_error(
-                            credential_id, kind, provider_id, target.model, event,
+                            credential_id, kind, provider_id, target.model,
+                            wrapped_stream_error,
                             username=state.username, started=state.started) or attributed
                         last_error = wrapped_stream_error
                         broke_out = True
@@ -1904,7 +1925,8 @@ class Executor:
                         raise
                     if kind is ErrKind.QUEUE:
                         # 排队也可能以 HTTP 403 + 排队 body 的形式抛出（见
-                        # qoder.events.classify_status）：同样在原号上等后重开。
+                        # qoder.events.classify_status）：同样在原号上等后重开，
+                        # 并在等待期内把凭证记成短冷却，避免并发请求继续撞。
                         plan = self._plan_queue_restart(
                             getattr(error, "retry_after_seconds", None),
                             emitted=emitted, rounds=queue_rounds, attempts=attempts,
@@ -1915,6 +1937,10 @@ class Executor:
                             attempts = plan.attempts
                             pinned = plan.pinned
                             queued_wait = plan.wait
+                            self._note_queue_wait(
+                                credential_id, provider_id, target.model,
+                                plan.wait, username=state.username,
+                                started=state.started)
                         else:
                             kind = ErrKind.SOFT
                             logger.warning("上游 %s 排队但无法重开（凭证 %s）: %s",
@@ -2808,6 +2834,9 @@ class Executor:
                                 provider_id=provider_id, credential_id=credential_id,
                                 credential_data=credential_data)
                             if plan is not None:
+                                self._note_queue_wait(
+                                    credential_id, provider_id, target.model,
+                                    plan.wait, username=username, started=started)
                                 raise _Queued(plan)
                             # 轮次用尽：降级为普通瞬态错误，交给既有路径处理
                             event = replace(event, error_kind=ErrKind.SOFT)
@@ -2908,6 +2937,9 @@ class Executor:
                             attempts = plan.attempts
                             pinned = plan.pinned
                             queued_wait = plan.wait
+                            self._note_queue_wait(
+                                credential_id, provider_id, target.model,
+                                plan.wait, username=username, started=started)
                         else:
                             logger.warning("上游 %s 排队但无法重开（凭证 %s）: %s",
                                            provider_id, credential_id, _error_detail(error))
@@ -3426,11 +3458,28 @@ class Executor:
         （`quota_remaining` 还是正数或未探测）时必须现场复探一次：积分是分钟级
         烧完的，而周期探额 60 分钟一轮，401 往往早于下一次探测（见
         `_probe_quota_now`）。复探失败＝证据仍不明 → 保持 DEAD。
+
+        **本地已探明耗尽时，DEAD 与「额度相关分类」都升为 CREDIT**（issue #352）：
+        余额已确认为 0（或 health-exhausted），无论是 400 INVALID、PLAN、CREDIT
+        还是 DEAD，都只说明这个号已经没额度——「跳过上游 / 零冷却 / 12h PLAN 冷却」
+        都不对；升为 CREDIT 才会冷却到次日 04:00 签到恢复，避免每轮请求继续
+        撞它。未探明耗尽（正数 / 未知）时保持原 kind，只有 DEAD 才走现场复探
+        （`_live_quota_probe_applies`）。
+
+        **与余额无关的分类在查库前就返回**：SOFT / REQUEST / NETWORK / MODEL 等
+        早退既保持旧行为（零查询），也不破坏「一次请求只读一次候选表」的
+        P2-17 纪律——否则每次轮换都因 `_quota_exhausted` 多读一遍。
         """
-        if kind is not ErrKind.DEAD:
+        if kind is not ErrKind.DEAD and not _live_quota_probe_applies(provider_id, kind):
             return kind
         if self._quota_exhausted(credential_id, provider_id):
             return ErrKind.CREDIT
+        if kind is not ErrKind.DEAD:
+            # 无余额字段的渠道（codearts）：400 / INVALID 也可能是积分耗尽，
+            # 现场复探一次；探明 0 就按耗尽收口（CREDIT）。（#352）
+            if await self._probe_quota_now(credential_id, provider_id):
+                return ErrKind.CREDIT
+            return kind
         return _dead_as_credit(
             quota_exhausted=await self._probe_quota_now(credential_id, provider_id))
 
@@ -3611,6 +3660,10 @@ class Executor:
         最后扣掉**本请求自己刚写进库**的冷却/禁用（候选快照的本地排除集合）：
         快照行里的 `cooling_until` 是请求开始时的值，不扣的话本请求刚打冷却的
         号会在同一请求里被再选一次（旧实现靠每次重读库来避免这点）。
+
+        已探明额度耗尽（`Candidate.exhausted`，#352）的凭证：只要池里还有没耗尽的
+        候选就排除它（与「冷却中」同属「现在不该打上游」）；池里全是耗尽号时
+        保留它们（详见下方 `selected` 处的注释）。
         """
         rates = self._model_rates(target)
         guard = self._deps.limits
@@ -3624,6 +3677,11 @@ class Executor:
             and (guard is None or not guard.blocked(c, target.model))
             and (inflight is None or not inflight.blocked(c.credential_id))
         ]
+        # 已探明额度耗尽（`quota_remaining <= 0`，#352）：只要还有没耗尽的候选，
+        # 就把耗尽号排除，避免反复撞上游 400；池里全是耗尽号时保留它们去试一次
+        # （让请求以额度错误收口并冷却到次日，见 `Scheduler.select` 同段注释）。
+        if any(not c.exhausted for c in selected):
+            selected = [c for c in selected if not c.exhausted]
         if inflight is not None:
             selected = [replace(c, inflight=inflight.count(c.credential_id))
                         for c in selected]
@@ -3685,7 +3743,8 @@ class Executor:
     def _note_upstream_error(self, credential_id: str, kind: ErrKind,
                              provider_id: str, model: str,
                              error: Exception | None = None, *,
-                             username: str, started: float) -> bool:
+                             username: str, started: float,
+                             retry_at: int | None = None) -> bool:
         """对一次上游错误作出反应：记账 + 落库（DEAD/RESTRICTED 另落一条统计）。
         REQUEST / CONTEXT / NETWORK 类零动作。
 
@@ -3726,11 +3785,13 @@ class Executor:
             scope = self._model_scope(provider_id, model)
             self._deps.half_open.reset(credential_id, "")
             self._deps.half_open.reset(credential_id, scope)
+        now = int(time.time())
+        moment = retry_at if retry_at is not None else getattr(error, "retry_at", None)
         outcome = self._deps.scheduler.note_error(
             self._candidate_or_none(credential_id, provider_id),
-            kind, int(time.time()),
+            kind, now,
             model=self._model_scope(provider_id, model),
-            retry_at=getattr(error, "retry_at", None))
+            retry_at=moment)
         if kind is ErrKind.DEAD:
             # 401/403 不都是 session 过期：11140 是账号被上游风控限制，管理台
             # 看到 "session dead" 会误以为是重登能解决的事。原因由 provider 识别。
@@ -3899,6 +3960,23 @@ class Executor:
             return None
         wait = QUEUE_DEFAULT_WAIT_SECONDS if retry_after is None else float(retry_after)
         return min(max(wait, 0.0), QUEUE_MAX_WAIT_SECONDS)
+
+    def _note_queue_wait(self, credential_id: str, provider_id: str, model: str,
+                         wait: float, *, username: str, started: float) -> None:
+        """排队等待期间给凭证记一段短冷却（issue #359）。
+
+        上游已明确排队时，同渠道其它请求不应继续选中这条凭证撞上游；但**当前
+        请求**仍通过 `pinned` 在原号上等待重开，`pinned` 跳过选号，不受冷却
+        影响。冷却长度就是本轮实际等待（已被 `QUEUE_MAX_WAIT_SECONDS` 封顶），
+        所以等待结束后自然到期，不会把刚成功的号多锁一段时间。
+        """
+        if wait <= 0:
+            return
+        now = int(time.time())
+        self._note_upstream_error(
+            credential_id, ErrKind.QUEUE, provider_id, model, None,
+            username=username, started=started,
+            retry_at=now + max(1, int(math.ceil(wait))))
 
     def _plan_queue_restart(
         self, retry_after: float | None, *, emitted: bool, rounds: int,
@@ -4481,6 +4559,20 @@ def _reject_message(model: str, last_error: Exception | None,
     if suggestions:
         message += f" (similar available models: {', '.join(suggestions)})"
     return message
+
+
+def _live_quota_probe_applies(provider_id: str, kind: ErrKind | None) -> bool:
+    """该渠道的非 DEAD 失败是否值得现场复探额度（issue #352）。
+
+    只限 `_LIVE_QUOTA_PROBE_PROVIDERS` 的**额度可能耗尽**类错误：`INVALID`
+    （上游用 400 报余额不足 / 不明原因）、`PLAN`（权益耗尽）与 `CREDIT`（已
+    明确是额度类，若本地缓存仍是正数则复探刷新）。其它 kind（SOFT 限流、
+    MODEL 模型限流、BLOCKED 模型无权限、CAPABILITY 多模态不匹配等）都与余额
+    无关，复探只会白打上游。
+    """
+    if provider_id not in _LIVE_QUOTA_PROBE_PROVIDERS:
+        return False
+    return kind in (ErrKind.INVALID, ErrKind.PLAN, ErrKind.CREDIT)
 
 
 def _dead_as_credit(*, quota_exhausted: bool) -> ErrKind:

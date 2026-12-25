@@ -1,0 +1,2 @@
+data:{"code":"Success","choices":[{"text":"中国","reasoning_content":"让我想想","tool_calls":null,"finish_reason":null}],"usage":{"prompt_tokens":12,"completion_tokens":1,"total_tokens":13,"cached_tokens":4,"reasoning_tokens":2}}
+data:{"code":"Success","choices":[{"text":"的首都是北京。","finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":8,"total_tokens":20,"cached_tokens":4,"reasoning_tokens":2}}

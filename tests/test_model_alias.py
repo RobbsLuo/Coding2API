@@ -136,3 +136,49 @@ def test_model_matched_fails_open_when_model_unknown():
 
     assert model_matched("", "*", default_model="") is False
     assert model_matched("auto", "*", default_model="auto") is False
+
+
+# ------------------------------------------- re: 正则 scope（model_matched）
+
+
+def test_model_matched_regex_fullmatch():
+    """`re:` 条目按整串正则匹配，默认区分大小写。"""
+    from src.auth.access import model_matched
+
+    assert model_matched("gpt-4o", r"re:^gpt-4(o|1)$") is True
+    assert model_matched("gpt-41", r"re:^gpt-4(o|1)$") is True
+    assert model_matched("gpt-4-turbo", r"re:^gpt-4(o|1)$") is False
+    assert model_matched("gpt-4o", r"re:gpt-4") is False      # 整串，非前缀
+    assert model_matched("GPT-4o", r"re:^gpt-4o$") is False    # 区分大小写
+    assert model_matched("GPT-4o", r"re:(?i)^gpt-4o$") is True
+    assert model_matched("gpt-4o@trae", r"re:^gpt-4o$") is True  # `@渠道` 剥离
+
+
+def test_model_matched_regex_invalid_pattern_is_ignored(caplog):
+    """非法正则按不命中处理并记 warning，不抛异常。"""
+    import logging
+
+    from src.auth.access import model_matched
+
+    with caplog.at_level(logging.WARNING):
+        assert model_matched("gpt-4o", "re:[") is False
+    assert any("非法正则" in record.getMessage() for record in caplog.records)
+
+
+def test_model_matched_only_regex_not_matching_returns_false():
+    """只有 re: 条目且未命中：不落入 glob 空列表路径。"""
+    from src.auth.access import model_matched
+
+    assert model_matched("glm-5", r"re:^gpt-4o$") is False
+
+
+def test_model_matched_mixed_regex_and_glob_order_independent():
+    """re: 与 glob 混排、顺序不同时判定一致。"""
+    from src.auth.access import model_matched
+
+    first = "re:^gpt-4(o|1)$, glm-*"
+    second = "glm-*,re:^gpt-4(o|1)$"
+    for patterns in (first, second):
+        assert model_matched("gpt-4o", patterns) is True
+        assert model_matched("glm-5.3", patterns) is True
+        assert model_matched("kimi-k3", patterns) is False

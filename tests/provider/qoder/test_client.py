@@ -426,6 +426,48 @@ async def test_stream_chat_http_error_is_classified():
     assert caught.value.retry_after_seconds is None
 
 
+async def test_stream_chat_http_queue_body_carries_retry_hint():
+    """HTTP 403 + 排队 body：异常必须带上游点名的 retry_after/retry_at。"""
+    body = json.dumps({
+        "code": "403",
+        "message": json.dumps({"code": "10605", "message": json.dumps({
+            "isQueued": True, "retryAfterSeconds": 30,
+            "subCode": "RESOURCE_LIMIT"})}),
+    }).encode()
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, content=body)
+
+    client = handler_for(handler, now=lambda: 1_000_000)
+    with pytest.raises(UpstreamHTTPError) as caught:
+        [e async for e in client.stream_chat(cred(), {}, "m")]
+    assert caught.value.kind() is ErrKind.QUEUE
+    assert caught.value.retry_after_seconds == 30.0
+    assert caught.value.retry_at == 1_000_000 + 30
+    await client.aclose()
+
+
+def test_queue_retry_hints_shapes():
+    """HTTP 排队提示只补缺失项，且 queueCount=0 时等待 0s。"""
+    hints = {"retry_at": None, "retry_after_seconds": None}
+    # 非 4xx / 非排队 body：原样
+    assert qoder_client._queue_retry_hints(200, b"{}", hints, 1_000) == hints
+    assert qoder_client._queue_retry_hints(
+        403, b'{"error":"nope"}', hints, 1_000) == hints
+    # 已有 Retry-After 头：不覆盖
+    assert qoder_client._queue_retry_hints(
+        403, b'{"isQueued": true, "retryAfterSeconds": 9}',
+        {"retry_at": 2_000, "retry_after_seconds": 1.0}, 1_000) == {
+        "retry_at": 2_000, "retry_after_seconds": 1.0}
+    # queueCount=0：立即重试，retry_at 为空但保留 seconds=0 供诊断
+    assert qoder_client._queue_retry_hints(
+        403, b'{"isQueued": true, "queueCount": 0, "retryAfterSeconds": 9}',
+        hints, 1_000) == {"retry_at": None, "retry_after_seconds": 0.0}
+    assert qoder_client._queue_retry_hints(
+        403, b'{"isQueued": true, "retryAfterSeconds": 9}',
+        hints, 1_000) == {"retry_at": 1_009, "retry_after_seconds": 9.0}
+
+
 async def test_stream_chat_disabled_quota_429_cools_model_30_minutes():
     """429 + 禁用模型积分耗尽：仅该模型冷却 30 分钟（不翻倍成渠道冷却）。"""
     body = json.dumps({"error": {

@@ -11,6 +11,7 @@
 ### Added
 
 - 新增 `GET /codex/models`：Codex 原生模型目录（`{"models":[ModelInfo...]}`，issue #406）。鉴权与 `/v1/models` 同口径（`Authorization: Bearer` 或 `x-api-key`），数据复用 `serve_models`（SWR 刷新 / 缓存合并 / 别名发布 / Key 与用户白名单 / 无凭证渠道不出现），只投影对话条目（跳过 `type=embedding`）。字段按 codex-rs `openai_models.rs` 口径：必填项齐全（含旧版必填的 `base_instructions` / `supports_reasoning_summaries` / `supports_parallel_tool_calls`），`input_modalities` 由 `supports_images` 决定，`context_window` 只在条目有 `context_length` 时写，`supported_reasoning_levels` 取 `reasoning_efforts`（为空时以 `default_effort` 为唯一候选），`off`/`disabled` 归一为 `none`；`?client_version=` 低于 0.138.0 或缺省/脏值时只保留通用档位 `{none,minimal,low,medium,high,xhigh}`。不声明服务端工具。
+- `scripts/cleanup_stale_blocked.py` 预览/执行时额外列出「仍在生效、非 `blocked` 的模型冷却」（额度探测 / 限流类，按设计不清理，删除会让调度器重撞同一批失败），方便运维判断 cooldown 是否反复触发、人工确认对应凭证的额度探测失败原因（COD-343）；删除范围、四态结论与退出码不变。
 
 ### Changed
 
@@ -20,6 +21,8 @@
 - CodeArts 12 月上游对齐（参考 `niyouqianma/workbuddy2api-hub` 6244944b）：CloudWAF 拦截（同时含 `InferHub.MaaS.003002002.502` 与 `cloudwaf` / `访问被拦截`，HTTP 403/502 或流内）判 `UPSTREAM_SERVER`（零冷却、仅换号），不再被 403 判 `DEAD` 或落 `OTHER` 累计；参数错误 `001001005` / `request param is invalid`、`001001014` / `tool type is invalid`、`001001017` / `length over limit`、`001001028` / `top_p cannot be zero` 归 `INVALID`（HTTP 与流内同口径）；`prepare_body` 本地校验 `top_p` 必须为 (0, 1] 数值（排除 bool），否则本地 400（行为变化：此前 `top_p=20` 会原样透传，现拒绝）。
 - 小浣熊 12 月上游对齐（同上 6244944b）：业务码 `200009` 与「登录态已失效 / 凭证已失效 / 请重新登录」文案归 `DEAD`（只认 `"code": N` 键值与明确文案，HTTP 与流内同源）；业务码 `1000007` 归 `CREDIT`（等次日积分恢复，不硬禁用）；Kimi-K3（模型名含 `kimi-k3` / `kimi_k3`）仅当请求体显式包含时把 `top_p` 改写为 0.95、`presence_penalty` / `frequency_penalty` 改写为 0（未提供不新增、非数值不处理、其他模型不动）。
 - Qoder `insufficient_quota` 禁用模型冷却：429 且响应体 `error.code` / `error.type` 为 `insufficient_quota` 或同时含 `credits are used up` + `disabled` 时，仍归模型级 `MODEL`（只冷却该账号实际请求的模型），无有效 `Retry-After` 时补 30 分钟冷却提示（HTTP 路径经 `UpstreamHTTPError.retry_at` 交给调度器；流内信封经 `Event.retry_after_seconds` → `UpstreamStreamError.retry_at` 同一口径），带 `Retry-After` 沿用上游提示；普通 429 行为不变。
+- Qoder 排队（`10605` + `isQueued` + `retryAfterSeconds`）现在会把上游点名的等待时长写成凭证短冷却（`cooling_until ≈ now + retryAfterSeconds`，单轮封顶 `QUEUE_MAX_WAIT_SECONDS`，`cooling_kind=queue`）：等待期内同渠道其它请求不再反复选中它撞上游；当前请求仍 pin 原号等待后重开。排队轮次耗尽降级 SOFT 时保留上游点名时长为下界；HTTP 403 排队 body 也会补齐 `retry_after_seconds` / `retry_at`（issue #359）。
+- MiniMax Code 签到对齐 2026-12-17 起的网关 UA 门禁：签到 / 积分接口改用桌面端浏览器 UA（`MiniMaxAgent Mozilla/5.0 … MiniMax/3.1.27 …`）与 `x-mavis-desktop-channel: desktop`，`desktop_version` 更新到 `3.1.27`；`credit/details` 同时兼容平铺与 `data` 包裹两种响应形状。签到后复核服务端账本：`claim_result=1/2` 但账本没有北京时间今天的签到入账时不再按成功封账（正是网关「合成成功、不入账」的症状）；账本暂时读不到时保留成功但不伪报积分数（issue #364）。
 
 ### Docs
 
@@ -31,6 +34,8 @@
 
 ### Fixed
 
+- CodeArts 额度耗尽后反复 400（issue #352）：该渠道聊天流**不带余额字段**，余额只能靠周期探额（默认 60 分钟）刷新，积分被几分钟烧光后本地 `quota_remaining` 仍为正、`health` 仍 known，调度器持续选中并反复撞上游 400。修复三层：① `executor._credit_if_exhausted` 对「无余额字段」渠道（`_LIVE_QUOTA_PROBE_PROVIDERS = {codearts}`）的 `INVALID` / `PLAN` / `CREDIT` 也**现场复探一次额度**（复用 `_probe_quota_now` 的同号 60s 去重），探明 0 即写回 `quota_remaining = 0` 并升级 `CREDIT`（冷却到次日 04:00，而非 `INVALID` 零动作 / `PLAN` 12h）；② 本地已探明耗尽的号在池里还有健康候选时不再被选中（`Candidate.exhausted` → `Scheduler.select` / `Executor._selectable`），全池耗尽时仍保留一次尝试机会让请求以额度错误收口；③ `_no_pick_breakdown` 把耗尽号归入 `cooling`，503 成因不再自相矛盾。上游真实错误码仍无一手证据，`classify_error_code` 的 `1005` 子串判据未动（待探针取证后替换）。
+- 出站指纹中和日志降级为 INFO（issue #351）：`codebuddy` / `codebuddy_intl` 每次成功中和伪装客户端指纹都打 `WARNING`「出站消息命中伪装客户端指纹，已中和 N 处」，多轮对话每轮重发历史会持续刷屏，淹没真正的告警。改为 `INFO` 并把文案改为「已中和 N 处并继续出站」，澄清这是正常自愈而非上游 11128 拒绝；真正被 11128 拒绝仍由错误分类 / 内容拒绝冻结链路处理，日志级别与清洗行为、规则表无关。
 - 非流式聚合补齐工具名（COD-317）：部分上游（如 WorkBuddy / CodeBuddy 一类）分片 `tool_call` 首块不含 `name` 却已带实际 `arguments`，此前非流式聚合只按序拼接 `arguments`，最终 `tool_calls` 条目缺 `name` 导致客户端无法执行；现在合并分片时若已累积的 `function.name` 为空则用后到分片的非空 `name` 补齐（一旦非空不再被覆盖，按分片自身 `index` 归并避免串号），`arguments` 拼接规则不变，流式增量下发与分片解析层不动。
 - 运维告警刷屏（大量未恢复警告）：同一 `(规则, 对象)` 改为**一整个告警周期只落库 / 推送一次**——确认恢复（写 `resolved_at`）前，静默窗过了也不再补「提醒行」，`ALERT_SILENCE_MINUTES` 仅作额外下限（`0` = 关闭抑制，调试用），恢复后再次命中才重新落一行。此前按默认 30 分钟静默窗每隔一轮就补一行：`credit_expiring` 每个到期档位每 30 分钟一条、后台失败账本 `task_failed` 每个坏凭证每小时一条，实测两天积出 600+ 行、181 条未恢复，侧栏角标直接显示三位数。同批修正：侧栏告警角标改为按 `(规则, 对象)` 去重计「几件事还没好」而非行数；后台失败账本同一三元组在对应任务成功一轮（`clear`）前只落一行；`quota_probe` / `refresh` / `activity` 对出口代理不可用（`EgressUnavailable` / `ConnectError` / `ConnectTimeout`）放 DEBUG 且不记凭证失败账本（本机链路问题不是凭证故障，代理抖动不再每小时把整池凭证记成失败）。管理台告警页补齐 `credit_expiring` 规则名与对象展示（昵称 + 渠道，缺昵称回落短 id）。
 - 服务端日志页改为最新在上并修复「跟随最新」（#313）：渲染顺序由 seq 升序改为降序（最新一行在顶部，越往下越旧），首屏快照与 SSE 实时新增行一致；「跟随最新」原先把滚动锚点放在日志 `<ol>` 滚动容器之外、`scrollIntoView` 实际是空操作，现改为直接控制 `<ol>` 的 `scrollTop`：在顶部附近时新行到达吸附顶部，用户向下翻看旧日志时保留滚动位置并显示「有新日志，回到顶部」按钮（点击回顶并恢复吸附）；关闭「跟随最新」不吸顶，重新勾选即回到顶部。后端 API 与行数截断逻辑不变。

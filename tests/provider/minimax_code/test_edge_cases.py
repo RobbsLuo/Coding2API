@@ -380,6 +380,18 @@ def test_os_name_maps_each_platform(monkeypatch):
         assert mm_client._os_name() == expected
 
 
+def test_desktop_user_agent_matches_platform(monkeypatch):
+    """签到/积分 UA 必须是桌面端浏览器 UA，且按平台选 Windows / macOS 两套。"""
+    from src.provider.minimax_code import client as mm_client
+
+    monkeypatch.setattr(mm_client.sys, "platform", "win32")
+    assert mm_client._desktop_user_agent() == mm_client.DESKTOP_USER_AGENT_WINDOWS
+    monkeypatch.setattr(mm_client.sys, "platform", "darwin")
+    assert mm_client._desktop_user_agent() == mm_client.DESKTOP_USER_AGENT_MAC
+    for ua in (mm_client.DESKTOP_USER_AGENT_WINDOWS, mm_client.DESKTOP_USER_AGENT_MAC):
+        assert ua.startswith("MiniMaxAgent Mozilla/5.0 ") and "MiniMax/3.1.27" in ua
+
+
 def test_personal_workspace_skips_bool_and_team_workspaces():
     """`True` 是 int 的子类，不能当成 workspace_type=0 命中个人空间。"""
     assert _personal_workspace_id({"data": {"workspaces": [

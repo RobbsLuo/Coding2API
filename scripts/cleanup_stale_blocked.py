@@ -140,6 +140,21 @@ def delete_rows(conn, stale: list[tuple[str, str, str, int]]) -> int:
     return total
 
 
+def effective_rows(conn, now: int) -> list:
+    """仍在生效、但本脚本按设计**不清理**的模型冷却（`reason` 非 `blocked`）。
+
+    这类行来自额度探测 / 限流等真实失败，`cooling_until > now` 即调度器仍在
+    避让；它们不是「该渠道没有这个模型」的扇出噪声，删了会让调度器重新撞同一
+    批失败，故只报告、不删除。反复出现时由运维人工确认对应凭证的额度探测失败
+    原因（COD-343）。
+    """
+    return conn.execute(
+        "SELECT credential_id, model, reason, cooling_until "
+        "FROM credential_model_cooldowns "
+        "WHERE reason != 'blocked' AND cooling_until > ? "
+        "ORDER BY cooling_until DESC", (now,)).fetchall()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="清理「该渠道从来没有这个模型」的负缓存行",
@@ -184,6 +199,15 @@ def main(argv: list[str] | None = None) -> int:
     conn = database.connect()
     # 先取证再看命中：空库与「已清干净」必须能被一句话分开。
     counts = evidence(conn, db_path, tables=_EVIDENCE_TABLES)
+    # 预览/执行时把「仍在生效、但不归本脚本清理」的模型冷却一并列出来：这类行
+    # 来自额度探测 / 限流，是 Ops 判断「cooldown 是否反复触发、要不要人工查凭证」
+    # 的直接依据；只报告，绝不删除（删了调度器会重新撞同一批失败，见 COD-343）。
+    effective = effective_rows(conn, now)
+    print(f"另有 {len(effective)} 条仍在生效的非 blocked 模型冷却"
+          "（本脚本按设计不清理；若反复触发请人工确认对应凭证的额度探测失败原因）：")
+    for row in effective:
+        print(f"  {row['model']:<28} {row['credential_id']} "
+              f"reason={row['reason']} 剩余 {max(0, row['cooling_until'] - now)}s")
     if not tables:
         print("没有可用的模型目录快照（缺 model_catalog.json 或读取失败）："
               "无判据，不删任何行")

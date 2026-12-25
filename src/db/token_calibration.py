@@ -51,12 +51,17 @@ class TokenCalibrationRepository:
     服务该渠道的所有模型）。
     """
 
-    def __init__(self, db, *, window: int = OBSERVATION_WINDOW_SECONDS,
+    def __init__(self, db, *, read_pool=None,
+                 window: int = OBSERVATION_WINDOW_SECONDS,
                  ttl: float = SNAPSHOT_TTL_SECONDS,
                  min_samples: int = MIN_SAMPLES,
                  now_fn: Callable[[], float] = time.monotonic,
                  time_fn: Callable[[], float] = time.time) -> None:
         self._db = db
+        # 只读连接来源（COD-330）：与 stats/log 查询同口径复用 `ReadOnlyPool`，
+        # 避免 TTL 到期后的全渠道扫描占用主写连接、与写事务争锁；为 None 时
+        # 回退主连接（测试 / 未注入只读池的场景）。
+        self._read_pool = read_pool
         self._window = window
         self._ttl = ttl
         self._min_samples = min_samples
@@ -93,13 +98,18 @@ class TokenCalibrationRepository:
 
     def _query(self, provider_id: str) -> dict[tuple[str, str], float]:
         since = int(self._time()) - self._window
-        rows = self._db.connect().execute(
+        sql = (
             "SELECT model, input_tokens, input_tokens_estimate FROM usage_events "
             "WHERE ts >= ? AND provider = ? AND ok = 1 "
             "AND input_tokens IS NOT NULL AND input_tokens > 0 "
             "AND input_tokens_estimate IS NOT NULL AND input_tokens_estimate > 0 "
-            "ORDER BY ts DESC LIMIT ?",
-            (since, provider_id, MAX_ROWS_PER_PROVIDER)).fetchall()
+            "ORDER BY ts DESC LIMIT ?")
+        params = (since, provider_id, MAX_ROWS_PER_PROVIDER)
+        if self._read_pool is not None:
+            with self._read_pool.connection() as conn:
+                rows = conn.execute(sql, params).fetchall()
+        else:
+            rows = self._db.connect().execute(sql, params).fetchall()
         buckets: dict[tuple[str, str], list[float]] = {}
         for row in rows:
             key = (provider_id, normalize_model_key(row["model"]))

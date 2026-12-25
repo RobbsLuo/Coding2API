@@ -1,0 +1,12 @@
+event: metadata
+data: {"type":"metadata"}
+
+event: thought
+data: {"thought":"中国","reasoning_content":"想想"}
+
+event: token_usage
+data: {"usage":{"prompt_tokens":21,"completion_tokens":142,"reasoning_tokens":135}}
+
+event: turn_completion
+data: {"finish_reason":"end_turn"}
+

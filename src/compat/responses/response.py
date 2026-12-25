@@ -46,16 +46,26 @@ def _frame(event_type: str, payload: dict[str, Any]) -> bytes:
             f"data: {json.dumps(body, ensure_ascii=False)}\n\n").encode()
 
 
-def _usage_payload(usage: Usage | None) -> dict[str, Any]:
+def _tool_usage_payload(web_search_requests: int) -> dict[str, Any]:
+    """OpenAI Responses 的 tool_usage：网关代执行的 web_search 计数。"""
+    if web_search_requests <= 0:
+        return {}
+    return {"tool_usage": {"web_search": {"num_requests": web_search_requests}}}
+
+
+def _usage_payload(usage: Usage | None, *, web_search_requests: int = 0) -> dict[str, Any]:
     """Responses 的 usage 形状：必填计数缺省 0；可选明细未上报就不写。
 
     `cached_tokens` / `reasoning_tokens` / `cache_creation_tokens` 缺失或
     null 时省略对应 key，避免把「未观测」伪装成「0 命中」。
+    `tool_usage` 同样只在确有 web search 调用时出现；上游已报计数与网关
+    实际执行数合并去重取较大值（不叠加）。
     """
     prompt = (usage.input_tokens if usage is not None else None) or 0
     completion = (usage.output_tokens if usage is not None else None) or 0
     input_details: dict[str, int] = {}
     output_details: dict[str, int] = {}
+    upstream_requests = 0
     if usage is not None:
         if usage.cached_tokens is not None:
             input_details["cached_tokens"] = usage.cached_tokens
@@ -63,12 +73,15 @@ def _usage_payload(usage: Usage | None) -> dict[str, Any]:
             input_details["cache_creation_tokens"] = usage.cache_creation_tokens
         if usage.reasoning_tokens is not None:
             output_details["reasoning_tokens"] = usage.reasoning_tokens
+        upstream_requests = usage.web_search_requests or 0
+    web_search = max(web_search_requests, upstream_requests)
     return {
         "input_tokens": prompt,
         "input_tokens_details": input_details,
         "output_tokens": completion,
         "output_tokens_details": output_details,
         "total_tokens": prompt + completion,
+        **_tool_usage_payload(web_search),
     }
 
 
@@ -132,7 +145,8 @@ class ResponsesStreamTranslator:
 
     def __init__(self, model: str, *, response_id: str | None = None,
                  created_at: int | None = None,
-                 custom_tools: frozenset[str] = frozenset()) -> None:
+                 custom_tools: frozenset[str] = frozenset(),
+                 web_search_requests: int = 0) -> None:
         self.model = model
         self.response_id = response_id or _id("resp")
         self.created_at = created_at if created_at is not None else int(time.time())
@@ -140,6 +154,7 @@ class ResponsesStreamTranslator:
         # tool_call 出口还原为 custom_tool_call + input（其余保持 function_call）。
         self._custom_tools = frozenset(custom_tools)
         self.usage: Usage | None = None
+        self._web_search_requests = web_search_requests
         # 挂起的 finish_reason：等 finish()（上游 EOF）再收尾，以带上最终 usage
         self._pending_finish: str | None = None
         self.done_sent = False
@@ -180,7 +195,8 @@ class ResponsesStreamTranslator:
             if item.get("type") == "message":
                 item["phase"] = phase
         response["output"] = output
-        response["usage"] = _usage_payload(self.usage)
+        response["usage"] = _usage_payload(
+            self.usage, web_search_requests=self._web_search_requests)
         if incomplete_reason is not None:
             response["incomplete_details"] = {"reason": incomplete_reason}
         return response
@@ -518,7 +534,8 @@ def _output_from_message(
 def completion_to_response(
         completion: dict[str, Any], *, response_id: str | None = None,
         created_at: int | None = None,
-        custom_tools: frozenset[str] = frozenset()) -> dict[str, Any]:
+        custom_tools: frozenset[str] = frozenset(),
+        web_search_requests: int = 0) -> dict[str, Any]:
     """聚合好的 chat.completion → Responses 的 `response` 对象（非流式出口）。
 
     复用 `executor.complete`（同一套选号/重试/统计），只做出口形状转换。
@@ -567,6 +584,7 @@ def completion_to_response(
         "output_tokens_details": output_details,
         "total_tokens": total_tokens if total_tokens is not None
         else (prompt or 0) + (completion_tokens or 0),
+        **_tool_usage_payload(web_search_requests),
     }
     if reason is not None:
         payload["incomplete_details"] = {"reason": reason}

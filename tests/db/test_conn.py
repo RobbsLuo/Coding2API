@@ -561,3 +561,143 @@ def test_read_pool_not_blocked_by_write_transaction(tmp_path):
     finally:
         pool.close()
         db.close()
+
+
+# ---------------------------------------------------------------- COD-329
+def _start_checkout(pool):
+    cm = pool.connection()
+    conn = cm.__enter__()
+    return cm, conn
+
+
+def test_read_pool_stale_connection_returned_after_reopen_does_not_block(tmp_path):
+    """close 后重开并补满队列，旧代在途连接归还立即返回并被关闭（不阻塞）。"""
+    path = _seed(tmp_path / "pool.sqlite3")
+    pool = ReadOnlyPool(path, size=1)
+    try:
+        old_cm, old_conn = _start_checkout(pool)
+        pool.close()
+        # 重开：connection() 发现 _closed 会补满队列（容量 1），再借出归还占满。
+        cm, fresh = _start_checkout(pool)
+        assert fresh.execute("SELECT x FROM t").fetchone()[0] == 1
+        cm.__exit__(None, None, None)
+        assert pool._pool.qsize() == 1
+        # 归还旧代连接：若走阻塞 put，会永久挂起；带超时断言立即返回。
+        done = threading.Event()
+
+        def _return_old() -> None:
+            old_cm.__exit__(None, None, None)
+            done.set()
+
+        t = threading.Thread(target=_return_old)
+        t.start()
+        assert done.wait(5), "旧代连接归还阻塞"
+        t.join(5)
+        assert not t.is_alive()
+        with pytest.raises(sqlite3.ProgrammingError):
+            old_conn.execute("SELECT 1")
+        assert pool._pool.qsize() == 1
+    finally:
+        pool.close()
+
+
+def test_read_pool_stale_return_when_not_reopened_closes_connection(tmp_path):
+    """close 后未重开时归还旧连接：关闭连接、不阻塞、不复位关闭状态。"""
+    path = _seed(tmp_path / "pool.sqlite3")
+    pool = ReadOnlyPool(path, size=1)
+    old_cm, old_conn = _start_checkout(pool)
+    pool.close()
+    done = threading.Event()
+
+    def _return_old() -> None:
+        old_cm.__exit__(None, None, None)
+        done.set()
+
+    t = threading.Thread(target=_return_old)
+    t.start()
+    assert done.wait(5), "关闭状态下归还旧连接阻塞"
+    t.join(5)
+    with pytest.raises(sqlite3.ProgrammingError):
+        old_conn.execute("SELECT 1")
+    assert pool._pool.qsize() == 0
+    assert pool._closed is True
+
+
+def test_read_pool_concurrent_close_reopen_and_return_does_not_hang(tmp_path):
+    """close/重开/归还在多线程交错下不挂起、不抛错。"""
+    path = _seed(tmp_path / "pool.sqlite3")
+    pool = ReadOnlyPool(path, size=2)
+    errors: list[BaseException] = []
+
+    def borrower() -> None:
+        try:
+            for _ in range(30):
+                with pool.connection() as conn:
+                    conn.execute("SELECT x FROM t").fetchone()
+        except BaseException as exc:  # noqa: BLE001 - 线程内异常汇总到主线程
+            errors.append(exc)
+
+    def closer() -> None:
+        try:
+            for _ in range(30):
+                pool.close()
+        except BaseException as exc:  # noqa: BLE001 - 同上
+            errors.append(exc)
+
+    threads = [threading.Thread(target=borrower) for _ in range(4)]
+    threads += [threading.Thread(target=closer) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=20)
+        assert not t.is_alive(), "归还/关闭路径发生阻塞"
+    assert not errors
+    pool.close()
+    # 幂等：重复 close 不炸且队列为空。
+    pool.close()
+    assert pool._pool.qsize() == 0
+
+
+def test_read_pool_return_when_queue_full_closes_connection(tmp_path):
+    """同代但队列已满（防御分支）：归还非阻塞关闭该连接，不等待。"""
+    path = _seed(tmp_path / "pool.sqlite3")
+    pool = ReadOnlyPool(path, size=1)
+    try:
+        cm, conn = _start_checkout(pool)
+        # 人为再塞一条同代连接占满队列，模拟队列满的防御场景。
+        extra = pool._new_conn()
+        pool._pool.put_nowait(extra)
+        cm.__exit__(None, None, None)
+        with pytest.raises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")
+        assert pool._pool.qsize() == 1
+    finally:
+        pool.close()
+
+
+def test_read_pool_blocking_wait_gets_returned_connection(tmp_path):
+    """池空时阻塞等待，另一借出方归还后拿到连接并记录代际（覆盖等待分支）。"""
+    path = _seed(tmp_path / "pool.sqlite3")
+    pool = ReadOnlyPool(path, size=1, acquire_timeout=5)
+    try:
+        first = pool.connection()
+        first_conn = first.__enter__()
+        got: list[int] = []
+        started = threading.Event()
+
+        def waiter() -> None:
+            started.set()
+            with pool.connection() as conn:
+                got.append(conn.execute("SELECT x FROM t").fetchone()[0])
+
+        t = threading.Thread(target=waiter)
+        t.start()
+        assert started.wait(5)
+        first.__exit__(None, None, None)
+        t.join(5)
+        assert not t.is_alive()
+        assert got == [1]
+        assert pool._pool.qsize() == 1
+        assert first_conn is not None
+    finally:
+        pool.close()
