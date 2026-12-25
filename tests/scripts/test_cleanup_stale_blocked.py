@@ -396,3 +396,39 @@ def test_help_documents_snapshot_then_preview_order(capsys):
     assert "empty_dataset exit 3" in out
     for phrase in ("仅用于 CI/巡检自检结论态映射", "不参与数据筛选", "不触发开库"):
         assert phrase in out
+
+
+def test_effective_non_blocked_cooldowns_are_reported_not_deleted(db, tmp_path, capsys):
+    """额度类（非 blocked）仍在生效的冷却只报告、不清理，并提示人工查凭证（COD-343）。"""
+    conn = db.connect()
+    _credential(conn, "codebuddy")
+    _blocked(conn, "cred_codebuddy", "m-limited", reason="model",
+             until=int(time.time()) + 600)
+    conn.commit()
+    _catalog(tmp_path, {"codebuddy": ["other"]})
+    db_path = Path(db.path)
+    db.close()
+
+    # 只有非 blocked 冷却、无待清负缓存 → no_matches(exit 0)，但有效冷却要露出。
+    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "另有 1 条仍在生效的非 blocked 模型冷却" in out
+    assert "m-limited" in out and "reason=model" in out
+    # 只报告不删除：那一行必须还在库里。
+    with sqlite3.connect(str(db_path)) as raw:
+        assert raw.execute(
+            "SELECT COUNT(*) FROM credential_model_cooldowns").fetchone()[0] == 1
+
+
+def test_preview_reports_zero_effective_cooldowns_when_none(db, tmp_path, capsys):
+    """无有效非 blocked 冷却时也要给一行「0 条」，不误导成「库是空的」。"""
+    conn = db.connect()
+    _credential(conn, "codebuddy")
+    _blocked(conn, "cred_codebuddy", "m-stale")  # blocked，不计入有效非 blocked
+    conn.commit()
+    _catalog(tmp_path, {"codebuddy": ["other"]})
+    db_path = Path(db.path)
+    db.close()
+
+    assert CLEAN.main(["--db", str(db_path), "--data-dir", str(tmp_path)]) == 4
+    assert "另有 0 条仍在生效的非 blocked 模型冷却" in capsys.readouterr().out
