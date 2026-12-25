@@ -437,7 +437,7 @@ def test_read_only_pool_rejects_writes_and_returns_connection(tmp_path):
 def test_read_only_pool_exhausted_raises_unavailable(tmp_path):
     """池空且超过获取超时 → ReadOnlyPoolUnavailable（端点据此回 503）。"""
     path = _seed(tmp_path / "pool.sqlite3")
-    pool = ReadOnlyPool(path, size=1, acquire_timeout=0.05)
+    pool = ReadOnlyPool(path, size=1, acquire_timeout=0.5)
     try:
         with pool.connection(), pytest.raises(ReadOnlyPoolUnavailable), \
                 pool.connection():
@@ -488,7 +488,7 @@ def test_stats_query_uses_read_pool_and_503_on_exhaustion(tmp_path):
 
     path = _seed(tmp_path / "stats.sqlite3")
     db = Database(path, strict_permissions=False)
-    pool = ReadOnlyPool(path, size=1, acquire_timeout=0.05)
+    pool = ReadOnlyPool(path, size=1, acquire_timeout=0.5)
     query = StatsQuery(db, read_pool=pool)
     try:
         with pool.connection(), pytest.raises(ReadOnlyPoolUnavailable):
