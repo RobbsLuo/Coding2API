@@ -67,7 +67,8 @@ Group = tuple[int, str, str, str, str, int]
 
 #: 已知测试/压测模型白名单（**精确匹配**，不做模糊匹配）：历史联调/压测写进生产
 #: 库的假模型（如 `does-not-exist`）。只删 model 精确等于白名单之一的行，避免误删
-#: 真实业务模型与正常失败归因；后续压测/联调请用独立库或独立 Key（见 --help）。
+#: 真实业务模型与正常失败归因；`glm-latest` 是真实渠道模型（kilo 成功行），刻意
+#: 不进白名单、保留其统计；后续压测/联调请用独立库或独立 Key（见 --help）。
 TEST_MODEL_NAMES: tuple[str, ...] = ("does-not-exist",)
 
 
@@ -198,6 +199,7 @@ def main(argv: list[str] | None = None) -> int:
             "  3. 人工确认后，才在快照副本上加 --apply 执行（删汇总并由明细重算）。\n"
             "除孤儿失败分组外，还会清理模型名精确命中白名单的测试行："
             f"{', '.join(TEST_MODEL_NAMES)}（不做模糊匹配，不动其他模型）。\n"
+            "真实渠道模型如 glm-latest（kilo 成功行）不在白名单，统计保留。\n"
             "压测/联调请使用独立库或独立 Key，避免把测试流量写进生产库、\n"
             "污染失败归因面板。\n"
             "结论三态与退出码见模块 docstring（empty_dataset exit 3 /\n"
