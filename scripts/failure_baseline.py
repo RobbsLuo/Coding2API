@@ -3,8 +3,9 @@
 
 按 provider × error_type × username × model 聚合 `usage_events.ok = 0` 的失败
 明细，用于复现巡检里「近 24h 失败前三」的基线数字（zen invalid_request /
-raccoon account_restricted / trae endpoint_rate_limited），并支持自定义时间
-窗口与持续基线对比。
+raccoon account_restricted / trae endpoint_rate_limited / codebuddy_intl
+network_error），并对点名基线附凭证 × 5 分钟桶 × 模型（上游目标）归因，
+支持自定义时间窗口与持续基线对比。
 
 只读：`mode=ro` 打开，绝不写库；生产库由 docker volume 挂载，按 `--db` 指定
 （默认取本机 `/tmp` 下的取证副本，避免误连线上库）。用法：
@@ -30,7 +31,38 @@ NAMED_BASELINES: tuple[tuple[str, str], ...] = (
     ("zen", "invalid_request"),
     ("raccoon", "account_restricted"),
     ("trae", "endpoint_rate_limited"),
+    ("codebuddy_intl", "network_error"),
 )
+
+#: 点名基线的凭证维度归因（COD-353：区分单凭证出口异常 vs 整渠道网络抖动）。
+CRED_SQL = """
+SELECT COALESCE(NULLIF(credential_id, ''), '-') AS cred, COUNT(*) AS n,
+       MIN(datetime(ts, 'unixepoch', 'localtime')),
+       MAX(datetime(ts, 'unixepoch', 'localtime'))
+FROM usage_events
+WHERE ok = 0 AND provider = ? AND error_type = ? AND ts >= ? AND ts < ?
+GROUP BY cred
+ORDER BY n DESC, cred
+LIMIT 10
+"""
+
+#: 点名基线的分钟级尖峰归因：固定 5 分钟桶（告警阈值「连续 3 个 5 分钟窗口」同口径）。
+BUCKET_SQL = """
+SELECT (ts / 300) * 300 AS bucket, COUNT(*) AS n
+FROM usage_events
+WHERE ok = 0 AND provider = ? AND error_type = ? AND ts >= ? AND ts < ?
+GROUP BY bucket
+ORDER BY bucket
+"""
+
+#: 点名基线的上游目标维度：provider × model 合计（端点不落明细表，模型即目标）。
+MODEL_SQL = """
+SELECT model, COUNT(*) AS n
+FROM usage_events
+WHERE ok = 0 AND provider = ? AND error_type = ? AND ts >= ? AND ts < ?
+GROUP BY model
+ORDER BY n DESC, model
+"""
 
 GROUP_SQL = """
 SELECT provider, error_type, username, model, COUNT(*) AS n,
@@ -89,6 +121,18 @@ def main(argv: list[str] | None = None) -> int:
         since, until = _resolve_window(conn, args)
         rows = conn.execute(GROUP_SQL, (since, until, args.top)).fetchall()
         totals = conn.execute(TOTAL_SQL, (since, until)).fetchall()
+        by_key = {(p, e): (n, first, last) for p, e, n, first, last in totals}
+        breakdowns: list[tuple[tuple[str, str], list[tuple], list[tuple], list[tuple]]] = []
+        for key in NAMED_BASELINES:
+            if by_key.get(key, (0, "-", "-"))[0] == 0:
+                continue
+            provider, etype = key
+            breakdowns.append((
+                key,
+                conn.execute(CRED_SQL, (provider, etype, since, until)).fetchall(),
+                conn.execute(BUCKET_SQL, (provider, etype, since, until)).fetchall(),
+                conn.execute(MODEL_SQL, (provider, etype, since, until)).fetchall(),
+            ))
     finally:
         conn.close()
 
@@ -101,11 +145,23 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{provider:<16}{etype:<22}{user:<10}{model:<24}{n:>6}  {first} -> {last}")
 
     print("\n点名基线核对（跨 user × model 合计）：")
-    by_key = {(p, e): (n, first, last) for p, e, n, first, last in totals}
     for provider, etype in NAMED_BASELINES:
         n, first, last = by_key.get((provider, etype), (0, "-", "-"))
         span = f"{first} -> {last}" if n else "-"
         print(f"  {provider:<10}{etype:<24}{n:>6}  {span}")
+
+    for (provider, etype), creds, buckets, models in breakdowns:
+        print(f"\n归因明细 {provider} / {etype}：")
+        print("  凭证（credential_id 前十位 × 条数）：")
+        for cred, n, first, last in creds:
+            print(f"    {cred[:10]:<12}{n:>6}  {first} -> {last}")
+        print("  5 分钟桶（分钟分布）：")
+        for bucket, n in buckets:
+            label = datetime.fromtimestamp(bucket).strftime("%m-%d %H:%M")
+            print(f"    {label:<12}{n:>6}")
+        print("  上游目标（model × 条数）：")
+        for model, n in models:
+            print(f"    {model:<28}{n:>6}")
     return 0
 
 
