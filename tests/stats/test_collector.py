@@ -187,6 +187,33 @@ def test_stats_retention_and_rollup(stats):
     assert query._db.connect().execute(
         "SELECT COUNT(*) AS c FROM usage_hourly").fetchone()["c"] >= 1
 
+def test_purge_expired_keeps_content_rejected_as_appeal_evidence(stats):
+    """COD-358：content_rejected 明细默认永久保留；其他失败/成功行照常回收。"""
+    collector, query = stats
+    old = 1_700_000_000
+    now = old + 90 * 86400
+    collector.record(username="u", provider="trae", model="m", ok=False,
+                     error_type="content_rejected", now=old)
+    collector.record(username="u", provider="trae", model="m", ok=False,
+                     error_type="rate_limit", now=old)
+    collector.record(username="u", provider="trae", model="m", ok=True, now=old)
+    assert collector.purge_expired(45, now=now) == 2
+    rows = query._db.connect().execute(
+        "SELECT error_type FROM usage_events").fetchall()
+    assert [row["error_type"] for row in rows] == ["content_rejected"]
+
+def test_retention_task_run_keeps_content_rejected(stats):
+    """默认保留期清理流程（RetentionTask）同样不删 content_rejected 行。"""
+    collector, query = stats
+    old = 1_700_000_000
+    collector.record(username="u", provider="trae", model="m", ok=False,
+                     error_type="content_rejected", now=old)
+    collector.record(username="u", provider="trae", model="m", ok=True, now=old)
+    RetentionTask(collector, retention_days=45).run_once(now=old + 90 * 86400)
+    rows = query._db.connect().execute(
+        "SELECT error_type FROM usage_events").fetchall()
+    assert [row["error_type"] for row in rows] == ["content_rejected"]
+
 def test_stats_rollup_is_idempotent(stats):
     collector, _query = stats
     collector.record(username="u", provider="trae", model="m", ok=True, now=10_000)

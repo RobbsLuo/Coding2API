@@ -21,6 +21,8 @@
 预览分组里是否出现 `content_rejected`（所以 `--provider` / `--days` 命中同样在内）。
 `--apply` 时还要求 `--yes`；未给则退出码 2、0 删除。显式 `--error-type
 content_rejected` 缺 `--yes` 在打开数据库前就拒绝（语义与旧版一致）。
+`content_rejected` 明细默认永久保留（保留期任务 `purge_expired` 也不回收，
+COD-358）；确需删除时输出会提示先确认数据库备份。
 其余拒绝分支（`--provider` / `--days` 实际命中）需要先读库才能判定，所以判定
 与预览一律走**只读**连接；只有 `--yes` 确认后才另开可写连接做备份与删除——
 被拒绝的那次运行不留任何写痕迹（不 chmod、不改 mtime、不建 -wal/-shm）。
@@ -235,7 +237,8 @@ def warn_content_rejected() -> None:
     走 stderr，不污染 stdout 的「共 N 条失败明细」计数输出（便于管道/日志分离）。
     """
     print("warning: 本次删除覆盖 content_rejected 明细——它们是内容拒绝的逐行申诉"
-          "凭证（真实归因记在 access_freezes），明细一旦删除不可恢复；"
+          "凭证（真实归因记在 access_freezes），默认永久保留，明细一旦删除不可"
+          "恢复；确需删除请先确认数据库备份。"
           "access_freezes 计数仍保留，不受本次删除影响。", file=sys.stderr)
 
 

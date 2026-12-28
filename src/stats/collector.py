@@ -931,12 +931,18 @@ class StatsCollector:
         语义，只有保证「仍有明细的小时保有全部明细」，重算才精确；
         若把边界小时只删一半，下一轮 rollup 会把汇总行覆盖为剩下的那一半，
         永久丢掉被删部分（已过期明细无法再从明细找回）。
-        代价：明细最多多留 1 小时。
+        代价：明细最多多留 1 小时。`content_rejected` 明细是申诉凭证，默认
+        永久保留（不受保留期回收，COD-358）。
         """
         raw_cutoff = int(now if now is not None else time.time()) - retention_days * 86400
         cutoff = (raw_cutoff // 3600 + 1) * 3600
         with self._db.transaction() as conn:
-            cursor = conn.execute("DELETE FROM usage_events WHERE ts < ?", (cutoff,))
+            # COD-358：content_rejected 是内容拒绝的逐行申诉凭证，默认永久保留，
+            # 不随保留期过期；只有 purge_failure_stats.py 显式 --yes 才可删除。
+            cursor = conn.execute(
+                "DELETE FROM usage_events WHERE ts < ?"
+                f" AND (error_type IS NULL OR error_type != '{CONTENT_REJECTED_ERROR_TYPE}')",
+                (cutoff,))
         return cursor.rowcount
 
     def rollup_hourly(self, since: int | None = None,

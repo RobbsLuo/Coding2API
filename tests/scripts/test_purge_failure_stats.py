@@ -1097,6 +1097,7 @@ def _assert_warning_has_three_elements(text: str) -> None:
     assert "不可恢复" in text
     assert "access_freezes" in text
     assert "保留" in text
+    assert "先确认数据库备份" in text
 
 
 def test_content_rejected_requires_yes_and_deletes_nothing(db, capsys):
