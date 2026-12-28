@@ -405,8 +405,9 @@ def test_help_documents_snapshot_then_preview_order(capsys):
     assert "empty_dataset exit 3" in out
     for phrase in ("仅用于 CI/巡检自检结论态映射", "不参与数据筛选", "不触发开库"):
         assert phrase in out
-    # COD-340：白名单与「压测/联调走独立库或独立 Key」提示写进 help。
+    # COD-340/COD-357：白名单与「压测/联调走独立库或独立 Key」提示写进 help。
     assert "does-not-exist" in out
+    assert "glm-latest" in out
     assert "独立库或独立 Key" in out
 
 
@@ -499,3 +500,66 @@ def test_apply_and_dry_run_are_mutually_exclusive(db, capsys):
     assert sqlite3.connect(str(db_path)).execute(
         "SELECT COUNT(*) FROM usage_hourly_dim WHERE model = 'does-not-exist'"
     ).fetchone()[0] == 1
+
+
+def _seed_cod357(collector: StatsCollector, *, now: int) -> None:
+    """COD-357 线上现象：三表都有 `does-not-exist`（含成功行），另有真实模型
+    `glm-latest` 的成功明细与汇总，外加一条 trae 孤儿失败。"""
+    collector.record(username="qoder-user", provider="qoder",
+                     model="does-not-exist", ok=True, now=now)
+    collector.record(username="qoder-user", provider="qoder",
+                     model="does-not-exist", ok=True, now=now + 1)
+    collector.record(username="kilo-user", provider="kilo",
+                     model="glm-latest", ok=True, now=now + 2)
+    collector.record(username="u", provider="trae", model="m", ok=False,
+                     error_type="invalid_request", now=now + 3)
+    conn = collector._db.connect()
+    conn.execute("DELETE FROM usage_events WHERE ok = 0")
+    conn.execute(
+        "INSERT INTO usage_hourly_dim (hour_utc, username, provider, model,"
+        " credential_id, api_key_id, error_type, requests, ok_count)"
+        " VALUES (?, 'admin', 'trae', 'does-not-exist', '', '',"
+        " 'invalid_request', 1, 0)", (now,))
+    conn.commit()
+
+
+def _model_counts(db_path) -> dict[str, tuple[int, int, int]]:
+    conn = sqlite3.connect(str(db_path))
+    out = {}
+    for model in ("does-not-exist", "glm-latest"):
+        out[model] = tuple(
+            conn.execute(f"SELECT COUNT(*) FROM {table} WHERE model = ?",
+                         (model,)).fetchone()[0]
+            for table in ("usage_events", "usage_hourly", "usage_hourly_dim"))
+    return out
+
+
+def test_cod357_cleans_does_not_exist_and_keeps_glm_latest(db, capsys):
+    """COD-357：dry-run 只列 does-not-exist；--apply 三表清 does-not-exist，
+    `glm-latest`（真实模型）成功行与汇总一概保留，并可从备份恢复。"""
+    database, collector = db
+    hour = 1_800_000_000 // HOUR * HOUR
+    _seed_cod357(collector, now=hour)
+    db_path = Path(database.path)
+    database.close()
+    before = _model_counts(db_path)
+    assert before["does-not-exist"] == (2, 1, 2)
+    assert before["glm-latest"] == (1, 1, 1)
+
+    assert CLEANUP.main(["--db", str(db_path), "--dry-run"]) == 4
+    out = capsys.readouterr().out
+    assert "does-not-exist" in out
+    assert "glm-latest" not in out, "真实模型 glm-latest 不得出现在待清理列表"
+    assert _model_counts(db_path) == before, "dry-run 不得改库"
+
+    assert CLEANUP.main(["--db", str(db_path), "--apply"]) == 4
+    capsys.readouterr()
+    after = _model_counts(db_path)
+    assert after["does-not-exist"] == (0, 0, 0), "does-not-exist 三表必须清零"
+    assert after["glm-latest"] == (1, 1, 1), "glm-latest 成功记录必须保留"
+    backup_path = Path(_apply_detail(db_path)["backup"])
+    assert backup_path.is_file(), "清理前应落本地备份"
+    conn = sqlite3.connect(str(backup_path))
+    assert conn.execute(
+        "SELECT COUNT(*) FROM usage_events WHERE model = 'does-not-exist'"
+    ).fetchone()[0] == 2, "备份可用于恢复被清数据"
