@@ -79,6 +79,50 @@ def test_missing_db_and_empty_window(tmp_path, capsys):
     assert tail.count("0") >= 3
 
 
+def test_named_baseline_breakdown_credential_bucket_model(tmp_path, capsys):
+    """点名基线附凭证 / 5 分钟桶 / 上游目标归因（COD-353 复现口径）。"""
+    path = tmp_path / "breakdown.sqlite3"
+    database = Database(path)
+    apply_schema(database.connect())
+    conn = database.connect()
+    ts = 1_700_000_000
+    for i in range(3):
+        conn.execute(
+            "INSERT INTO usage_events (id, ts, username, provider, credential_id,"
+            " model, ok, error_type) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+            (f"n{i}", ts + i * 300, "admin", "codebuddy_intl",
+             "cred_abcdef0123456789", "deepseek-v4.1-flash", "network_error"),
+        )
+    conn.execute(
+        "INSERT INTO usage_events (id, ts, username, provider, model, ok, error_type)"
+        " VALUES (?, ?, ?, ?, ?, 0, ?)",
+        ("legacy", ts + 600, "bob", "codebuddy_intl", "m2", "network_error"),
+    )
+    # 非点名渠道 / 错误类型不进归因明细
+    conn.execute(
+        "INSERT INTO usage_events (id, ts, username, provider, model, ok, error_type)"
+        " VALUES (?, ?, ?, ?, ?, 0, ?)",
+        ("other", ts, "bob", "zen", "glm-4", "network_error"),
+    )
+    conn.commit()
+    database.close()
+
+    rc = BASELINE.main([
+        "--db", str(path), "--since", "2023-11-01 00:00:00",
+        "--until", "2023-12-01 00:00:00",
+    ])
+    assert rc == 0
+    out = capsys.readouterr().out
+    detail = out.split("归因明细 codebuddy_intl / network_error", 1)[1]
+    assert "codebuddy_intl" in out and "      4" in out
+    # 凭证维：同一凭证 3 条排在前面，缺凭证的归 '-' 单列
+    assert "cred_abcde" in detail and "      3" in detail
+    assert "legacy" not in detail
+    # 5 分钟桶与上游目标
+    assert "deepseek-v4.1-flash" in detail and "m2" in detail
+    assert "glm-4" not in detail
+
+
 def test_last_hours_anchor_and_read_only(tmp_path, capsys):
     """--last-hours 以库内最新明细为锚点，且脚本以只读模式打开库。"""
     path = tmp_path / "anchor.sqlite3"
