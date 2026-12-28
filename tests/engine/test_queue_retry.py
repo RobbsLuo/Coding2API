@@ -2,7 +2,8 @@
 
 口径：
 
-- **不冷却**：排队不是故障，`scheduler.note_error` 对 `ErrKind.QUEUE` 零动作；
+- **按提示冷却**：无 `retry_at` 提示时 `scheduler.note_error` 对 `ErrKind.QUEUE` 零动作；
+  有提示时写 ≤ `QUEUE_MAX_WAIT_SECONDS`（单轮上限）的短冷却（`cooling_kind=queue`）；
 - **不换号**：等 `retryAfterSeconds` 后在**原号**上重开；
 - **不占轮换预算**：排队轮次不计入 `attempts`，否则三次排队就把请求打成 503；
 - **有界**：轮次上限 `QUEUE_MAX_ROUNDS`、单轮封顶 `QUEUE_MAX_WAIT_SECONDS`；
