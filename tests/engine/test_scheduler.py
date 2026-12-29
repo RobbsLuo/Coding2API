@@ -333,7 +333,7 @@ def test_note_error_restricted_cools_without_disabling():
     assert long_hit.cooling_until == NOW + RESTRICTED_COOLDOWN_MAX_SECONDS
 
 def test_note_error_restricted_raccoon_uses_measured_backoff():
-    """小浣熊风控自成一档：3h 下界、24h 封顶，不套 2h/7d。
+    """小浣熊风控自成一档：12h 下界、24h 封顶，不套默认的 7d。
 
     它的封禁有实测分布（200108 n=36，中位 388min，最长 870min，**无一超过
     24h**）。2h 起步会让大多数命中在「还封着」的时候就去探一次，那次探路本身
@@ -468,8 +468,8 @@ def test_restricted_backoff_lingxi_permission_denied_is_its_own_tier():
 def test_note_error_restricted_honours_upstream_retry_at_within_cap():
     """上游给了更晚的恢复时刻就用它，但仍夹在 24h 上界内。"""
     out = Scheduler().note_error(
-        cand(), ErrKind.RESTRICTED, NOW, retry_at=NOW + 3 * 3600)
-    assert out.cooling_until == NOW + 3 * 3600
+        cand(), ErrKind.RESTRICTED, NOW, retry_at=NOW + 20 * 3600)
+    assert out.cooling_until == NOW + 20 * 3600
     capped = Scheduler().note_error(
         cand(), ErrKind.RESTRICTED, NOW, retry_at=NOW + 7 * 24 * 3600)
     assert capped.cooling_until == NOW + 24 * 3600

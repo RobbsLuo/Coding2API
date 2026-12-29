@@ -374,14 +374,33 @@ def test_evaluate_credit_expiring_window_boundary_and_disabled():
     assert _no_alerts(credit_expiries=None,
                       credit_expiry_window_seconds=3600, now=now) == []
 
-def test_evaluate_restricted_credentials_warns():
-    """账号被上游风控限制：按凭证告警，避免「冷却到期→再撞」无人可见。"""
-    alerts = _no_alerts(restricted_credentials=[{
-        "credential_id": "cred_a", "nickname": "主账号", "provider": "raccoon",
-        "cooling_until": 1700000000, "err_count": 2}])
+def test_evaluate_restricted_credentials_warns_one_per_provider_error():
+    """账号被上游风控限制：同 provider 同错误码只落一条，凭证 id 全列在 detail。"""
+    alerts = _no_alerts(restricted_credentials=[
+        {"credential_id": "cred_a", "nickname": "主账号", "provider": "raccoon",
+         "cooling_until": 1700000000, "err_count": 2},
+        {"credential_id": "cred_b", "nickname": "", "provider": "raccoon",
+         "cooling_until": 1700000100, "err_count": 1},
+    ])
     assert len(alerts) == 1
     alert = alerts[0]
     assert alert.rule == "credential_restricted"
     assert alert.severity == SEVERITY_WARNING
-    assert alert.scope == "cred_a" and "主账号" in alert.message
-    assert alert.detail["cooling_until"] == 1700000000
+    assert alert.scope == "raccoon:account_restricted"
+    assert "主账号" in alert.message
+    assert alert.detail["credential_ids"] == ["cred_a", "cred_b"]
+    assert alert.detail["count"] == 2
+    assert alert.detail["cooling_until"] == 1700000100
+
+
+def test_evaluate_restricted_provider_escalation_is_manual_alert():
+    """整渠道 72h 无成功：critical 告警待人工确认，scope 仍按 provider+error 去重。"""
+    alerts = _no_alerts(restricted_providers=[{
+        "provider": "raccoon", "error_type": "account_restricted",
+        "restricted": 21}])
+    assert len(alerts) == 1
+    alert = alerts[0]
+    assert alert.rule == "provider_restricted"
+    assert alert.severity == SEVERITY_CRITICAL
+    assert alert.scope == "raccoon:account_restricted"
+    assert alert.detail["restricted"] == 21

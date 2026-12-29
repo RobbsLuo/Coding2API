@@ -64,6 +64,7 @@ const AUDIT_ACTION_MSGID: Record<string, string> = {
   "credential.login_secret": "设置账号密码",
   "credential.sanitize": "设置指纹清洗",
   "credential.weight": "设置调度权重",
+  "credential.auto_suspend": "自动暂停受限凭证",
   "credential.token_backfill": "回填 token 时间",
   "api_key.quota": "设置 Key 配额",
   "api_key.create": "创建 API Key",
@@ -854,6 +855,8 @@ export const TEXT_EN: Record<string, string> = {
   "单 Key 用量暴涨": "Single API key usage surge",
   "非工作时段请求": "Off-hours requests",
   "当月成本预算": "Monthly cost budget",
+  "凭证风控限制": "Credential restricted by upstream",
+  "整渠道风控限制": "Channel restricted by upstream",
 
   // ===== 统计 / 明细日志 / 审计 / 账单 / 模型列表（COD-45） =====
   "审计日志": "Audit log",
@@ -898,6 +901,7 @@ export const TEXT_EN: Record<string, string> = {
   "设置账号密码": "Login secret set",
   "设置指纹清洗": "Fingerprint sanitize set",
   "设置调度权重": "Scheduling weight set",
+  "自动暂停受限凭证": "Restricted credential auto-suspended",
   "回填 token 时间": "Token timestamps backfilled",
   "删除 API Key": "API Key deleted",
   "导出数据": "Data exported",

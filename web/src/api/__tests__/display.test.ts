@@ -476,6 +476,8 @@ describe("display helpers", () => {
       expect(quota(makeCredential({ provider: "codebuddy", quota_cycle_end: 1_800_000_000 }) as never))
         .toMatch(/^Remaining this cycle, resets /);
       expect(alertRuleLabel("pool_empty")).toBe("Credential pool empty");
+      expect(alertRuleLabel("credential_restricted")).toBe("Credential restricted by upstream");
+      expect(alertRuleLabel("provider_restricted")).toBe("Channel restricted by upstream");
       expect(alertRuleLabel("unknown_rule")).toBe("unknown_rule");
       expect(timelineEventLabel("cooldown_start")).toBe("Cooldown started");
       expect(timelineEventLabel("nope")).toBe("nope");
@@ -738,6 +740,32 @@ describe("alertScopeLabel", () => {
       scope: "new_provider",
       detail: JSON.stringify({ provider: "new_provider" }),
     })).toBe("new_provider");
+  });
+
+  it("受限凭证 / 整渠道受限告警把 provider:error_type 拆成渠道名 + 错误说明", () => {
+    expect(alertScopeLabel({
+      rule: "credential_restricted",
+      scope: "raccoon:account_restricted",
+      detail: JSON.stringify({ provider: "raccoon", error_type: "account_restricted" }),
+    })).toBe("小浣熊 · 账号被上游限制");
+    expect(alertScopeLabel({
+      rule: "provider_restricted",
+      scope: "raccoon:account_restricted",
+      detail: "",
+    })).toBe("小浣熊 · 账号被上游限制");
+    // detail 缺席也按 scope 还原；未知渠道/错误码按各自兜底原样保留
+    expect(alertScopeLabel({
+      rule: "provider_restricted",
+      scope: "new_provider:brand_new",
+      detail: "",
+    })).toBe("new_provider · 失败（brand_new）");
+    // 无冒号 / 空 scope 不崩
+    expect(alertScopeLabel({
+      rule: "credential_restricted", scope: "raccoon", detail: "",
+    })).toBe("小浣熊");
+    expect(alertScopeLabel({
+      rule: "provider_restricted", scope: "", detail: "",
+    })).toBe("—");
   });
 
   it("预算告警显示档位，detail 缺 level 时回落 scope", () => {

@@ -33,6 +33,9 @@ ACTION_CREDENTIAL_LOGIN_SECRET = "credential.login_secret"
 # 是否被改写，排查 11128 内容风控时是逐号灰度的关键动作，必须留痕。
 ACTION_CREDENTIAL_SANITIZE = "credential.sanitize"
 ACTION_CREDENTIAL_WEIGHT = "credential.weight"
+# 单凭证自动处置（REQ-67）：连续 48h 只有受限且 ≥10 次时自动冷却 12h + 降权。
+# 动作单列便于审计页按「自动暂停」筛出全部处置记录（执行人 system:task:alerting）。
+ACTION_CREDENTIAL_AUTO_SUSPEND = "credential.auto_suspend"
 # 人工签到前重置当日自动尝试计数（COD-190）：只对当前进程生效，落审计才能
 # 事后分清「是不是另一个 worker 的计数没被清到」。
 ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS = "credential.reset_checkin_attempts"
@@ -93,6 +96,7 @@ ACTIONS: tuple[str, ...] = (
     ACTION_CREDENTIAL_LOGIN_SECRET,
     ACTION_CREDENTIAL_SANITIZE,
     ACTION_CREDENTIAL_WEIGHT,
+    ACTION_CREDENTIAL_AUTO_SUSPEND,
     ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS,
     ACTION_CREDENTIAL_BATCH_CHECKIN,
     ACTION_CREDENTIAL_TOKEN_BACKFILL,
@@ -141,6 +145,7 @@ ACTION_LABELS: dict[str, str] = {
     ACTION_CREDENTIAL_LOGIN_SECRET: "设置账号密码",
     ACTION_CREDENTIAL_SANITIZE: "设置指纹清洗",
     ACTION_CREDENTIAL_WEIGHT: "设置调度权重",
+    ACTION_CREDENTIAL_AUTO_SUSPEND: "自动暂停受限凭证",
     ACTION_CREDENTIAL_RESET_CHECKIN_ATTEMPTS: "重置签到尝试计数",
     ACTION_CREDENTIAL_BATCH_CHECKIN: "批量签到",
     ACTION_CREDENTIAL_TOKEN_BACKFILL: "回填 token 时间",

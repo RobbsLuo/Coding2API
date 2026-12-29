@@ -139,3 +139,72 @@ def test_last_hours_anchor_and_read_only(tmp_path, capsys):
     after = conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0]
     conn.close()
     assert after == before
+
+
+def test_credential_diagnostics_single_vs_account_level(tmp_path):
+    """按凭证数区分单凭证受限 / 账号级上游风控，并带控制组成功数。"""
+    path = tmp_path / "diag.sqlite3"
+    database = Database(path)
+    apply_schema(database.connect())
+    conn = database.connect()
+    ts = 1_700_000_000
+    for cid in ("cred_a", "cred_b"):
+        conn.execute(
+            "INSERT INTO credentials (id, provider, nickname, data_enc, created_at)"
+            " VALUES (?, 'raccoon', '', 'x', ?)", (cid, ts))
+    conn.execute(
+        "INSERT INTO credentials (id, provider, nickname, data_enc, created_at)"
+        " VALUES ('cred_c', 'raccoon', '', 'x', ?)", (ts,))
+    for i in range(3):
+        conn.execute(
+            "INSERT INTO usage_events (id, ts, username, provider, credential_id,"
+            " model, ok, error_type) VALUES (?, ?, 'u', 'raccoon', 'cred_a', 'm', 0,"
+            " 'account_restricted')", (f"a{i}", ts + i))
+    conn.execute(
+        "INSERT INTO usage_events (id, ts, username, provider, credential_id, model,"
+        " ok, error_type) VALUES ('s1', ?, 'u', 'raccoon', 'cred_c', 'm', 1, NULL)",
+        (ts,))
+    conn.commit()
+
+    single = BASELINE.credential_diagnostics(
+        conn, "raccoon", "account_restricted", ts - 1, ts + 10)
+    assert single["verdict"] == "单凭证受限"
+    assert single["ids"] == ["cred_a"]
+    assert [tuple(row) for row in single["successes"]] == [("cred_c", 1)]
+    assert single["total"] == 3
+
+    conn.execute(
+        "INSERT INTO usage_events (id, ts, username, provider, credential_id, model,"
+        " ok, error_type) VALUES ('b1', ?, 'u', 'raccoon', 'cred_b', 'm', 0,"
+        " 'account_restricted')", (ts,))
+    conn.commit()
+    account = BASELINE.credential_diagnostics(
+        conn, "raccoon", "account_restricted", ts - 1, ts + 10)
+    assert account["verdict"] == "部分凭证受限（2/3）"
+    # 两个凭证全部受限 → 账号级（把第三个也补上）
+    conn.execute(
+        "INSERT INTO usage_events (id, ts, username, provider, credential_id, model,"
+        " ok, error_type) VALUES ('c1', ?, 'u', 'raccoon', 'cred_c', 'm', 0,"
+        " 'account_restricted')", (ts,))
+    conn.commit()
+    account = BASELINE.credential_diagnostics(
+        conn, "raccoon", "account_restricted", ts - 1, ts + 10)
+    assert account["verdict"] == "账号级上游风控"
+    database.close()
+
+
+def test_credential_diagnostics_handles_missing_credential_ids(tmp_path):
+    """历史行没有 credential_id 时不猜结论，单独标「无法按凭证归因」。"""
+    path = tmp_path / "legacy.sqlite3"
+    database = Database(path)
+    apply_schema(database.connect())
+    conn = database.connect()
+    conn.execute(
+        "INSERT INTO usage_events (id, ts, username, provider, model, ok, error_type)"
+        " VALUES ('x', 1, 'u', 'raccoon', 'm', 0, 'account_restricted')")
+    conn.commit()
+    diag = BASELINE.credential_diagnostics(conn, "raccoon",
+                                           "account_restricted", 0, 10)
+    assert diag["verdict"] == "无法按凭证归因（历史行无 credential_id）"
+    assert diag["ids"] == []
+    database.close()

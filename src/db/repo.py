@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
+from ..audit.actions import ACTION_CREDENTIAL_AUTO_SUSPEND
 from ..auth.access import model_allowed, model_matched
 from ..auth.api_key import digest_api_key, generate_api_key, preview_api_key
 from ..db.crypto import CredentialCipher, CredentialDecryptError
@@ -1315,6 +1316,98 @@ class CredentialRepository:
             "ORDER BY cooling_until DESC",
             (ErrKind.RESTRICTED.value, moment)).fetchall()
         return [dict(row) for row in rows]
+
+    # 自动暂停受限凭证时的降权值（负数 = 同健康档内排最后）：冷却到期后
+    # HalfOpenGuard 只放 1 个探测请求（低频试运行），即使探通也先垫底，
+    # 不让刚解封的账号立刻回到默认权重继续被优先选中。
+    AUTO_RESTRICTED_WEIGHT = -100
+
+    def auto_restricted_disposition(
+        self, now: int | None = None, *, window_seconds: int = 48 * 3600,
+        min_restricted: int = 10,
+    ) -> list[str]:
+        """单凭证自动处置：连续 48h 只有受限、无成功且受限 ≥10 次时暂停调度。
+
+        只按 `account_restricted` 明细与成功行判定：命中后给该凭证写 12h 冷却
+        （`cooling_kind=restricted`，冷却期内不进入候选），同时把
+        `routing_weight` 压到 `AUTO_RESTRICTED_WEIGHT`（同健康档内垫底的备用号）。
+        冷却到期后由 `HalfOpenGuard` 半开探测只放 1 个请求（低频试运行），
+        探测成功即回池、失败再由 `note_error` 重新冷却。每一步处置都在同一事务
+        写 `audit_events`（actor=`system:task:alerting`，含受限次数/窗口/新冷却
+        时刻/权重）与凭证时间线。不删除、不硬禁用凭证，人工 `revive` 即可恢复。
+        """
+        moment = _now(now)
+        since = moment - window_seconds
+        rows = self._db.connect().execute(
+            "SELECT credential_id, COUNT(*) AS total, "
+            "SUM(CASE WHEN ok = 1 THEN 1 ELSE 0 END) AS successes, "
+            "SUM(CASE WHEN error_type = 'account_restricted' THEN 1 ELSE 0 END) "
+            "AS restricted "
+            "FROM usage_events WHERE ts >= ? AND ts <= ? "
+            "AND credential_id IS NOT NULL AND credential_id != '' "
+            "GROUP BY credential_id "
+            "HAVING successes = 0 AND restricted >= ? AND total = restricted "
+            "ORDER BY restricted DESC",
+            (since, moment, min_restricted)).fetchall()
+        paused: list[str] = []
+        with self._db.transaction() as conn:
+            for row in rows:
+                credential_id = str(row["credential_id"])
+                restricted = int(row["restricted"] or 0)
+                until = moment + 12 * 3600
+                cursor = conn.execute(
+                    "UPDATE credentials SET cooling_until = MAX(COALESCE(cooling_until, 0), ?), "
+                    "cooling_kind = ?, health = 0, "
+                    "routing_weight = CASE WHEN routing_weight IS NULL "
+                    "OR routing_weight > ? THEN ? ELSE routing_weight END "
+                    "WHERE id = ? AND enabled = 1 AND disabled = 0",
+                    (until, ErrKind.RESTRICTED.value, self.AUTO_RESTRICTED_WEIGHT,
+                     self.AUTO_RESTRICTED_WEIGHT, credential_id))
+                if cursor.rowcount == 0:
+                    continue
+                paused.append(credential_id)
+                _record_credential_event(
+                    conn, credential_id, "cooldown_start",
+                    reason=ErrKind.RESTRICTED.value, now=moment,
+                    detail="自动暂停：48h 无成功且受限次数达阈值")
+                conn.execute(
+                    "INSERT INTO audit_events "
+                    "(id, ts, actor, action, target, detail, ip, ok) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (_new_id("audit"), moment, "system:task:alerting",
+                     ACTION_CREDENTIAL_AUTO_SUSPEND, credential_id,
+                     json.dumps({
+                         "credential_id": credential_id,
+                         "restricted": restricted,
+                         "window_seconds": window_seconds,
+                         "cooling_until": until,
+                         "routing_weight": self.AUTO_RESTRICTED_WEIGHT,
+                     }, ensure_ascii=False),
+                     None, 1))
+        return paused
+
+    def restricted_provider_escalations(
+        self, now: int | None = None, *, window_seconds: int = 72 * 3600,
+        min_restricted: int = 20,
+    ) -> list[dict[str, Any]]:
+        """整个 provider 连续 72h 无成功且受限 ≥20：返回待人工确认的渠道。
+
+        只返回数据供告警，不自动下线渠道/不删除凭证——换号、提额或临时下线
+        必须人工决定并留处置记录。
+        """
+        moment = _now(now)
+        rows = self._db.connect().execute(
+            "SELECT provider, "
+            "SUM(CASE WHEN error_type = 'account_restricted' THEN 1 ELSE 0 END) "
+            "AS restricted, "
+            "SUM(CASE WHEN ok = 1 THEN 1 ELSE 0 END) AS successes "
+            "FROM usage_events WHERE ts >= ? AND ts <= ? GROUP BY provider "
+            "HAVING successes = 0 AND restricted >= ? ORDER BY restricted DESC",
+            (moment - window_seconds, moment, min_restricted)).fetchall()
+        return [{"provider": str(row["provider"]),
+                 "error_type": "account_restricted",
+                 "restricted": int(row["restricted"] or 0)}
+                for row in rows]
 
     def list_all(
         self, *, expiring_window: int = 0, expiring_secondary_window: int = 0,
