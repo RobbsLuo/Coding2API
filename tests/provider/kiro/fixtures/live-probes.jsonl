@@ -1,0 +1,5 @@
+{"probe":"runtime_unauth_no_profile","http":400,"body":{"message":"profileArn is required for this request.","reason":null}}
+{"probe":"runtime_unauth_bad_body","http":400,"body":{"message":"Improperly formed request.","reason":"REQUEST_BODY_INVALID"}}
+{"probe":"oidc_device_authorization_public_client","http":200,"body_keys":["deviceCode","expiresIn","interval","userCode","verificationUri","verificationUriComplete"]}
+{"probe":"oidc_token_pending_invalid_device","http":400,"body":{"error":"invalid_grant","error_description":"Invalid device code provided"}}
+{"probe":"oidc_token_refresh_invalid","http":400,"body":{"error":"invalid_grant","error_description":"Invalid refresh token provided"}}

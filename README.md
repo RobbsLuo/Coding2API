@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/RobbsLuo/Coding2API/actions/workflows/ci.yml/badge.svg)](https://github.com/RobbsLuo/Coding2API/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/RobbsLuo/Coding2API)](https://github.com/RobbsLuo/Coding2API/releases) [![License: MIT](https://img.shields.io/github/license/RobbsLuo/Coding2API)](LICENSE) [![Image](https://img.shields.io/badge/image-ghcr.io%2Frobbsluo%2Fcoding2api-blue)](https://github.com/RobbsLuo/Coding2API/pkgs/container/coding2api)
 
-把 14 个内置渠道（见 `KNOWN_PROVIDERS`，generic 不计入；CodeBuddy / WorkBuddy Code 国内 / 国际、TRAE SOLO、OpenCode Zen、OpenCode Go、Kilo、Qoder、CodeArts、OfficeAce、小浣熊、灵犀、GitHub Copilot、Qwen Code、MiniMax Code）与可选的通用 OpenAI 兼容上游，统一封装成 OpenAI 兼容 API：公共凭证池、统一模型名、自动调度、按人用量统计。
+把 15 个内置渠道（见 `KNOWN_PROVIDERS`，generic 不计入；CodeBuddy / WorkBuddy Code 国内 / 国际、TRAE SOLO、OpenCode Zen、OpenCode Go、Kilo、Qoder、CodeArts、OfficeAce、小浣熊、灵犀、GitHub Copilot、Qwen Code、MiniMax Code、Kiro）与可选的通用 OpenAI 兼容上游，统一封装成 OpenAI 兼容 API：公共凭证池、统一模型名、自动调度、按人用量统计。
 
 > 渠道更名：CodeBuddy 已于 2026-12-14 官方改名为 **WorkBuddy Code**（5.0 于 12-15 发布）；本文其余处显示名统一写作「CodeBuddy / WorkBuddy Code」，**provider id 不变**，仍为 `codebuddy` / `codebuddy_intl`（DB / 配置向后兼容）。
 
@@ -295,6 +295,10 @@ GENERIC_CHANNELS=groq=https://api.groq.com/openai/v1;minimax=https://api.minimax
 - **错误分类与 Zen / Kilo 相反**：那两家无凭证，401 只是「要付费 key」→ 跳过渠道；这里 **401/403 = key 废了 → 硬禁用**；402 → 余额不足，429 → 限流，5xx → 其它。**能力**：聊天、模型列表。无签到 / 成长 / 活跃上报 / 刷新 / 额度查询，对应任务自动跳过。
 - **多渠道**（`GENERIC_CHANNELS`）：`名字=端点[#协议]` 用 `;` 分隔，每个实例是一条**独立渠道**——独立统计键、独立节流桶、独立 `@名字` 后缀、独立凭证池、独立 `PROVIDER_PROXIES` 条目。名字即渠道 id，须匹配 `[a-z][a-z0-9_-]*`、不得与内置渠道重名、不得叫 `generic`（内置那条请用 `GENERIC_API_ENDPOINT`）。端点走与内置那条**同一份**白名单校验（`GENERIC_ALLOWED_ENDPOINTS` 对全部实例生效，看到的是剥掉后缀的纯端点），`GENERIC_MODELS` 静态表也共用。ToS 评级沿用 `generic` 的 green。管理台的导入下拉会列出这些名字（后端 `GET /api/credentials` 的 `generic_providers` 下发，前端不穷举）。
 - **可选协议后缀**：缺省 `#openai`（存量配置行为不变）。写 `#anthropic` 时出站改打 `{端点}/v1/messages`，鉴权换 `x-api-key` + `anthropic-version: 2023-06-01` 头、体按 Messages 形状（`system` / `max_tokens` 顶层字段），响应折回中立事件后照旧对外发 OpenAI 形状——用于只给 Anthropic 原生出口的官方套餐（MiniMax M Plan 的 `https://api.minimax.io/anthropic`、Command Code 等）。这类实例没有向量端点。非 `openai` / `anthropic` 的后缀在配置解析期就报中文错误、服务不启动。
+
+### Kiro（`kiro`）
+
+Kiro（AWS CodeWhisperer 血统，PROPOSAL §8.2 P1 → 已接）。AWS EventStream 事件流（`runtime.*.kiro.dev/generateAssistantResponse`）+ AWS Builder ID 设备码 + PKCE（AWS SSO OIDC：`client/register` → `device_authorization` → `token`）。登录走 `poll` 轨（`app.state.upstream_auth["kiro"]`），刷新走 `client.refresh`（带注册客户端 `clientId`/`clientSecret`）；无公开模型目录 / 额度接口，模型用内置静态表、额度判「未知」。**仅接入部署方自有账号**，AWS 条款禁止共享 / 转售。协议契约见 `src/provider/fixtures/kiro/`，回放见 `tests/provider/kiro/`。手工 `{"access_token": "…"}` 导入亦可。
 
 ### 按渠道出站代理（可选）
 ```

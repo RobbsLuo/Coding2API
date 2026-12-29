@@ -159,6 +159,17 @@ def minimax_code_login_identities(credential_data: dict[str, Any]) -> IdentitySe
     return frozenset(alias for alias in aliases if alias)
 
 
+def kiro_login_identity(credential_data: dict[str, Any]) -> str:
+    """Kiro 首选身份：账号（邮箱），缺省空串（退化为新增，不误合并）。"""
+    return _text(credential_data, "account", "email", "username")
+
+
+def kiro_login_identities(credential_data: dict[str, Any]) -> IdentitySet:
+    """Kiro 全部别名：只有账号（邮箱）；没有它就无法安全合并。"""
+    account = _text(credential_data, "account", "email", "username")
+    return frozenset({account}) if account else frozenset()
+
+
 def raccoon_login_identity(credential_data: dict[str, Any]) -> str:
     """小浣熊首选身份：JWT `sub` 解出的 `uid`（同一账号的会话会轮换）。"""
     return _text(credential_data, "uid", "user_id")
@@ -183,6 +194,7 @@ LOGIN_IDENTITIES: dict[str, Callable[[dict[str, Any]], str]] = {
     "lingxi": lingxi_login_identity,
     "raccoon": raccoon_login_identity,
     "minimax_code": minimax_code_login_identity,
+    "kiro": kiro_login_identity,
 }
 
 #: 别名集合（合并匹配用）：与 `LOGIN_IDENTITIES` 必须覆盖同一批渠道。
@@ -194,6 +206,7 @@ LOGIN_IDENTITY_SETS: dict[str, Callable[[dict[str, Any]], IdentitySet]] = {
     "lingxi": lingxi_login_identities,
     "raccoon": raccoon_login_identities,
     "minimax_code": minimax_code_login_identities,
+    "kiro": kiro_login_identities,
 }
 
 #: **手工导入即「重新登录」**的渠道：没有 OAuth 轨道，用户每粘一次新会话

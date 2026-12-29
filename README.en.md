@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/github/license/RobbsLuo/Coding2API)](LICENSE)
 [![Image](https://img.shields.io/badge/image-ghcr.io%2Frobbsluo%2Fcoding2api-blue)](https://github.com/RobbsLuo/Coding2API/pkgs/container/coding2api)
 
-Built-in channels (see `KNOWN_PROVIDERS`, `generic` excluded) — **CodeBuddy / WorkBuddy Code** (China + international, two separate channels; provider ids stay `codebuddy` / `codebuddy_intl`), **TRAE SOLO**, **OpenCode Zen**, **OpenCode Go**, **Kilo**, **Qoder**, **CodeArts**, **OfficeAce**, **Raccoon**, **Lingxi**, **GitHub Copilot**, **Qwen Code**, **MiniMax Code** — plus an optional **generic OpenAI-compatible upstream**, exposed as an OpenAI-compatible API: shared credential pool, unified model names, automatic scheduling, per-user usage accounting.
+Built-in channels (see `KNOWN_PROVIDERS`, `generic` excluded) — **CodeBuddy / WorkBuddy Code** (China + international, two separate channels; provider ids stay `codebuddy` / `codebuddy_intl`), **TRAE SOLO**, **OpenCode Zen**, **OpenCode Go**, **Kilo**, **Qoder**, **CodeArts**, **OfficeAce**, **Raccoon**, **Lingxi**, **GitHub Copilot**, **Qwen Code**, **MiniMax Code**, **Kiro** — plus an optional **generic OpenAI-compatible upstream**, exposed as an OpenAI-compatible API: shared credential pool, unified model names, automatic scheduling, per-user usage accounting.
 
 > [!WARNING]
 > Reverse-engineered endpoints, for study and research only, no security audit. Public deployment needs a reverse proxy + auth + IP allowlist.
@@ -243,6 +243,10 @@ GitHub Copilot personal subscription (PROPOSAL §8.3, integrated). **Two layers 
 Qwen Code's Qwen Subscription tier (PROPOSAL §8.3, integrated). Chat uses an OpenAI-compatible endpoint (`api.qwen.ai/compatible-mode/v1`) + device-code login, no private signing, no device fingerprint.
 
 - **Login**: device code on the `poll` track (`app.state.upstream_auth["qwen_code"]`), identical to the official CLI: `auth.qwen.ai/api/oauth/device/code`, `client_id=qwen-code-cli`, `scope=model:invoke profile:read`, form-urlencoded, UA `QwenCode/…`. Aliyun WAF returns a 200 verification page (not JSON) for the default httpx/Python UA, so login and refresh must send the CLI UA. **The old `chat.qwen.ai/api/v2/oauth/*` is gone** (returns WAF HTML; calling `response.json()` 500s). Manual `{"access_token": "…"}` import also works. **Models**: `GET /models` (`display_name` / `context_window_tokens` / `input_modalities` pass through). **Refresh**: `auth.qwen.ai/api/oauth/token`, standard `grant_type=refresh_token`, **refresh_token rotates once** → write the whole thing back; upstream marks like `invalid_grant` raise `UpstreamReloginRequired`, the refresh task marks "re-login required" without retrying forever. **Gateway**: the credential's `resource_url` wins, else `api.qwen.ai/compatible-mode/v1`. **Quota**: this tier has no quota endpoint → always "unknown" (chat still works), never "exhausted". **Errors**: 401/403 → `DEAD`; 402 → `CREDIT`; 400/404/422 → `INVALID`; 429 → `SOFT`; 5xx → `OTHER`. **ToS grey area**: terms forbid automation and sharing, throttled per account + IP, see `provider/tos.py`.
+
+### Kiro (`kiro`)
+
+Kiro (CodeWhisperer lineage, PROPOSAL §8.2 P1 → integrated). AWS EventStream wire format (`runtime.*.kiro.dev/generateAssistantResponse`) with AWS Builder ID device code + PKCE (AWS SSO OIDC: `client/register` → `device_authorization` → `token`). Login runs on the `poll` track (`app.state.upstream_auth["kiro"]`), refresh via `client.refresh` (carrying the registered `clientId`/`clientSecret`); there is no public model/quota API, so models come from a built-in static table and quota is reported "unknown". **Deployer-owned accounts only** — the AWS terms forbid sharing/resale. Contract under `src/provider/fixtures/kiro/`, replay under `tests/provider/kiro/`. Manual `{"access_token": "…"}` import also works.
 
 ### MiniMax Code (`minimax_code`)
 

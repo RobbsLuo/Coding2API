@@ -233,7 +233,7 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 | Qwen Code | `api.qwen.ai/compatible-mode/v1/chat/completions`（OpenAI 兼容），仅流式 | 设备码 → access / refresh token | 均不需要 | 中：条款禁止自动化 / 共享，但生态成熟 | 已实现（README「Qwen Code」） | **已接** |
 | MiniMax Code | `{region}/mavis/api/v1/llm/v1/messages`（标准 Anthropic Messages），非流式 / 流式均可 | 设备码 + PKCE → access / refresh token（一次性轮转） | 均不需要 | 中高：复用桌面端 OAuth 并伪装 `X-Mavis-*` 头族；官方 FAQ 只说「可多工具同时使用、额度共享」，未明确允许第三方中转 | 已实现（README「MiniMax Code」）；真实 token 出字与额度接口口径待真号复核 | **已接** |
 | Gemini CLI | 免费档走 `cloudcode-pa.googleapis.com/v1internal:streamGenerateContent` 私有信封、仅流式；API key 档走 `generativelanguage` OpenAI 兼容 | Google OAuth（回环 callback）/ API key | 免费档需浏览器授权（本仓已有 `callback` 轨） | 高：免费额度仅限个人 CLI，多账号同 IP 易风控 | 未实测 | **P1** |
-| Kiro | `runtime.*.kiro.dev/generateAssistantResponse`，私有 JSON 事件流（CodeWhisperer 血统） | AWS Builder ID / GitHub / Google OAuth 设备码 + PKCE | 均不需要 | 高：AWS 条款禁止共享 / 转售 | 未实测 | **P1** |
+| Kiro | `runtime.*.kiro.dev/generateAssistantResponse`，私有 JSON 事件流（CodeWhisperer 血统） | AWS Builder ID / GitHub / Google OAuth 设备码 + PKCE | 均不需要 | 高：AWS 条款禁止共享 / 转售 | 已实现（COD-359） | **已接** |
 | Cursor | `api2.cursor.sh` Connect/gRPC + protobuf，请求带 `x-cursor-checksum` 类签名（随客户端版本变） | 网页会话 cookie（WorkosCursorSessionToken） | 必须浏览器 + 建议侧车 | 极高：明确禁止第三方客户端 | 未实测 · 无稳定协议 | **P2（不接）** |
 | Windsurf | `server.codeium.com` Connect + protobuf + 私有 checksum | 私有登录 RPC / Google OAuth 换短期 key | 需浏览器或私有 RPC + 侧车 | 极高：明确禁止第三方客户端 | 未实测 · 无稳定协议 | **P2（不接）** |
 
@@ -268,6 +268,6 @@ Provider 只管上游私有部分（发请求、解析事件、分类错误、�
 | 渠道 / 档位 | 理由 |
 |---|---|
 | Cursor、Windsurf | 私有 protobuf + 版本相关请求签名，只有浏览器会话 cookie；接入等于长期跟版本逆向，且条款明文禁止第三方客户端 |
-| Kiro、Gemini CLI 免费 OAuth | 协议本身可做（设备码 / callback），但风控按账号 + IP，共享池等于批量封号；先等 P0 两条跑稳再评估。cloudcode-pa 的报文形状与错误分类已先钉成 fixture 契约（`src/provider/fixtures/gemini_cli/` + `src/provider/gemini_cli/events.py`，只有解析层、无 client / 登录轨），接渠道时只补 OAuth + project 发现 |
+| Gemini CLI 免费 OAuth | 协议本身可做（设备码 / callback），但风控按账号 + IP，共享池等于批量封号；先等 P0 两条跑稳再评估。cloudcode-pa 的报文形状与错误分类已先钉成 fixture 契约（`src/provider/fixtures/gemini_cli/` + `src/provider/gemini_cli/events.py`，只有解析层、无 client / 登录轨），接渠道时只补 OAuth + project 发现 |
 | Copilot 企业版 / 微软 365 Copilot / 各 IDE 插件档 | 无个人 OAuth，需租户管理员同意 |
 | Gemini / 通义 / Kimi 等 **API-key** 档 | 不属于缺口：`generic`（含 `GENERIC_CHANNELS` 多实例）已覆盖 |

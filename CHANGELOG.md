@@ -8,10 +8,9 @@
 
 ## [Unreleased]
 
-### Fixed
+### Added
 
-- 失败明细清理入口 `scripts/purge_failure_stats.py` 新增 `--before T`（本地时间 `YYYY-MM-DD HH:MM:SS`，按 `ts < T` 秒级上界筛选），用于把「某次修复上线前」的历史误分类明细与修复后的正确归因按时间点隔离；`--all` 不接受叠加该条件。配合现有 `--provider` / `--error-type` 可一次性清理 COD-341 上线（2026-12-25 12:57）前的 zen `invalid_request` 历史 344 条，清理后按剩余明细重算小时汇总与失败基线；默认仍只预览，`--apply` 前自动备份并写 `stats.purge_failure` 审计。
-
+- 新增内置渠道 `kiro`（Kiro，AWS CodeWhisperer 血统，PROPOSAL §8.2 P1 → 已接）：设备码 + PKCE 登录（`poll` 轨，AWS SSO OIDC 注册客户端 → `device_authorization` → `token`）、AWS EventStream 二进制事件流解析（含异常帧）、统一错误分类与冷却、静态模型表；仅接入部署方自有账号，不对外共享 / 转售。凭证登录 / 刷新 / 事件解析 / 错误分类均有测试与脱敏 fixture（`tests/provider/kiro/`）。
 ## [0.18.0] - 2026-12-25
 
 ### Added
