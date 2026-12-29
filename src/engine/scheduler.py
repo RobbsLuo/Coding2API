@@ -29,11 +29,11 @@ _CN_TZ = ZoneInfo("Asia/Shanghai")
 PLAN_COOLDOWN_SECONDS = 12 * 3600
 SOFT_COOLDOWN_SECONDS = 60
 OTHER_COOLDOWN_SECONDS = 10 * 60
-# 账号被上游风控限制（CodeBuddy 11140）：2 小时起步。取 2h 而不是永久禁用——
-# 上游解除时间不可控、也不会通知，永久 disabled 只能人工 revive，反而逼着人
-# 去反复撞（每次 revive 都可能再留一条风控记录）。到期自然回到候选，试探一次
-# 的成本远低于长期静默。
-RESTRICTED_COOLDOWN_SECONDS = 2 * 3600
+# 账号被上游风控限制：REQ-67 统一取现有冷却分级的最长档 12 小时起步。上游解除
+# 时间不可控、也不会通知，永久 disabled 只能人工 revive，反而逼着人去反复撞；
+# 但 2h/3h 的短冷却会在「还封着」时反复探路（每次探路都是新的异常调用）。12h
+# 到期后由半开探测只放 1 个请求试运行：成功恢复、失败重新冷却。
+RESTRICTED_COOLDOWN_SECONDS = 12 * 3600
 # 11140 是「账号被上游定性」而不是定时冷却：同一账号反复被限说明整批账号同源，
 # 每次到期原样再撞正是上游点名的自动化重试模式（2026-10-27 实测一天撞了 4 轮）。
 # 按命中次数指数退避，封顶 7 天；上游真的给了更晚的 Retry-After 仍按 24h 上限采纳。
@@ -54,7 +54,7 @@ RESTRICTED_COOLDOWN_MAX_SECONDS = 7 * 86400
 # 写死：两个码共用 `ErrKind.RESTRICTED`，调度器分不出来。
 #
 # 天花板取 24h：200108 的实测上界就是 1440min，再长没有依据、只会白闲置。
-RACCOON_CLIENT_BLOCKED_COOLDOWN_SECONDS = 3 * 3600
+RACCOON_CLIENT_BLOCKED_COOLDOWN_SECONDS = 12 * 3600
 RACCOON_RESTRICTED_COOLDOWN_MAX_SECONDS = 24 * 3600
 # 灵犀的「对话通路权限被收回」（`PermissionDenied`）自成一档。
 #

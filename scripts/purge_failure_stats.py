@@ -306,8 +306,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.all and (args.provider or args.error_type or args.days):
         # --all 写着「无条件删全部」，叠加收窄条件会静默只删一部分
         parser.error("--all 不能与 --provider / --error-type / --days 叠加")
-    if args.all and args.apply and not args.yes:
-        parser.error("--all --apply 需要 --yes 二次确认")
+    if args.all and args.apply:
+        parser.error("--all 只允许预览；实际清理必须显式指定 --provider 和 "
+                     "--error-type（避免误删全部历史失败）")
 
     # content_rejected 是申诉凭证：显式指定时先要求 --yes——与命中数据无关的硬拒绝，
     # 放在打开数据库之前，没有二次确认就一个字节都不写。其余命中判定要读库，

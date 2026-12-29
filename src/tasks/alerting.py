@@ -278,6 +278,7 @@ def evaluate_alerts(
     checkin_failures: list[dict[str, Any]] | None = None,
     checkin_fail_min_streak: int = 0,
     restricted_credentials: list[dict[str, Any]] | None = None,
+    restricted_providers: list[dict[str, Any]] | None = None,
     credit_expiries: list[dict[str, Any]] | None = None,
     credit_expiry_window_seconds: int = 0,
     now: int = 0,
@@ -450,21 +451,43 @@ def evaluate_alerts(
 
     # 账号被上游风控限制（RESTRICTED）：冷却只是一段等待，若没有自动登录
     # 恢复动作（raccoon 200108/200109 重登也无效），会持续「冷却到期→再撞」
-    # 的循环。按凭证落一条告警，让运维能看到并决定换号/申诉。
+    # 的循环。按 (provider, error_type) 聚合：同一渠道同一错误码只有一条未解决
+    # 告警（AlertTask 的 (rule, scope) 去重），凭证 id 全列在 detail 里。
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for row in restricted_credentials or ():
-        credential_id = str(row.get("credential_id") or "")
-        nickname = str(row.get("nickname") or "")
         provider = str(row.get("provider") or "")
-        label = nickname or credential_id
-        until = int(row.get("cooling_until") or 0)
+        error_type = str(row.get("error_type") or "account_restricted")
+        grouped.setdefault((provider, error_type), []).append(row)
+    for (provider, error_type), rows in grouped.items():
+        ids = [str(row.get("credential_id") or "") for row in rows]
+        names = [str(row.get("nickname") or "") for row in rows if row.get("nickname")]
+        until = max(int(row.get("cooling_until") or 0) for row in rows)
+        label = "、".join(names) if names else "、".join(ids)
         alerts.append(Alert(
             rule="credential_restricted", severity=SEVERITY_WARNING,
-            scope=credential_id,
-            message=(f"凭证「{label}」被上游风控限制，已降级并冷却至 "
+            scope=f"{provider}:{error_type}",
+            message=(f"渠道 {provider} 的 {error_type} 风控限制 {len(rows)} 条凭证"
+                     f"（{label}），已降级并冷却至 "
                      f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(until))}"),
-            detail={"credential_id": credential_id, "nickname": nickname,
-                    "provider": provider, "cooling_until": until},
-            pii=(nickname,) if nickname else (),
+            detail={"provider": provider, "error_type": error_type,
+                    "credential_ids": ids, "cooling_until": until,
+                    "count": len(rows)},
+            pii=tuple(names),
+        ))
+
+    # 整个 provider 连续 72h 无成功且受限 ≥20：只降级为告警待人工确认，不自动
+    # 下线渠道。scope 同为 provider:error_type，恢复后由 AlertTask 自动 resolve。
+    for row in restricted_providers or ():
+        provider = str(row.get("provider") or "")
+        error_type = str(row.get("error_type") or "account_restricted")
+        restricted = int(row.get("restricted") or 0)
+        alerts.append(Alert(
+            rule="provider_restricted", severity=SEVERITY_CRITICAL,
+            scope=f"{provider}:{error_type}",
+            message=(f"渠道 {provider} 连续 72h 无成功、{error_type} 受限 "
+                     f"{restricted} 次，需人工确认换号/提额或临时下线"),
+            detail={"provider": provider, "error_type": error_type,
+                    "restricted": restricted},
         ))
 
     # 积分/额度包到期：只报窗口内仍有效且剩余 > 0 的条目；按 (凭证, 到期档位)
@@ -688,6 +711,11 @@ class AlertTask:
         credit_window = max(0, self._credit_expiry_window_seconds())
         credit_expiries = (self._credentials.expiry_ladders()
                            if credit_window > 0 else [])
+        # 单凭证自动处置（REQ-67）：连续 48h 只有受限且 ≥10 次自动暂停调度。
+        # 真实仓库才有该方法；测试替身/老调用方没有时跳过，不改既有行为。
+        auto_pause = getattr(self._credentials, "auto_restricted_disposition", None)
+        if callable(auto_pause):
+            auto_pause(now)
         alerts = evaluate_alerts(
             pool=self._credentials.pool_counts(now),
             pool_ready_min=self._pool_ready_min(),
@@ -710,6 +738,10 @@ class AlertTask:
             restricted_credentials=(restricted_lookup(now)
                                 if callable(restricted_lookup := getattr(
                                     self._credentials, "restricted_credentials", None)) else []),
+            restricted_providers=(provider_lookup(now)
+                                  if callable(provider_lookup := getattr(
+                                      self._credentials, "restricted_provider_escalations", None))
+                                  else []),
             credit_expiries=credit_expiries,
             credit_expiry_window_seconds=credit_window,
             now=now,

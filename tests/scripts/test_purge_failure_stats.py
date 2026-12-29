@@ -314,15 +314,22 @@ def test_main_preview_and_apply_share_one_now(db, capsys, monkeypatch):
         "SELECT provider FROM usage_events ORDER BY provider")] == ["zen"]
 
 
-def test_main_all_flag_purges_every_failure(db, capsys):
+def test_main_all_is_preview_only_and_never_deletes(db, capsys):
+    """`--all` 只允许预览：即使叠 `--apply --yes` 也拒绝，必须先指定渠道+错误码。"""
     database, collector = db
     _seed(collector)
     db_path = Path(database.path)
     database.close()
-    assert PURGE.main(["--db", str(db_path), "--all", "--apply", "--yes"]) == 4
-    assert "已删除 3 条明细" in capsys.readouterr().out
+    assert PURGE.main(["--db", str(db_path), "--all"]) == 4
+    out = capsys.readouterr().out
+    assert "共 3 条失败明细" in out
+    assert "预览模式" in out
+    with pytest.raises(SystemExit) as excinfo:
+        PURGE.main(["--db", str(db_path), "--all", "--apply", "--yes"])
+    assert excinfo.value.code == 2
+    assert "必须显式指定 --provider 和 --error-type" in capsys.readouterr().err
     assert sqlite3.connect(str(db_path)).execute(
-        "SELECT COUNT(*) FROM usage_events WHERE ok = 0").fetchone()[0] == 0
+        "SELECT COUNT(*) FROM usage_events WHERE ok = 0").fetchone()[0] == 3
 
 
 def test_main_reports_empty_dataset(db, capsys):
@@ -1156,18 +1163,17 @@ def test_content_rejected_preview_with_yes_warns(db, capsys):
     assert _failed_rows(db_path) == 2
 
 
-def test_main_all_warns_about_content_rejected(db, capsys):
-    """`--all --yes` 覆盖到 content_rejected：stdout 出现专项警示行。"""
+def test_main_all_preview_warns_about_content_rejected(db, capsys):
+    """`--all` 预览覆盖到 content_rejected：stderr 出现专项警示行，数据不动。"""
     database, collector = db
     _seed_content_rejected(collector)
     db_path = Path(database.path)
     database.close()
 
-    assert PURGE.main(["--db", str(db_path), "--all", "--apply", "--yes"]) == 4
+    assert PURGE.main(["--db", str(db_path), "--all"]) == 4
     captured = capsys.readouterr()
     _assert_warning_has_three_elements(captured.err)
-    assert "content_rejected 明细已删除且不可恢复" in captured.out
-    assert _failed_rows(db_path) == 0
+    assert _failed_rows(db_path) == 2
 
 
 @pytest.mark.parametrize("flags", [["--provider", "qoder"], ["--days", "7"]])
@@ -1259,8 +1265,10 @@ def test_all_without_content_rejected_hits_prints_no_warning(db, capsys, argv_fn
     database.close()
     argv = {
         "empty_all": ["--all"],
-        "empty_all_apply": ["--all", "--apply", "--yes"],
-        "no_rejected_rows_all": ["--all", "--apply", "--yes"],
+        "empty_all_apply": ["--provider", "qoder", "--error-type",
+                            "invalid_request", "--apply", "--yes"],
+        "no_rejected_rows_all": ["--provider", "qoder", "--error-type",
+                                 "invalid_request", "--apply", "--yes"],
     }[argv_fn]
 
     PURGE.main(["--db", str(db_path), *argv])

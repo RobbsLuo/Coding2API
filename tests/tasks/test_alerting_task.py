@@ -1260,3 +1260,39 @@ async def test_alert_task_credit_expiring_window_off_skips_lookup(tmp_path):
         credit_expiry_window_seconds=lambda: 0, now=lambda: 1000)
     assert (await task.run_once())["evaluated"] == 0
     db.close()
+
+
+async def test_alert_task_runs_restricted_auto_pause_and_provider_escalation(
+        tmp_path):
+    """受限凭证自动处置被调用；告警按 provider+错误码落一条未解决记录。"""
+    class _RestrictedCreds(_StubCredentials):
+        def __init__(self):
+            super().__init__(counts={"total": 1, "ready": 1})
+            self.paused_at = None
+
+        def auto_restricted_disposition(self, now=None):
+            self.paused_at = now
+            return []
+
+        def restricted_credentials(self, now=None):
+            return [{"credential_id": "cred_a", "nickname": "主号",
+                     "provider": "raccoon", "cooling_until": 2000,
+                     "err_count": 2}]
+
+        def restricted_provider_escalations(self, now=None):
+            return [{"provider": "raccoon", "error_type": "account_restricted",
+                     "restricted": 22}]
+
+    creds = _RestrictedCreds()
+    task, alerts, adb = _task(
+        tmp_path, credentials=creds, now=lambda: 1000,
+        for_ticks=lambda: 1, clear_ticks=lambda: 1)
+    report = await task.run_once()
+    assert creds.paused_at == 1000
+    assert report["fired"] == 2
+    rows = alerts.recent()
+    assert {(row["rule"], row["scope"]) for row in rows} == {
+        ("credential_restricted", "raccoon:account_restricted"),
+        ("provider_restricted", "raccoon:account_restricted"),
+    }
+    adb.close()
