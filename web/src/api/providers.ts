@@ -31,6 +31,7 @@ export const PROVIDER_LABEL: Record<BuiltinProvider, string> = {
   copilot: "GitHub Copilot",
   qwen_code: "Qwen Code",
   minimax_code: "MiniMax Code",
+  kiro: "Kiro",
 };
 
 /** 模型下拉里的渠道缩写（如 `CB x0.29`）。 */
@@ -49,6 +50,7 @@ export const PROVIDER_ABBR: Record<BuiltinProvider, string> = {
   copilot: "GH",
   qwen_code: "QW",
   minimax_code: "MM",
+  kiro: "KR",
 };
 
 /**
@@ -72,6 +74,7 @@ export const PROVIDER_CHART_COLOR: Record<BuiltinProvider, string> = {
   copilot: "var(--chart-11)",
   qwen_code: "var(--chart-12)",
   minimax_code: "var(--chart-14)",
+  kiro: "var(--chart-15)",
 };
 
 /** 未知渠道（老数据/未来渠道）的兜底色。 */
@@ -100,6 +103,7 @@ export const PROVIDER_ORDER: BuiltinProvider[] = [
   "copilot",
   "qwen_code",
   "minimax_code",
+  "kiro",
 ];
 
 /**

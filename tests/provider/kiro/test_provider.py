@@ -10,6 +10,7 @@ from src.provider.kiro import DEFAULT_MODELS, KiroProvider
 from src.provider.kiro.client import DEFAULT_CHAT_HOST, EP_TOKEN
 from src.provider.kiro.credential import KiroCredential
 from tests.provider.kiro._support import client as _client
+from tests.provider.kiro._support import event_frame
 
 
 def test_default_id_host_and_models():
@@ -63,7 +64,8 @@ async def test_list_models_and_missing_credential():
 
 async def test_stream_chat_delegates_and_requires_token():
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, text='{"assistantResponseEvent": {"content": "hi"}}\n')
+        return httpx.Response(200, content=event_frame(
+            "assistantResponseEvent", {"content": "hi"}))
 
     provider = KiroProvider(client=_client(handler))
     events = [e async for e in provider.stream_chat(

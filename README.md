@@ -298,7 +298,7 @@ GENERIC_CHANNELS=groq=https://api.groq.com/openai/v1;minimax=https://api.minimax
 
 ### Kiro（`kiro`）
 
-Kiro（AWS CodeWhisperer 血统，PROPOSAL §8.2 P1 → 已接）。私有 JSON 事件流（`runtime.*.kiro.dev/generateAssistantResponse`）+ AWS Builder ID 设备码 + PKCE。登录走 `poll` 轨（`app.state.upstream_auth["kiro"]`），刷新走 `client.refresh`；无公开模型目录 / 额度接口，模型用内置静态表、额度判「未知」。**仅接入部署方自有账号**，AWS 条款禁止共享 / 转售。协议契约见 `src/provider/fixtures/kiro/`，回放见 `tests/provider/kiro/`。手工 `{"access_token": "…"}` 导入亦可。
+Kiro（AWS CodeWhisperer 血统，PROPOSAL §8.2 P1 → 已接）。AWS EventStream 事件流（`runtime.*.kiro.dev/generateAssistantResponse`）+ AWS Builder ID 设备码 + PKCE（AWS SSO OIDC：`client/register` → `device_authorization` → `token`）。登录走 `poll` 轨（`app.state.upstream_auth["kiro"]`），刷新走 `client.refresh`（带注册客户端 `clientId`/`clientSecret`）；无公开模型目录 / 额度接口，模型用内置静态表、额度判「未知」。**仅接入部署方自有账号**，AWS 条款禁止共享 / 转售。协议契约见 `src/provider/fixtures/kiro/`，回放见 `tests/provider/kiro/`。手工 `{"access_token": "…"}` 导入亦可。
 
 ### 按渠道出站代理（可选）
 ```

@@ -34,6 +34,7 @@ const LOGIN_PROVIDERS: BuiltinProvider[] = [
   "copilot",
   "qwen_code",
   "minimax_code",
+  "kiro",
 ];
 
 /** 上次成功导入的渠道：重复加号时不用每次重新选。 */
@@ -73,6 +74,7 @@ const IMPORT_TEMPLATES: Partial<Record<Provider, string>> = {
   qwen_code: '{\n  "access_token": ""\n}',
   opencode_go: '{\n  "api_key": "sk-…"\n}',
   minimax_code: '{\n  "access_token": ""\n}',
+  kiro: '{\n  "access_token": ""\n}',
 };
 
 type TabValue = "login" | "import";

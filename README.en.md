@@ -246,7 +246,7 @@ Qwen Code's Qwen Subscription tier (PROPOSAL §8.3, integrated). Chat uses an Op
 
 ### Kiro (`kiro`)
 
-Kiro (CodeWhisperer lineage, PROPOSAL §8.2 P1 → integrated). Private JSON event stream (`runtime.*.kiro.dev/generateAssistantResponse`) with AWS Builder ID device code + PKCE. Login runs on the `poll` track (`app.state.upstream_auth["kiro"]`), refresh via `client.refresh`; there is no public model/quota API, so models come from a built-in static table and quota is reported "unknown". **Deployer-owned accounts only** — the AWS terms forbid sharing/resale. Contract under `src/provider/fixtures/kiro/`, replay under `tests/provider/kiro/`. Manual `{"access_token": "…"}` import also works.
+Kiro (CodeWhisperer lineage, PROPOSAL §8.2 P1 → integrated). AWS EventStream wire format (`runtime.*.kiro.dev/generateAssistantResponse`) with AWS Builder ID device code + PKCE (AWS SSO OIDC: `client/register` → `device_authorization` → `token`). Login runs on the `poll` track (`app.state.upstream_auth["kiro"]`), refresh via `client.refresh` (carrying the registered `clientId`/`clientSecret`); there is no public model/quota API, so models come from a built-in static table and quota is reported "unknown". **Deployer-owned accounts only** — the AWS terms forbid sharing/resale. Contract under `src/provider/fixtures/kiro/`, replay under `tests/provider/kiro/`. Manual `{"access_token": "…"}` import also works.
 
 ### MiniMax Code (`minimax_code`)
 

@@ -28,7 +28,8 @@ export type BuiltinProvider =
   | "copilot"
   | "qwen_code"
   | "opencode_go"
-  | "minimax_code";
+  | "minimax_code"
+  | "kiro";
 import { tr } from "../i18n";
 
 export type Provider = BuiltinProvider | (string & {});

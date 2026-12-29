@@ -2,9 +2,9 @@
 
 与其它渠道的差异（决定本包这样切）：
 
-1. **私有 JSON 事件流**：`runtime.*.kiro.dev/generateAssistantResponse` 回的是
-   每行一个事件对象的私有 JSON 流，帧解析见 `events.py`（契约以
-   `tests/provider/kiro/fixtures/` 脱敏样本为准）；
+1. **私有事件流**：`runtime.*.kiro.dev/generateAssistantResponse` 回的是 AWS
+   EventStream 二进制帧流（`:event-type` 头 + JSON 载荷），帧解析见
+   `events.py`（契约以 `tests/provider/kiro/fixtures/` 样本为准）；
 2. **设备码 + PKCE**：登录走 `oauth.KiroOAuth`（挂到 `app.state.upstream_auth`
    的 `poll` 轨），刷新走 `client.refresh`；
 3. **无公开模型目录 / 额度接口**：`list_models` 用内置静态表，`probe_quota`

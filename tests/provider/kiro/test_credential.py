@@ -51,6 +51,20 @@ def test_from_import_ok_and_to_dict_drops_empties():
                               "account": "a", "profile_arn": "arn"}
 
 
+def test_client_registration_fields_round_trip_and_token_fallback():
+    raw = {"access_token": "at", "clientId": "cid-1", "clientSecret": "csec-1"}
+    cred = KiroCredential.from_dict(raw)
+    assert (cred.client_id, cred.client_secret) == ("cid-1", "csec-1")
+    assert cred.to_dict()["client_id"] == "cid-1"
+    assert cred.sanitized().client_secret == "csec-1"
+    from src.provider.kiro.credential import credential_from_token
+    old = KiroCredential(access_token="at", refresh_token="rt",
+                         client_id="cid-1", client_secret="csec-1")
+    fresh = credential_from_token({"clientId": "cid-2"}, "at2", old=old)
+    assert fresh.client_id == "cid-2"
+    assert fresh.client_secret == "csec-1"
+
+
 def test_needs_refresh_paths():
     assert KiroCredential(access_token="at").needs_refresh() is False
     assert KiroCredential(access_token="at", expires_at=1000).needs_refresh() is False

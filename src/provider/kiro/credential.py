@@ -1,9 +1,12 @@
-"""Kiro（AWS CodeWhisperer 血统）凭证：设备码 + PKCE 换出的 token 对。
+"""Kiro（AWS CodeWhisperer 血统）凭证：AWS SSO OIDC 设备码换出的 token 对。
 
-字段口径与其它 OAuth 渠道一致：`access_token` 短寿命、`refresh_token` 长寿命，
-`expires_at` 由上游 `expires_in` 现算（**不猜 TTL**）。Kiro 额外带 `region`
-（`runtime.*.kiro.dev` 与 `oidc.*.amazonaws.com` 都按 region 分族）与
-`profile_arn`（CodeWhisperer 请求体要它标识账号），都可能缺省。
+字段口径按 AWS SSO OIDC `CreateToken` 的 camelCase 响应（`accessToken` /
+`refreshToken` / `expiresIn`；落库统一成 snake_case，并保留刷新所需的
+`client_id` / `client_secret` —— AWS 刷新必须带同一套注册客户端）：
+`access_token` 短寿命、`refresh_token` 长寿命，`expires_at` 由上游
+`expiresIn` 现算（**不猜 TTL**）。Kiro 额外带 `region`（`oidc.*.amazonaws.com`
+与 `runtime.*.kiro.dev` 都按 region 分族）与 `profile_arn`（runtime 请求体 /
+`x-amzn-kiro-profile-arn` 头都带它），都可能缺省。
 
 `identity()` 只用于展示与登录合并键，**不落 token 原文**。
 """
@@ -11,6 +14,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -23,6 +27,8 @@ EXPIRES_AT_KEY = "expires_at"
 REGION_KEY = "region"
 ACCOUNT_KEY = "account"
 PROFILE_ARN_KEY = "profile_arn"
+CLIENT_ID_KEY = "client_id"
+CLIENT_SECRET_KEY = "client_secret"
 
 DEFAULT_REGION = "us-east-1"
 REFRESH_SKEW_SECONDS = 300
@@ -38,6 +44,8 @@ class KiroCredential:
     region: str = DEFAULT_REGION
     account: str = ""
     profile_arn: str = ""
+    client_id: str = ""
+    client_secret: str = ""
 
     @classmethod
     def from_dict(cls, raw: Any) -> KiroCredential:
@@ -55,6 +63,8 @@ class KiroCredential:
             region=region or DEFAULT_REGION,
             account=text_field(raw, ACCOUNT_KEY, "email", "username"),
             profile_arn=text_field(raw, PROFILE_ARN_KEY, "profileArn"),
+            client_id=text_field(raw, CLIENT_ID_KEY, "clientId"),
+            client_secret=text_field(raw, CLIENT_SECRET_KEY, "clientSecret"),
         )
 
     @classmethod
@@ -83,6 +93,10 @@ class KiroCredential:
             out[ACCOUNT_KEY] = self.account
         if self.profile_arn:
             out[PROFILE_ARN_KEY] = self.profile_arn
+        if self.client_id:
+            out[CLIENT_ID_KEY] = self.client_id
+        if self.client_secret:
+            out[CLIENT_SECRET_KEY] = self.client_secret
         return out
 
     def needs_refresh(self, skew_seconds: int = REFRESH_SKEW_SECONDS,
@@ -90,8 +104,6 @@ class KiroCredential:
         """预刷新判定：有 refresh token 且 access token 到期 / 临近到期。"""
         if not self.refresh_token or not self.expires_at:
             return False
-        import time
-
         current = int(time.time()) if now is None else now
         return self.expires_at - skew_seconds <= current
 
@@ -114,6 +126,8 @@ class KiroCredential:
             region=self.region,
             account=sanitize_header_value(self.account),
             profile_arn=sanitize_header_value(self.profile_arn),
+            client_id=sanitize_header_value(self.client_id),
+            client_secret=sanitize_header_value(self.client_secret),
         )
 
 
@@ -121,12 +135,10 @@ def credential_from_token(body: dict[str, Any], access_token: str,
                           old: KiroCredential | None = None) -> KiroCredential:
     """token 响应 → 凭证（登录与刷新共用的唯一字段映射）。
 
-    兼容两步：登录只从响应取；刷新时 `refresh_token` / `region` / `profile_arn`
-    缺省回落 `old`（Kiro 刷新响应不一定带全）。
+    兼容 AWS SSO OIDC `CreateToken`（camelCase）与刷新返回的 snake_case；
+    `refreshToken` / `region` / `profile_arn` / 客户端注册件缺省回落 `old`。
     """
-    import time
-
-    raw_ttl = body.get("expires_in", body.get("expiresIn"))
+    raw_ttl = body.get("expiresIn", body.get("expires_in"))
     has_ttl = (isinstance(raw_ttl, int) and not isinstance(raw_ttl, bool)
                and raw_ttl > 0)
     expires_at = int(time.time()) + raw_ttl if has_ttl else 0
@@ -141,12 +153,18 @@ def credential_from_token(body: dict[str, Any], access_token: str,
             old.account if old is not None else ""),
         profile_arn=text_field(body, PROFILE_ARN_KEY, "profileArn") or (
             old.profile_arn if old is not None else ""),
+        client_id=text_field(body, CLIENT_ID_KEY, "clientId") or (
+            old.client_id if old is not None else ""),
+        client_secret=text_field(body, CLIENT_SECRET_KEY, "clientSecret") or (
+            old.client_secret if old is not None else ""),
     )
 
 
 __all__ = [
     "ACCESS_TOKEN_KEY",
     "ACCOUNT_KEY",
+    "CLIENT_ID_KEY",
+    "CLIENT_SECRET_KEY",
     "DEFAULT_REGION",
     "EXPIRES_AT_KEY",
     "KiroCredential",

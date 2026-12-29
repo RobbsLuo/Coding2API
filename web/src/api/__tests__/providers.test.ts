@@ -16,6 +16,7 @@ describe("渠道展示元数据", () => {
   it("已知渠道返回中文名与缩写", () => {
     expect(providerLabel("codebuddy")).toBe("CodeBuddy");
     expect(providerLabel("codebuddy_intl")).toBe("CodeBuddy 国际");
+expect(providerLabel("kiro")).toBe("Kiro");
     expect(providerAbbr("codebuddy_intl")).toBe("CBi");
     expect(providerLabel("trae")).toBe("TRAE");
     expect(providerLabel("zen")).toBe("OpenCode Zen");
@@ -54,9 +55,9 @@ describe("渠道展示元数据", () => {
   it("每个已知渠道都有标签、缩写与专属配色（三者对齐）", () => {
     const providers = Object.keys(PROVIDER_LABEL);
     expect(providers.sort()).toEqual([
-      "codearts", "codebuddy", "codebuddy_intl", "copilot", "kilo", "lingxi",
-      "minimax_code", "officeace", "opencode_go", "qoder", "qwen_code", "raccoon",
-      "trae", "zen",
+      "codearts", "codebuddy", "codebuddy_intl", "copilot", "kilo", "kiro",
+      "lingxi", "minimax_code", "officeace", "opencode_go", "qoder", "qwen_code",
+      "raccoon", "trae", "zen",
     ]);
     for (const provider of providers) {
       expect(PROVIDER_ABBR[provider as keyof typeof PROVIDER_ABBR]).toBeTruthy();

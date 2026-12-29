@@ -7,6 +7,7 @@ import QoderColor from "@lobehub/icons/es/Qoder/components/Color";
 import SenseNovaMono from "@lobehub/icons/es/SenseNova/components/Mono";
 import QwenColor from "@lobehub/icons/es/Qwen/components/Color";
 import MinimaxColor from "@lobehub/icons/es/Minimax/components/Color";
+import KiroColor from "@lobehub/icons/es/Kiro/components/Color";
 import TraeColor from "@lobehub/icons/es/Trae/components/Color";
 import type { ComponentType } from "react";
 import lingxiLogo from "../assets/lingxi.png";
@@ -50,6 +51,8 @@ const BRAND: Record<string, BrandComp> = {
   // Qwen Code：用母公司 Qwen 品牌图标
   qwen_code: QwenColor,
   minimax_code: MinimaxColor,
+  // Kiro（AWS CodeWhisperer 血统）：@lobehub/icons 提供 Color 与 Mono
+  kiro: KiroColor,
 };
 
 /**
