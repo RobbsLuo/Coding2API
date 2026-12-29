@@ -79,6 +79,83 @@ def test_days_filter_uses_window(db):
     assert [g[3] for g in PURGE.failure_groups(conn, days=7, now=now)] == [1]
 
 
+def test_before_filter_uses_exclusive_upper_bound(db):
+    """`--before` 是严格小于的秒级上界：切点整点行保留，之后的行也保留。"""
+    database, _collector = db
+    conn = database.connect()
+    cutoff = 1_800_000_000
+    rows = (("old", cutoff - 1), ("edge", cutoff), ("new", cutoff + 1))
+    for row_id, ts in rows:
+        conn.execute(
+            "INSERT INTO usage_events (id, ts, username, provider, model, ok, "
+            "error_type) VALUES (?, ?, 'u', 'qoder', 'm', 0, 'invalid_request')",
+            (row_id, ts))
+    conn.commit()
+    groups = PURGE.failure_groups(conn, provider="qoder", before=cutoff, now=cutoff)
+    assert [(group[0], group[2], group[3]) for group in groups] == [
+        ("qoder", "invalid_request", 1)]
+    assert PURGE.delete_groups(conn, provider="qoder", before=cutoff,
+                               now=cutoff) == 1
+    conn.commit()
+    assert [row[0] for row in conn.execute(
+        "SELECT id FROM usage_events ORDER BY id")] == ["edge", "new"]
+
+
+def test_before_is_parsed_as_local_time(db):
+    """CLI 的 `--before` 按本地时间解析，与 failure_baseline / 面板同口径。"""
+    expected = int(time.mktime(
+        time.strptime("2026-12-25 12:57:00", "%Y-%m-%d %H:%M:%S")))
+    assert PURGE._parse_before_ts("2026-12-25 12:57:00") == expected
+
+
+def test_main_before_preview_and_apply_with_provider_and_error_type(db, capsys):
+    """按修复上线时点隔离：只删该时点之前的 zen invalid_request。"""
+    import json
+
+    database, _collector = db
+    conn = database.connect()
+    cutoff = 1_800_000_000
+    for row_id, ts, provider, error_type in (
+            ("old", cutoff - 1, "zen", "invalid_request"),
+            ("edge", cutoff, "zen", "invalid_request"),
+            ("upstream", cutoff - 1, "zen", "upstream_error")):
+        conn.execute(
+            "INSERT INTO usage_events (id, ts, username, provider, model, ok, "
+            "error_type) VALUES (?, ?, 'u', ?, 'm', 0, ?)",
+            (row_id, ts, provider, error_type))
+    conn.commit()
+    db_path = Path(database.path)
+    database.close()
+    before_text = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(cutoff))
+    assert PURGE.main(["--db", str(db_path), "--provider", "zen",
+                       "--error-type", "invalid_request",
+                       "--before", before_text, "--apply"]) == 4
+    out = capsys.readouterr().out
+    assert "共 1 条失败明细" in out
+    rows = [row[0] for row in sqlite3.connect(str(db_path)).execute(
+        "SELECT id FROM usage_events ORDER BY id")]
+    assert rows == ["edge", "upstream"]
+    payload = json.loads(_audit_rows(db_path)[0][3])
+    assert payload["filter"]["before"] == cutoff
+    assert payload["deleted"] == 1
+
+
+def test_main_rejects_bad_before_and_all_combination(db, capsys):
+    """`--before` 格式错 / 与 `--all` 叠加都在开库前拒绝（exit 2）。"""
+    database, _collector = db
+    db_path = Path(database.path)
+    database.close()
+    with pytest.raises(SystemExit) as excinfo:
+        PURGE.main(["--db", str(db_path), "--provider", "qoder",
+                    "--before", "2026/12/25"])
+    assert excinfo.value.code == 2
+    with pytest.raises(SystemExit) as excinfo:
+        PURGE.main(["--db", str(db_path), "--all",
+                    "--before", "2026-12-25 12:57:00"])
+    assert excinfo.value.code == 2
+    assert "不能与" in capsys.readouterr().err
+
+
 def test_failure_groups_cutoff_uses_given_now_aligned_up(db):
     """`days` 的切点用调用方给的 now，且向上对齐到整点：边界小时不半删。"""
     _database, collector = db
@@ -485,14 +562,14 @@ def test_main_missing_filter_reported_before_state_validation(db, capsys):
         PURGE.main(["--db", str(db_path), "--state", "matches"])
     assert excinfo.value.code == 2
     err = capsys.readouterr().err
-    assert "必须给出 --provider / --error-type / --days / --all 之一" in err
+    assert "必须给出 --provider / --error-type / --days / --before / --all 之一" in err
     assert "invalid_arg" not in err
     # ② 缺筛选参数 + `--state` 也非法：错误优先指向缺失的筛选参数
     with pytest.raises(SystemExit) as excinfo:
         PURGE.main(["--db", str(db_path), "--state", "__bad__"])
     assert excinfo.value.code == 2
     err = capsys.readouterr().err
-    assert "必须给出 --provider / --error-type / --days / --all 之一" in err
+    assert "必须给出 --provider / --error-type / --days / --before / --all 之一" in err
     assert "__bad__" not in err
     # ③ 筛选参数齐全 + `--state` 非法：此时才落 invalid_arg 结论（exit 2）
     assert PURGE.main(["--db", str(db_path), "--provider", "qoder",
@@ -946,7 +1023,8 @@ def test_apply_writes_one_audit_event_and_preview_does_not(db, capsys):
     assert payload["skipped_hours"] == []
     assert payload["deleted"] == 2
     assert payload["filter"] == {"all": False, "provider": "qoder",
-                                 "error_type": None, "days": None}
+                                 "error_type": None, "days": None,
+                                 "before": None}
     assert f"时间基准 now={payload['now']}" in out
     assert Path(payload["backup"]).is_file()          # 备份文件名对得上磁盘
     # 「删的是哪个库」不再靠猜：库与备份都是绝对路径、同目录，互相印证。
