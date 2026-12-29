@@ -119,6 +119,13 @@ CHANNEL_TOS: dict[str, TosRisk] = {
         basis="运营判断"),
 }
 
+CHANNEL_TOS["kiro"] = TosRisk(
+    "gray",
+    "复用 Kiro（AWS CodeWhisperer 血统）设备码 + PKCE 调 runtime.*.kiro.dev "
+    "私有 JSON 事件流；AWS 条款禁止共享 / 转售，本渠道仅接入部署方自有账号，"
+    "不对外共享或分发",
+    basis="运营判断 / AWS 服务条款")
+
 _UNKNOWN = TosRisk("gray", "渠道未登记 ToS 风险（按保守档处理）", basis="未登记")
 
 

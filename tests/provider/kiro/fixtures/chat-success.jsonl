@@ -1,0 +1,4 @@
+{"assistantResponseEvent":{"content":"中国"}}
+{"reasoningContentEvent":{"text":"让我想想"}}
+{"toolUseEvent":{"toolUseId":"tool-placeholder-0001","name":"get_weather","input":"{\"city\":\"beijing\"}"}}
+{"messageMetadataEvent":{"tokenUsage":{"uncachedInputTokens":12,"outputTokens":3,"reasoningTokens":6,"totalTokens":15}}}

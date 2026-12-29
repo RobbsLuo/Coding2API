@@ -147,6 +147,9 @@ from .provider.copilot.client import CopilotClient
 from .provider.copilot.oauth import DEFAULT_CLIENT_ID, CopilotOAuth
 from .provider.generic.client import GenericClient, GenericProvider, split_models
 from .provider.kilo.client import KiloClient, KiloProvider
+from .provider.kiro import KiroProvider
+from .provider.kiro.client import KiroClient
+from .provider.kiro.oauth import KiroOAuth
 from .provider.lingxi import LingxiProvider
 from .provider.lingxi.client import LingxiClient
 from .provider.minimax_code import MiniMaxCodeProvider
@@ -814,6 +817,7 @@ def build_app(settings: Settings | None = None, *, providers: dict | None = None
                 proxy=proxies.get("minimax_code")),
             pacer=minimax_code_pacer,
             models=(config.minimax_code_model_table or None)),
+        "kiro": KiroProvider(client=KiroClient(proxy=proxies.get("kiro"))),
         "qoder": QoderProvider(
             client=QoderClient(host=_qoder_host(config),
                                gateway=_qoder_gateway(config),
@@ -1583,6 +1587,8 @@ def _upstream_auth(registry: dict, settings: Settings,
             host=_minimax_code_endpoints(settings)[1],
             region=settings.minimax_code_region.strip().lower(),
             proxy=proxies.get("minimax_code"))
+    if registry.get("kiro") is not None:
+        flows["kiro"] = KiroOAuth(proxy=proxies.get("kiro"))
     qoder = registry.get("qoder")
     host = getattr(getattr(qoder, "client", None), "host", None)
     if host is not None:
