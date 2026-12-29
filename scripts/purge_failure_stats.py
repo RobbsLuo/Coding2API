@@ -11,8 +11,11 @@
   - `--provider`     只删该渠道
   - `--error-type`   只删该错误类型
   - `--days N`       只删最近 N 天（切点按整点**向上**对齐，按整天删除）
+  - `--before T`     只删早于本地时刻 `T`（`YYYY-MM-DD HH:MM:SS`）的失败明细；
+                     秒级切点，用于隔离「某次修复上线前」的历史误分类行
   - `--all`          无条件删全部失败明细（最危险，需 `--apply --yes` 同时确认，
-                     且不能再叠加 `--provider` / `--error-type` / `--days`）
+                     且不能再叠加 `--provider` / `--error-type` / `--days` /
+                     `--before`）
 成功行（`ok=1`）一律不动。
 
 `content_rejected` 例外保护（COD-168）：这批行是内容拒绝的**逐行申诉凭证**
@@ -89,6 +92,7 @@ import argparse
 import json
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -132,8 +136,18 @@ def aligned_cutoff(raw_ts: int) -> int:
     return (raw_ts // 3600 + 1) * 3600
 
 
+def _parse_before_ts(text: str) -> int:
+    """本地时间 `YYYY-MM-DD HH:MM:SS` → unix 秒（与面板/`failure_baseline` 同口径）。"""
+    try:
+        return int(time.mktime(datetime.strptime(text, "%Y-%m-%d %H:%M:%S").timetuple()))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"--before 时间格式应为 YYYY-MM-DD HH:MM:SS：{text!r}") from exc
+
+
 def _filters(*, provider: str | None, error_type: str | None,
-             days: int | None, now: int) -> tuple[str, list[object]]:
+             days: int | None, before: int | None,
+             now: int) -> tuple[str, list[object]]:
     """构造 `ok=0` 之外的过滤条件（只允许 AND 收窄）。"""
     clauses = ["ok = 0"]
     params: list[object] = []
@@ -149,16 +163,21 @@ def _filters(*, provider: str | None, error_type: str | None,
         params.append(aligned_cutoff((now if now is not None else int(time.time()))
                                      - days * 86400))
         clauses.append("ts >= ?")
+    if before is not None:
+        # 秒级上界（严格小于）：隔离修复上线时点前后的归因，不切分整点。
+        clauses.append("ts < ?")
+        params.append(before)
     return " AND ".join(clauses), params
 
 
 def failure_groups(conn, *, provider: str | None = None,
                    error_type: str | None = None, days: int | None = None,
+                   before: int | None = None,
                    now: int | None = None,
                    ) -> list[tuple[str, str, str | None, int, int, int]]:
     """待删分组：`(provider, model, error_type, 条数, 最早时刻, 最晚时刻)`，按条数降序。"""
     where, params = _filters(provider=provider, error_type=error_type,
-                             days=days, now=now)
+                             days=days, before=before, now=now)
     rows = conn.execute(
         f"SELECT provider, model, error_type, COUNT(*) AS n, "
         f"MIN(ts) AS first_ts, MAX(ts) AS last_ts "
@@ -171,10 +190,11 @@ def failure_groups(conn, *, provider: str | None = None,
 
 def delete_groups(conn, *, provider: str | None = None,
                   error_type: str | None = None, days: int | None = None,
+                  before: int | None = None,
                   now: int) -> int:
     """按同一组条件删除失败明细，返回删除条数。"""
     where, params = _filters(provider=provider, error_type=error_type,
-                             days=days, now=now)
+                             days=days, before=before, now=now)
     return conn.execute(f"DELETE FROM usage_events WHERE {where}", params).rowcount
 
 
@@ -278,6 +298,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--days", type=int,
                         help="只删最近 N 天的失败明细；切点按整点向上对齐、"
                              "按整天删除（不切分任何小时）")
+    parser.add_argument("--before", type=_parse_before_ts, metavar="T",
+                        help="只删早于本地时刻 T（YYYY-MM-DD HH:MM:SS）的失败明细；"
+                             "秒级切点，用于隔离修复上线前的历史误分类行")
     parser.add_argument("--all", action="store_true",
                         help="删除全部失败明细（必须再叠加 --yes）")
     parser.add_argument("--yes", action="store_true",
@@ -295,15 +318,17 @@ def main(argv: list[str] | None = None) -> int:
     # 顺序即语义（COD-260）：先查「筛选参数给了没」，再查 `--state` 取值。
     # 反过来的话，`--state matches` 但一个筛选参数都没给，会退出 2 + invalid_arg
     # 结论行，与「--state 拼错」逐字同形，巡检读日志分不清是哪一类参数问题。
-    if not (args.all or args.provider or args.error_type or args.days):
-        parser.error("必须给出 --provider / --error-type / --days / --all 之一")
+    if not (args.all or args.provider or args.error_type or args.days
+            or args.before is not None):
+        parser.error("必须给出 --provider / --error-type / --days / --before / --all 之一")
     if args.days is not None and args.days <= 0:
         parser.error("--days 必须为正整数")
     if args.state is not None:
         state_code = validate_state(args.state)
         if state_code is not None:
             return state_code
-    if args.all and (args.provider or args.error_type or args.days):
+    if args.all and (args.provider or args.error_type or args.days
+                     or args.before is not None):
         # --all 写着「无条件删全部」，叠加收窄条件会静默只删一部分
         parser.error("--all 不能与 --provider / --error-type / --days 叠加")
     if args.all and args.apply:
@@ -355,7 +380,8 @@ def main(argv: list[str] | None = None) -> int:
         database.close()
         return report_invalid_args(problems)
     groups = failure_groups(conn, provider=args.provider,
-                            error_type=args.error_type, days=args.days, now=now)
+                            error_type=args.error_type, days=args.days,
+                            before=args.before, now=now)
     print(f"目标库: {db_path}")
     print(f"时间基准 now={now}（{time.strftime('%Y-%m-%d %H:%M:%S',
                                               time.localtime(now))}）")
@@ -396,7 +422,7 @@ def main(argv: list[str] | None = None) -> int:
     # 先取区间再删：删完就查不出自己动过哪些小时了
     # 与预览同一个 now、同一组条件：预览命中的行就是将被删的行。
     where, params = _filters(provider=args.provider, error_type=args.error_type,
-                             days=args.days, now=now)
+                             days=args.days, before=args.before, now=now)
     hours = hour_range(conn, where, params)
     doomed = {table: doomed_groups(conn, where, params, table)
               for table in _HOUR_TABLES}
@@ -404,12 +430,14 @@ def main(argv: list[str] | None = None) -> int:
     audit_groups = [{"key": [provider, model, error_type], "deleted": count}
                     for provider, model, error_type, count, _first, _last
                     in groups]
-    window = ts_window(days=args.days,
-                       since=params[-1] if args.days is not None else None,
+    since = (aligned_cutoff(now - args.days * 86400)
+             if args.days is not None else None)
+    window = ts_window(days=args.days, since=since,
                        first_ts=min(group[4] for group in groups),
                        last_ts=max(group[5] for group in groups))
     deleted = delete_groups(conn, provider=args.provider,
-                            error_type=args.error_type, days=args.days, now=now)
+                            error_type=args.error_type, days=args.days,
+                            before=args.before, now=now)
     # 被跳过的小时必须在重算前算出来：`sync_hourly` 内部 rollup 走
     # `DbAdapter.transaction`，退出时 commit——审计放在它后面就落在删除事务之外，
     # 写审计失败时删除已提交。所以顺序是：删明细 → 算出 unsafe → 写审计（带
@@ -424,7 +452,8 @@ def main(argv: list[str] | None = None) -> int:
         script="purge_failure_stats", db_path=db_path, backup_path=target,
         now=now, deleted=deleted,
         filter={"all": args.all, "provider": args.provider,
-                "error_type": args.error_type, "days": args.days},
+                "error_type": args.error_type, "days": args.days,
+                "before": args.before},
         groups=audit_groups, window=window, skipped_hours=iso_hours(skipped))
     # 与删除同事务：删除或审计任一失败都整体回滚，库里不留半条痕迹。
     event_id = insert_audit_event(

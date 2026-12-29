@@ -568,7 +568,7 @@ uv run python scripts/backup_db.py                 # 备份，保留 7 份
 uv run python scripts/backup_db.py --keep 14       # 保留 14 份（0 = 不清理）
 uv run python scripts/backup_db.py --out /path/dir
 ```
-**清理失败明细（`usage_events.ok = 0`）**：禁止直连生产库预览或删除，顺序固定为「快照 → 只读预览 → 人工确认 → 在快照副本上 `--apply`」。
+**清理失败明细（`usage_events.ok = 0`）**：禁止直连生产库预览或删除，顺序固定为「快照 → 只读预览 → 人工确认 → 在快照副本上 `--apply`」。筛选条件为 `--provider` / `--error-type` / `--days` / `--before`（`--before T` 为本地时间 `ts < T` 的秒级上界）。
 ```bash
 uv run python scripts/backup_db.py                                     # 1. 取生产一致性快照
 uv run python scripts/purge_failure_stats.py --db <快照> --provider qoder   # 2. 只读预览（组 / 行数 / 时间范围）
@@ -584,7 +584,7 @@ uv run python scripts/purge_failure_stats.py --db <快照副本> --provider qode
 | --- | --- | --- | --- |
 | 无数据·无法判定 | `empty_dataset` | 3 | 三表全空，本机空库证明不了任何清理结论（≠ 脚本故障） |
 | 有数据·无需清理 | `no_matches` | 0 | 有数据，本次条件一行未命中（且取值合法） |
-| 参数取值无效 | `invalid_arg` | 2 | ① 开库后校验：`--provider` 不在库内 `DISTINCT provider` 里，或 `--error-type` 不在 `CONTROLLED_ERROR_TYPES` 白名单里（拼错绝不能读成「已清理」，空库时同样如此）；② 显式 `--state` 取值不在 `empty_dataset` / `no_matches` / `matches` / `invalid_arg` 里（四脚本同口径，不抛 IndexError）——`--state` 仅用于 CI/巡检自检结论态映射，不参与数据筛选、不触发开库。**仅 `purge_failure_stats.py`** 有筛选参数必填校验，其 `--state` 取值校验排在筛选参数必填校验之后：缺筛选参数先报「必须给出 --provider / --error-type / --days / --all 之一」（同码 2），不被 invalid_arg 盖掉；其余三脚本无此必填校验 |
+| 参数取值无效 | `invalid_arg` | 2 | ① 开库后校验：`--provider` 不在库内 `DISTINCT provider` 里，或 `--error-type` 不在 `CONTROLLED_ERROR_TYPES` 白名单里（拼错绝不能读成「已清理」，空库时同样如此）；② 显式 `--state` 取值不在 `empty_dataset` / `no_matches` / `matches` / `invalid_arg` 里（四脚本同口径，不抛 IndexError）——`--state` 仅用于 CI/巡检自检结论态映射，不参与数据筛选、不触发开库。**仅 `purge_failure_stats.py`** 有筛选参数必填校验，其 `--state` 取值校验排在筛选参数必填校验之后：缺筛选参数先报「必须给出 --provider / --error-type / --days / --before / --all 之一」（同码 2），不被 invalid_arg 盖掉；其余三脚本无此必填校验 |
 | 有待清理行 | `matches` | 4 | 有数据且有待删行（预览与 `--apply` 均如此） |
 
 `matches` 用独立退出码而非 0：巡检脚本照旧 `set -e` 就能把「有待清理行」当成需要人工确认的状态，同时不会和空库的 3 混起来；`invalid_arg` 用 2（与 argparse 用法错误同码），让「参数打错」与「确实没有脏数据」按退出码即可分辨。空库与无匹配路径一律不写 `audit_events`。
