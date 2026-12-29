@@ -362,6 +362,9 @@ export const ALERT_RULE_LABEL: Record<string, string> = {
   off_hours: tr("非工作时段请求"),
   budget: tr("当月成本预算"),
   credit_expiring: tr("积分/额度包到期"),
+  // REQ-67 新增：受限凭证告警与整渠道受限升级（scope 为 provider:error_type）
+  credential_restricted: tr("凭证风控限制"),
+  provider_restricted: tr("整渠道风控限制"),
 };
 
 /** 告警规则展示名（英文界面下取词典；未知规则保留原始 key，便于对照后端）。 */
@@ -457,6 +460,17 @@ export function alertScopeLabel(
     }
     case "channel_dead":
       return providerLabel(detailText(detail, "provider") || alert.scope);
+    case "credential_restricted":
+    case "provider_restricted": {
+      // scope 为 `provider:error_type`：拆开分别取渠道展示名与错误码说明，
+      // detail 缺席（历史行）时同样能还原，不把内部 key 直接铺在对象列。
+      const [scopeProvider = "", scopeError = ""] = alert.scope.split(":");
+      const provider = detailText(detail, "provider") || scopeProvider;
+      const errorType = detailText(detail, "error_type") || scopeError;
+      const providerText = provider ? providerLabel(provider) : "";
+      const errorText = errorType ? usageErrorLabel(errorType) : "";
+      return [providerText, errorText].filter(Boolean).join(" · ") || alert.scope || "—";
+    }
     case "budget": {
       const level = detail.level;
       return typeof level === "number" ? tr("当月预算 {0}% 档", [level]) : alert.scope;

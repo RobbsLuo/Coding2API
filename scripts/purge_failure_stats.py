@@ -13,17 +13,17 @@
   - `--days N`       只删最近 N 天（切点按整点**向上**对齐，按整天删除）
   - `--before T`     只删早于本地时刻 `T`（`YYYY-MM-DD HH:MM:SS`）的失败明细；
                      秒级切点，用于隔离「某次修复上线前」的历史误分类行
-  - `--all`          无条件删全部失败明细（最危险，需 `--apply --yes` 同时确认，
-                     且不能再叠加 `--provider` / `--error-type` / `--days` /
-                     `--before`）
+  - `--all`          只允许**预览**全部失败明细（只读）；实际清理必须显式指定
+                     `--provider` 和 `--error-type`（再叠加 `--apply`），且不能
+                     再叠加 `--days` / `--before`
 成功行（`ok=1`）一律不动。
 
 `content_rejected` 例外保护（COD-168）：这批行是内容拒绝的**逐行申诉凭证**
 （真实归因在 `access_freezes`，明细行是取证依据，见 README「内容拒绝冻结」）。
 凡本次删除**实际覆盖**到它都会在 stderr 打印警示行：判定不看命令行参数，而是看
 预览分组里是否出现 `content_rejected`（所以 `--provider` / `--days` 命中同样在内）。
-`--apply` 时还要求 `--yes`；未给则退出码 2、0 删除。显式 `--error-type
-content_rejected` 缺 `--yes` 在打开数据库前就拒绝（语义与旧版一致）。
+覆盖到 `content_rejected` 时 `--apply` 还要求 `--yes`；未给则退出码 2、0 删除。
+显式 `--error-type content_rejected` 缺 `--yes` 在打开数据库前就拒绝（语义与旧版一致）。
 `content_rejected` 明细默认永久保留（保留期任务 `purge_expired` 也不回收，
 COD-358）；确需删除时输出会提示先确认数据库备份。
 其余拒绝分支（`--provider` / `--days` 实际命中）需要先读库才能判定，所以判定
@@ -82,7 +82,9 @@ COD-358）；确需删除时输出会提示先确认数据库备份。
 用法：
     python3 scripts/purge_failure_stats.py --provider qoder       # 预览
     python3 scripts/purge_failure_stats.py --provider qoder --apply
-    python3 scripts/purge_failure_stats.py --all --apply --yes   # 全部失败明细
+    python3 scripts/purge_failure_stats.py --all                  # 预览全部失败明细
+    python3 scripts/purge_failure_stats.py --provider raccoon --error-type account_restricted \
+        --apply                                                   # 显式指定条件清理
     python3 scripts/purge_failure_stats.py --db PATH ...
 """
 
@@ -302,10 +304,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="只删早于本地时刻 T（YYYY-MM-DD HH:MM:SS）的失败明细；"
                              "秒级切点，用于隔离修复上线前的历史误分类行")
     parser.add_argument("--all", action="store_true",
-                        help="删除全部失败明细（必须再叠加 --yes）")
+                        help="只读预览全部失败明细（不能与 --apply 叠加；"
+                             "实际清理必须显式指定 --provider 和 --error-type）")
     parser.add_argument("--yes", action="store_true",
-                        help="二次确认：--all 执行删除，或 --error-type "
-                             "content_rejected（申诉凭证，没有它退出码 2）")
+                        help="二次确认：--error-type content_rejected（申诉凭证，"
+                             "没有它退出码 2）")
     parser.add_argument("--apply", action="store_true", help="实际删除（默认只预览）")
     parser.add_argument("--state",
                         help="仅用于 CI/巡检自检结论态映射（本脚本另有筛选参数必填"

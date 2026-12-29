@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from src.provider.base import ErrKind
 
 NOW = 10_000_000
@@ -24,16 +26,32 @@ def test_auto_restricted_disposition_pauses_silent_credential(repo):
     paused = credentials.auto_restricted_disposition(NOW)
     assert paused == [cid]
     row = db.connect().execute(
-        "SELECT cooling_until, cooling_kind, health FROM credentials WHERE id = ?",
-        (cid,)).fetchone()
+        "SELECT cooling_until, cooling_kind, health, routing_weight "
+        "FROM credentials WHERE id = ?", (cid,)).fetchone()
     assert row["cooling_until"] == NOW + 12 * 3600
     assert row["cooling_kind"] == ErrKind.RESTRICTED.value
     assert row["health"] == 0
+    # REQ-67 要求自动暂停同时降低调度权重（同健康档内垫底的备用号）
+    assert row["routing_weight"] == credentials.AUTO_RESTRICTED_WEIGHT
     events = db.connect().execute(
         "SELECT event, reason FROM credential_events WHERE credential_id = ?",
         (cid,)).fetchall()
     assert (events[0]["event"], events[0]["reason"]) == (
         "cooldown_start", ErrKind.RESTRICTED.value)
+    # 处置留审计：执行人 / 时间 / 动作 / 受限次数 / 窗口 / 新冷却与权重
+    audits = db.connect().execute(
+        "SELECT actor, action, target, detail FROM audit_events").fetchall()
+    assert len(audits) == 1
+    assert audits[0]["actor"] == "system:task:alerting"
+    assert audits[0]["action"] == "credential.auto_suspend"
+    assert audits[0]["target"] == cid
+    detail = json.loads(audits[0]["detail"])
+    assert detail == {
+        "credential_id": cid, "restricted": 10,
+        "window_seconds": 48 * 3600,
+        "cooling_until": NOW + 12 * 3600,
+        "routing_weight": credentials.AUTO_RESTRICTED_WEIGHT,
+    }
 
 
 def test_auto_restricted_disposition_skips_success_recent_mixed_and_disabled(repo):
@@ -76,3 +94,16 @@ def test_restricted_provider_escalation_lists_only_dead_providers(repo):
     assert credentials.restricted_provider_escalations(NOW) == [{
         "provider": "raccoon", "error_type": "account_restricted",
         "restricted": 20}]
+
+
+def test_auto_restricted_disposition_keeps_lower_existing_weight(repo):
+    """已显式设成更低权重的凭证不被抬高（只压到垫底，不把更靠后的号提上来）。"""
+    credentials, db = repo
+    cid = credentials.add(provider="raccoon", credential_data={})
+    credentials.set_routing_weight(cid, -500)
+    for i in range(10):
+        _event(db, cid=cid, provider="raccoon", ts=NOW - 47 * 3600 + i)
+    assert credentials.auto_restricted_disposition(NOW) == [cid]
+    row = db.connect().execute(
+        "SELECT routing_weight FROM credentials WHERE id = ?", (cid,)).fetchone()
+    assert row["routing_weight"] == -500
