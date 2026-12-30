@@ -23,7 +23,7 @@ def _campaign(**over) -> dict:
         "campaignId": 34, "title": "每日签到领100积分", "type": "USER_LOGIN",
         "benefitAmount": 100, "benefitUnit": "CREDIT",
         "claimable": True, "status": "ELIGIBLE", "pendingTotalAmount": 100.0,
-        "extra": {"endTime": "2026-12-30T16:00:00Z",
+        "extra": {"endTime": "2030-12-30T16:00:00Z",
                   "triggerMode": "MANUAL_CLAIM", "consumePriority": 100},
     }
     base.update(over)
@@ -130,7 +130,8 @@ def test_events_campaign_type_falls_back_to_trigger_event():
 
 def test_events_campaign_end_epoch_parses_utc_and_degrades():
     # 2026-12-30T16:00:00Z == 2026-12-31 00:00 +08（活动截止，实测原文）
-    assert codearts_events.campaign_end_epoch(_campaign()) == 1798646400
+    assert codearts_events.campaign_end_epoch(
+        {"extra": {"endTime": "2026-12-30T16:00:00Z"}}) == 1798646400
     # 无时区后缀按 UTC 处理
     assert codearts_events.campaign_end_epoch(
         {"extra": {"endTime": "2026-12-30T16:00:00"}}) == 1798646400
