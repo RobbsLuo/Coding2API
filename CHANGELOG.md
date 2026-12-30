@@ -11,6 +11,10 @@
 ### Added
 
 - 新增内置渠道 `kiro`（Kiro，AWS CodeWhisperer 血统，PROPOSAL §8.2 P1 → 已接）：设备码 + PKCE 登录（`poll` 轨，AWS SSO OIDC 注册客户端 → `device_authorization` → `token`）、AWS EventStream 二进制事件流解析（含异常帧）、统一错误分类与冷却、静态模型表；仅接入部署方自有账号，不对外共享 / 转售。凭证登录 / 刷新 / 事件解析 / 错误分类均有测试与脱敏 fixture（`tests/provider/kiro/`）。
+
+### Fixed
+
+- `minimax_code` 签到从 2026-12-30 起全部失败（三个账号每轮都报「签到回执成功但积分未入账」）：上游网关新增 `client` query 门禁，桌面窗口端发 `client=desktop` 才真实入账，TUI / 脚本的 `client=mcode` 只回合成成功回执（`claim_result=1`、积分不进 `credit/details`）。gateway 族（签到 / 积分）改为 `client=desktop`，matrix 族仍保持 `mcode`；与 UA 门禁、账本复核叠加后不再出现「回执成功但积分未到账」。
 ## [0.18.0] - 2026-12-25
 
 ### Added

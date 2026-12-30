@@ -602,6 +602,7 @@ async def test_checkin_status_and_claim():
             assert request.headers["User-Agent"].startswith("MiniMaxAgent Mozilla/5.0")
             assert request.headers["X-Mavis-Desktop-Channel"] == "desktop"
             assert request.url.params["desktop_version"] == "3.1.27"
+            assert request.url.params["client"] == "desktop"
             return httpx.Response(200, json={"data": {
                 "claim_result": 2, "points": 400}})
         return httpx.Response(404)
@@ -759,12 +760,14 @@ def test_query_order_and_signature_match_upstream_vectors(monkeypatch):
     assert gateway_query["device_platform"] == "web"
     assert gateway_query["is_desktop"] == "1"
     assert gateway_query["desktop_version"] == mm_client.DESKTOP_VERSION
+    # 2026-12-30 起网关只认 client=desktop；mcode 会拿到合成成功回执。
+    assert gateway_query["client"] == "desktop"
     headers = mm_client._attribution_headers(
         "", "{}", now,
         mm_client._path_with_query("/minimax-cloud/api/v1/signin/status",
                                    gateway_query))
     assert headers == {
-        "yy": "480db826d39059d4c3e403cac44c3133",
+        "yy": "b25f500a571dc573bcf403c12a9faa78",
         "x-timestamp": "1796771889",
         "x-signature": "6561f4e4c8a6e3452663e951040dee40",
     }

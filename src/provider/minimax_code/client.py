@@ -126,10 +126,11 @@ OAUTH_AUDIENCE = "agent-backend"
 USER_AGENT = "MiniMaxAgent"
 
 #: 签到 / 积分云端接口的**桌面端浏览器 UA**。
-#: 2026-12-17 起网关按 UA 区分「真客户端」和「脚本」：非浏览器 UA 的
+#: 2026-12-17 起网关按 UA / 客户端标识区分「真客户端」和「脚本」：非桌面端的
 #: `signin/claim` 只回合成成功回执（HTTP 200 + claim_result/points），积分
 #: 不会进 `credit/details` 账本。官方桌面端 3.1.27 的 UA 形如
 #: `MiniMaxAgent Mozilla/5.0 … MiniMax/3.1.27 Chrome/…`（issue #364）。
+#: 2026-12-30 起网关还校验 query 的 `client`：必须是 `desktop`（见 `_tail_query`）。
 DESKTOP_USER_AGENT_WINDOWS = (
     "MiniMaxAgent Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) MiniMax/3.1.27 "
@@ -242,12 +243,17 @@ def _desktop_user_agent() -> str:
             else DESKTOP_USER_AGENT_MAC)
 
 
-def _tail_query(region: str, user_id: str, now_ms: int) -> dict[str, str]:
+def _tail_query(region: str, user_id: str, now_ms: int, *,
+                client: str = "mcode") -> dict[str, str]:
     """两族共享的尾部项（时区 / 语言 / 设备 / 账号）。
 
     **键顺序参与签名**：`yy` 摘的是 `pathname?query` 原文，参数换序就与服务端
     重算的值对不上（即使 token 有效也一律 401）。故这里严格按上游对象字面量的
     书写顺序拼，不要重排。
+
+    `client` 是网关 2026-12-30 起的新门禁：桌面端（窗口版）传 `desktop`，TUI /
+    脚本传 `mcode` 会被降级成「合成成功回执」（claim_result 正常、积分不入账）。
+    矩阵族仍用 `mcode`，只有签到 / 积分走的 gateway 族传 `desktop`。
     """
     language = "zh" if region == "cn" else "en"
     offset = -time.timezone if not time.daylight else -time.altzone
@@ -260,7 +266,7 @@ def _tail_query(region: str, user_id: str, now_ms: int) -> dict[str, str]:
         "os_name": _os_name(),
         "browser_name": "mcode",
         "user_id": user_id or "0",
-        "client": "mcode",
+        "client": client,
     }
 
 
@@ -282,7 +288,7 @@ def _gateway_query(region: str, user_id: str, now_ms: int) -> dict[str, str]:
     return {"device_platform": "web", "biz_id": "3", "app_id": "3001",
             "version_code": "22201", "is_desktop": "1",
             "desktop_version": DESKTOP_VERSION,
-            **_tail_query(region, user_id, now_ms)}
+            **_tail_query(region, user_id, now_ms, client="desktop")}
 
 
 def chat_headers(credential: MiniMaxCodeCredential, session_id: str = "",
