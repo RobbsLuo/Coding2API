@@ -496,7 +496,9 @@ class CodeBuddyClient(LazyClients):
                 # 基数，到期重试再撞一次 429（实测同一号一天被爆 42 次）。
                 raise UpstreamHTTPError(response.status_code, raw,
                                         **base.retry_hints(response.headers,
-                                                           body=raw))
+                                                           body=raw),
+                                        www_authenticate=response.headers.get(
+                                            "www-authenticate"))
             async for frame in iter_frames(response.aiter_bytes()):
                 for event in cb_events.parse_all_events(frame):
                     yield event
@@ -607,7 +609,9 @@ class CodeBuddyClient(LazyClients):
         response = await self._short.get(f"{self.endpoint}{EP_CONFIG}", headers=headers)
         if response.status_code >= 400:
             raise UpstreamHTTPError(response.status_code,
-                                    await base.read_body_bounded(response))
+                                    await base.read_body_bounded(response),
+                                    www_authenticate=response.headers.get(
+                                        "www-authenticate"))
         try:
             body = response.json()
         except ValueError as error:
@@ -773,7 +777,9 @@ class CodeBuddyClient(LazyClients):
         response = await self._short.post(url, json=payload, headers=headers)
         if response.status_code >= 400:
             raise UpstreamHTTPError(response.status_code,
-                                    await base.read_body_bounded(response))
+                                    await base.read_body_bounded(response),
+                                    www_authenticate=response.headers.get(
+                                        "www-authenticate"))
         try:
             data = response.json()
         except ValueError as error:
@@ -1010,9 +1016,10 @@ class CodeBuddyProvider:
     def classify(self, status: int, body: bytes) -> ErrKind:
         return cb_events.classify_status(status, body)
 
-    def disabled_reason(self, body: bytes) -> str:
+    def disabled_reason(self, body: bytes,
+                        www_authenticate: str | None = None) -> str:
         """401/403 的账号级可操作原因（管理台 `disabled_reason` 用）。"""
-        return cb_events.disabled_reason(body)
+        return cb_events.disabled_reason(body, www_authenticate)
 
     async def probe_quota(self, credential_data: dict) -> Quota:
         return await self.client.fetch_quota(CodeBuddyCredential.from_dict(credential_data))

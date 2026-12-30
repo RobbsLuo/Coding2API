@@ -240,6 +240,87 @@ def body_text(body: bytes) -> str:
     return body.decode("utf-8", errors="replace").lower()
 
 
+def www_authenticate_param(header: str | None,
+                           name: str = "error_description") -> str:
+    """从 `WWW-Authenticate` 头值取一个 auth-param（去引号）；取不到返回空串。
+
+    上游（CodeBuddy APISIX 网关）在会话被撤销时返回 **HTML 401**，真正的
+    原因只在响应头里：
+
+    ```
+    WWW-Authenticate: Bearer realm="copilot", error="invalid_token",
+                     error_description="Session has been revoked, please login again"
+    ```
+
+    按 RFC 7235 逐字符扫描 auth-param，**不用宽正则**：`error_description`
+    的值本身带逗号（上面这句就有），宽正则会把整个头甚至后续参数吞掉。
+    属性名大小写不敏感；值可带引号（支持反斜杠转义）也可不带；头缺失 /
+    没有该参数 / 值为空 → 空串。
+    """
+    if not isinstance(header, str) or not header:
+        return ""
+    target = name.lower()
+    index = 0
+    length = len(header)
+    while index < length:
+        # 跳过参数分隔（逗号 / 空白）
+        while index < length and (header[index] == "," or header[index].isspace()):
+            index += 1
+        if index >= length:
+            break
+        name_start = index
+        while (index < length and header[index] not in "=,"
+               and not header[index].isspace()):
+            index += 1
+        key = header[name_start:index]
+        if not key:
+            index += 1
+            continue
+        while index < length and header[index].isspace():
+            index += 1
+        if index >= length or header[index] != "=":
+            # `Bearer` 这类 scheme token 没有 '='：跳过继续找下一个参数
+            continue
+        index += 1
+        while index < length and header[index].isspace():
+            index += 1
+        value: list[str] = []
+        if index < length and header[index] == '"':
+            index += 1
+            while index < length:
+                ch = header[index]
+                if ch == "\\" and index + 1 < length:
+                    value.append(header[index + 1])
+                    index += 2
+                    continue
+                if ch == '"':
+                    index += 1
+                    break
+                value.append(ch)
+                index += 1
+        else:
+            value_start = index
+            while index < length and header[index] != ",":
+                index += 1
+            value.append(header[value_start:index].strip())
+        if key.lower() == target:
+            result = "".join(value).strip()
+            return result
+    return ""
+
+
+def session_revoked(error: Exception | None) -> bool:
+    """该上游错误是否为「会话已被吊销」（`WWW-Authenticate` 明确点名 revoked）。
+
+    只有网关 401/403 的响应头带 `error_description=... revoked ...` 才算；
+    普通 401（token 过期 / 鉴权失败）没有这个头，仍走原有 `DEAD` 语义。
+    """
+    header = getattr(error, "www_authenticate", None)
+    description = www_authenticate_param(
+        header if isinstance(header, str) else None)
+    return "revoked" in description.lower()
+
+
 # 错误响应体的读取上限：只用于生成可读诊断，超出部分丢弃。防止恶意/异常
 # 上游返回超大 body 时把代理进程读爆内存（错误路径本不需要完整正文）。
 BOUNDED_BODY_LIMIT = 256 * 1024
@@ -883,11 +964,16 @@ class UpstreamHTTPError(Exception):
 
     def __init__(self, status: int, body: bytes, *,
                  retry_at: int | None = None,
-                 retry_after_seconds: float | None = None) -> None:
+                 retry_after_seconds: float | None = None,
+                 www_authenticate: str | None = None) -> None:
         self.status = status
         self.body = body
         self.retry_at = retry_at
         self.retry_after_seconds = retry_after_seconds
+        # 网关级 401 的 `WWW-Authenticate` 头：会话被上游吊销的真实原因只在这里
+        #（响应体是 openresty/APISIX 的 HTML 错误页）。各 provider 在 raise 时
+        # 传入；不传时为 None，行为与历史版本逐字节一致。
+        self.www_authenticate = www_authenticate
         # 异常文本里的 body 摘要只进服务端日志（executor 对这些异常打 warning）；
         # 对外响应经 `_error_summary` 只取 status/受控标识，绝不回显上游正文。
         super().__init__(f"upstream http {status}: {body_hint(body)}")

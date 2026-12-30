@@ -113,8 +113,13 @@ class OfficeAceProvider:
     def classify(self, status: int, body: bytes) -> ErrKind:
         return officeace_events.classify_status(status, body)
 
-    def disabled_reason(self, body: bytes) -> str:
-        """DEAD 时交给管理台的可操作原因（APIG.1009 重登无效，见 events 注释）。"""
+    def disabled_reason(self, body: bytes,
+                        www_authenticate: str | None = None) -> str:
+        """DEAD 时交给管理台的可操作原因（APIG.1009 重登无效，见 events 注释）。
+
+        `www_authenticate` 只为与 CodeBuddy 的统一调用口径对齐；本渠道的
+        原因只从响应体识别，头值不参与判定。
+        """
         return officeace_events.disabled_reason(body)
 
     # ------------------------------------------------------------ 登录

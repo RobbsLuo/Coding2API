@@ -47,6 +47,7 @@ from ..provider.base import (
     carries_openai_stream_options,
     event_error_kind,
     sanitize_tool_patterns,
+    session_revoked,
     strip_client_hint_fields,
     supports_embeddings,
 )
@@ -1921,7 +1922,8 @@ class Executor:
                     content_rejected = True
                 else:
                     kind = await self._credit_if_exhausted(
-                        _classify(error), credential_id, provider_id)
+                        _classify(error), credential_id, provider_id,
+                        error=error)
                     if kind is None:
                         # 未归类的逃逸异常：`stream_guarded` 会把它兜成 500
                         # internal_error。必须先留一行明细（已出帧时上游可能已真实
@@ -2927,7 +2929,8 @@ class Executor:
                         f"upstream rejected the request content ({reason})") from None
                 else:
                     kind = await self._credit_if_exhausted(
-                        _classify(error), credential_id, provider_id)
+                        _classify(error), credential_id, provider_id,
+                        error=error)
                     if kind is None:
                         # 同 `_stream_loop`：留痕后原样上抛，不冷却凭证。
                         if not attributed:
@@ -3112,7 +3115,8 @@ class Executor:
                     raise InvalidRequest(_reject_message(
                         target.model, last_error, self._suggestions(target.model)))
                 kind = (await self._credit_if_exhausted(
-                    _classify(last_error), credential_id, provider_id)
+                    _classify(last_error), credential_id, provider_id,
+                    error=last_error)
                     if last_error is not None else None)
                 # DEAD 尝试行已落过明细时不再落收尾行：一次请求两行会让
                 # usage_hourly.requests 虚高、成功率虚低，按 Key 计的日请求
@@ -3459,7 +3463,8 @@ class Executor:
                 and candidate.quota_remaining <= 0)
 
     async def _credit_if_exhausted(self, kind: ErrKind | None, credential_id: str,
-                                   provider_id: str) -> ErrKind | None:
+                                   provider_id: str,
+                                   error: Exception | None = None) -> ErrKind | None:
         """DEAD 且额度证据成立 → CREDIT；证据不成立时以现场复探收口。
 
         非 DEAD 直接返回，不做候选查询：这条判据只在「凭据失效」这一分类上
@@ -3482,6 +3487,11 @@ class Executor:
         P2-17 纪律——否则每次轮换都因 `_quota_exhausted` 多读一遍。
         """
         if kind is not ErrKind.DEAD and not _live_quota_probe_applies(provider_id, kind):
+            return kind
+        if kind is ErrKind.DEAD and session_revoked(error):
+            # 网关明确说「会话已被吊销」时，额度复探只会再撞一次 401，且复探
+            # 失败会保持 DEAD，不会改变处置。跳过这次白打的请求：会话族已死，
+            # 唯一动作是重新登录（且重登后仍可能被上游风控再次撤销）。
             return kind
         if self._quota_exhausted(credential_id, provider_id):
             return ErrKind.CREDIT
@@ -3964,7 +3974,10 @@ class Executor:
                            "disabled_reason", None)
         if not callable(resolver):
             return ""
-        return str(resolver(body) or "")
+        return str(resolver(
+            body,
+            www_authenticate=getattr(error, "www_authenticate", None),
+        ) or "")
 
     def _queue_wait(self, retry_after: float | None, emitted: bool,
                     rounds: int) -> float | None:

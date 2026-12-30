@@ -887,6 +887,31 @@ async def test_dead_probe_failure_keeps_dead_and_keeps_known_quota(repo):
         ErrKind.DEAD, "cred_gone", "codebuddy") is ErrKind.DEAD
 
 
+async def test_dead_session_revoked_skips_quota_probe(repo):
+    """上游明确说会话已撤销时，不再现场复探额度（只会再撞一次 401）。"""
+    from src.provider.base import UpstreamHTTPError
+
+    credentials, _db = repo
+    cid = credentials.add(provider="codebuddy",
+                          credential_data={"bearer_token": "t"})
+    credentials.save_quota(cid, Quota(remaining=100, total=4100, probed_at=1))
+    calls: list[int] = []
+
+    async def probe(_data):
+        calls.append(1)
+        return Quota(remaining=100, total=4100, probed_at=int(time.time()))
+
+    error = UpstreamHTTPError(
+        401, b"<html/>",
+        www_authenticate=(
+            'Bearer realm="copilot", error="invalid_token", '
+            'error_description="Session has been revoked, please login again"'))
+    executor = _exec_with_stats(repo, [], None, probe=probe)
+    assert await executor._credit_if_exhausted(
+        ErrKind.DEAD, cid, "codebuddy", error=error) is ErrKind.DEAD
+    assert calls == []
+
+
 async def test_dead_probe_is_deduplicated_per_credential(repo):
     """同号并发 401 共用一次复探：积分烧光时同一账号会同时收到多个 401。
 
@@ -1763,7 +1788,9 @@ async def test_restricted_11140_cools_account_and_skips_channel(repo):
             raise UpstreamHTTPError(403, body)
             yield  # pragma: no cover - 抛错后的不可达分支，只为保持异步生成器形态
 
-        def disabled_reason(self, raw: bytes) -> str:
+        def disabled_reason(self, raw: bytes,
+                            www_authenticate: str | None = None) -> str:
+            # `www_authenticate` 由 executor 统一传入；本用例只看 body
             return cb_events.disabled_reason(raw)
 
     executor = Executor(ExecutorDeps(
@@ -1850,7 +1877,9 @@ async def test_dead_unrecognised_403_keeps_session_dead(repo):
             raise UpstreamHTTPError(403, b'{"code":403,"msg":"forbidden"}')
             yield  # pragma: no cover - 抛错后的不可达分支，只为保持异步生成器形态
 
-        def disabled_reason(self, raw: bytes) -> str:
+        def disabled_reason(self, raw: bytes,
+                            www_authenticate: str | None = None) -> str:
+            # `www_authenticate` 由 executor 统一传入；本用例只看 body
             return cb_events.disabled_reason(raw)
 
     executor = Executor(ExecutorDeps(
@@ -1864,6 +1893,44 @@ async def test_dead_unrecognised_403_keeps_session_dead(repo):
     row = db.connect().execute(
         "SELECT disabled_reason FROM credentials WHERE id = ?", (cid,)).fetchone()
     assert row["disabled_reason"] == "session dead"
+
+async def test_dead_session_revoked_writes_header_reason(repo):
+    """401 会话被撤销：落库原因取 WWW-Authenticate，而不是笼统 session dead。"""
+    from src.compat.openai.request import parse_chat_request
+    from src.engine.executor import Executor, ExecutorDeps
+    from src.engine.scheduler import Scheduler
+    from src.provider.codebuddy import events as cb_events
+    from src.provider.codebuddy.client import UpstreamHTTPError
+
+    credentials, db = repo
+    cid = credentials.add(provider="codebuddy", credential_data={"bearer_token": "t"})
+    header = ('Bearer realm="copilot", error="invalid_token", '
+              'error_description="Session has been revoked, please login again"')
+
+    class Revoked:
+        id = "codebuddy"
+
+        async def stream_chat(self, _data, _payload, _model):
+            raise UpstreamHTTPError(401, b"<html/>", www_authenticate=header)
+            yield  # pragma: no cover - 抛错后的不可达分支，只为保持异步生成器形态
+
+        def disabled_reason(self, raw: bytes,
+                            www_authenticate: str | None = None) -> str:
+            return cb_events.disabled_reason(raw, www_authenticate)
+
+    executor = Executor(ExecutorDeps(
+        providers={"codebuddy": Revoked()}, credentials=credentials,
+        scheduler=Scheduler(), default_model="glm-5.2", stats=RecordingCollector()))
+
+    with pytest.raises(NoHealthyCredential):
+        await executor.complete(parse_chat_request(
+            {"messages": [{"role": "user", "content": "hi"}]}))
+
+    row = db.connect().execute(
+        "SELECT disabled_reason FROM credentials WHERE id = ?", (cid,)).fetchone()
+    assert "Session has been revoked" in row["disabled_reason"]
+    assert "反复重登无效" in row["disabled_reason"]
+
 
 async def test_dead_http_error_without_provider_hint_keeps_session_dead(repo):
     """provider 没实现 disabled_reason 时：即使 HTTP 有 body 也回落默认文案。"""

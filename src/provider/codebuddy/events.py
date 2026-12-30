@@ -18,6 +18,7 @@ from ...provider.base import (
     Usage,
     body_hint,
     business_codes,
+    www_authenticate_param,
 )
 from ..openai_chunk import openai_event, openai_events, payload_of, usage_from_openai
 from .after_tools import is_after_tools_refusal
@@ -279,14 +280,26 @@ def _error_event(error: dict[str, Any]) -> Event:
                  error_kind=classify_error_code(code, message))
 
 
-def disabled_reason(body: bytes = b"") -> str:
-    """401/403 响应体 → 硬禁用时展示的可操作原因；识别不到返回空串。
+def disabled_reason(body: bytes = b"", www_authenticate: str | None = None) -> str:
+    """401/403 响应体 / 响应头 → 硬禁用时展示的可操作原因；识别不到返回空串。
 
     为什么需要它：`disabled_reason` 原先一律写 "session dead"，而 11140 的
     真实含义是「账号被上游风控限制」——管理台按 "session dead" 去重新登录
     只会白折腾，实际动作是提交申诉或换号。这里只回**受控文案**，不拼接上游
     正文（与 `relogin_required` 同口径）。
+
+    `www_authenticate` 是网关级 401 的真实原因载体：会话被上游撤销时响应体
+    只有 openresty/APISIX 的 HTML 错误页，`error_description` 里的
+    "Session has been revoked, please login again" 只在响应头。识别到 revoked
+    就明确告诉运维「重登也可能被再次撤销」，而不是笼统的 "session dead"。
     """
     if _is_account_restricted(body):
         return "账号被上游限制（账号异常行为），需提交申诉；重新登录无效"
+    description = www_authenticate_param(
+        www_authenticate if isinstance(www_authenticate, str) else None)
+    if "revoked" in description.lower():
+        return (
+            "会话已被上游撤销（Session has been revoked），请稍后重新登录；"
+            "若重登后首条消息仍失效，说明账号已被上游风控标记，反复重登无效"
+        )
     return ""

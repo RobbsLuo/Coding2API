@@ -212,7 +212,8 @@ def classify_error_code(code: int | None, message: str = "") -> ErrKind:
     return ErrKind.OTHER
 
 
-def disabled_reason(body: bytes = b"") -> str:
+def disabled_reason(body: bytes = b"",
+                    www_authenticate: str | None = None) -> str:
     """401/403 响应体 → 硬禁用时展示的可操作原因；识别不到返回空串。
 
     为什么需要它：officeAce 的 `APIG.1009 AppKey or AppSecret is invalid`

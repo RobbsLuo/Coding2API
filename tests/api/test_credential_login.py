@@ -264,7 +264,8 @@ async def test_validate_login_falls_back_to_generic_reason(admin_client):
 
     # 实现了但返回空串 → 仍要回通用文案（不能把 DEAD 当通过）
     services.registry["officeace"] = _officeace_provider(
-        error=_dead_error(), disabled_reason=lambda _body: "")
+        error=_dead_error(),
+        disabled_reason=lambda _body, www_authenticate=None: "")
     cid2 = services.credentials.add(provider="officeace", credential_data=_officeace_data())
     assert "登录态失效" in await validate_login_credential(services, cid2, "officeace")
 
@@ -308,7 +309,9 @@ def test_upstream_poll_reports_warning_when_gateway_rejects_new_key(admin_client
         async def list_models(self, _data):
             raise dead
 
-        def disabled_reason(self, body):
+        def disabled_reason(self, body,
+                            www_authenticate: str | None = None):
+            # `www_authenticate` 由统一调用口径传入；本用例只看 body
             return officeace_events.disabled_reason(body)
 
         async def probe_quota(self, _data):

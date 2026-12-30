@@ -44,7 +44,10 @@ def relogin_reason(provider_id: str, error: Exception,
         resolver = getattr(provider, "disabled_reason", None)
         body = getattr(error, "body", None)
         if callable(resolver) and isinstance(body, bytes):
-            specific = str(resolver(body) or "")
+            specific = str(resolver(
+                body,
+                www_authenticate=getattr(error, "www_authenticate", None),
+            ) or "")
             if specific:
                 return specific
     return _LINGXI_REASON if provider_id == "lingxi" else _GENERIC_REASON

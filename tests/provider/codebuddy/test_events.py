@@ -343,6 +343,26 @@ def test_disabled_reason_empty_for_plain_403_and_garbage():
     assert cb_events.disabled_reason(b"\xff\xfe") == ""
 
 
+def test_disabled_reason_reads_session_revoked_from_header():
+    """会话被上游撤销时，原因只在 WWW-Authenticate 头（响应体是 HTML）。
+
+    管理台必须显示「Session has been revoked」，否则只看到 "session dead"
+    的运维会反复重登——而重登后首条消息仍可能被再次撤销。
+    """
+    header = ('Bearer realm="copilot", error="invalid_token", '
+              'error_description="Session has been revoked, please login again"')
+    reason = cb_events.disabled_reason(b"<html>401</html>", header)
+    assert "Session has been revoked" in reason
+    assert "反复重登无效" in reason
+    # 渠道门面必须把响应头一并转发
+    assert CodeBuddyProvider().disabled_reason(b"<html/>", header) == reason
+    # 非 revoked 的 401 仍回落空串（交给 session dead 通用文案）
+    assert cb_events.disabled_reason(b"", 'Bearer error="invalid_token"') == ""
+    # 账号限制（11140）优先于响应头
+    restricted = b'{"code":11140,"msg":"request illegal"}'
+    assert "账号被上游限制" in cb_events.disabled_reason(restricted, header)
+
+
 def test_classify_11140_is_account_restricted_not_dead():
     """403 + 11140 → RESTRICTED（账号级风控），不能判 DEAD 永久硬禁用。
 

@@ -37,7 +37,9 @@ class _WithReason:
     def __init__(self, text: str) -> None:
         self._text = text
 
-    def disabled_reason(self, _body: bytes) -> str:
+    def disabled_reason(self, _body: bytes,
+                        www_authenticate: str | None = None) -> str:
+        # `www_authenticate` 由调用方统一传入；本替身不区分来源
         return self._text
 
 
