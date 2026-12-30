@@ -8,6 +8,8 @@
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-30
+
 ### Added
 
 - 新增内置渠道 `kiro`（Kiro，AWS CodeWhisperer 血统，PROPOSAL §8.2 P1 → 已接）：设备码 + PKCE 登录（`poll` 轨，AWS SSO OIDC 注册客户端 → `device_authorization` → `token`）、AWS EventStream 二进制事件流解析（含异常帧）、统一错误分类与冷却、静态模型表；仅接入部署方自有账号，不对外共享 / 转售。凭证登录 / 刷新 / 事件解析 / 错误分类均有测试与脱敏 fixture（`tests/provider/kiro/`）。
@@ -15,6 +17,15 @@
 ### Fixed
 
 - `minimax_code` 签到从 2026-12-30 起全部失败（三个账号每轮都报「签到回执成功但积分未入账」）：上游网关新增 `client` query 门禁，桌面窗口端发 `client=desktop` 才真实入账，TUI / 脚本的 `client=mcode` 只回合成成功回执（`claim_result=1`、积分不进 `credit/details`）。gateway 族（签到 / 积分）改为 `client=desktop`，matrix 族仍保持 `mcode`；与 UA 门禁、账本复核叠加后不再出现「回执成功但积分未到账」。
+- 失败明细清理入口 `scripts/purge_failure_stats.py` 新增 `--before T`（本地时间 `YYYY-MM-DD HH:MM:SS`，按 `ts < T` 秒级上界筛选），用于把「某次修复上线前」的历史误分类明细与修复后的正确归因按时间点隔离；`--all` 不接受叠加该条件。配合现有 `--provider` / `--error-type` 可一次性清理 COD-341 上线（2026-12-25 12:57）前的 zen `invalid_request` 历史 344 条，清理后按剩余明细重算小时汇总与失败基线；默认仍只预览，`--apply` 前自动备份并写 `stats.purge_failure` 审计。
+- `content_rejected` 明细默认永久保留不随保留期回收。
+- `cleanup_orphan_dim` 保留真实模型 `glm-latest` 并补清理测试。
+- 小浣熊 `account_restricted` 受限诊断、自动暂停降权并留审计、告警去重；`failure_baseline.py` 补 `network_error` 归因。
+
+### Changed
+
+- 依赖升级：`fastapi` 0.168.3 → 0.168.5；web 组 6 项（`@fontsource-variable/geist` 6.0.0、`@tanstack/react-query` 5.108.10、`lucide-react` 1.96.0、`radix-ui` 1.10.0、`@vitejs/plugin-react` 6.4.0、`vite` 8.4.6）。
+
 ## [0.18.0] - 2026-12-25
 
 ### Added
@@ -207,7 +218,8 @@
 - 登录限流、CSRF、请求体上限、Host 白名单；可选出站脱敏（`PRIVACY_RULES`）。
 - 登录与写操作留审计，凭证加密存储。
 
-[Unreleased]: https://github.com/RobbsLuo/Coding2API/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/RobbsLuo/Coding2API/compare/v0.18.1...HEAD
+[0.18.1]: https://github.com/RobbsLuo/Coding2API/releases/tag/v0.18.1
 [0.18.0]: https://github.com/RobbsLuo/Coding2API/releases/tag/v0.18.0
 [0.17.0]: https://github.com/RobbsLuo/Coding2API/releases/tag/v0.17.0
 [0.16.0]: https://github.com/RobbsLuo/Coding2API/releases/tag/v0.16.0
