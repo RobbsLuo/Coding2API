@@ -322,6 +322,7 @@ def build_headers(credential: CodeBuddyCredential, endpoint: str, *,
         quota_only=quota_only, intl=intl,
         conversation_seed=conversation_seed, model=model,
         cli_version=cli_version,
+        device_id=credential.device_id or None,
     )
 
 
@@ -954,7 +955,9 @@ def _cached_refresh(client: CodeBuddyClient):
     cached = _REFRESH_CACHE.get(client)
     if cached is None:
         cached = CodeBuddyRefresh(client.endpoint, client=client._short,
-                                     proxy=client._proxy)
+                                     proxy=client._proxy,
+                                     intl=client.intl,
+                                     cli_version=client.cli_version)
         _REFRESH_CACHE[client] = cached
     return cached
 

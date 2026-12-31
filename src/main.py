@@ -1565,9 +1565,13 @@ def _upstream_auth(registry: dict, settings: Settings,
         catalog.names if catalog is not None else ProviderCatalog().names)
     for channel in ("codebuddy", "codebuddy_intl"):
         provider = registry.get(channel)
-        endpoint = getattr(getattr(provider, "client", None), "endpoint", None)
+        client = getattr(provider, "client", None)
+        endpoint = getattr(client, "endpoint", None)
         if endpoint is not None:
-            flows[channel] = CodeBuddyOAuth(endpoint, proxy=proxies.get(channel))
+            flows[channel] = CodeBuddyOAuth(
+                endpoint, proxy=proxies.get(channel),
+                intl=bool(getattr(client, "intl", False)),
+                cli_version=getattr(client, "cli_version", None))
     copilot = registry.get("copilot")
     copilot_client = getattr(copilot, "client", None)
     if copilot_client is not None:

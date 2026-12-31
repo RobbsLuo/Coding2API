@@ -17,7 +17,13 @@ from ..base import UpstreamReloginRequired
 from ..proxy import build_client
 from .credential import CodeBuddyCredential, validate_domain
 from .events import UpstreamProtocolViolation
-from .headers import EP_ACCOUNTS, EP_SWITCH_ENTERPRISE, EP_TOKEN_REFRESH, host_of
+from .headers import (
+    EP_ACCOUNTS,
+    EP_SWITCH_ENTERPRISE,
+    EP_TOKEN_REFRESH,
+    cn_cli_base_headers,
+    host_of,
+)
 from .oauth import _expires_at
 
 
@@ -42,10 +48,14 @@ class RefreshOutcome:
 
 class CodeBuddyRefresh:
     def __init__(self, endpoint: str, *, client: httpx.AsyncClient | None = None,
-                 proxy: str | None = None) -> None:
+                 proxy: str | None = None,
+                 intl: bool = False,
+                 cli_version: str | None = None) -> None:
         self.endpoint = endpoint
         self._client = client
         self._proxy = proxy          # 兜底自建 client 时也要走渠道代理
+        self.intl = intl
+        self.cli_version = cli_version
 
     @property
     def _http(self) -> httpx.AsyncClient:
@@ -58,10 +68,19 @@ class CodeBuddyRefresh:
             await self._client.aclose()
 
     def _headers(self, credential: CodeBuddyCredential) -> dict[str, str]:
-        return {
+        domain = credential.domain or host_of(self.endpoint)
+        if self.intl:
+            return {
+                "Authorization": f"Bearer {credential.bearer_token}",
+                "Accept": "application/json, text/plain, */*",
+                "X-Domain": domain,
+            }
+        # 国内站 Linux CLI 2.191.3 刷新头：带 X-Client-* 与 X-Request-ID
+        # （缺这些头时刷新成功但会话会被判死，社区实测）。
+        return cn_cli_base_headers(domain, self.cli_version) | {
             "Authorization": f"Bearer {credential.bearer_token}",
             "Accept": "application/json, text/plain, */*",
-            "X-Domain": credential.domain or host_of(self.endpoint),
+            "X-Domain": domain,
         }
 
     async def refresh(self, credential: CodeBuddyCredential) -> RefreshOutcome:
@@ -113,6 +132,7 @@ class CodeBuddyRefresh:
             nickname=credential.nickname,
             # 凭证级设置随刷新原样继承：丢失会让显式覆盖被静默重置回跟随全局
             sanitize_markers=credential.sanitize_markers,
+            device_id=credential.device_id,
         )
         # 上游未轮换 refresh token 时必须沿用旧值
         rotated = refreshed.refresh_token != credential.refresh_token
@@ -217,6 +237,7 @@ class CodeBuddyRefresh:
             quota_probe_mode=credential.quota_probe_mode,
             nickname=target.nickname,
             sanitize_markers=credential.sanitize_markers,
+            device_id=credential.device_id,
         )
         enabled = await self.list_accounts(switched_credential)
         if not any(a.account_id == account_id for a in enabled):

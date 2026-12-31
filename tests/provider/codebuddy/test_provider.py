@@ -139,3 +139,51 @@ async def test_refresh_and_switch_preserve_sanitize_markers():
     switched = await provider.switch_account(
         {"bearer_token": "t", "account_uid": "old", "sanitize_markers": True}, "a1")
     assert switched["sanitize_markers"] is True
+
+
+async def test_refresh_cn_uses_linux_cli_headers_and_keeps_device_id():
+    """国内站刷新头对齐 Linux CLI 2.191.3（X-Client-*），并原样保留 device_id。"""
+    seen: dict = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/accounts"):
+            return httpx.Response(200, json={"code": 0, "data": {"accounts": []}})
+        seen["headers"] = dict(request.headers)
+        return httpx.Response(200, json={"code": 0, "data": {
+            "accessToken": "NEW", "refreshToken": "RT2"}})
+
+    provider = CodeBuddyProvider(client=_refresh_client_provider(handler))
+    refreshed = await provider.refresh({
+        "bearer_token": "old", "refresh_token": "RT", "auth_source": "oauth",
+        "domain": "www.codebuddy.cn", "device_id": "dev-9"})
+    assert refreshed["device_id"] == "dev-9"
+    headers = seen["headers"]
+    assert headers["x-client-version"] == "2.191.3"
+    assert headers["x-client-platform"] == "linux"
+    assert headers["x-client-product"] == "CodeBuddy"
+    assert headers["x-request-id"]
+    assert headers["x-refresh-token"] == "RT"
+    assert headers["x-auth-refresh-source"] == "plugin"
+    assert headers["x-domain"] == "www.codebuddy.cn"
+
+
+async def test_refresh_intl_keeps_legacy_headers():
+    """国际站刷新头保持历史形态（不注入 X-Client-*）。"""
+    seen: dict = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/accounts"):
+            return httpx.Response(200, json={"code": 0, "data": {"accounts": []}})
+        seen["headers"] = dict(request.headers)
+        return httpx.Response(200, json={"code": 0, "data": {"accessToken": "NEW"}})
+
+    from src.provider.codebuddy.client import CodeBuddyClient
+
+    provider = CodeBuddyProvider(client=CodeBuddyClient(
+        endpoint="https://www.codebuddy.ai", intl=True,
+        stream_client=httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=None),
+        short_client=httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=None)))
+    await provider.refresh({"bearer_token": "old", "refresh_token": "RT",
+                            "auth_source": "oauth", "domain": "www.codebuddy.ai"})
+    assert "x-client-version" not in seen["headers"]
+    assert seen["headers"]["x-domain"] == "www.codebuddy.ai"

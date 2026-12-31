@@ -24,7 +24,9 @@ async def test_oauth_start_returns_session_with_upstream_state():
 
     oauth = CodeBuddyOAuth("https://copilot.tencent.com", client=_oauth_client(handler))
     session = await oauth.start("alice")
-    assert session.flow == "poll" and session.auth_url == "https://auth.example/x"
+    assert session.flow == "poll"
+    # 国内站授权链接补 version（官方 CLI 形态）
+    assert session.auth_url == "https://auth.example/x?version=2.191.3"
     assert session.interval == 5
     # 对外暴露的是本地 reservation，不是上游 state
     assert session.state != "up-state"
@@ -290,7 +292,10 @@ async def test_oauth_poll_consume_conflict(tmp_path):
 def test_oauth_start_headers_helper():
     from src.provider.codebuddy.oauth import _poll_headers
 
-    assert _poll_headers()["Accept"].startswith("application/json")
+    assert _poll_headers("copilot.tencent.com")["Accept"].startswith(
+        "application/json")
+    assert _poll_headers("www.codebuddy.ai", intl=True)["Accept"].startswith(
+        "application/json")
 
 async def test_oauth_account_stage_non_dict_body():
     """账号阶段返回非对象 → 显式失败（oauth 191-192）。"""
@@ -312,3 +317,68 @@ async def test_aclose_without_client_is_noop():
     await CodeBuddyOAuth("https://e").aclose()
     await CodeBuddyRefresh("https://e").aclose()
     await CodeBuddyCheckin("https://e").aclose()
+
+
+async def test_oauth_start_cn_sends_device_headers_and_binds_credential():
+    """国内站 auth/state 带 X-Device-Id/Channel/Name，授权链接补 version，设备号随凭证落库。"""
+    seen: dict = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/auth/state"):
+            seen["state"] = dict(request.headers)
+            return httpx.Response(200, json={"code": 0, "data": {
+                "authUrl": "https://copilot.tencent.com/login?platform=CLI&state=up-state",
+                "state": "up-state"}})
+        if request.url.path.endswith("/auth/token"):
+            seen["token"] = dict(request.headers)
+            return httpx.Response(200, json={"code": 0, "data": {
+                "accessToken": "AT", "refreshToken": "RT", "domain": "copilot.tencent.com"}})
+        seen["account"] = dict(request.headers)
+        return httpx.Response(200, json={"code": 0, "data": {
+            "account": {"uid": "acct", "nickname": "nick"}}})
+
+    oauth = CodeBuddyOAuth("https://copilot.tencent.com", client=_oauth_client(handler))
+    session = await oauth.start("alice")
+    # 授权链接补 version=2.191.3，不覆盖已有值
+    assert "version=2.191.3" in session.auth_url
+    result = await oauth.poll(session.state, "alice")
+    assert result is not None
+    # 登录三步头形态：state 带设备头，轮询不带 X-Device-* 但带 X-Client-*
+    assert seen["state"]["x-device-id"] == seen["state"]["x-channel-device-id"]
+    assert seen["state"]["x-device-name"]
+    assert seen["state"]["user-agent"] == "CLI/2.191.3 CodeBuddy/2.191.3"
+    assert seen["state"]["x-client-platform"] == "linux"
+    assert seen["state"]["x-client-version"] == "2.191.3"
+    assert "x-device-id" not in seen["token"]
+    assert seen["token"]["x-client-platform"] == "linux"
+    assert seen["account"]["x-domain"] == "copilot.tencent.com"
+    device_id = seen["state"]["x-device-id"]
+    assert result.credential_data["device_id"] == device_id
+    await oauth.aclose()
+
+
+async def test_oauth_start_intl_keeps_legacy_headers():
+    """国际站登录头保持历史形态：不发 X-Device-* / X-Client-*，授权链接不改。"""
+    seen: dict = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen["headers"] = dict(request.headers)
+        return httpx.Response(200, json={"code": 0, "data": {
+            "authUrl": "https://auth.example/x", "state": "up-state"}})
+
+    oauth = CodeBuddyOAuth("https://www.codebuddy.ai", client=_oauth_client(handler),
+                           intl=True)
+    session = await oauth.start("alice")
+    assert session.auth_url == "https://auth.example/x"
+    assert "x-device-id" not in seen["headers"]
+    assert "x-client-platform" not in seen["headers"]
+    await oauth.aclose()
+
+
+def test_with_cli_version_keeps_existing_and_handles_no_version():
+    from src.provider.codebuddy.oauth import _with_cli_version
+
+    assert _with_cli_version("https://a/login?x=1&version=9.9", "2.191.3") == (
+        "https://a/login?x=1&version=9.9")
+    assert _with_cli_version("https://a/login?x=1", None) == "https://a/login?x=1"
+    assert "version=2.191.3" in _with_cli_version("https://a/login?x=1", "2.191.3")

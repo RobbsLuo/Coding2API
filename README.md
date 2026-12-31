@@ -173,7 +173,7 @@ curl http://127.0.0.1:8000/v1/embeddings \
 
 ### CodeBuddy / WorkBuddy Code 国内（`codebuddy`）
 
-[copilot.tencent.com](https://copilot.tencent.com)（CodeBuddy 已更名 WorkBuddy Code，provider id 仍为 `codebuddy`），需真实账号，设备码登录（或粘 `{"token":"..."}`）。上游 `POST /v2/chat/completions` **仅流式**；内置检索（`/v1/tools/search` + `/v1/fetch`）只在国内 / 国际两条渠道实现；成长中心仅此渠道。签到、额度探测、活跃上报、token 预刷新齐全。出站自称 CLI 版本由 `CODEBUDDY_CLI_VERSION` 控制（默认 2.190.0，可回退 2.107.0）。`11128` 正文风控、`11140` 账号风控、`6004` / `11102` / `11158` / `14401` 模型级、`11115` 上下文超限；`11101` + `unsupported content type` 首遇即判 INVALID（跳过该上游、不冷却、不换号）；裸 HTTP 500/502/503（无业务码）仅换号、不记账号健康（`UPSTREAM_SERVER`）。完整分类见 [TECHNICAL.md §5.9](TECHNICAL.md)。**会话被上游撤销**（网关 401 的 `WWW-Authenticate: error_description="Session has been revoked..."`，refresh 返回 `12153 invalid_grant: refresh token revoked`）会硬禁用凭证，`disabled_reason` 直接写「会话已被上游撤销」；这是上游风控/批量吊销，不是本地 token 过期，复探额度也救不回，需重新登录——且连续重登会提高风险分，重登后仍可能首条消息即失效。
+[copilot.tencent.com](https://copilot.tencent.com)（CodeBuddy 已更名 WorkBuddy Code，provider id 仍为 `codebuddy`），需真实账号，设备码登录（或粘 `{"token":"..."}`）。上游 `POST /v2/chat/completions` **仅流式**；内置检索（`/v1/tools/search` + `/v1/fetch`）只在国内 / 国际两条渠道实现；成长中心仅此渠道。签到、额度探测、活跃上报、token 预刷新齐全。出站自称 CLI 版本由 `CODEBUDDY_CLI_VERSION` 控制（默认 2.191.3，可回退 2.107.0）；国内站出站对齐官方 `@tencent-ai/codebuddy-code@2.191.3` **Linux CLI** 形态（`X-Client-Version/Platform/Product`、`X-Agent-Core/Runtime/Type`、`X-Feature-Module`、`x-stainless` 7.39.0/v24.21.0；登录 `auth/state` 生成并持久化账号级 `X-Device-Id`/`X-Channel-Device-Id`/`X-Device-Name`，授权链接补 `version`，轮询与刷新共用 `X-Client-*` 头；不发送 `X-Device-Token`，Linux CLI 明确豁免）。`11128` 正文风控、`11140` 账号风控、`6004` / `11102` / `11158` / `14401` 模型级、`11115` 上下文超限；`11101` + `unsupported content type` 首遇即判 INVALID（跳过该上游、不冷却、不换号）；裸 HTTP 500/502/503（无业务码）仅换号、不记账号健康（`UPSTREAM_SERVER`）。完整分类见 [TECHNICAL.md §5.9](TECHNICAL.md)。**会话被上游撤销**（网关 401 的 `WWW-Authenticate: error_description="Session has been revoked..."`，refresh 返回 `12153 invalid_grant: refresh token revoked`）会硬禁用凭证，`disabled_reason` 直接写「会话已被上游撤销」；这是上游风控/批量吊销，不是本地 token 过期，复探额度也救不回，需重新登录——且连续重登会提高风险分，重登后仍可能首条消息即失效。
 
 ### CodeBuddy / WorkBuddy Code 国际（`codebuddy_intl`）
 
@@ -701,7 +701,7 @@ uv run python scripts/restore_db.py data/backups/coding2api-20261014-030000.sqli
 | `HOST` / `PORT` | `127.0.0.1` / `8000` | 监听地址与端口（compose 默认 `0.0.0.0`）；`PORT` 同时决定宿主映射 |
 | `CODEBUDDY_API_ENDPOINT` | `https://copilot.tencent.com` | 上游地址；改动须同步白名单 |
 | `CODEBUDDY_ALLOWED_ENDPOINTS` | 官方两站（见 compose） | 端点白名单；真实 Token 只发名单内 |
-| `CODEBUDDY_CLI_VERSION` | `2.190.0` | 国内站出站自称的 CLI 版本（`X-IDE-Version`/UA）；WorkBuddy Code 5.0 随包 2.19x，旧值 `2.107.0` 可作回退 |
+| `CODEBUDDY_CLI_VERSION` | `2.191.3` | 国内站出站自称的 CLI 版本（`X-IDE-Version`/UA/`X-Client-Version`）；对齐官方 Linux CLI 2.191.3，旧值 `2.107.0` 可作回退 |
 | `CODEBUDDY_INTL_API_ENDPOINT` | `https://www.codebuddy.ai` | 国际站地址 |
 | `CODEBUDDY_INTL_CLI_VERSION` | `2.190.0` | 国际站出站 CLI 版本（`X-IDE-Version`/UA），改前先核 npm latest |
 | `CODEBUDDY_INTL_ALLOWED_ENDPOINTS` | `https://www.codebuddy.ai` | 国际站白名单，刻意不含国内站 |

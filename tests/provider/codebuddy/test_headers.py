@@ -157,17 +157,51 @@ def test_intl_without_seed_falls_back_to_random_conversation_id():
 
 
 def test_cn_profile_uses_workbuddy_code_cli_version():
-    """国内站随 WorkBuddy Code 5.0 升级到官方现行 CLI 版本；其余形态不变。"""
+    """国内站对齐官方 Linux CLI 2.191.3 形态（2026-12-25 起风控按头集合校验）。"""
     headers = build_headers(CodeBuddyCredential(bearer_token="t"),
                             "https://copilot.tencent.com")
-    assert headers["User-Agent"] == "CLI/2.190.0 CodeBuddy/2.190.0"
-    assert headers["X-IDE-Version"] == "2.190.0"
-    assert headers["x-stainless-package-version"] == "6.25.0"
-    for extra in ("X-Session-ID", "X-Trace-ID", "X-Product-Version", "X-Model-ID"):
+    assert headers["User-Agent"] == "CLI/2.191.3 CodeBuddy/2.191.3"
+    assert headers["X-IDE-Version"] == "2.191.3"
+    assert headers["X-Client-Version"] == "2.191.3"
+    assert headers["X-Client-Platform"] == "linux"
+    assert headers["X-Client-Product"] == "CodeBuddy"
+    assert headers["x-stainless-package-version"] == "7.39.0"
+    assert headers["x-stainless-runtime-version"] == "v24.21.0"
+    assert headers["x-stainless-os"] == "Linux"
+    assert headers["x-stainless-arch"] == "x64"
+    # Linux CLI 客户端头集合
+    assert headers["X-Agent-Core"] == "agent-cli"
+    assert headers["X-Agent-Runtime"] == "other"
+    assert headers["X-Agent-Type"] == "main"
+    assert headers["X-Feature-Module"] == "cli_local"
+    # 链路 id 关系：message == X-Request-ID，turn == X-Root-Request-ID
+    assert headers["X-Request-ID"] == headers["X-Conversation-Message-ID"]
+    assert headers["X-Root-Request-ID"] == headers["X-Conversation-Request-ID"]
+    assert len(headers["X-Root-Request-ID"]) == 32
+    # 国际站专属头不在国内站出现
+    for extra in ("X-Session-ID", "X-Product-Version", "X-Model-ID"):
         assert extra not in headers
+    # 不发送 X-Device-Token（Linux CLI 豁免）
+    assert "X-Device-Token" not in headers
     again = build_headers(CodeBuddyCredential(bearer_token="t"),
                           "https://copilot.tencent.com")
     assert again["X-Conversation-ID"] != headers["X-Conversation-ID"]
+
+
+def test_cn_headers_declare_credential_device_id():
+    """凭证带 device_id 时请求声明同一设备（与登录签发的会话绑定）。"""
+    headers = build_headers(
+        CodeBuddyCredential(bearer_token="t", device_id="dev-123"),
+        "https://copilot.tencent.com")
+    assert headers["X-Device-Id"] == "dev-123"
+    assert headers["X-Channel-Device-Id"] == "dev-123"
+    # 没有 device_id 时不发（老凭证/手动凭证）
+    assert "X-Device-Id" not in build_headers(
+        CodeBuddyCredential(bearer_token="t"), "https://copilot.tencent.com")
+    # 国际站不发设备头
+    assert "X-Device-Id" not in build_headers(
+        CodeBuddyCredential(bearer_token="t", device_id="dev-123"),
+        "https://www.codebuddy.ai", intl=True)
 
 
 def test_cli_version_override_supports_canary_and_rollback():
@@ -219,9 +253,11 @@ def test_intl_user_id_falls_back_to_jwt_sub():
         CodeBuddyCredential(bearer_token=token, account_uid="acct"),
         "https://www.codebuddy.ai", intl=True)
     assert explicit["X-User-Id"] == "acct"
-    # 国内站不回退：历史形态逐字节不变
-    assert "X-User-Id" not in build_headers(CodeBuddyCredential(bearer_token=token),
-                                            "https://copilot.tencent.com")
+    # 国内站同样回退 JWT `sub`（OAuth 凭证的 user_id/account_uid 实测为空，
+    # 官方 CLI 每个请求都发 X-User-Id）
+    cn = build_headers(CodeBuddyCredential(bearer_token=token),
+                       "https://copilot.tencent.com")
+    assert cn["X-User-Id"] == "3455d334-5b72-49f9"
 
 
 def test_intl_quota_only_headers_skip_identity():

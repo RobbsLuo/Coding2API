@@ -91,3 +91,11 @@ def test_sanitize_markers_three_state_roundtrip_and_normalization():
     assert parse_credential({"token": "t", "sanitize_markers": False}).sanitize_markers is False
     assert parse_credential({"token": "t", "sanitize_markers": True}).sanitize_markers is True
     assert parse_credential({"token": "t"}).sanitize_markers is None
+
+
+def test_device_id_roundtrip():
+    credential = CodeBuddyCredential(bearer_token="t", device_id="dev-1")
+    assert credential.to_dict()["device_id"] == "dev-1"
+    assert CodeBuddyCredential.from_dict(credential.to_dict()).device_id == "dev-1"
+    assert CodeBuddyCredential.from_dict({}).device_id == ""
+    assert parse_credential({"token": "t", "device_id": "dev-2"}).device_id == "dev-2"

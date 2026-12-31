@@ -43,6 +43,9 @@ class CodeBuddyCredential:
     auth_source: str = "unknown"          # manual | oauth | unknown
     quota_probe_mode: str = "personal"    # personal | enterprise
     nickname: str = ""
+    # 登录时 `auth/state` 携带的设备标识（`X-Device-Id`）：上游把会话 JWT 的
+    # `device_id` claim 与它绑定；多账号各自独立，随凭据持久化。
+    device_id: str = ""
     # 出站指纹清洗开关（三态）：None = 跟随全局 `CODEBUDDY_SANITIZE_CHANNEL_MARKERS`；
     # True / False = 该凭证显式覆盖。清洗是逐号的行为差异（客户端指纹不同），
     # 所以粒度下沉到凭证，全局值只当默认。
@@ -85,6 +88,7 @@ class CodeBuddyCredential:
             "auth_source": self.auth_source, "quota_probe_mode": self.quota_probe_mode,
             "nickname": self.nickname,
             "sanitize_markers": self.sanitize_markers,
+            "device_id": self.device_id,
         }
 
     @classmethod
@@ -109,6 +113,7 @@ class CodeBuddyCredential:
             if raw.get("quota_probe_mode") == "enterprise" else "personal",
             nickname=str(raw.get("nickname") or ""),
             sanitize_markers=sanitize if isinstance(sanitize, bool) else None,
+            device_id=str(raw.get("device_id") or ""),
         )
 
 
