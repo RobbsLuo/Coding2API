@@ -8,6 +8,14 @@
 
 ## [Unreleased]
 
+## [0.18.2] - 2026-12-31
+
+### Fixed
+
+- CodeBuddy / WorkBuddy Code 国内站出站、登录与刷新对齐官方 `@tencent-ai/codebuddy-code@2.191.3` **Linux CLI** 形态（2026-12-25 起上游按客户端头集合与设备校验，旧形态首条 chat 后即被 `401 Session has been revoked` / 刷新 `12153 invalid_grant: refresh token revoked` 整族吊销）：`CLI_VERSION` 默认 `2.190.0 → 2.191.3`，`x-stainless` 7.39.0 / Node v24.21.0 且国内站固定 `x64/Linux`；补 `X-Client-Version/Platform/Product`、`X-Agent-Runtime/Type/Core`、`X-Feature-Module`、`X-Root-Request-ID`、`traceparent` / `b3` / `X-B3-*`；`X-Request-ID == X-Conversation-Message-ID`、`X-Root-Request-ID == X-Conversation-Request-ID`；`X-User-Id` 两站都回退 JWT `sub`。**登录** `auth/state` 生成并随凭据持久化账号级 `device_id`（UUID v4，多账号各自独立），带 `X-Device-Id` / `X-Channel-Device-Id` / `X-Device-Name`，授权链接补 `version=2.191.3`；`auth/token` / `login/account` 用同套 `X-Client-*` 头；**刷新**带 `X-Client-*` + `X-Request-ID` 并原样继承 `device_id`；凭证带 `device_id` 时请求声明 `X-Device-Id` / `X-Channel-Device-Id`；不发送 `X-Device-Token`（官方 Linux CLI 明确豁免）。国际站登录 / 刷新保持历史头集合。`CODEBUDDY_CLI_VERSION` 默认值同步 `2.191.3`（`config.py` / `docker-compose.yml`）。
+- CodeBuddy 网关 401 的真实原因（`WWW-Authenticate: error_description="Session has been revoked, please login again"`，响应体是 openresty/APISIX 的 HTML）不再丢失：`UpstreamHTTPError` 新增 `www_authenticate` 字段，新增 `base.www_authenticate_param()` / `base.session_revoked()`；`disabled_reason` 写「会话已被上游撤销（Session has been revoked）…反复重登无效」，管理台不再只显示笼统的 `session dead`；这类 DEAD 跳过额度现场复探（会话族已死，复探只会再撞一次 401）。
+- CodeArts 签到测试的活动截止时间改为远期（原 `2026-12-30T16:00:00Z` 跨零点后过期导致 5 条基线用例失败）。
+
 ## [0.18.1] - 2026-12-30
 
 ### Added
@@ -218,7 +226,8 @@
 - 登录限流、CSRF、请求体上限、Host 白名单；可选出站脱敏（`PRIVACY_RULES`）。
 - 登录与写操作留审计，凭证加密存储。
 
-[Unreleased]: https://github.com/RobbsLuo/Coding2API/compare/v0.18.1...HEAD
+[Unreleased]: https://github.com/RobbsLuo/Coding2API/compare/v0.18.2...HEAD
+[0.18.2]: https://github.com/RobbsLuo/Coding2API/releases/tag/v0.18.2
 [0.18.1]: https://github.com/RobbsLuo/Coding2API/releases/tag/v0.18.1
 [0.18.0]: https://github.com/RobbsLuo/Coding2API/releases/tag/v0.18.0
 [0.17.0]: https://github.com/RobbsLuo/Coding2API/releases/tag/v0.17.0
