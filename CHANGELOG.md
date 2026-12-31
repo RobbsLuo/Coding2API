@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [0.18.3] - 2026-12-31
+
+### Fixed
+
+- TRAE 聊天默认通道切到 `create_agent_task` 并补齐网关准入项：原实现缺 `X-Helios` / `X-Medusa` 请求头且 `available_tool_list` 为空，网关恒回 `403 access_rejected [U002]`，被归类成 `RESTRICTED` 而显示「账号被上游限制」（同批账号在网页端实际正常）。请求头补 `X-Helios` / `X-Medusa`，`available_tool_list` 列全已声明工具并补占位至 16 条；旧 `llm_utils_chat` 自 2026-12-26 起全量 403，`TRAE_CHAT_TRANSPORT` 默认值由 `llm_utils_chat` 改为 `create_agent_task`（`config.py` / `docker-compose.yml` / `.env.example` / README / TECHNICAL / PROPOSAL 同步）。
+
 ## [0.18.2] - 2026-12-31
 
 ### Fixed
