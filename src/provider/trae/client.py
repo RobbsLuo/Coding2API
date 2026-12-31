@@ -385,6 +385,9 @@ def agent_task_headers(
         "X-Agent-Host-Type": "0",
         "X-Lgw-Req-Sdk-Type": "3",
         "X-Custom-Trace-Id": trace_id,
+        # 网关准入头（任一缺失即 403 access_rejected [U002]），值非空即可
+        "X-Helios": f"1:{trace_id}:{span}",
+        "X-Medusa": "m" + span,
         "Traceparent": f"00-{trace_id}-{span}-01",
         "X-Flow-Traceparent": f"04-{trace_id}-{span}-01",
         "X-Request-Id": f"req_{uuid.uuid4()}",
@@ -473,7 +476,8 @@ class TraeClient(LazyClients):
         # 热读回调：运行期改配置立刻生效，不必重建客户端。缺省 0 表示
         # 「不推算」，此时未上报的缓存只落 NULL，定价按 0 命中算。
         self._assumed_cache_ratio = assumed_cache_ratio or (lambda: 0.0)
-        # 对话通道热读：默认 llm_utils_chat；配成 create_agent_task 时走官方客户端通道。
+        # 对话通道热读：生产由 main 注入 runtime.trae_chat_transport（默认
+        # create_agent_task）；直连构造（如单测）不传时仍为 llm_utils_chat。
         self._chat_transport = chat_transport or (lambda: "llm_utils_chat")
         self._now = now
         self._last_cache_hit_at: float | None = None

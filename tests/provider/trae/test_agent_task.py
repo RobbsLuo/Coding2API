@@ -115,6 +115,24 @@ def test_build_agent_task_body_defaults():
     assert body["conversation_id"]  # 自动生成 uuid
     assert body["raw_rules"] == []
     assert json.loads(body["render_context"]["variables"])["custom_agent_prompt"] is None
+    # 网关准入：available_tool_list 至少 16 条，未声明工具时补占位名
+    assert len(body["available_tool_list"]) == trae_events.AGENT_TASK_MIN_AVAILABLE_TOOLS
+    assert all(body["available_tool_list"])
+    assert body["available_tool_list"][0].startswith("__trae_client_tool_slot_")
+
+
+def test_available_tool_list_keeps_declared_and_all_over_floor():
+    tools = [{"type": "function", "function": {"name": f"t{i}"}}
+             for i in range(trae_events.AGENT_TASK_MIN_AVAILABLE_TOOLS + 2)]
+    body = trae_events.build_agent_task_body(
+        {"messages": [{"role": "user", "content": "q"}], "tools": tools}, "m")
+    listed = body["available_tool_list"]
+    assert listed == [f"t{i}" for i in range(18)]  # 超过下限不截断、不补占位
+    few = trae_events.build_agent_task_body(
+        {"messages": [{"role": "user", "content": "q"}],
+         "tools": [{"type": "function", "function": {"name": "only"}}]}, "m")
+    assert few["available_tool_list"][0] == "only"
+    assert len(few["available_tool_list"]) == trae_events.AGENT_TASK_MIN_AVAILABLE_TOOLS
 
 
 @pytest.mark.parametrize("messages,expected", [
@@ -233,6 +251,9 @@ def test_agent_task_headers_match_reference():
     assert headers["X-Agent-Host-Type"] == "0"
     assert headers["X-Lgw-Req-Sdk-Type"] == "3"
     assert headers["X-Custom-Trace-Id"] == "a" * 32
+    span = headers["Traceparent"].split("-")[2]
+    assert headers["X-Helios"] == f"1:{'a' * 32}:{span}"
+    assert headers["X-Medusa"] == "m" + span
     assert headers["Traceparent"].startswith("00-" + "a" * 32 + "-")
     assert headers["X-Flow-Traceparent"].startswith("04-" + "a" * 32 + "-")
     assert headers["X-Request-Id"].startswith("req_")

@@ -46,11 +46,18 @@ OS_VERSION = "Windows 11 Pro"
 FUNCTION = "solo_work_lite"
 EP_CHAT = "/api/agent/v3/llm_utils_chat"
 # 官方桌面客户端对话协议（3.4.x）。上游自 2026-12-23 起对旧 llm_utils_chat 返回
-# 403 access_rejected [U002]，同批账号改打该端点 9/9 正常出字（参考
-# iJetLi/dsh-providers-hub f3f2fb47）。仅作可配置备选通道，默认仍走 llm_utils_chat。
+# 403 access_rejected [U002]（2026-12-26 起全量），改打该端点（补齐网关准入头与
+# available_tool_list，见下）后正常出字；现为默认通道（参考
+# iJetLi/dsh-providers-hub f3f2fb47 + star-power0/Trae2api-cn）。
 EP_CHAT_AGENT_TASK = "/api/agent/v3/create_agent_task"
 AGENT_TASK_CLIENT_VERSION = "3.4.38"
 AGENT_TASK_CLIENT_VERSION_CODE = "20261124"
+# 网关准入校验：create_agent_task 还要求请求头带 `X-Helios` / `X-Medusa`，且
+# `available_tool_list` 至少有 10 个非空条目；缺任一项一律 403
+# `access_rejected [U002]`（与通道/账号无关）。工具不足时补占位名，实测 16 个
+# 稳定过审；已声明的工具不能截断，否则同样被拒。
+AGENT_TASK_MIN_AVAILABLE_TOOLS = 16
+_AGENT_TASK_TOOL_SLOT = "__trae_client_tool_slot_{}"
 # 官方桌面客户端 AES-256-GCM 基础密钥：前 8 字节与每请求随机 salt 逐字节异或
 # 派生本次会话密钥；pin=盐 hex、at=秒级时间戳（同时是 AAD）。
 AGENT_TASK_BASE_KEY = bytes.fromhex(
@@ -581,6 +588,16 @@ def _agent_tool_note(names: list[str]) -> str:
             "A call to any other name fails, even if an earlier turn made one.")
 
 
+def _agent_available_tool_list(tool_names: list[str]) -> list[str]:
+    """网关准入的 `available_tool_list`：列全已声明工具并补占位至下限。"""
+    names = list(tool_names)
+    missing = AGENT_TASK_MIN_AVAILABLE_TOOLS - len(names)
+    if missing > 0:
+        names.extend(
+            _AGENT_TASK_TOOL_SLOT.format(index) for index in range(missing))
+    return names
+
+
 def build_agent_task_body(
     payload: dict[str, Any], model: str, *, uid: str = "", device_id: str = "",
     token: str = "", conversation_id: str = "", now: datetime | None = None,
@@ -654,7 +671,9 @@ def build_agent_task_body(
             "id": secrets.token_hex(12),
             "messages": [{"type": "text", "text_content": prompt}], "query": query,
         },
-        "history_id_list": [], "missing_history": None, "available_tool_list": [],
+        "history_id_list": [], "missing_history": None,
+        "available_tool_list": _agent_available_tool_list(
+            tool_names.get("client", [])),
         "mcp_tool_list": tool_list, "mcp_tool_name": tool_names,
         "render_context": {
             "variables": json.dumps(variables, ensure_ascii=False), "references": {},
